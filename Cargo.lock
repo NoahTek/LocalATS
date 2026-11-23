@@ -3555,13 +3555,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
-name = "local_ats"
+name = "localats-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-kit",
+ "localats-core",
+]
+
+[[package]]
+name = "localats-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
  "dirs 6.0.0",
- "gpui-kit",
  "open",
  "pdf-extract",
  "rusqlite",

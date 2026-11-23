@@ -1,0 +1,13 @@
+[package]
+name = "localats-app"
+version = "0.1.0"
+edition = "2021"
+description = "GPUI native desktop interface for LocalATS"
+
+[dependencies]
+localats-core = { path = "../core" }
+
+# GPUI Kit with essential desktop UI components (pruning heavy code-editor grammars)
+gpui-kit = { version = "0.10.0", default-features = false, features = ["component", "assets"] }
+
+anyhow = "1.0"

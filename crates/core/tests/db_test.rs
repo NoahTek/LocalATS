@@ -1,6 +1,6 @@
 use anyhow::Result;
-use local_ats::db::Database;
-use local_ats::models::{
+use localats_core::db::Database;
+use localats_core::models::{
     NewCandidateProfile, NewClient, NewJob, NewJobApplication,
 };
 

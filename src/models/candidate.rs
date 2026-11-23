@@ -1,0 +1,116 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateProfile {
+    pub id: i64,
+    pub first_name: String,
+    pub last_name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub linkedin_url: Option<String>,
+    pub current_company: Option<String>,
+    pub current_title: Option<String>,
+    pub source: String,
+    pub tags: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl CandidateProfile {
+    pub fn full_name(&self) -> String {
+        format!("{} {}", self.first_name, self.last_name).trim().to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewCandidateProfile {
+    pub first_name: String,
+    pub last_name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub linkedin_url: Option<String>,
+    pub current_company: Option<String>,
+    pub current_title: Option<String>,
+    pub source: Option<String>,
+    pub tags: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct JobApplication {
+    pub id: i64,
+    pub job_id: i64,
+    pub candidate_profile_id: i64,
+    pub current_stage_id: Option<i64>,
+    pub stage_position: i32,
+    pub rating: Option<i32>,
+    pub status: String,
+    pub applied_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewJobApplication {
+    pub job_id: i64,
+    pub candidate_profile_id: i64,
+    pub current_stage_id: Option<i64>,
+    pub stage_position: Option<i32>,
+    pub rating: Option<i32>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateResume {
+    pub id: i64,
+    pub candidate_profile_id: i64,
+    pub file_name: String,
+    pub file_path: String,
+    pub file_size: Option<i64>,
+    pub raw_text: Option<String>,
+    pub uploaded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateNote {
+    pub id: i64,
+    pub candidate_profile_id: i64,
+    pub job_application_id: Option<i64>,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Represents an application's details from the perspective of the Global Talent Pool bench
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SubmissionDetail {
+    pub application_id: i64,
+    pub job_id: i64,
+    pub job_title: String,
+    pub client_id: i64,
+    pub client_name: String,
+    pub stage_id: Option<i64>,
+    pub stage_name: Option<String>,
+    pub stage_type: Option<String>,
+    pub status: String,
+    pub rating: Option<i32>,
+    pub applied_at: DateTime<Utc>,
+}
+
+/// Represents a candidate card on the Kanban pipeline board
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateBoardCard {
+    pub application_id: i64,
+    pub candidate_profile_id: i64,
+    pub full_name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub current_company: Option<String>,
+    pub current_title: Option<String>,
+    pub tags: Option<String>,
+    pub rating: Option<i32>,
+    pub stage_id: i64,
+    pub stage_position: i32,
+    pub applied_at: DateTime<Utc>,
+    pub days_in_stage: i64,
+}

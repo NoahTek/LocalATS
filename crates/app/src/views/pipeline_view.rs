@@ -1,13 +1,14 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgb, ElementId, InteractiveElement as _, IntoElement,
+    div, px, rgb, Context, ElementId, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 use localats_core::models::CandidateBoardCard;
 
 use crate::app_state::AppState;
+use crate::AppView;
 
-pub fn render_pipeline_view(state: &AppState) -> impl IntoElement {
+pub fn render_pipeline_view(state: &AppState, cx: &mut Context<AppView>) -> impl IntoElement {
     if state.stages.is_empty() {
         return div()
             .flex()
@@ -100,7 +101,7 @@ pub fn render_pipeline_view(state: &AppState) -> impl IntoElement {
                         } else {
                             stage_cards
                                 .into_iter()
-                                .map(|card| render_candidate_card(card, state.selected_candidate_id))
+                                .map(|card| render_candidate_card(card, state.selected_candidate_id, cx))
                                 .collect()
                         }),
                 )
@@ -108,8 +109,13 @@ pub fn render_pipeline_view(state: &AppState) -> impl IntoElement {
         .into_any_element()
 }
 
-fn render_candidate_card(card: &CandidateBoardCard, selected_id: Option<i64>) -> gpui_kit::AnyElement {
-    let is_selected = Some(card.candidate_profile_id) == selected_id;
+fn render_candidate_card(
+    card: &CandidateBoardCard,
+    selected_id: Option<i64>,
+    cx: &mut Context<AppView>,
+) -> gpui_kit::AnyElement {
+    let candidate_id = card.candidate_profile_id;
+    let is_selected = Some(candidate_id) == selected_id;
     let border_color = if is_selected {
         rgb(0x89b4fa)
     } else {
@@ -139,6 +145,10 @@ fn render_candidate_card(card: &CandidateBoardCard, selected_id: Option<i64>) ->
         .rounded(px(6.0))
         .p(px(10.0))
         .cursor(gpui_kit::CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut AppView, _, _, cx| {
+            this.state.select_candidate(candidate_id);
+            cx.notify();
+        }))
         .child(
             div()
                 .flex()

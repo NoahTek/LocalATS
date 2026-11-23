@@ -1,12 +1,13 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgb, ElementId, InteractiveElement as _, IntoElement,
+    div, px, rgb, Context, ElementId, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 
 use crate::app_state::AppState;
+use crate::AppView;
 
-pub fn render_inspector_view(state: &AppState) -> impl IntoElement {
+pub fn render_inspector_view(state: &AppState, cx: &mut Context<AppView>) -> impl IntoElement {
     let candidate = match &state.selected_candidate {
         Some(c) => c,
         None => {
@@ -94,6 +95,12 @@ pub fn render_inspector_view(state: &AppState) -> impl IntoElement {
                         .rounded(px(6.0))
                         .p(px(10.0))
                         .cursor(gpui_kit::CursorStyle::PointingHand)
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut AppView, _, _, _cx| {
+                            if let Some(resume) = this.state.selected_candidate_resumes.first() {
+                                let path = std::path::Path::new(&resume.file_path);
+                                let _ = localats_core::services::resume::open_resume_in_external_viewer(path);
+                            }
+                        }))
                         .flex()
                         .flex_col()
                         .items_center()

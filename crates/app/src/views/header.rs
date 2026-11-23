@@ -1,10 +1,12 @@
 use gpui_kit::{
-    div, px, rgb, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    div, px, rgb, Context, ElementId, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Styled as _,
 };
 
 use crate::app_state::{AppState, AppTab};
+use crate::AppView;
 
-pub fn render_header(state: &AppState) -> impl IntoElement {
+pub fn render_header(state: &AppState, cx: &mut Context<AppView>) -> impl IntoElement {
     let client_name = state
         .selected_client_id
         .and_then(|id| state.clients.iter().find(|c| c.id == id))
@@ -118,9 +120,9 @@ pub fn render_header(state: &AppState) -> impl IntoElement {
                 .flex()
                 .flex_row()
                 .gap(px(6.0))
-                .child(render_tab_button("📊 Pipeline (Kanban)", AppTab::Pipeline, state.current_tab))
-                .child(render_tab_button("👥 Talent Pool", AppTab::TalentPool, state.current_tab))
-                .child(render_tab_button("🏢 Clients", AppTab::Clients, state.current_tab)),
+                .child(render_tab_button("📊 Pipeline (Kanban)", AppTab::Pipeline, state.current_tab, cx))
+                .child(render_tab_button("👥 Talent Pool", AppTab::TalentPool, state.current_tab, cx))
+                .child(render_tab_button("🏢 Clients", AppTab::Clients, state.current_tab, cx)),
         )
         .child(
             // Search & Quick Action
@@ -165,7 +167,12 @@ pub fn render_header(state: &AppState) -> impl IntoElement {
         )
 }
 
-fn render_tab_button(label: &'static str, tab: AppTab, current_tab: AppTab) -> impl IntoElement {
+fn render_tab_button(
+    label: &'static str,
+    tab: AppTab,
+    current_tab: AppTab,
+    cx: &mut Context<AppView>,
+) -> impl IntoElement {
     let is_active = tab == current_tab;
     let bg_color = if is_active { rgb(0x45475a) } else { rgb(0x1e1e2e) };
     let text_color = if is_active { rgb(0xf5e0dc) } else { rgb(0xa6adc8) };
@@ -185,5 +192,10 @@ fn render_tab_button(label: &'static str, tab: AppTab, current_tab: AppTab) -> i
             gpui_kit::FontWeight::NORMAL
         })
         .text_color(text_color)
+        .cursor(gpui_kit::CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut AppView, _, _, cx| {
+            this.state.current_tab = tab;
+            cx.notify();
+        }))
         .child(label)
 }

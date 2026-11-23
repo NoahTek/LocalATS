@@ -26,7 +26,7 @@ impl AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current_tab = self.state.current_tab;
 
         div()
@@ -35,7 +35,7 @@ impl Render for AppView {
             .bg(rgb(0x11111b))
             .flex()
             .flex_col()
-            .child(render_header(&self.state))
+            .child(render_header(&self.state, cx))
             .child(
                 div()
                     .flex_1()
@@ -43,11 +43,11 @@ impl Render for AppView {
                     .flex_row()
                     .overflow_hidden()
                     .child(match current_tab {
-                        AppTab::Pipeline => render_pipeline_view(&self.state).into_any_element(),
-                        AppTab::TalentPool => render_talent_pool_view(&self.state).into_any_element(),
-                        AppTab::Clients => render_talent_pool_view(&self.state).into_any_element(),
+                        AppTab::Pipeline => render_pipeline_view(&self.state, cx).into_any_element(),
+                        AppTab::TalentPool => render_talent_pool_view(&self.state, cx).into_any_element(),
+                        AppTab::Clients => render_talent_pool_view(&self.state, cx).into_any_element(),
                     })
-                    .child(render_inspector_view(&self.state)),
+                    .child(render_inspector_view(&self.state, cx)),
             )
     }
 }

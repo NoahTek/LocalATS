@@ -1,12 +1,13 @@
 use gpui_kit::{
-    div, px, rgb, ElementId, InteractiveElement as _, IntoElement,
+    div, px, rgb, Context, ElementId, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 use localats_core::models::CandidateProfile;
 
 use crate::app_state::AppState;
+use crate::AppView;
 
-pub fn render_talent_pool_view(state: &AppState) -> impl IntoElement {
+pub fn render_talent_pool_view(state: &AppState, cx: &mut Context<AppView>) -> impl IntoElement {
     div()
         .flex_1()
         .h_full()
@@ -125,15 +126,20 @@ pub fn render_talent_pool_view(state: &AppState) -> impl IntoElement {
                             state
                                 .talent_pool
                                 .iter()
-                                .map(|c| render_talent_row(c, state.selected_candidate_id))
+                                .map(|c| render_talent_row(c, state.selected_candidate_id, cx))
                                 .collect()
                         }),
                 ),
         )
 }
 
-fn render_talent_row(c: &CandidateProfile, selected_id: Option<i64>) -> gpui_kit::AnyElement {
-    let is_selected = Some(c.id) == selected_id;
+fn render_talent_row(
+    c: &CandidateProfile,
+    selected_id: Option<i64>,
+    cx: &mut Context<AppView>,
+) -> gpui_kit::AnyElement {
+    let candidate_id = c.id;
+    let is_selected = Some(candidate_id) == selected_id;
     let bg_color = if is_selected {
         rgb(0x313244)
     } else {
@@ -161,6 +167,10 @@ fn render_talent_row(c: &CandidateProfile, selected_id: Option<i64>) -> gpui_kit
         .flex_row()
         .items_center()
         .cursor(gpui_kit::CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this: &mut AppView, _, _, cx| {
+            this.state.select_candidate(candidate_id);
+            cx.notify();
+        }))
         // Candidate Name & Title
         .child(
             div()

@@ -3572,6 +3572,7 @@ dependencies = [
  "dirs 6.0.0",
  "open",
  "pdf-extract",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

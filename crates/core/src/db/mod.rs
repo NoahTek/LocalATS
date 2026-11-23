@@ -445,6 +445,37 @@ impl Database {
         Ok(profile)
     }
 
+    pub fn get_candidate_by_email(&self, email: &str) -> Result<Option<CandidateProfile>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
+                   source, tags, notes, created_at, updated_at
+            FROM candidate_profiles WHERE lower(email) = lower(?1)
+            "#,
+        )?;
+
+        let profile = stmt.query_row(params![email], |row| {
+            Ok(CandidateProfile {
+                id: row.get(0)?,
+                first_name: row.get(1)?,
+                last_name: row.get(2)?,
+                email: row.get(3)?,
+                phone: row.get(4)?,
+                linkedin_url: row.get(5)?,
+                current_company: row.get(6)?,
+                current_title: row.get(7)?,
+                source: row.get(8)?,
+                tags: row.get(9)?,
+                notes: row.get(10)?,
+                created_at: row.get(11)?,
+                updated_at: row.get(12)?,
+            })
+        }).optional()?;
+
+        Ok(profile)
+    }
+
     pub fn list_candidate_profiles(&self, source_filter: Option<&str>) -> Result<Vec<CandidateProfile>> {
         let conn = self.conn.lock().unwrap();
         let mut profiles = Vec::new();
@@ -703,6 +734,65 @@ impl Database {
                 uploaded_at: row.get(6)?,
             })
         })?;
+
+        Ok(resume)
+    }
+
+    pub fn list_resumes_for_candidate(&self, candidate_profile_id: i64) -> Result<Vec<CandidateResume>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at
+            FROM candidate_resumes
+            WHERE candidate_profile_id = ?1
+            ORDER BY uploaded_at DESC, id DESC
+            "#,
+        )?;
+
+        let rows = stmt.query_map(params![candidate_profile_id], |row| {
+            Ok(CandidateResume {
+                id: row.get(0)?,
+                candidate_profile_id: row.get(1)?,
+                file_name: row.get(2)?,
+                file_path: row.get(3)?,
+                file_size: row.get(4)?,
+                raw_text: row.get(5)?,
+                uploaded_at: row.get(6)?,
+            })
+        })?;
+
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r?);
+        }
+        Ok(list)
+    }
+
+    pub fn get_latest_resume_for_candidate(&self, candidate_profile_id: i64) -> Result<Option<CandidateResume>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at
+            FROM candidate_resumes
+            WHERE candidate_profile_id = ?1
+            ORDER BY uploaded_at DESC, id DESC
+            LIMIT 1
+            "#,
+        )?;
+
+        let resume = stmt
+            .query_row(params![candidate_profile_id], |row| {
+                Ok(CandidateResume {
+                    id: row.get(0)?,
+                    candidate_profile_id: row.get(1)?,
+                    file_name: row.get(2)?,
+                    file_path: row.get(3)?,
+                    file_size: row.get(4)?,
+                    raw_text: row.get(5)?,
+                    uploaded_at: row.get(6)?,
+                })
+            })
+            .optional()?;
 
         Ok(resume)
     }

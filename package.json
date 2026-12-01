@@ -1,0 +1,16 @@
+{
+  "name": "localats-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "ui:dev": "pnpm --filter localats-ui dev",
+    "ui:build": "pnpm --filter localats-ui build",
+    "ui:check": "pnpm --filter localats-ui check"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

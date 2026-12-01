@@ -3,4 +3,6 @@
 *.db-shm
 *.db-wal
 /data
-/lib
+node_modules/
+ui/dist/
+.vite/

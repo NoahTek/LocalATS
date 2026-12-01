@@ -1,0 +1,6 @@
+packages:
+  - "ui"
+
+allowBuilds:
+  '@tailwindcss/oxide': true
+  esbuild: true

@@ -1516,15 +1516,50 @@ fn is_blank_placeholder(val: &str) -> bool {
 }
 
 fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
+    let (mut found_title, mut found_company) = extract_experience_headline_raw(text);
+    if let Some(ref mut c) = found_company {
+        if let Some(idx) = c.to_lowercase().find(" as an ") {
+            let role = c[idx + 7..].trim().to_string();
+            *c = c[..idx].trim().to_string();
+            if found_title.as_deref() == Some("Working") || found_title.is_none() {
+                found_title = Some(role);
+            }
+        } else if let Some(idx) = c.to_lowercase().find(" as a ") {
+            let role = c[idx + 6..].trim().to_string();
+            *c = c[..idx].trim().to_string();
+            if found_title.as_deref() == Some("Working") || found_title.is_none() {
+                found_title = Some(role);
+            }
+        }
+    }
+    (
+        found_title
+            .map(|t| clean_headline_field(&t))
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("working")),
+        found_company
+            .map(|c| clean_headline_field(&c))
+            .filter(|c| !c.is_empty()),
+    )
+}
+
+fn extract_experience_headline_raw(text: &str) -> (Option<String>, Option<String>) {
     let mut found_title = None;
     let mut found_company = None;
 
-    for line in text.lines().take(35) {
+    // Tier 1: Explicit key-value labels in the top 40 lines
+    for line in text.lines().take(40) {
         let trimmed = line.trim();
         let lower = trimmed.to_lowercase();
 
         if found_title.is_none() {
-            for prefix in ["current designation:", "designation:", "current title:", "role:"] {
+            for prefix in [
+                "current designation:",
+                "designation:",
+                "current title:",
+                "job title:",
+                "role:",
+                "position:",
+            ] {
                 if lower.starts_with(prefix) {
                     let val = trimmed[prefix.len()..].trim();
                     if !is_blank_placeholder(val) && val.len() <= 80 {
@@ -1536,7 +1571,12 @@ fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
         }
 
         if found_company.is_none() {
-            for prefix in ["current company:", "company:"] {
+            for prefix in [
+                "current company:",
+                "company:",
+                "organization:",
+                "employer:",
+            ] {
                 if lower.starts_with(prefix) {
                     let val = trimmed[prefix.len()..].trim();
                     if !is_blank_placeholder(val) && val.len() <= 80 {
@@ -1548,7 +1588,122 @@ fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
         }
 
         if found_title.is_some() && found_company.is_some() {
-            break;
+            return (found_title, found_company);
+        }
+    }
+
+    // Tier 1b: "Working as <Title> at/with/in <Company>" or "Working with <Company>"
+    if found_company.is_none() {
+        for line in text.lines().take(45) {
+            let trimmed = line.trim();
+            if trimmed.len() > 120 {
+                continue;
+            }
+            let lower = trimmed.to_lowercase();
+            for pat in [
+                "currently working with ",
+                "currently working at ",
+                "working with ",
+                "working at ",
+                "worked with ",
+                "worked at ",
+            ] {
+                if let Some(idx) = lower.find(pat) {
+                    let after = trimmed[idx + pat.len()..].trim();
+                    let cand = after
+                        .split(['.', '|', '\n'])
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if !cand.is_empty() && cand.len() <= 70 && looks_like_company(cand) {
+                        found_company = Some(cand.to_string());
+                        break;
+                    }
+                }
+            }
+            if found_company.is_some() {
+                break;
+            }
+        }
+    }
+
+    // Tier 2: Experience-section first-entry parser
+    let exp_lines = extract_first_experience_lines(text);
+    for (idx, line) in exp_lines.iter().enumerate() {
+        let clean = strip_trailing_date_range(line);
+        if clean.is_empty() || clean.len() > 90 {
+            continue;
+        }
+
+        // Pattern A: "Title at Company" or "Title @ Company"
+        if let Some((left, right)) = split_title_at_company(&clean) {
+            if found_title.is_none() && !is_blank_placeholder(&left) {
+                found_title = Some(left);
+            }
+            if found_company.is_none() && !is_blank_placeholder(&right) {
+                found_company = Some(right);
+            }
+            if found_title.is_some() && found_company.is_some() {
+                return (found_title, found_company);
+            }
+        }
+
+        // Pattern B: Pipe-separated "A | B"
+        if clean.contains('|') {
+            let parts: Vec<&str> = clean
+                .split('|')
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !looks_like_date_range(p))
+                .collect();
+            for part in parts {
+                if found_company.is_none() && looks_like_company(part) {
+                    found_company = Some(part.to_string());
+                } else if found_title.is_none() && looks_like_title(part) {
+                    found_title = Some(part.to_string());
+                }
+            }
+            if found_title.is_some() && found_company.is_some() {
+                return (found_title, found_company);
+            }
+        }
+
+        // Pattern C: Standalone company or title line
+        if found_company.is_none() && looks_like_company(&clean) {
+            found_company = Some(clean.clone());
+            // Check adjacent line for title
+            if found_title.is_none() {
+                for adj in [idx.checked_sub(1), Some(idx + 1)].into_iter().flatten() {
+                    if let Some(adj_line) = exp_lines.get(adj) {
+                        let adj_clean = strip_trailing_date_range(adj_line);
+                        if looks_like_title(&adj_clean) && !looks_like_company(&adj_clean) {
+                            found_title = Some(adj_clean);
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if found_title.is_none() && looks_like_title(&clean) && !looks_like_company(&clean) {
+            found_title = Some(clean);
+        }
+
+        if found_title.is_some() && found_company.is_some() {
+            return (found_title, found_company);
+        }
+    }
+
+    // Tier 3: Top-of-resume standalone title or common title keyword fallback
+    if found_title.is_none() {
+        for line in text.lines().skip(1).take(7) {
+            let trimmed = line.trim();
+            if !trimmed.is_empty()
+                && trimmed.len() <= 60
+                && !trimmed.contains('@')
+                && looks_like_title(trimmed)
+                && !looks_like_company(trimmed)
+            {
+                found_title = Some(trimmed.to_string());
+                break;
+            }
         }
     }
 
@@ -1574,6 +1729,15 @@ fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
             "data scientist",
             "product manager",
             "devops engineer",
+            "relationship manager",
+            "equity dealer",
+            "equity advisor",
+            "financial analyst",
+            "business development executive",
+            "business development manager",
+            "sales executive",
+            "accounts executive",
+            "accountant",
         ];
 
         for title in common_titles {
@@ -1584,7 +1748,299 @@ fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
         }
     }
 
-    (found_title, found_company)
+    if let (Some(ref t), Some(ref mut c)) = (&found_title, &mut found_company) {
+        let _ = t;
+        if let Some(idx) = c.to_lowercase().find(" as an ") {
+            let role = c[idx + 7..].trim().to_string();
+            *c = c[..idx].trim().to_string();
+            if found_title.as_deref() == Some("Working") || found_title.is_none() {
+                found_title = Some(role);
+            }
+        } else if let Some(idx) = c.to_lowercase().find(" as a ") {
+            let role = c[idx + 6..].trim().to_string();
+            *c = c[..idx].trim().to_string();
+            if found_title.as_deref() == Some("Working") || found_title.is_none() {
+                found_title = Some(role);
+            }
+        }
+    }
+
+    (
+        found_title
+            .map(|t| clean_headline_field(&t))
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("working")),
+        found_company
+            .map(|c| clean_headline_field(&c))
+            .filter(|c| !c.is_empty()),
+    )
+}
+
+fn clean_headline_field(s: &str) -> String {
+    // Collapse all whitespace (tabs, NBSP, multiple spaces) first
+    let mut out = s.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    for _ in 0..3 {
+        let trimmed = out
+            .trim()
+            .trim_start_matches(|c: char| {
+                matches!(
+                    c,
+                    '❖' | '\u{f0d8}' | '\u{f0b7}' | '•' | '·' | '-' | '*' | '▪' | '▸' | '►' | '➢' | '●' | '○' | '➤'
+                )
+            })
+            .trim()
+            .to_string();
+        out = trimmed;
+
+        if let Some(rest) = out.strip_prefix(|c: char| c.is_ascii_digit()) {
+            if let Some(after_sep) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')')) {
+                out = after_sep.trim().to_string();
+            }
+        }
+
+        let lower = out.to_lowercase();
+        for prefix in [
+            "current designation:",
+            "designation:-",
+            "designation :",
+            "designation:",
+            "employer:",
+            "company :",
+            "company:",
+            "role :",
+            "role -",
+            "role:",
+            "worked as ",
+        ] {
+            if lower.starts_with(prefix) {
+                out = out[prefix.len()..].trim().to_string();
+                break;
+            }
+        }
+    }
+
+    // Strip ": As <Role>" suffix (e.g. "HDFC Securities Ltd. : As Relationship Manager")
+    if let Some(idx) = out.to_lowercase().find(" : as ") {
+        out = out[..idx].trim().to_string();
+    }
+    // Strip " as <Role>" suffix on company names (e.g. "VKALP Bpo Services as process associate in")
+    if let Some(idx) = out.to_lowercase().find(" as ") {
+        out = out[..idx].trim().to_string();
+    }
+    // Strip "(currently working ...)" suffix
+    if let Some(idx) = out.to_lowercase().find("(currently working") {
+        out = out[..idx].trim().to_string();
+    }
+
+    // Strip unparenthesized trailing date ranges like "May 2018 - Till Date"
+    let months = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        "january", "february", "march", "april", "june", "july", "august", "september",
+        "october", "november", "december",
+    ];
+    let lower_out = out.to_lowercase();
+    for m in months {
+        let needle = format!(" {m} ");
+        if let Some(idx) = lower_out.find(&needle) {
+            if looks_like_date_range(&out[idx..]) {
+                out = out[..idx].trim().to_string();
+                break;
+            }
+        }
+    }
+
+    out = strip_trailing_date_range(&out);
+    out.trim_end_matches(|c: char| matches!(c, ':' | '-' | '–' | '—'))
+        .trim()
+        .to_string()
+}
+
+fn extract_first_experience_lines(text: &str) -> Vec<String> {
+    const EXP_HEADERS: &[&str] = &[
+        "work experience",
+        "professional experience",
+        "experience",
+        "employment",
+        "employment history",
+        "career history",
+        "work history",
+    ];
+    const STOP_HEADERS: &[&str] = &[
+        "education",
+        "academic",
+        "skills",
+        "key skills",
+        "technical skills",
+        "projects",
+        "certifications",
+        "personal",
+        "declaration",
+        "languages",
+    ];
+
+    let mut lines = Vec::new();
+    let mut in_exp = false;
+
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        let clean_hdr = lower.trim_end_matches(':').trim();
+
+        if !in_exp {
+            if EXP_HEADERS.contains(&clean_hdr) {
+                in_exp = true;
+            }
+            continue;
+        }
+
+        if STOP_HEADERS.iter().any(|h| clean_hdr.starts_with(h)) {
+            break;
+        }
+
+        lines.push(trimmed.to_string());
+        if lines.len() >= 8 {
+            break;
+        }
+    }
+
+    lines
+}
+
+fn strip_trailing_date_range(s: &str) -> String {
+    // Strip trailing "(Aug 2016 - Aug 2017)" or "- Jan 2019 to Present"
+    let mut out = s.trim().to_string();
+    if let Some(idx) = out.rfind('(') {
+        let tail = &out[idx..];
+        if looks_like_date_range(tail) {
+            out = out[..idx].trim().to_string();
+        }
+    }
+    out.trim_end_matches(|c: char| matches!(c, '-' | '|' | '–' | '—' | ','))
+        .trim()
+        .to_string()
+}
+
+fn looks_like_date_range(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    let has_month_or_year = lower.contains("20")
+        || lower.contains("19")
+        || lower.contains("present")
+        || lower.contains("till date")
+        || lower.contains("current");
+    let has_sep = lower.contains('-') || lower.contains(" to ") || lower.contains('–');
+    has_month_or_year && has_sep
+}
+
+fn split_title_at_company(s: &str) -> Option<(String, String)> {
+    for sep in [" at ", " @ "] {
+        if let Some(idx) = s.to_lowercase().find(sep) {
+            let left = s[..idx].trim().to_string();
+            let right = s[idx + sep.len()..].trim().to_string();
+            if !left.is_empty() && !right.is_empty() && left.len() <= 60 && right.len() <= 60 {
+                return Some((left, right));
+            }
+        }
+    }
+    None
+}
+
+fn looks_like_company(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    let words = s.split_whitespace().count();
+    if words == 0 || words > 8 {
+        return false;
+    }
+    if lower.starts_with("responsible")
+        || lower.starts_with("working")
+        || lower.starts_with("provide ")
+        || lower.starts_with("a ")
+        || lower.starts_with("an ")
+        || lower.starts_with("the ")
+        || lower.contains("financial planning")
+        || lower.contains("for customers")
+        || lower.contains("for clients")
+        || lower.contains("group of people")
+    {
+        return false;
+    }
+    const COMPANY_TOKENS: &[&str] = &[
+        "ltd",
+        "limited",
+        "pvt",
+        "private",
+        "securities",
+        "bank",
+        "financial",
+        "technologies",
+        "solutions",
+        "services",
+        "corp",
+        "inc",
+        "llp",
+        "markets",
+        "broking",
+        "capital",
+        "group",
+        "ventures",
+        "consultancy",
+        "sharekhan",
+        "zerodha",
+        "motilal",
+        "icici",
+        "kotak",
+        "hdfc",
+        "sbicap",
+        "iifl",
+        "geojit",
+        "bonanza",
+        "religare",
+        "edelweiss",
+    ];
+    COMPANY_TOKENS.iter().any(|tok| {
+        lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == *tok)
+    })
+}
+
+fn looks_like_title(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    let words = s.split_whitespace().count();
+    if words == 0 || words > 7 {
+        return false;
+    }
+    const TITLE_TOKENS: &[&str] = &[
+        "engineer",
+        "developer",
+        "manager",
+        "analyst",
+        "dealer",
+        "advisor",
+        "adviser",
+        "executive",
+        "consultant",
+        "associate",
+        "officer",
+        "lead",
+        "specialist",
+        "accountant",
+        "trader",
+        "broker",
+        "representative",
+        "coordinator",
+        "director",
+        "head",
+        "architect",
+        "intern",
+    ];
+    TITLE_TOKENS.iter().any(|tok| {
+        lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == *tok)
+    })
 }
 
 /// Directory where resumes are stored locally on the user's filesystem

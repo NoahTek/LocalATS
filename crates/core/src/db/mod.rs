@@ -1743,10 +1743,10 @@ impl Database {
         let aliases = self.list_skill_aliases()?;
         let conn = self.conn.lock().unwrap();
 
-        let rows: Vec<(i64, Option<String>, Option<String>)> = {
+        let rows: Vec<(i64, Option<String>, Option<String>, Option<String>, Option<String>)> = {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT cp.id, cp.tags, (
+                SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (
                     SELECT cr.raw_text FROM candidate_resumes cr
                     WHERE cr.candidate_profile_id = cp.id
                     ORDER BY cr.uploaded_at DESC, cr.id DESC
@@ -1755,16 +1755,20 @@ impl Database {
                 FROM candidate_profiles cp
                 "#,
             )?;
-            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
             mapped.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
         let taxonomy = SkillTaxonomy::global();
         let mut updated = 0usize;
 
-        for (cid, existing_tags, raw_text) in rows {
+        for (cid, existing_tags, existing_title, existing_company, raw_text) in rows {
             let mut merged = Vec::new();
             let mut seen = std::collections::HashSet::new();
+            let mut new_title = existing_title.clone();
+            let mut new_company = existing_company.clone();
 
             if let Some(text) = raw_text.as_deref() {
                 for tag in taxonomy.extract_skills_with_aliases(text, &aliases) {
@@ -1772,6 +1776,13 @@ impl Database {
                         merged.push(tag);
                     }
                 }
+                let parsed = crate::services::resume::parse_candidate_metadata_with_aliases(
+                    text,
+                    "",
+                    &aliases,
+                );
+                new_title = parsed.current_title;
+                new_company = parsed.current_company;
             } else if let Some(existing) = existing_tags.as_deref() {
                 for tag in normalize_tag_list_with_aliases(existing, &aliases) {
                     if seen.insert(tag.to_lowercase()) {
@@ -1786,10 +1797,15 @@ impl Database {
                 Some(merged.join(", "))
             };
 
-            if new_tags != existing_tags {
+            if new_tags != existing_tags
+                || new_title != existing_title
+                || new_company != existing_company
+            {
                 conn.execute(
-                    "UPDATE candidate_profiles SET tags = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                    params![new_tags, cid],
+                    "UPDATE candidate_profiles
+                     SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?4",
+                    params![new_tags, new_title, new_company, cid],
                 )?;
                 Self::sync_candidate_fts_conn(&conn, cid)?;
                 updated += 1;

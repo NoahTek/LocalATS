@@ -123,13 +123,13 @@
       {#if ats.searchQuery.trim()}
         for "{ats.searchQuery.trim()}"
       {/if}
-      • Tip: drop PDF files anywhere to ingest
+      • Tip: drop PDF, Word, or ZIP files anywhere to ingest
     </span>
   </div>
 
   <!-- Table -->
-  <div class="flex flex-1 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle">
-    <div class="grid grid-cols-[minmax(200px,1.2fr)_minmax(180px,1fr)_130px_minmax(180px,1.2fr)_140px] border-b border-surface-0 bg-base px-4 py-2.5 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
+  <div class="flex flex-1 flex-col overflow-x-auto overflow-y-hidden rounded-lg border border-surface-0 bg-mantle">
+    <div class="grid min-w-[780px] grid-cols-[minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] border-b border-surface-0 bg-base px-4 py-2.5 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
       <div>Candidate</div>
       <div>Contact</div>
       <div>Source</div>
@@ -137,7 +137,7 @@
       <div class="text-right">Action</div>
     </div>
 
-    <div class="flex-1 overflow-y-auto">
+    <div class="min-w-[780px] flex-1 overflow-y-auto">
       {#if ats.talentPool.length === 0}
         <div class="p-8 text-center text-sm text-overlay-0">
           No candidates match your current search or filter.
@@ -157,7 +157,7 @@
                 void ats.selectCandidate(candidate.id);
               }
             }}
-            class={`grid cursor-pointer grid-cols-[minmax(200px,1.2fr)_minmax(180px,1fr)_130px_minmax(180px,1.2fr)_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
+            class={`grid cursor-pointer grid-cols-[minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
               selected ? "bg-surface-0" : "bg-base hover:bg-surface-0/50"
             }`}
           >

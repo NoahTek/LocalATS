@@ -1,0 +1,327 @@
+use std::io::Write;
+use std::sync::Mutex;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use localats_core::db::Database;
+use localats_core::seed::seed_sample_data_if_empty;
+use localats_core::services::resume::{CommitIngestResult, PreviewIngestResult};
+use tempfile::TempDir;
+use tower::ServiceExt;
+use zip::write::SimpleFileOptions;
+
+use localats_server::{build_router, ServerState};
+
+static DATA_DIR_LOCK: Mutex<()> = Mutex::new(());
+
+fn setup_test_app(
+    auth_token: Option<&str>,
+    loopback_only: bool,
+) -> (axum::Router, Database, TempDir, std::sync::MutexGuard<'static, ()>) {
+    let guard = DATA_DIR_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::env::set_var("LOCALATS_DATA_DIR", dir.path());
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    seed_sample_data_if_empty(&db).expect("seed");
+    let app = build_router(ServerState {
+        db: db.clone(),
+        auth_token: auth_token.map(str::to_string),
+        loopback_only,
+    });
+    (app, db, dir, guard)
+}
+
+fn build_multipart_body(boundary: &str, field_name: &str, file_name: &str, content: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"{field_name}\"; filename=\"{file_name}\"\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
+    body.extend_from_slice(content);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+#[tokio::test]
+async fn test_spa_and_crud_endpoints() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true);
+
+    // 1. Static SPA index
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 2. Health + Clients + Talent Pool FTS5
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/health")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/talent-pool?q=Rust")
+                .header(header::HOST, "localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let pool: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert!(!pool.is_empty());
+
+    // 3. Create client via POST
+    let payload = serde_json::json!({ "name": "Browser Test Client" }).to_string();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(client["name"], "Browser Test Client");
+}
+
+#[tokio::test]
+async fn test_security_guards_host_origin_and_bearer_token() {
+    let (app, _db, _dir, _guard) = setup_test_app(Some("secret-token"), true);
+
+    // Non-loopback Host rejected (DNS rebinding guard)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/clients")
+                .header(header::HOST, "evil.example.com")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Cross-site Origin on mutating POST rejected (CSRF guard)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "https://attacker.example")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"Bad"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Missing Bearer token -> 401
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // Valid Bearer token -> 200
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_multipart_zip_preview_commit_path_guard_and_file_download() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true);
+
+    // Build an in-memory ZIP containing an HTML-disguised .doc resume
+    let mut zip_buf = Vec::new();
+    {
+        let cursor = std::io::Cursor::new(&mut zip_buf);
+        let mut zw = zip::ZipWriter::new(cursor);
+        zw.start_file("Priya_Sharma_CV.doc", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(
+            b"<html><body><h1>Priya Sharma</h1><p>priya.sharma@example.com | +91 98765 43210</p><p>Senior Backend Engineer with 6 years building distributed systems in Rust, PostgreSQL, and Docker.</p></body></html>",
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let boundary = "----LocalATSTestBoundary";
+    let mp_body = build_multipart_body(boundary, "files", "batch.zip", &zip_buf);
+
+    // 1. Preview multipart ZIP
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/resumes/preview")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let preview: PreviewIngestResult = serde_json::from_slice(&body).unwrap();
+    assert_eq!(preview.items.len(), 1);
+    assert_eq!(preview.items[0].email.as_deref(), Some("priya.sharma@example.com"));
+
+    // 2. Reject arbitrary path outside staging directory on commit
+    let bad_commit = serde_json::json!({
+        "items": [{
+            "staged_path": "/etc/passwd",
+            "file_name": "passwd.pdf",
+            "first_name": "Evil",
+            "last_name": "Actor",
+            "email": "evil@example.com",
+            "phone": null,
+            "linkedin_url": null,
+            "current_title": null,
+            "current_company": null,
+            "tags": null,
+            "update_if_duplicate": false
+        }],
+        "source": "bulk_sourcing",
+        "job_id": null
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/resumes/commit")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(bad_commit.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let bad_res: CommitIngestResult = serde_json::from_slice(&body).unwrap();
+    assert_eq!(bad_res.created, 0);
+    assert_eq!(bad_res.errors.len(), 1);
+
+    // 3. Commit valid staged item
+    let item = &preview.items[0];
+    let good_commit = serde_json::json!({
+        "items": [{
+            "staged_path": item.staged_path,
+            "file_name": item.file_name,
+            "first_name": item.first_name,
+            "last_name": item.last_name,
+            "email": item.email,
+            "phone": item.phone,
+            "linkedin_url": item.linkedin_url,
+            "current_title": item.current_title,
+            "current_company": item.current_company,
+            "tags": item.tags,
+            "update_if_duplicate": false
+        }],
+        "source": "bulk_sourcing",
+        "job_id": null
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/resumes/commit")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(good_commit.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let committed: CommitIngestResult = serde_json::from_slice(&body).unwrap();
+    assert_eq!(committed.created, 1);
+    assert_eq!(committed.ingested.len(), 1);
+    assert_eq!(committed.ingested[0].resume.file_name, "Priya_Sharma_CV.doc");
+    // Staged file should have been cleaned up after commit
+    assert!(!std::path::Path::new(&item.staged_path).exists());
+
+    // 4. Download / serve stored resume by ID with safe headers
+    let resume_id = committed.ingested[0].resume.id;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/resumes/{resume_id}/file"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    let disp = res
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(disp.starts_with("attachment;"));
+}

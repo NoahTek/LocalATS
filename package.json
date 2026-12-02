@@ -8,7 +8,9 @@
     "build": "tauri build",
     "ui:dev": "pnpm --filter localats-ui dev",
     "ui:build": "pnpm --filter localats-ui build",
-    "ui:check": "pnpm --filter localats-ui check"
+    "ui:check": "pnpm --filter localats-ui check",
+    "server:dev": "cargo run -p localats-server",
+    "server:build": "pnpm ui:build && cargo build -p localats-server --release"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"

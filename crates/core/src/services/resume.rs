@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::Database;
+use crate::get_app_data_dir;
 use crate::models::{
     CandidateProfile, CandidateResume, NewCandidateProfile, NewJobApplication,
     UpdateCandidateProfile,
@@ -532,11 +534,52 @@ pub fn extract_text_from_file(path: &Path) -> Result<String> {
 }
 
 fn clean_extracted_text(text: &str) -> String {
-    // Replace null bytes or irregular control characters while keeping newlines and tabs
-    text.chars()
-        .filter(|c| *c == '\n' || *c == '\r' || *c == '\t' || !c.is_control())
-        .map(|c| if c == '\r' { '\n' } else { c })
-        .collect()
+    let mut out = String::with_capacity(text.len().min(500_000));
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{FEFF}'
+        ) {
+            continue;
+        }
+        if c == '\r' {
+            out.push('\n');
+        } else if matches!(c, '\t' | '\x0B' | '\x0C') {
+            out.push(' ');
+        } else if c == '\n' || !c.is_control() {
+            out.push(c);
+        }
+    }
+
+    // Collapse excessive blank lines and horizontal spaces while keeping line breaks intact
+    let re_hyphen_break = Regex::new(r"(\p{L})-\n[ ]*(\p{Ll})").unwrap();
+    let joined = re_hyphen_break.replace_all(&out, "$1$2");
+
+    let mut cleaned_lines = Vec::new();
+    let mut empty_run = 0usize;
+    for line in joined.lines() {
+        let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            empty_run += 1;
+            if empty_run <= 1 && !cleaned_lines.is_empty() {
+                cleaned_lines.push(String::new());
+            }
+        } else {
+            empty_run = 0;
+            cleaned_lines.push(collapsed);
+        }
+    }
+
+    cleaned_lines.join("\n").trim().to_string()
+}
+
+fn has_usable_resume_text(text: &str) -> bool {
+    let visible: usize = text.chars().filter(|c| !c.is_whitespace()).count();
+    if visible < 60 {
+        return false;
+    }
+    let alnum: usize = text.chars().filter(|c| c.is_alphanumeric()).count();
+    alnum >= 40 && (alnum * 100 / visible) >= 50
 }
 
 /// Parse metadata (name, email, phone, links, titles, skills) from resume text
@@ -561,37 +604,81 @@ pub fn parse_candidate_metadata(raw_text: &str, file_name: &str) -> ParsedResume
     }
 }
 
+fn normalize_email_domain(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    let Some(at_idx) = lower.rfind('@') else {
+        return lower;
+    };
+    let domain = &lower[at_idx + 1..];
+    let fixed_domain = match domain {
+        "giail.coi" | "gmail.coi" | "gmaii.com" | "gamil.com" | "gmial.com" => "gmail.com",
+        "yaho.com" | "yahooo.com" => "yahoo.com",
+        "hotmial.com" => "hotmail.com",
+        _ => return lower,
+    };
+    format!("{}{}", &lower[..=at_idx], fixed_domain)
+}
+
 fn extract_email(text: &str) -> Option<String> {
     let email_re = Regex::new(r"(?i)[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}").ok()?;
-    let matched = email_re.find(text)?.as_str().to_lowercase();
+    for m in email_re.find_iter(text) {
+        let cand = m.as_str().to_lowercase();
+        if cand.ends_with(".png")
+            || cand.ends_with(".jpg")
+            || cand == "user@example.com"
+            || cand == "yourname@email.com"
+        {
+            continue;
+        }
+        return Some(normalize_email_domain(&cand));
+    }
 
-    // Domain typo correction matching OpenATS heuristics
-    let normalized = if matched.ends_with("@gmail.coi") || matched.ends_with("@gamil.com") || matched.ends_with("@gmial.com") {
-        matched.replace("@gmail.coi", "@gmail.com")
-            .replace("@gamil.com", "@gmail.com")
-            .replace("@gmial.com", "@gmail.com")
-    } else {
-        matched
-    };
+    // Secondary pass matching OpenATS: de-space lines containing '@' (fixes PDF glyph spacing)
+    for line in text.lines() {
+        if line.contains('@') {
+            let despaced: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            if let Some(m) = email_re.find(&despaced) {
+                let cand = m.as_str().to_lowercase();
+                if !cand.ends_with(".png") && !cand.ends_with(".jpg") {
+                    return Some(normalize_email_domain(&cand));
+                }
+            }
+        }
+    }
 
-    Some(normalized)
+    None
 }
 
 fn extract_phone(text: &str) -> Option<String> {
-    // Only inspect top 1000 characters to prevent matching date ranges or IDs
+    // Only inspect top 1200 characters; never cross newlines ([ \t().-], not \s) per OpenATS contacts.ts
     let top_end = text
         .char_indices()
-        .nth(1000)
+        .nth(1200)
         .map(|(idx, _)| idx)
         .unwrap_or(text.len());
     let top_slice = &text[..top_end];
 
-    let phone_re = Regex::new(r"(?:\+|00)?\d[\d\s().-]{7,18}\d").ok()?;
+    let phone_re = Regex::new(r"(?:\+|00)?\d[\d \t().-]{7,20}\d").ok()?;
+    let spaced_digits_re = Regex::new(r"(?:\d[ \t]+){5,}\d").ok()?;
+
     for cap in phone_re.find_iter(top_slice) {
-        let candidate = cap.as_str().trim();
+        let mut candidate = cap.as_str().trim().to_string();
+        if spaced_digits_re.is_match(&candidate) {
+            // Collapse spaces between single digits (e.g., "8 8 8 8 5 8 5 6 9 5")
+            let collapsed: String = candidate
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            candidate = collapsed;
+        }
+
         let digits: String = candidate.chars().filter(|c| c.is_ascii_digit()).collect();
         if digits.len() >= 9 && digits.len() <= 15 {
-            return Some(candidate.to_string());
+            // Reject obvious 2-year ranges like "2015-2019" / "2018 - 2022"
+            if digits.len() == 8 && (digits.starts_with("19") || digits.starts_with("20")) {
+                continue;
+            }
+            return Some(candidate);
         }
     }
     None
@@ -604,122 +691,465 @@ fn extract_linkedin(text: &str) -> Option<String> {
     Some(format!("https://linkedin.com/in/{}", id))
 }
 
-fn extract_name(text: &str, file_name: &str) -> (String, String) {
-    // 1. Try finding a candidate name in the top 10 non-empty lines
-    for line in text.lines().take(15) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.len() < 3 || trimmed.len() > 40 {
-            continue;
-        }
+const HEADER_NOISE_WORDS: &[&str] = &[
+    "resume",
+    "curriculum vitae",
+    "cv",
+    "summary",
+    "profile",
+    "contact",
+    "phone",
+    "email",
+    "address",
+    "page",
+    "portfolio",
+    "career objective",
+    "objective",
+    "professional summary",
+    "executive summary",
+    "expertise",
+    "responsibility",
+    "responsibilities",
+    "work experience",
+    "working experience",
+    "experience",
+    "education",
+    "educational qualification",
+    "academic qualification",
+    "qualification",
+    "qualifications",
+    "naukri",
+    "declaration",
+    "personal details",
+    "projects",
+    "current designation",
+    "current company",
+    "current location",
+    "functional area",
+    "industry",
+    "key skills",
+    "professional certification",
+    "certifications",
+    "company",
+    "institution",
+    "passing",
+    "percentage",
+    "mobile",
+    "completed",
+    "designation",
+    "location",
+    "annual salary",
+    "expected ctc",
+    "notice period",
+    "not mentioned",
+    "work summary",
+    "desired job",
+];
 
-        let lower = trimmed.to_lowercase();
-        if lower.contains("resume")
-            || lower.contains("curriculum vitae")
-            || lower.contains("page ")
-            || lower.contains("@")
-            || lower.contains("http")
-            || lower.contains("phone")
-            || lower.contains("email")
-            || lower.contains("profile")
-        {
-            continue;
-        }
+const DISALLOWED_NAME_WORDS: &[&str] = &[
+    "limited",
+    "ltd",
+    "pvt",
+    "securities",
+    "bank",
+    "banking",
+    "advisory",
+    "adviser",
+    "advisor",
+    "broking",
+    "services",
+    "solutions",
+    "technology",
+    "technologies",
+    "university",
+    "college",
+    "school",
+    "india",
+    "street",
+    "nagar",
+    "sector",
+    "house",
+    "road",
+    "apartment",
+    "financial",
+    "current",
+    "designation",
+    "location",
+    "annual",
+    "salary",
+    "degree",
+    "passing",
+    "percentage",
+    "board",
+    "marks",
+    "grade",
+    "examination",
+    "qualification",
+    "course",
+    "institution",
+    "curriculum",
+    "details",
+    "certification",
+    "certifications",
+    "skills",
+    "experience",
+    "summary",
+    "objective",
+    "mentioned",
+    "engineer",
+    "developer",
+    "manager",
+    "executive",
+    "analyst",
+    "consultant",
+];
 
-        let words: Vec<&str> = trimmed.split_whitespace().collect();
-        if words.len() >= 2 && words.len() <= 4 {
-            // Check if words start with uppercase and look like names
-            let all_names = words.iter().all(|w| {
-                let first_char = w.chars().next().unwrap_or(' ');
-                first_char.is_alphabetic() && first_char.is_uppercase() && !w.contains(|c: char| c.is_ascii_digit())
-            });
-
-            if all_names {
-                let first = words[0].to_string();
-                let last = words[1..].join(" ");
-                return (first, last);
+fn to_title_case(s: &str) -> String {
+    s.split_whitespace()
+        .map(|w| {
+            let (clean, has_dot) = if let Some(stripped) = w.strip_suffix('.') {
+                (stripped, true)
+            } else {
+                (w, false)
+            };
+            if clean.chars().count() == 1 {
+                let up = clean.to_uppercase();
+                if has_dot {
+                    format!("{up}.")
+                } else {
+                    up
+                }
+            } else {
+                let mut chars = clean.chars();
+                match chars.next() {
+                    None => String::new(),
+                    Some(first) => {
+                        let rest: String = chars.as_str().to_lowercase();
+                        format!("{}{}", first.to_uppercase(), rest)
+                    }
+                }
             }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn clean_candidate_name_line(raw: &str) -> String {
+    let mut s = raw
+        .trim_start_matches(|c: char| matches!(c, '#' | '*' | '"' | '\'' | ' ' | '\t'))
+        .to_string();
+
+    if let Some(idx) = s.find(['|', ';', '•', '\t']) {
+        s.truncate(idx);
+    }
+    if let Some(at_idx) = s.find('@') {
+        if let Some(space_idx) = s[..at_idx].rfind([' ', ',', '|', ';']) {
+            s.truncate(space_idx);
+        } else {
+            s.clear();
+        }
+    }
+    let lower_s = s.to_lowercase();
+    if let Some(http_idx) = lower_s.find("http") {
+        if let Some(space_idx) = s[..http_idx].rfind([' ', ',', '|', ';']) {
+            s.truncate(space_idx);
+        } else {
+            s.clear();
+        }
+    }
+    for kw in [
+        "present address",
+        "permanent address",
+        "address",
+        "email",
+        "phone",
+        "mobile",
+        "contact",
+        "dob",
+        "curriculum",
+        "resume",
+        "m.com",
+        "b.com",
+        "b.e",
+        "b.tech",
+        "mba",
+        "m.sc",
+        "b.sc",
+    ] {
+        let lower_cur = s.to_lowercase();
+        if let Some(idx) = lower_cur.find(kw) {
+            s.truncate(idx);
         }
     }
 
-    // 2. Fallback: Parse from filename (e.g., "Naukri_BankarSaurabh[2y_6m].pdf" or "Jane_Smith_CV.pdf")
+    let dot_leading = Regex::new(r"\b([a-zA-Z])\.([a-zA-Z]{2,})\b").unwrap();
+    let dot_trailing = Regex::new(r"\b([a-zA-Z]{2,})\.([a-zA-Z])\b").unwrap();
+    let s = dot_leading.replace_all(&s, "$1. $2");
+    let s = dot_trailing.replace_all(&s, "$1 $2.");
+
+    let mut valid_words = Vec::new();
+    let raw_words: Vec<&str> = s.split_whitespace().collect();
+    for (i, w) in raw_words.iter().enumerate() {
+        if w.chars().any(|c| c.is_ascii_digit()) {
+            break;
+        }
+        if w.len() == 1 && raw_words.get(i + 1).is_some_and(|n| n.chars().any(|c| c.is_ascii_digit())) {
+            break;
+        }
+        let cleaned: String = w
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic() || *c == '.' || *c == '-')
+            .collect();
+        let trimmed = cleaned.trim_matches(|c: char| matches!(c, '.' | '-' | ' ' | ':'));
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower_w = trimmed.to_lowercase();
+        if valid_words.is_empty()
+            && matches!(
+                lower_w.as_str(),
+                "mr" | "mrs" | "ms" | "miss" | "dr" | "prof" | "shri" | "smt"
+            )
+        {
+            continue;
+        }
+        if matches!(
+            lower_w.as_str(),
+            "no" | "flat" | "plot" | "door" | "street" | "road" | "nagar" | "sector"
+                | "current" | "designation" | "location" | "financial" | "adviser" | "advisor"
+        ) {
+            break;
+        }
+        // Preserve trailing dot for single-letter initials like "K."
+        if cleaned.ends_with('.') && trimmed.len() == 1 {
+            valid_words.push(format!("{trimmed}."));
+        } else {
+            valid_words.push(trimmed.to_string());
+        }
+    }
+
+    valid_words.join(" ")
+}
+
+fn is_valid_candidate_name(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.len() < 3 || trimmed.len() > 38 {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    for noise in HEADER_NOISE_WORDS {
+        if lower == *noise || lower.starts_with(noise) || lower.contains(noise) {
+            return false;
+        }
+    }
+    for prep in ["of ", "the ", "and ", "for ", "in ", "at ", "to "] {
+        if lower.starts_with(prep) {
+            return false;
+        }
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() || words.len() > 4 {
+        return false;
+    }
+    for w in &words {
+        let lw = w.trim_matches('.').to_lowercase();
+        if DISALLOWED_NAME_WORDS.contains(&lw.as_str()) {
+            return false;
+        }
+    }
+    trimmed.chars().any(|c| c.is_alphabetic())
+}
+
+fn deduce_name_from_filename(file_name: &str) -> String {
     let stem = Path::new(file_name)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Candidate");
 
-    let clean_stem = stem
-        .replace("Naukri_", "")
-        .replace("Resume_", "")
-        .replace("_Resume", "")
-        .replace("_CV", "")
-        .replace("-CV", "");
+    let mut s = stem.to_string();
+    if let Some(rest) = s.strip_prefix("Naukri_").or_else(|| s.strip_prefix("naukri_")) {
+        s = rest.to_string();
+    }
+    let re_brackets = Regex::new(r"\[.*?\]").unwrap();
+    let re_camel = Regex::new(r"([a-z])([A-Z])").unwrap();
+    let s = re_brackets.replace_all(&s, " ");
+    let s = re_camel.replace_all(&s, "$1 $2");
+    let normalized = s.replace(['_', '-', '.'], " ");
 
-    // Split on bracket if any (e.g. "[2y_6m]")
-    let base = clean_stem.split('[').next().unwrap_or(&clean_stem);
-    let parts: Vec<&str> = base.split(|c| c == '_' || c == '-' || c == ' ').filter(|s| !s.is_empty()).collect();
+    let filtered: Vec<String> = normalized
+        .split_whitespace()
+        .filter(|w| {
+            let lw = w.to_lowercase();
+            !matches!(
+                lw.as_str(),
+                "resume" | "cv" | "draft" | "final" | "v1" | "v2" | "updated" | "naukri"
+            ) && !lw.contains("gmaildotcom")
+                && !lw.contains('@')
+                && !w.chars().any(|c| c.is_ascii_digit())
+        })
+        .map(to_title_case)
+        .collect();
 
-    if parts.len() >= 2 {
-        (parts[0].to_string(), parts[1..].join(" "))
-    } else if !parts.is_empty() {
-        (parts[0].to_string(), "Candidate".to_string())
+    if filtered.is_empty() {
+        "Unknown Candidate".to_string()
     } else {
-        ("Unknown".to_string(), "Candidate".to_string())
+        filtered.join(" ")
     }
 }
 
-fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
-    let lower = text.to_lowercase();
+fn split_full_name(full_name: &str) -> (String, String) {
+    let words: Vec<&str> = full_name.split_whitespace().collect();
+    match words.len() {
+        0 => ("Unknown".to_string(), "Candidate".to_string()),
+        1 => (words[0].to_string(), String::new()),
+        _ => (words[0].to_string(), words[1..].join(" ")),
+    }
+}
 
-    let common_titles = [
-        "staff backend engineer",
-        "principal software engineer",
-        "senior software engineer",
-        "software engineer",
-        "senior backend engineer",
-        "backend engineer",
-        "backend developer",
-        "frontend engineer",
-        "frontend developer",
-        "full stack developer",
-        "full stack engineer",
-        "marketing manager",
-        "assistant brand manager",
-        "brand manager",
-        "salesforce developer",
-        "data engineer",
-        "data scientist",
-        "product manager",
-        "devops engineer",
-    ];
+fn extract_name(text: &str, file_name: &str) -> (String, String) {
+    let name_prefix_re =
+        Regex::new(r"(?i)^\s*(?:name|candidate\s*name)\s*[:\-]\s*([^\n\r,;]{2,40})").unwrap();
 
-    let mut found_title = None;
-    for title in common_titles {
-        if lower.contains(title) {
-            // Capitalize title
-            let capitalized = title
-                .split_whitespace()
-                .map(|w| {
-                    let mut c = w.chars();
-                    match c.next() {
-                        None => String::new(),
-                        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+    // Tier 1: Explicit "Name :" or "Candidate Name :" label in text
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if let Some(cap) = name_prefix_re.captures(trimmed) {
+            if let Some(m) = cap.get(1) {
+                let cleaned = clean_candidate_name_line(m.as_str());
+                if is_valid_candidate_name(&cleaned) {
+                    return split_full_name(&to_title_case(&cleaned));
+                }
+            }
+        }
+    }
+
+    let lines: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    // Tier 2: Match top lines against normalized filename tokens (with multi-line continuation)
+    let fn_name = deduce_name_from_filename(file_name);
+    let fn_tokens: Vec<String> = fn_name
+        .split_whitespace()
+        .map(|w| w.to_lowercase())
+        .filter(|w| w.len() >= 3)
+        .collect();
+
+    for (i, line) in lines.iter().take(12).enumerate() {
+        let cleaned = clean_candidate_name_line(line);
+        if !is_valid_candidate_name(&cleaned) {
+            continue;
+        }
+        let lower_clean = cleaned.to_lowercase();
+        for tok in &fn_tokens {
+            if lower_clean.contains(tok.as_str()) {
+                if let Some(next_line) = lines.get(i + 1) {
+                    let next_clean = clean_candidate_name_line(next_line);
+                    if is_valid_candidate_name(&next_clean)
+                        && next_clean.split_whitespace().count() == 1
+                        && fn_tokens.iter().any(|t| t.eq_ignore_ascii_case(&next_clean))
+                    {
+                        return split_full_name(&to_title_case(&format!("{cleaned} {next_clean}")));
                     }
-                })
-                .collect::<Vec<String>>()
-                .join(" ");
-            found_title = Some(capitalized);
+                }
+                return split_full_name(&to_title_case(&cleaned));
+            }
+        }
+    }
+
+    // Tier 3: First clean 2-4 word line in top 10 lines that is not noise/heading
+    for line in lines.iter().take(10) {
+        let trimmed = line.trim();
+        if trimmed.ends_with(':') {
+            continue;
+        }
+        let cleaned = clean_candidate_name_line(trimmed);
+        if is_valid_candidate_name(&cleaned) && cleaned.split_whitespace().count() >= 2 {
+            return split_full_name(&to_title_case(&cleaned));
+        }
+    }
+
+    // Tier 4: Fallback to normalized filename
+    if fn_name != "Unknown Candidate" {
+        return split_full_name(&fn_name);
+    }
+
+    ("Unknown".to_string(), "Candidate".to_string())
+}
+
+fn is_blank_placeholder(val: &str) -> bool {
+    let lower = val.trim().to_lowercase();
+    lower.is_empty()
+        || matches!(lower.as_str(), "-" | "n/a" | "na" | "none" | "nil" | "not mentioned")
+}
+
+fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
+    let mut found_title = None;
+    let mut found_company = None;
+
+    for line in text.lines().take(35) {
+        let trimmed = line.trim();
+        let lower = trimmed.to_lowercase();
+
+        if found_title.is_none() {
+            for prefix in ["current designation:", "designation:", "current title:", "role:"] {
+                if lower.starts_with(prefix) {
+                    let val = trimmed[prefix.len()..].trim();
+                    if !is_blank_placeholder(val) && val.len() <= 80 {
+                        found_title = Some(val.to_string());
+                    }
+                    break;
+                }
+            }
+        }
+
+        if found_company.is_none() {
+            for prefix in ["current company:", "company:"] {
+                if lower.starts_with(prefix) {
+                    let val = trimmed[prefix.len()..].trim();
+                    if !is_blank_placeholder(val) && val.len() <= 80 {
+                        found_company = Some(val.to_string());
+                    }
+                    break;
+                }
+            }
+        }
+
+        if found_title.is_some() && found_company.is_some() {
             break;
         }
     }
 
-    // Simple heuristic for current company
-    let mut found_company = None;
-    for line in text.lines().take(30) {
-        let trimmed = line.trim();
-        if (trimmed.starts_with("Company:") || trimmed.starts_with("Current Company:")) && trimmed.len() > 9 {
-            let comp = trimmed.split(':').nth(1).unwrap_or("").trim();
-            if !comp.is_empty() {
-                found_company = Some(comp.to_string());
+    if found_title.is_none() {
+        let lower = text.to_lowercase();
+        let common_titles = [
+            "staff backend engineer",
+            "principal software engineer",
+            "senior software engineer",
+            "software engineer",
+            "senior backend engineer",
+            "backend engineer",
+            "backend developer",
+            "frontend engineer",
+            "frontend developer",
+            "full stack developer",
+            "full stack engineer",
+            "marketing manager",
+            "assistant brand manager",
+            "brand manager",
+            "salesforce developer",
+            "data engineer",
+            "data scientist",
+            "product manager",
+            "devops engineer",
+        ];
+
+        for title in common_titles {
+            if lower.contains(title) {
+                found_title = Some(to_title_case(title));
                 break;
             }
         }
@@ -741,6 +1171,9 @@ fn extract_skill_tags(text: &str) -> Vec<String> {
 
     for skill in skill_keywords {
         let matched = match skill {
+            "Go" => Regex::new(r"\bGo\b")
+                .map(|re| re.is_match(text))
+                .unwrap_or(false),
             "C++" => Regex::new(r"(?i)(?:^|[^a-z0-9])c ?\+\+(?:[^a-z0-9]|$)")
                 .map(|re| re.is_match(&lower_text))
                 .unwrap_or(false),
@@ -768,25 +1201,69 @@ fn extract_skill_tags(text: &str) -> Vec<String> {
 
 /// Directory where resumes are stored locally on the user's filesystem
 pub fn get_resume_storage_dir() -> Result<PathBuf> {
-    let mut dir = dirs::data_local_dir()
-        .or_else(dirs::data_dir)
-        .unwrap_or_else(|| PathBuf::from("./data"));
-    dir.push("LocalATS");
+    let mut dir = get_app_data_dir();
     dir.push("resumes");
     fs::create_dir_all(&dir)
         .with_context(|| format!("Failed to create resume storage directory at {:?}", dir))?;
     Ok(dir)
 }
 
-fn get_resume_staging_dir() -> Result<PathBuf> {
-    let mut dir = dirs::data_local_dir()
-        .or_else(dirs::data_dir)
-        .unwrap_or_else(|| PathBuf::from("./data"));
-    dir.push("LocalATS");
+/// Directory where incoming resume uploads and extracted ZIP archives are staged
+pub fn get_resume_staging_dir() -> Result<PathBuf> {
+    let mut dir = get_app_data_dir();
     dir.push("staging");
     fs::create_dir_all(&dir)
         .with_context(|| format!("Failed to create staging directory at {:?}", dir))?;
     Ok(dir)
+}
+
+/// Remove staged files and empty batch directories older than `max_age`.
+pub fn cleanup_stale_staging_dirs(max_age: Duration) {
+    let Ok(staging_dir) = get_resume_staging_dir() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&staging_dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age >= max_age {
+            if meta.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+fn cleanup_staged_file_if_managed(src_path: &Path, canonical_staging: &Path) {
+    let Ok(canonical_src) = src_path.canonicalize() else {
+        return;
+    };
+    if canonical_src.starts_with(canonical_staging) {
+        let mut dir = canonical_src.parent().map(Path::to_path_buf);
+        let _ = fs::remove_file(&canonical_src);
+        while let Some(current) = dir {
+            if current == canonical_staging {
+                break;
+            }
+            if fs::remove_dir(&current).is_err() {
+                break;
+            }
+            dir = current.parent().map(Path::to_path_buf);
+        }
+    }
 }
 
 fn is_supported_resume_ext(path: &Path) -> bool {
@@ -909,6 +1386,29 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
         let id = Uuid::new_v4().to_string();
         match extract_text_from_file(&file_path) {
             Ok(raw_text) => {
+                if !has_usable_resume_text(&raw_text) {
+                    let msg = "No readable text extracted (possibly a scanned or image-only PDF)".to_string();
+                    errors.push(format!("{display_name}: {msg}"));
+                    items.push(ResumePreviewItem {
+                        id,
+                        staged_path: file_path.to_string_lossy().to_string(),
+                        file_name: display_name,
+                        first_name: String::new(),
+                        last_name: String::new(),
+                        email: None,
+                        phone: None,
+                        linkedin_url: None,
+                        current_title: None,
+                        current_company: None,
+                        tags: String::new(),
+                        raw_text_len: raw_text.len(),
+                        status: "error".to_string(),
+                        duplicate_candidate_id: None,
+                        error_message: Some(msg),
+                    });
+                    continue;
+                }
+
                 let parsed = parse_candidate_metadata(&raw_text, &display_name);
                 let mut status = "ready".to_string();
                 let mut duplicate_candidate_id = None;
@@ -973,12 +1473,27 @@ pub fn commit_reviewed_resumes(
     source_override: Option<&str>,
     job_id: Option<i64>,
 ) -> CommitIngestResult {
+    commit_reviewed_resumes_checked(db, items, source_override, job_id, false)
+}
+
+/// Commit reviewed resume items, optionally requiring that every `staged_path` resides in the managed staging directory.
+pub fn commit_reviewed_resumes_checked(
+    db: &Database,
+    items: &[CommitResumeItem],
+    source_override: Option<&str>,
+    job_id: Option<i64>,
+    require_staged_dir: bool,
+) -> CommitIngestResult {
     let mut created = 0usize;
     let mut updated = 0usize;
     let mut skipped = 0usize;
     let mut submitted = 0usize;
     let mut ingested = Vec::new();
     let mut errors = Vec::new();
+
+    let canonical_staging = get_resume_staging_dir()
+        .ok()
+        .and_then(|d| d.canonicalize().ok().or(Some(d)));
 
     let source_str = source_override
         .map(str::trim)
@@ -988,6 +1503,20 @@ pub fn commit_reviewed_resumes(
 
     for item in items {
         let src_path = Path::new(&item.staged_path);
+        if require_staged_dir {
+            let valid = match (&canonical_staging, src_path.canonicalize()) {
+                (Some(staging), Ok(canonical_src)) => canonical_src.starts_with(staging),
+                _ => false,
+            };
+            if !valid {
+                errors.push(format!(
+                    "{}: invalid or expired staged file reference",
+                    item.file_name
+                ));
+                continue;
+            }
+        }
+
         let raw_text = match extract_text_from_file(src_path) {
             Ok(t) => t,
             Err(err) => {
@@ -1081,6 +1610,9 @@ pub fn commit_reviewed_resumes(
 
         if was_skipped {
             let _ = fs::remove_file(&target_path);
+            if let Some(ref staging) = canonical_staging {
+                cleanup_staged_file_if_managed(src_path, staging);
+            }
             skipped += 1;
             continue;
         }
@@ -1104,6 +1636,10 @@ pub fn commit_reviewed_resumes(
                 continue;
             }
         };
+
+        if let Some(ref staging) = canonical_staging {
+            cleanup_staged_file_if_managed(src_path, staging);
+        }
 
         if let Some(jid) = job_id {
             if db
@@ -1146,6 +1682,9 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
 
     // 1. Extract text from PDF / DOCX / DOC
     let raw_text = extract_text_from_file(file_path)?;
+    if !has_usable_resume_text(&raw_text) {
+        anyhow::bail!("No readable text extracted (possibly a scanned or image-only PDF)");
+    }
 
     // 2. Parse candidate metadata
     let parsed = parse_candidate_metadata(&raw_text, original_name);

@@ -1,6 +1,8 @@
 use anyhow::Result;
-use localats_core::db::Database;
-use localats_core::models::{NewCandidateProfile, NewClient, NewJob, NewJobApplication};
+
+use crate::db::Database;
+use crate::models::{NewCandidateProfile, NewClient, NewJob, NewJobApplication};
+use crate::services::resume;
 
 /// Seed demo recruiter data on first launch when the database is empty.
 pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
@@ -54,7 +56,9 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         salary_max: Some(2400000.0),
         currency: Some("INR".to_string()),
         status: None,
-        description: Some("Brand marketing and trade campaigns across retail FMCG channels.".to_string()),
+        description: Some(
+            "Brand marketing and trade campaigns across retail FMCG channels.".to_string(),
+        ),
     })?;
 
     let job2 = db.create_job(&NewJob {
@@ -119,7 +123,9 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         current_title: Some("Backend Developer".to_string()),
         source: Some("bulk_sourcing".to_string()),
         tags: Some("Rust, Distributed Systems, Python, AWS, PostgreSQL".to_string()),
-        notes: Some("Expert in high-throughput distributed systems and asynchronous services.".to_string()),
+        notes: Some(
+            "Expert in high-throughput distributed systems and asynchronous services.".to_string(),
+        ),
     })?;
 
     let _c5 = db.create_candidate_profile(&NewCandidateProfile {
@@ -137,7 +143,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
 
     let pdf1 = std::path::Path::new("/home/manu/Projects/ats-parser/testdata/Hardik Sheth.pdf");
     if pdf1.exists() {
-        if let Ok(txt) = localats_core::services::resume::extract_text_from_pdf(pdf1) {
+        if let Ok(txt) = resume::extract_text_from_pdf(pdf1) {
             let _ = db.add_resume(
                 c1.id,
                 "Hardik_Sheth_CV.pdf",
@@ -148,9 +154,11 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         }
     }
 
-    let pdf2 = std::path::Path::new("/home/manu/Projects/ats-parser/testdata/Naukri_BankarSaurabh[2y_6m].pdf");
+    let pdf2 = std::path::Path::new(
+        "/home/manu/Projects/ats-parser/testdata/Naukri_BankarSaurabh[2y_6m].pdf",
+    );
     if pdf2.exists() {
-        if let Ok(txt) = localats_core::services::resume::extract_text_from_pdf(pdf2) {
+        if let Ok(txt) = resume::extract_text_from_pdf(pdf2) {
             let _ = db.add_resume(
                 c4.id,
                 "Naukri_BankarSaurabh.pdf",
@@ -162,8 +170,14 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
     }
 
     let stages1 = db.list_stages_for_job(job1.id)?;
-    let screening1 = stages1.iter().find(|s| s.name == "Screening").unwrap_or(&stages1[0]);
-    let interview1 = stages1.iter().find(|s| s.name == "Client Interview").unwrap_or(&stages1[0]);
+    let screening1 = stages1
+        .iter()
+        .find(|s| s.name == "Screening")
+        .unwrap_or(&stages1[0]);
+    let interview1 = stages1
+        .iter()
+        .find(|s| s.name == "Client Interview")
+        .unwrap_or(&stages1[0]);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
         job_id: job1.id,
@@ -193,8 +207,14 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
     });
 
     let stages2 = db.list_stages_for_job(job2.id)?;
-    let screening2 = stages2.iter().find(|s| s.name == "Screening").unwrap_or(&stages2[0]);
-    let interview2 = stages2.iter().find(|s| s.name == "Client Interview").unwrap_or(&stages2[0]);
+    let screening2 = stages2
+        .iter()
+        .find(|s| s.name == "Screening")
+        .unwrap_or(&stages2[0]);
+    let interview2 = stages2
+        .iter()
+        .find(|s| s.name == "Client Interview")
+        .unwrap_or(&stages2[0]);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
         job_id: job2.id,

@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { FileUp, X } from "@lucide/svelte";
   import AddCandidateModal from "./components/AddCandidateModal.svelte";
   import BulkIngestReviewModal from "./components/BulkIngestReviewModal.svelte";
@@ -10,40 +9,105 @@
   import PipelineBoard from "./components/PipelineBoard.svelte";
   import SubmitModal from "./components/SubmitModal.svelte";
   import TalentPoolView from "./components/TalentPoolView.svelte";
+  import { isTauri } from "./lib/api";
   import { ats } from "./lib/state.svelte";
 
   let fileDropActive = $state(false);
+  let browserFileInput = $state<HTMLInputElement | null>(null);
+
+  $effect(() => {
+    ats.registerFileInput(browserFileInput);
+  });
+
+  function isSupportedResume(name: string): boolean {
+    const l = name.toLowerCase();
+    return l.endsWith(".pdf") || l.endsWith(".docx") || l.endsWith(".doc") || l.endsWith(".zip");
+  }
+
+  function hasDroppedFiles(e: DragEvent): boolean {
+    const types = e.dataTransfer?.types;
+    return Boolean(types && Array.from(types).includes("Files"));
+  }
 
   onMount(() => {
     void ats.init();
 
-    let unlisten: (() => void) | null = null;
-    void getCurrentWebview()
-      .onDragDropEvent((event) => {
-        if (event.payload.type === "enter" || event.payload.type === "over") {
-          fileDropActive = true;
-        } else if (event.payload.type === "leave") {
-          fileDropActive = false;
-        } else if (event.payload.type === "drop") {
-          fileDropActive = false;
-          const supported = event.payload.paths.filter((p) => {
-            const l = p.toLowerCase();
-            return l.endsWith(".pdf") || l.endsWith(".docx") || l.endsWith(".doc") || l.endsWith(".zip");
-          });
-          if (supported.length > 0) {
-            void ats.handleResumeFiles(supported);
-          }
-        }
-      })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {
-        // Ignore outside Tauri runtime (e.g., plain browser preview)
-      });
+    if (isTauri) {
+      let unlisten: (() => void) | null = null;
+      void import("@tauri-apps/api/webview")
+        .then(({ getCurrentWebview }) =>
+          getCurrentWebview().onDragDropEvent((event) => {
+            if (event.payload.type === "enter" || event.payload.type === "over") {
+              fileDropActive = true;
+            } else if (event.payload.type === "leave") {
+              fileDropActive = false;
+            } else if (event.payload.type === "drop") {
+              fileDropActive = false;
+              const supported = event.payload.paths.filter(isSupportedResume);
+              if (supported.length > 0) {
+                void ats.handleResumeFiles(supported);
+              }
+            }
+          })
+        )
+        .then((fn) => {
+          unlisten = fn;
+        })
+        .catch(() => {
+          // Ignore outside Tauri runtime
+        });
+
+      return () => {
+        if (unlisten) unlisten();
+      };
+    }
+
+    let dragDepth = 0;
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasDroppedFiles(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      fileDropActive = true;
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasDroppedFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasDroppedFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        fileDropActive = false;
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!hasDroppedFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      fileDropActive = false;
+      const dropped = Array.from(e.dataTransfer?.files ?? []).filter((f) =>
+        isSupportedResume(f.name)
+      );
+      if (dropped.length > 0) {
+        void ats.handleResumeFileObjects(dropped);
+      }
+    };
+
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
+    window.addEventListener("drop", onDrop);
 
     return () => {
-      if (unlisten) unlisten();
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("drop", onDrop);
     };
   });
 </script>
@@ -106,4 +170,22 @@
   <SubmitModal />
   <AddCandidateModal />
   <BulkIngestReviewModal />
+
+  {#if !isTauri}
+    <input
+      bind:this={browserFileInput}
+      type="file"
+      multiple
+      accept=".pdf,.docx,.doc,.zip"
+      class="hidden"
+      onchange={(e) => {
+        const input = e.currentTarget as HTMLInputElement;
+        const picked = Array.from(input.files ?? []);
+        input.value = "";
+        if (picked.length > 0) {
+          void ats.handleResumeFileObjects(picked);
+        }
+      }}
+    />
+  {/if}
 </div>

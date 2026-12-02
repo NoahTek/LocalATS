@@ -1,4 +1,49 @@
-import { invoke } from "@tauri-apps/api/core";
+export const isTauri =
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, init);
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = text || `Request failed (${res.status})`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed?.error) msg = parsed.error;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(msg);
+  }
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  const text = await res.text();
+  if (!text) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
+}
+
+function apiJson<T>(path: string, method: string, body?: unknown): Promise<T> {
+  return apiFetch<T>(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+function toResumeFormData(files: File[]): FormData {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file, file.name);
+  }
+  return form;
+}
 
 export type EmploymentType = "full_time" | "contract" | "part_time" | "internship";
 export type JobStatus = "open" | "closed" | "draft";
@@ -236,60 +281,177 @@ export interface CommitIngestResult {
 }
 
 export const api = {
-  listClients: () => invoke<Client[]>("list_clients"),
-  createClient: (client: NewClient) => invoke<Client>("create_client", { client }),
-  listJobs: (clientId?: number | null) =>
-    invoke<Job[]>("list_jobs", { clientId: clientId ?? null }),
-  createJob: (job: NewJob) => invoke<Job>("create_job", { job }),
-  getJobBoard: (jobId: number) => invoke<JobBoardData>("get_job_board", { jobId }),
+  listClients: () =>
+    isTauri ? tauriInvoke<Client[]>("list_clients") : apiFetch<Client[]>("/api/clients"),
+
+  createClient: (client: NewClient) =>
+    isTauri
+      ? tauriInvoke<Client>("create_client", { client })
+      : apiJson<Client>("/api/clients", "POST", client),
+
+  listJobs: (clientId?: number | null) => {
+    if (isTauri) {
+      return tauriInvoke<Job[]>("list_jobs", { clientId: clientId ?? null });
+    }
+    const qs = clientId != null ? `?client_id=${encodeURIComponent(String(clientId))}` : "";
+    return apiFetch<Job[]>(`/api/jobs${qs}`);
+  },
+
+  createJob: (job: NewJob) =>
+    isTauri ? tauriInvoke<Job>("create_job", { job }) : apiJson<Job>("/api/jobs", "POST", job),
+
+  getJobBoard: (jobId: number) =>
+    isTauri
+      ? tauriInvoke<JobBoardData>("get_job_board", { jobId })
+      : apiFetch<JobBoardData>(`/api/jobs/${jobId}/board`),
+
   moveCandidateStage: (applicationId: number, targetStageId: number, newPosition = 0) =>
-    invoke<void>("move_candidate_stage", { applicationId, targetStageId, newPosition }),
+    isTauri
+      ? tauriInvoke<void>("move_candidate_stage", { applicationId, targetStageId, newPosition })
+      : apiJson<void>(`/api/applications/${applicationId}/move`, "POST", {
+          target_stage_id: targetStageId,
+          new_position: newPosition,
+        }),
+
   submitCandidateToJob: (application: NewJobApplication) =>
-    invoke<unknown>("submit_candidate_to_job", { application }),
-  listCandidates: (sourceFilter?: string | null) =>
-    invoke<CandidateProfile[]>("list_candidates", { sourceFilter: sourceFilter ?? null }),
-  searchCandidates: (query: string, limit = 50) =>
-    invoke<CandidateProfile[]>("search_candidates", { query, limit }),
-  queryTalentPool: (query: string, sourceFilter?: string | null, limit = 200) =>
-    invoke<CandidatePoolEntry[]>("query_talent_pool", {
-      query,
-      sourceFilter: sourceFilter ?? null,
-      limit,
-    }),
+    isTauri
+      ? tauriInvoke<unknown>("submit_candidate_to_job", { application })
+      : apiJson<unknown>("/api/applications", "POST", application),
+
+  listCandidates: (sourceFilter?: string | null) => {
+    if (isTauri) {
+      return tauriInvoke<CandidateProfile[]>("list_candidates", {
+        sourceFilter: sourceFilter ?? null,
+      });
+    }
+    const qs = sourceFilter ? `?source=${encodeURIComponent(sourceFilter)}` : "";
+    return apiFetch<CandidateProfile[]>(`/api/candidates${qs}`);
+  },
+
+  searchCandidates: (query: string, limit = 50) => {
+    if (isTauri) {
+      return tauriInvoke<CandidateProfile[]>("search_candidates", { query, limit });
+    }
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    return apiFetch<CandidateProfile[]>(`/api/candidates/search?${params.toString()}`);
+  },
+
+  queryTalentPool: (query: string, sourceFilter?: string | null, limit = 200) => {
+    if (isTauri) {
+      return tauriInvoke<CandidatePoolEntry[]>("query_talent_pool", {
+        query,
+        sourceFilter: sourceFilter ?? null,
+        limit,
+      });
+    }
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    if (sourceFilter) params.set("source", sourceFilter);
+    return apiFetch<CandidatePoolEntry[]>(`/api/talent-pool?${params.toString()}`);
+  },
+
   createCandidate: (profile: NewCandidateProfile) =>
-    invoke<CandidateProfile>("create_candidate", { profile }),
+    isTauri
+      ? tauriInvoke<CandidateProfile>("create_candidate", { profile })
+      : apiJson<CandidateProfile>("/api/candidates", "POST", profile),
+
   updateCandidate: (candidateId: number, profile: UpdateCandidateProfile) =>
-    invoke<CandidateProfile>("update_candidate", { candidateId, profile }),
+    isTauri
+      ? tauriInvoke<CandidateProfile>("update_candidate", { candidateId, profile })
+      : apiJson<CandidateProfile>(`/api/candidates/${candidateId}`, "PUT", profile),
+
   deleteCandidate: (candidateId: number) =>
-    invoke<void>("delete_candidate", { candidateId }),
+    isTauri
+      ? tauriInvoke<void>("delete_candidate", { candidateId })
+      : apiFetch<void>(`/api/candidates/${candidateId}`, { method: "DELETE" }),
+
   updateApplicationRating: (applicationId: number, rating: number | null) =>
-    invoke<void>("update_application_rating", { applicationId, rating }),
+    isTauri
+      ? tauriInvoke<void>("update_application_rating", { applicationId, rating })
+      : apiJson<void>(`/api/applications/${applicationId}/rating`, "PATCH", { rating }),
+
   updateApplicationStatus: (applicationId: number, status: string) =>
-    invoke<void>("update_application_status", { applicationId, status }),
+    isTauri
+      ? tauriInvoke<void>("update_application_status", { applicationId, status })
+      : apiJson<void>(`/api/applications/${applicationId}/status`, "PATCH", { status }),
+
   getCandidateDetails: (candidateId: number) =>
-    invoke<CandidateDetails | null>("get_candidate_details", { candidateId }),
+    isTauri
+      ? tauriInvoke<CandidateDetails | null>("get_candidate_details", { candidateId })
+      : apiFetch<CandidateDetails | null>(`/api/candidates/${candidateId}`),
+
   addNote: (candidateId: number, content: string, jobApplicationId?: number | null) =>
-    invoke<CandidateNote>("add_note", {
-      candidateId,
-      jobApplicationId: jobApplicationId ?? null,
-      content,
-    }),
+    isTauri
+      ? tauriInvoke<CandidateNote>("add_note", {
+          candidateId,
+          jobApplicationId: jobApplicationId ?? null,
+          content,
+        })
+      : apiJson<CandidateNote>(`/api/candidates/${candidateId}/notes`, "POST", {
+          job_application_id: jobApplicationId ?? null,
+          content,
+        }),
+
   updateNote: (noteId: number, content: string) =>
-    invoke<CandidateNote>("update_note", { noteId, content }),
-  deleteNote: (noteId: number) => invoke<void>("delete_note", { noteId }),
-  ingestResumes: (paths: string[]) => invoke<IngestBatchResult>("ingest_resumes", { paths }),
+    isTauri
+      ? tauriInvoke<CandidateNote>("update_note", { noteId, content })
+      : apiJson<CandidateNote>(`/api/notes/${noteId}`, "PATCH", { content }),
+
+  deleteNote: (noteId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_note", { noteId })
+      : apiFetch<void>(`/api/notes/${noteId}`, { method: "DELETE" }),
+
+  ingestResumes: (paths: string[]) =>
+    tauriInvoke<IngestBatchResult>("ingest_resumes", { paths }),
+
+  ingestResumeFiles: (files: File[]) =>
+    apiFetch<IngestBatchResult>("/api/resumes/ingest", {
+      method: "POST",
+      body: toResumeFormData(files),
+    }),
+
   previewIngestResumes: (paths: string[]) =>
-    invoke<PreviewIngestResult>("preview_ingest_resumes", { paths }),
+    tauriInvoke<PreviewIngestResult>("preview_ingest_resumes", { paths }),
+
+  previewIngestResumeFiles: (files: File[]) =>
+    apiFetch<PreviewIngestResult>("/api/resumes/preview", {
+      method: "POST",
+      body: toResumeFormData(files),
+    }),
+
   commitIngestResumes: (
     items: CommitResumeItem[],
     source?: string | null,
     jobId?: number | null
   ) =>
-    invoke<CommitIngestResult>("commit_ingest_resumes", {
-      items,
-      source: source ?? null,
-      jobId: jobId ?? null,
-    }),
-  openResumeExternal: (filePath: string) =>
-    invoke<void>("open_resume_external", { filePath }),
+    isTauri
+      ? tauriInvoke<CommitIngestResult>("commit_ingest_resumes", {
+          items,
+          source: source ?? null,
+          jobId: jobId ?? null,
+        })
+      : apiJson<CommitIngestResult>("/api/resumes/commit", "POST", {
+          items,
+          source: source ?? null,
+          job_id: jobId ?? null,
+        }),
+
+  openResumeExternal: async (
+    resume: Pick<CandidateResume, "id" | "file_path" | "file_name">
+  ) => {
+    if (isTauri) {
+      return tauriInvoke<void>("open_resume_external", { filePath: resume.file_path });
+    }
+    const url = `/api/resumes/${resume.id}/file`;
+    if (resume.file_name.toLowerCase().endsWith(".pdf")) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = resume.file_name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  },
 };

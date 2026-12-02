@@ -1,7 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::get_app_data_dir;
 
 use crate::models::{
     CandidateBoardCard, CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume,
@@ -40,10 +42,7 @@ impl Database {
     }
 
     pub fn open_default() -> Result<Self> {
-        let mut dir = dirs::data_local_dir()
-            .or_else(dirs::data_dir)
-            .unwrap_or_else(|| PathBuf::from("./data"));
-        dir.push("LocalATS");
+        let mut dir = get_app_data_dir();
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("Failed to create application data directory at {:?}", dir))?;
         dir.push("local_ats.db");
@@ -1038,6 +1037,33 @@ impl Database {
 
         let resume = stmt
             .query_row(params![candidate_profile_id], |row| {
+                Ok(CandidateResume {
+                    id: row.get(0)?,
+                    candidate_profile_id: row.get(1)?,
+                    file_name: row.get(2)?,
+                    file_path: row.get(3)?,
+                    file_size: row.get(4)?,
+                    raw_text: row.get(5)?,
+                    uploaded_at: row.get(6)?,
+                })
+            })
+            .optional()?;
+
+        Ok(resume)
+    }
+
+    pub fn get_resume_by_id(&self, resume_id: i64) -> Result<Option<CandidateResume>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at
+            FROM candidate_resumes
+            WHERE id = ?1
+            "#,
+        )?;
+
+        let resume = stmt
+            .query_row(params![resume_id], |row| {
                 Ok(CandidateResume {
                     id: row.get(0)?,
                     candidate_profile_id: row.get(1)?,

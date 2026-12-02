@@ -79,7 +79,7 @@
     role="dialog"
     aria-modal="true"
   >
-    <div class="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl">
+    <div class="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl">
       <!-- Header -->
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
         <div>
@@ -173,11 +173,11 @@
       </div>
 
       <!-- Review Table -->
-      <div class="flex-1 overflow-y-auto p-3">
-        <div class="space-y-2">
+      <div class="flex-1 overflow-auto p-3">
+        <div class="min-w-[780px] space-y-2">
           {#each items as item (item.id)}
             <div
-              class={`grid grid-cols-[24px_150px_1fr_1fr_1.3fr_1fr_1.2fr_110px_28px] items-center gap-2 rounded-lg border p-2 text-xs ${
+              class={`grid grid-cols-[20px_minmax(130px,1.1fr)_minmax(90px,0.9fr)_minmax(90px,0.9fr)_minmax(140px,1.2fr)_minmax(95px,1fr)_minmax(95px,1fr)_82px_24px] items-center gap-2 rounded-lg border p-2 text-xs ${
                 item.status === "error"
                   ? "border-red/40 bg-red/10 opacity-75"
                   : item.selected
@@ -206,27 +206,27 @@
                 <input
                   bind:value={item.first_name}
                   placeholder="First name"
-                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                  class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
                 />
                 <input
                   bind:value={item.last_name}
                   placeholder="Last name"
-                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                  class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
                 />
                 <input
                   bind:value={item.email}
                   placeholder="Email (optional)"
-                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                  class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
                 />
                 <input
                   bind:value={item.current_title}
                   placeholder="Title"
-                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                  class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
                 />
                 <input
                   bind:value={item.tags}
                   placeholder="Skills / tags"
-                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                  class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
                 />
               {/if}
 

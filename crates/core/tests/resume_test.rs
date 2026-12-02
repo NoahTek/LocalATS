@@ -141,3 +141,56 @@ fn test_real_docx_doc_and_zip_extraction() {
         assert!(!preview.items.is_empty(), "ZIP preview should extract resume entries");
     }
 }
+
+#[test]
+fn test_parser_rejects_headings_and_newline_spanning_phones() {
+    // 1. Heading lines and Naukri "Not Mentioned" must not be parsed as candidate names
+    let naukri_text = "\
+Current Designation: Not Mentioned
+Current Company: Not Mentioned
+Current Location: Rajkot
+Key Skills: good with team and go to market
+hardiksh12@gmail.com
+9033042842
+Work Experience
+HDFC Securities | Jan 2019 To Sep 2019
+";
+    let parsed = parse_candidate_metadata(naukri_text, "Hardik Sheth.pdf");
+    assert_eq!(parsed.first_name, "Hardik");
+    assert_eq!(parsed.last_name, "Sheth");
+    assert_eq!(parsed.phone.as_deref(), Some("9033042842"));
+    assert!(!parsed.tags.contains(&"Go".to_string()));
+
+    // 2. Phone regex must NOT cross newlines across PIN code + phone or graduation years
+    let pin_then_phone = "\
+Ajay Bhatiya
+A 407, Rang Sky city
+Bharuch, Gujarat India 392011
+7096675217
+ajay_tn16@yahoo.com
+2022
+2017
+2015
+";
+    let parsed2 = parse_candidate_metadata(pin_then_phone, "Ajay Bhatia.pdf");
+    assert_eq!(parsed2.first_name, "Ajay");
+    assert_eq!(parsed2.last_name, "Bhatiya");
+    assert_eq!(parsed2.phone.as_deref(), Some("7096675217"));
+
+    // 3. Real testdata files if present
+    let jay_docx = Path::new("/home/manu/Projects/LocalATS/testdata/Jayabharathi.docx");
+    if jay_docx.exists() {
+        let txt = extract_text_from_file(jay_docx).unwrap();
+        let p = parse_candidate_metadata(&txt, "Jayabharathi.docx");
+        assert_ne!(p.first_name, "Professional");
+        assert!(p.first_name.to_lowercase().contains("jayabharathi"));
+    }
+
+    let bala_doc = Path::new("/home/manu/Projects/LocalATS/testdata/Naukri_BalaKumar[5y_0m].doc");
+    if bala_doc.exists() {
+        let txt = extract_text_from_file(bala_doc).unwrap();
+        let p = parse_candidate_metadata(&txt, "Naukri_BalaKumar[5y_0m].doc");
+        assert_ne!(p.first_name, "WORKING");
+        assert!(p.first_name.to_lowercase().contains("bala"));
+    }
+}

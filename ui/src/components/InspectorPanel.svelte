@@ -613,7 +613,7 @@
                     </div>
                     <button
                       type="button"
-                      onclick={() => void ats.openResumeExternal(resume.file_path)}
+                      onclick={() => void ats.openResumeExternal(resume)}
                       class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-surface-0 px-2 py-1 text-[11px] font-semibold text-blue hover:bg-surface-1"
                     >
                       <span>Open</span>
@@ -757,7 +757,7 @@
                 </button>
                 <button
                   type="button"
-                  onclick={() => void ats.openResumeExternal(activeResume.file_path)}
+                  onclick={() => void ats.openResumeExternal(activeResume)}
                   class="inline-flex cursor-pointer items-center gap-1 rounded bg-blue px-2.5 py-1 text-[11px] font-semibold text-crust hover:brightness-110"
                 >
                   <span>Open File</span>

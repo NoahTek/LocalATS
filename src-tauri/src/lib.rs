@@ -1,7 +1,9 @@
 mod commands;
-mod seed;
 
+use std::time::Duration;
 use localats_core::db::Database;
+use localats_core::seed::seed_sample_data_if_empty;
+use localats_core::services::resume::cleanup_stale_staging_dirs;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -9,8 +11,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            cleanup_stale_staging_dirs(Duration::from_secs(24 * 3600));
             let db = Database::open_default()?;
-            seed::seed_sample_data_if_empty(&db)?;
+            seed_sample_data_if_empty(&db)?;
             app.manage(db);
             Ok(())
         })

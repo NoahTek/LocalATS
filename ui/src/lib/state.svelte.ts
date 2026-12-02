@@ -1,10 +1,11 @@
-import { open } from "@tauri-apps/plugin-dialog";
 import {
   api,
+  isTauri,
   type CandidateBoardCard,
   type CandidateDetails,
   type CandidatePoolEntry,
   type CandidateProfile,
+  type CandidateResume,
   type Client,
   type CommitResumeItem,
   type IngestBatchResult,
@@ -13,6 +14,7 @@ import {
   type NewClient,
   type NewJob,
   type PipelineStage,
+  type PreviewIngestResult,
   type ResumePreviewItem,
   type UpdateCandidateProfile,
 } from "./api";
@@ -72,6 +74,11 @@ class AtsStore {
   }
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private fileInputEl: HTMLInputElement | null = null;
+
+  registerFileInput(el: HTMLInputElement | null) {
+    this.fileInputEl = el;
+  }
 
   showNotice(kind: NoticeState["kind"], message: string, autoHideMs = 5000) {
     this.notice = { kind, message };
@@ -334,8 +341,8 @@ class AtsStore {
     return profile;
   }
 
-  private isSupportedResumePath(path: string): boolean {
-    const lower = path.toLowerCase();
+  private isSupportedResumeName(name: string): boolean {
+    const lower = name.toLowerCase();
     return (
       lower.endsWith(".pdf") ||
       lower.endsWith(".docx") ||
@@ -344,8 +351,76 @@ class AtsStore {
     );
   }
 
+  private isSingleIngestableName(name: string): boolean {
+    const lower = name.toLowerCase();
+    return lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".doc");
+  }
+
+  private async handlePreviewResult(preview: PreviewIngestResult) {
+    const editableItems: EditablePreviewItem[] = preview.items.map((item) => ({
+      ...item,
+      email: item.email ?? "",
+      current_title: item.current_title ?? "",
+      selected: item.status === "ready" || item.status === "missing_email",
+      update_if_duplicate: false,
+    }));
+
+    if (this.skipReviewOnMultiIngest) {
+      const autoCommit: CommitResumeItem[] = editableItems
+        .filter((i) => i.selected && i.status !== "error")
+        .map((i) => ({
+          staged_path: i.staged_path,
+          file_name: i.file_name,
+          first_name: i.first_name.trim() || "Candidate",
+          last_name: i.last_name.trim(),
+          email: i.email?.trim() || null,
+          phone: i.phone?.trim() || null,
+          linkedin_url: i.linkedin_url?.trim() || null,
+          current_title: i.current_title?.trim() || null,
+          current_company: i.current_company?.trim() || null,
+          tags: i.tags.trim() || null,
+          update_if_duplicate: false,
+        }));
+      await this.commitReviewedIngest(autoCommit, "bulk_sourcing", null);
+      return;
+    }
+
+    if (editableItems.length === 0) {
+      this.showNotice(
+        "error",
+        preview.errors[0] ?? "No resumes could be extracted from selection."
+      );
+      return;
+    }
+
+    this.reviewModal = {
+      items: editableItems,
+      errors: preview.errors,
+    };
+  }
+
+  private async finalizeBatchIngest(res: IngestBatchResult): Promise<IngestBatchResult> {
+    await this.refreshTalentPool();
+    if (res.ingested.length > 0) {
+      await this.selectCandidate(res.ingested[0].profile.id);
+      this.currentTab = "talent_pool";
+    }
+
+    if (res.errors.length > 0 && res.ingested.length === 0) {
+      this.showNotice("error", `Failed to ingest resume: ${res.errors[0]}`);
+    } else if (res.errors.length > 0) {
+      this.showNotice(
+        "info",
+        `Ingested ${res.ingested.length} resume(s) with ${res.errors.length} error(s).`
+      );
+    } else {
+      this.showNotice("success", `Ingested ${res.ingested.length} resume(s) into Talent Pool.`);
+    }
+    return res;
+  }
+
   async handleResumeFiles(paths: string[]) {
-    const supported = paths.filter((p) => this.isSupportedResumePath(p));
+    const supported = paths.filter((p) => this.isSupportedResumeName(p));
     if (supported.length === 0) {
       this.showNotice("info", "No supported resume files selected (PDF, DOCX, DOC, or ZIP).");
       return;
@@ -362,46 +437,33 @@ class AtsStore {
     this.ingesting = true;
     try {
       const preview = await api.previewIngestResumes(supported);
-      const editableItems: EditablePreviewItem[] = preview.items.map((item) => ({
-        ...item,
-        email: item.email ?? "",
-        current_title: item.current_title ?? "",
-        selected: item.status === "ready" || item.status === "missing_email",
-        update_if_duplicate: false,
-      }));
+      await this.handlePreviewResult(preview);
+    } catch (e) {
+      this.showNotice("error", `Resume preview failed: ${String(e)}`);
+    } finally {
+      this.ingesting = false;
+    }
+  }
 
-      if (this.skipReviewOnMultiIngest) {
-        const autoCommit: CommitResumeItem[] = editableItems
-          .filter((i) => i.selected && i.status !== "error")
-          .map((i) => ({
-            staged_path: i.staged_path,
-            file_name: i.file_name,
-            first_name: i.first_name.trim() || "Candidate",
-            last_name: i.last_name.trim(),
-            email: i.email?.trim() || null,
-            phone: i.phone?.trim() || null,
-            linkedin_url: i.linkedin_url?.trim() || null,
-            current_title: i.current_title?.trim() || null,
-            current_company: i.current_company?.trim() || null,
-            tags: i.tags.trim() || null,
-            update_if_duplicate: false,
-          }));
-        await this.commitReviewedIngest(autoCommit, "bulk_sourcing", null);
-        return;
-      }
+  async handleResumeFileObjects(files: File[]) {
+    const supported = files.filter((f) => this.isSupportedResumeName(f.name));
+    if (supported.length === 0) {
+      this.showNotice("info", "No supported resume files selected (PDF, DOCX, DOC, or ZIP).");
+      return;
+    }
 
-      if (editableItems.length === 0) {
-        this.showNotice(
-          "error",
-          preview.errors[0] ?? "No resumes could be extracted from selection."
-        );
-        return;
-      }
+    const hasZip = supported.some((f) => f.name.toLowerCase().endsWith(".zip"));
+    const isSingleNonZip = supported.length === 1 && !hasZip;
 
-      this.reviewModal = {
-        items: editableItems,
-        errors: preview.errors,
-      };
+    if (isSingleNonZip) {
+      await this.ingestResumeFiles(supported);
+      return;
+    }
+
+    this.ingesting = true;
+    try {
+      const preview = await api.previewIngestResumeFiles(supported);
+      await this.handlePreviewResult(preview);
     } catch (e) {
       this.showNotice("error", `Resume preview failed: ${String(e)}`);
     } finally {
@@ -446,10 +508,7 @@ class AtsStore {
   }
 
   async ingestResumes(paths: string[]): Promise<IngestBatchResult | null> {
-    const resumePaths = paths.filter((p) => {
-      const lower = p.toLowerCase();
-      return lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".doc");
-    });
+    const resumePaths = paths.filter((p) => this.isSingleIngestableName(p));
     if (resumePaths.length === 0) {
       this.showNotice("info", "No supported resume files selected.");
       return null;
@@ -458,23 +517,26 @@ class AtsStore {
     this.ingesting = true;
     try {
       const res = await api.ingestResumes(resumePaths);
-      await this.refreshTalentPool();
-      if (res.ingested.length > 0) {
-        await this.selectCandidate(res.ingested[0].profile.id);
-        this.currentTab = "talent_pool";
-      }
+      return await this.finalizeBatchIngest(res);
+    } catch (e) {
+      this.showNotice("error", `Resume ingestion failed: ${String(e)}`);
+      return null;
+    } finally {
+      this.ingesting = false;
+    }
+  }
 
-      if (res.errors.length > 0 && res.ingested.length === 0) {
-        this.showNotice("error", `Failed to ingest resume: ${res.errors[0]}`);
-      } else if (res.errors.length > 0) {
-        this.showNotice(
-          "info",
-          `Ingested ${res.ingested.length} resume(s) with ${res.errors.length} error(s).`
-        );
-      } else {
-        this.showNotice("success", `Ingested ${res.ingested.length} resume(s) into Talent Pool.`);
-      }
-      return res;
+  async ingestResumeFiles(files: File[]): Promise<IngestBatchResult | null> {
+    const resumeFiles = files.filter((f) => this.isSingleIngestableName(f.name));
+    if (resumeFiles.length === 0) {
+      this.showNotice("info", "No supported resume files selected.");
+      return null;
+    }
+
+    this.ingesting = true;
+    try {
+      const res = await api.ingestResumeFiles(resumeFiles);
+      return await this.finalizeBatchIngest(res);
     } catch (e) {
       this.showNotice("error", `Resume ingestion failed: ${String(e)}`);
       return null;
@@ -485,26 +547,51 @@ class AtsStore {
 
   async openResumeDialog() {
     try {
-      const selected = await open({
-        title: "Select Resumes (PDF, DOCX, DOC, ZIP)",
-        multiple: true,
-        filters: [
-          { name: "Resumes & Archives", extensions: ["pdf", "docx", "doc", "zip"] },
-        ],
-      });
-      if (!selected) return;
-      const paths = Array.isArray(selected) ? selected : [selected];
-      await this.handleResumeFiles(paths);
+      if (isTauri) {
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const selected = await open({
+          title: "Select Resumes (PDF, DOCX, DOC, ZIP)",
+          multiple: true,
+          filters: [
+            { name: "Resumes & Archives", extensions: ["pdf", "docx", "doc", "zip"] },
+          ],
+        });
+        if (!selected) return;
+        const paths = Array.isArray(selected) ? selected : [selected];
+        await this.handleResumeFiles(paths);
+        return;
+      }
+
+      if (this.fileInputEl) {
+        this.fileInputEl.value = "";
+        this.fileInputEl.click();
+        return;
+      }
+
+      const input = document.createElement("input");
+      input.type = "file";
+      input.multiple = true;
+      input.accept = ".pdf,.docx,.doc,.zip";
+      input.className = "hidden";
+      input.onchange = () => {
+        const picked = Array.from(input.files ?? []);
+        input.remove();
+        if (picked.length > 0) {
+          void this.handleResumeFileObjects(picked);
+        }
+      };
+      document.body.appendChild(input);
+      input.click();
     } catch (e) {
       this.showNotice("error", `Could not open file picker: ${String(e)}`);
     }
   }
 
-  async openResumeExternal(filePath: string) {
+  async openResumeExternal(resume: Pick<CandidateResume, "id" | "file_path" | "file_name">) {
     try {
-      await api.openResumeExternal(filePath);
+      await api.openResumeExternal(resume);
     } catch (e) {
-      this.showNotice("error", `Failed to open PDF: ${String(e)}`);
+      this.showNotice("error", `Failed to open resume: ${String(e)}`);
     }
   }
 }

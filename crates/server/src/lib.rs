@@ -178,6 +178,7 @@ pub fn build_router(state: ServerState) -> Router {
                 .delete(delete_candidate),
         )
         .route("/candidates/{id}/notes", post(add_note))
+        .route("/candidates/retag", post(retag_all_candidates_handler))
         .route("/notes/{id}", patch(update_note).delete(delete_note))
         .route("/talent-pool", get(query_talent_pool))
         .route(
@@ -965,4 +966,16 @@ fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
     );
 
     (headers, bytes).into_response()
+}
+
+async fn retag_all_candidates_handler(
+    State(state): State<ServerState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let db = state.db.clone();
+    let updated = run_blocking(move || {
+        db.retag_all_candidates()
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(serde_json::json!({ "updated": updated })))
 }

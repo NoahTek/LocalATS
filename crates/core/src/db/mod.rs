@@ -12,6 +12,9 @@ use crate::models::{
     StageType, SubmissionDetail, UpdateCandidateProfile, UpdateClient, UpdateJob,
 };
 use crate::services::resume::normalize_for_search;
+use crate::services::skills::{
+    normalize_tag_list_with_aliases, CustomSkillAlias, SkillCategory, SkillTaxonomy,
+};
 
 pub const DEFAULT_SCHEMA: &str = include_str!("schema.sql");
 
@@ -1673,5 +1676,126 @@ impl Database {
             params![parse_method, resume_id],
         )?;
         Ok(())
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Custom Skill Aliases & Re-tagging
+    // ─────────────────────────────────────────────────────────────
+
+    /// Insert or update a custom recruiter-defined skill alias.
+    pub fn upsert_skill_alias(
+        &self,
+        surface_form: &str,
+        canonical_name: &str,
+        category: SkillCategory,
+    ) -> Result<()> {
+        let sf = surface_form.trim().to_lowercase();
+        let canonical = canonical_name.trim();
+        if sf.is_empty() || canonical.is_empty() {
+            anyhow::bail!("surface_form and canonical_name must not be empty");
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO skill_aliases (surface_form, canonical_name, category)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(surface_form) DO UPDATE SET
+                 canonical_name = excluded.canonical_name,
+                 category = excluded.category",
+            params![sf, canonical, category.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// List all custom skill aliases ordered by surface_form.
+    pub fn list_skill_aliases(&self) -> Result<Vec<CustomSkillAlias>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT surface_form, canonical_name, category
+             FROM skill_aliases
+             ORDER BY surface_form ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let cat_str: String = row.get(2)?;
+            Ok(CustomSkillAlias {
+                surface_form: row.get(0)?,
+                canonical_name: row.get(1)?,
+                category: SkillCategory::from_str_lossy(&cat_str),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Delete a custom skill alias by its surface form.
+    pub fn delete_skill_alias(&self, surface_form: &str) -> Result<bool> {
+        let sf = surface_form.trim().to_lowercase();
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "DELETE FROM skill_aliases WHERE surface_form = ?1",
+            params![sf],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Re-extracts normalized skill tags from each candidate's latest resume
+    /// (preserving and normalizing any existing manual tags) and refreshes FTS5.
+    /// Returns the number of candidate profiles updated.
+    pub fn retag_all_candidates(&self) -> Result<usize> {
+        let aliases = self.list_skill_aliases()?;
+        let conn = self.conn.lock().unwrap();
+
+        let rows: Vec<(i64, Option<String>, Option<String>)> = {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT cp.id, cp.tags, (
+                    SELECT cr.raw_text FROM candidate_resumes cr
+                    WHERE cr.candidate_profile_id = cp.id
+                    ORDER BY cr.uploaded_at DESC, cr.id DESC
+                    LIMIT 1
+                ) AS latest_text
+                FROM candidate_profiles cp
+                "#,
+            )?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let taxonomy = SkillTaxonomy::global();
+        let mut updated = 0usize;
+
+        for (cid, existing_tags, raw_text) in rows {
+            let mut merged = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+
+            if let Some(text) = raw_text.as_deref() {
+                for tag in taxonomy.extract_skills_with_aliases(text, &aliases) {
+                    if seen.insert(tag.to_lowercase()) {
+                        merged.push(tag);
+                    }
+                }
+            } else if let Some(existing) = existing_tags.as_deref() {
+                for tag in normalize_tag_list_with_aliases(existing, &aliases) {
+                    if seen.insert(tag.to_lowercase()) {
+                        merged.push(tag);
+                    }
+                }
+            }
+
+            let new_tags = if merged.is_empty() {
+                None
+            } else {
+                Some(merged.join(", "))
+            };
+
+            if new_tags != existing_tags {
+                conn.execute(
+                    "UPDATE candidate_profiles SET tags = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                    params![new_tags, cid],
+                )?;
+                Self::sync_candidate_fts_conn(&conn, cid)?;
+                updated += 1;
+            }
+        }
+
+        Ok(updated)
     }
 }

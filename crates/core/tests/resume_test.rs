@@ -289,3 +289,76 @@ fn test_text_quality_gate_and_ocr_fallback() {
         );
     }
 }
+
+#[test]
+fn test_skill_aliases_and_retag_all_candidates() {
+    use localats_core::services::skills::SkillCategory;
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let profile = db
+        .create_candidate_profile(&NewCandidateProfile {
+            first_name: "Asha".to_string(),
+            last_name: "Verma".to_string(),
+            email: Some("asha.verma@example.com".to_string()),
+            phone: None,
+            linkedin_url: None,
+            current_company: None,
+            current_title: Some("Accountant".to_string()),
+            source: Some("direct".to_string()),
+            tags: Some("stale noisy tag".to_string()),
+            notes: None,
+        })
+        .expect("create profile");
+
+    let manual_only = db
+        .create_candidate_profile(&NewCandidateProfile {
+            first_name: "Ravi".to_string(),
+            last_name: "Kumar".to_string(),
+            email: Some("ravi.kumar@example.com".to_string()),
+            phone: None,
+            linkedin_url: None,
+            current_company: None,
+            current_title: Some("Developer".to_string()),
+            source: Some("direct".to_string()),
+            tags: Some("postgres".to_string()),
+            notes: None,
+        })
+        .expect("create manual profile");
+
+    db.add_resume(
+        profile.id,
+        "asha.pdf",
+        "/tmp/asha.pdf",
+        Some(100),
+        Some("Key Skills: Tally Prime, GST, Excel"),
+    )
+    .expect("save resume");
+
+    db.upsert_skill_alias("tally prime", "TallyPrime", SkillCategory::HardSkill)
+        .expect("upsert alias");
+    let aliases = db.list_skill_aliases().expect("list aliases");
+    assert_eq!(aliases.len(), 1);
+    assert_eq!(aliases[0].canonical_name, "TallyPrime");
+
+    let updated_count = db.retag_all_candidates().expect("retag all candidates");
+    assert_eq!(updated_count, 2);
+
+    let refreshed = db
+        .get_candidate_profile(profile.id)
+        .expect("get profile")
+        .expect("profile exists");
+    let tags = refreshed.tags.unwrap_or_default();
+    assert!(tags.contains("TallyPrime"), "tags were: {tags}");
+    assert!(tags.contains("Accounting"), "tags were: {tags}");
+    assert!(tags.contains("Excel"), "tags were: {tags}");
+    assert!(!tags.contains("stale noisy tag"), "tags were: {tags}");
+
+    let refreshed_manual = db
+        .get_candidate_profile(manual_only.id)
+        .expect("get manual profile")
+        .expect("manual profile exists");
+    assert_eq!(refreshed_manual.tags.as_deref(), Some("PostgreSQL"));
+
+    assert!(db.delete_skill_alias("tally prime").expect("delete alias"));
+    assert!(db.list_skill_aliases().expect("list aliases").is_empty());
+}

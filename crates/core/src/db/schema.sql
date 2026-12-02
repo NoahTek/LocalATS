@@ -175,3 +175,11 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- 10. Custom recruiter-defined skill aliases for local taxonomy normalization
+CREATE TABLE IF NOT EXISTS skill_aliases (
+    surface_form TEXT PRIMARY KEY,
+    canonical_name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'hard_skill',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

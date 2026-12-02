@@ -1,0 +1,583 @@
+[
+  {
+    "id": "rust",
+    "canonical": "Rust",
+    "category": "hard_skill",
+    "aliases": ["rust", "rustlang", "rust lang"],
+    "case_sensitive": false,
+    "required_context": ["cargo", "crate", "tokio", "systems", "c++", "golang", "python", "software", "backend", "developer", "engineer", "programming"]
+  },
+  {
+    "id": "python",
+    "canonical": "Python",
+    "category": "hard_skill",
+    "aliases": ["python", "python3", "py"],
+    "case_sensitive": false
+  },
+  {
+    "id": "go",
+    "canonical": "Go",
+    "category": "hard_skill",
+    "aliases": ["Go", "golang", "go lang"],
+    "case_sensitive": true,
+    "required_context": ["backend", "microservices", "docker", "kubernetes", "api", "software", "developer", "engineer", "rust", "python", "java", "grpc", "gin"]
+  },
+  {
+    "id": "java",
+    "canonical": "Java",
+    "category": "hard_skill",
+    "aliases": ["java", "j2ee", "jee", "core java"],
+    "case_sensitive": false
+  },
+  {
+    "id": "cpp",
+    "canonical": "C++",
+    "category": "hard_skill",
+    "aliases": ["c++", "cpp", "c ++"],
+    "case_sensitive": false
+  },
+  {
+    "id": "csharp",
+    "canonical": "C#",
+    "category": "hard_skill",
+    "aliases": ["c#", "csharp", "c #"],
+    "case_sensitive": false
+  },
+  {
+    "id": "c_lang",
+    "canonical": "C",
+    "category": "hard_skill",
+    "aliases": ["C"],
+    "case_sensitive": true,
+    "required_context": ["c++", "embedded", "linux", "kernel", "pointer", "gcc", "firmware", "unix"]
+  },
+  {
+    "id": "dotnet",
+    "canonical": ".NET",
+    "category": "hard_skill",
+    "aliases": [".net", "asp.net", "dotnet", ".net core", "asp.net core"],
+    "case_sensitive": false
+  },
+  {
+    "id": "javascript",
+    "canonical": "JavaScript",
+    "category": "hard_skill",
+    "aliases": ["javascript", "js", "ecmascript", "es6", "es2015"],
+    "case_sensitive": false
+  },
+  {
+    "id": "typescript",
+    "canonical": "TypeScript",
+    "category": "hard_skill",
+    "aliases": ["typescript", "ts"],
+    "case_sensitive": false
+  },
+  {
+    "id": "react",
+    "canonical": "React",
+    "category": "hard_skill",
+    "aliases": ["react", "react.js", "reactjs", "react js"],
+    "case_sensitive": false
+  },
+  {
+    "id": "svelte",
+    "canonical": "Svelte",
+    "category": "hard_skill",
+    "aliases": ["svelte", "sveltekit"],
+    "case_sensitive": false
+  },
+  {
+    "id": "angular",
+    "canonical": "Angular",
+    "category": "hard_skill",
+    "aliases": ["angular", "angularjs", "angular.js"],
+    "case_sensitive": false
+  },
+  {
+    "id": "vue",
+    "canonical": "Vue.js",
+    "category": "hard_skill",
+    "aliases": ["vue", "vue.js", "vuejs"],
+    "case_sensitive": false
+  },
+  {
+    "id": "nodejs",
+    "canonical": "Node.js",
+    "category": "hard_skill",
+    "aliases": ["node.js", "nodejs", "node js"],
+    "case_sensitive": false
+  },
+  {
+    "id": "nextjs",
+    "canonical": "Next.js",
+    "category": "hard_skill",
+    "aliases": ["next.js", "nextjs", "next js"],
+    "case_sensitive": false
+  },
+  {
+    "id": "html_css",
+    "canonical": "HTML/CSS",
+    "category": "hard_skill",
+    "aliases": ["html", "html5", "css", "css3", "tailwind", "tailwindcss"],
+    "case_sensitive": false
+  },
+  {
+    "id": "sql",
+    "canonical": "SQL",
+    "category": "hard_skill",
+    "aliases": ["sql", "t-sql", "tsql", "pl/sql", "plsql"],
+    "case_sensitive": false
+  },
+  {
+    "id": "postgresql",
+    "canonical": "PostgreSQL",
+    "category": "hard_skill",
+    "aliases": ["postgresql", "postgres", "psql"],
+    "case_sensitive": false
+  },
+  {
+    "id": "mysql",
+    "canonical": "MySQL",
+    "category": "hard_skill",
+    "aliases": ["mysql", "mariadb"],
+    "case_sensitive": false
+  },
+  {
+    "id": "sqlite",
+    "canonical": "SQLite",
+    "category": "hard_skill",
+    "aliases": ["sqlite", "sqlite3"],
+    "case_sensitive": false
+  },
+  {
+    "id": "mongodb",
+    "canonical": "MongoDB",
+    "category": "hard_skill",
+    "aliases": ["mongodb", "mongo"],
+    "case_sensitive": false
+  },
+  {
+    "id": "redis",
+    "canonical": "Redis",
+    "category": "hard_skill",
+    "aliases": ["redis"],
+    "case_sensitive": false
+  },
+  {
+    "id": "kafka",
+    "canonical": "Kafka",
+    "category": "hard_skill",
+    "aliases": ["kafka", "apache kafka"],
+    "case_sensitive": false
+  },
+  {
+    "id": "graphql",
+    "canonical": "GraphQL",
+    "category": "hard_skill",
+    "aliases": ["graphql"],
+    "case_sensitive": false
+  },
+  {
+    "id": "rest_api",
+    "canonical": "REST API",
+    "category": "hard_skill",
+    "aliases": ["rest api", "restful", "rest apis", "restful api"],
+    "case_sensitive": false
+  },
+  {
+    "id": "grpc",
+    "canonical": "gRPC",
+    "category": "hard_skill",
+    "aliases": ["grpc"],
+    "case_sensitive": false
+  },
+  {
+    "id": "docker",
+    "canonical": "Docker",
+    "category": "hard_skill",
+    "aliases": ["docker", "dockerfile", "docker compose", "docker-compose"],
+    "case_sensitive": false
+  },
+  {
+    "id": "kubernetes",
+    "canonical": "Kubernetes",
+    "category": "hard_skill",
+    "aliases": ["kubernetes", "k8s", "helm"],
+    "case_sensitive": false
+  },
+  {
+    "id": "terraform",
+    "canonical": "Terraform",
+    "category": "hard_skill",
+    "aliases": ["terraform", "iac", "infrastructure as code"],
+    "case_sensitive": false
+  },
+  {
+    "id": "aws",
+    "canonical": "AWS",
+    "category": "hard_skill",
+    "aliases": ["aws", "amazon web services", "ec2", "s3", "lambda"],
+    "case_sensitive": false
+  },
+  {
+    "id": "gcp",
+    "canonical": "GCP",
+    "category": "hard_skill",
+    "aliases": ["gcp", "google cloud", "google cloud platform"],
+    "case_sensitive": false
+  },
+  {
+    "id": "azure",
+    "canonical": "Azure",
+    "category": "hard_skill",
+    "aliases": ["azure", "microsoft azure"],
+    "case_sensitive": false
+  },
+  {
+    "id": "linux",
+    "canonical": "Linux",
+    "category": "hard_skill",
+    "aliases": ["linux", "ubuntu", "centos", "rhel", "debian", "bash", "shell scripting"],
+    "case_sensitive": false
+  },
+  {
+    "id": "git",
+    "canonical": "Git",
+    "category": "hard_skill",
+    "aliases": ["git", "github", "gitlab", "bitbucket"],
+    "case_sensitive": false
+  },
+  {
+    "id": "cicd",
+    "canonical": "CI/CD",
+    "category": "hard_skill",
+    "aliases": ["ci/cd", "ci cd", "jenkins", "github actions", "gitlab ci"],
+    "case_sensitive": false
+  },
+  {
+    "id": "machine_learning",
+    "canonical": "Machine Learning",
+    "category": "hard_skill",
+    "aliases": ["machine learning", "ML", "scikit-learn", "sklearn", "xgboost"],
+    "case_sensitive": false
+  },
+  {
+    "id": "deep_learning",
+    "canonical": "Deep Learning",
+    "category": "hard_skill",
+    "aliases": ["deep learning", "pytorch", "tensorflow", "keras", "neural networks"],
+    "case_sensitive": false
+  },
+  {
+    "id": "nlp",
+    "canonical": "NLP",
+    "category": "hard_skill",
+    "aliases": ["nlp", "natural language processing", "llm", "large language models"],
+    "case_sensitive": false
+  },
+  {
+    "id": "data_analysis",
+    "canonical": "Data Analysis",
+    "category": "hard_skill",
+    "aliases": ["data analysis", "data analytics", "pandas", "numpy", "power bi", "tableau"],
+    "case_sensitive": false
+  },
+  {
+    "id": "spark",
+    "canonical": "Apache Spark",
+    "category": "hard_skill",
+    "aliases": ["apache spark", "pyspark", "Spark"],
+    "case_sensitive": true,
+    "required_context": ["hadoop", "scala", "python", "pyspark", "big data", "etl", "databricks", "kafka", "sql"]
+  },
+  {
+    "id": "r_lang",
+    "canonical": "R",
+    "category": "hard_skill",
+    "aliases": ["R"],
+    "case_sensitive": true,
+    "required_context": ["rstudio", "ggplot", "shiny", "statistics", "statistical", "python", "data science", "tidyverse", "cran"]
+  },
+  {
+    "id": "salesforce",
+    "canonical": "Salesforce",
+    "category": "hard_skill",
+    "aliases": ["salesforce", "sfdc", "salesforce crm", "soql"],
+    "case_sensitive": false
+  },
+  {
+    "id": "apex",
+    "canonical": "Apex",
+    "category": "hard_skill",
+    "aliases": ["apex"],
+    "case_sensitive": false,
+    "required_context": ["salesforce", "sfdc", "soql", "lwc", "lightning", "visualforce", "crm"]
+  },
+  {
+    "id": "lwc",
+    "canonical": "LWC",
+    "category": "hard_skill",
+    "aliases": ["lwc", "lightning web components"],
+    "case_sensitive": false
+  },
+  {
+    "id": "lightning",
+    "canonical": "Lightning",
+    "category": "hard_skill",
+    "aliases": ["lightning", "salesforce lightning"],
+    "case_sensitive": false,
+    "required_context": ["salesforce", "sfdc", "apex", "lwc", "crm"]
+  },
+  {
+    "id": "fmcg",
+    "canonical": "FMCG",
+    "category": "domain",
+    "aliases": ["fmcg", "fast moving consumer goods", "cpg"],
+    "case_sensitive": false
+  },
+  {
+    "id": "brand_strategy",
+    "canonical": "Brand Strategy",
+    "category": "hard_skill",
+    "aliases": ["brand strategy", "brand management", "branding"],
+    "case_sensitive": false
+  },
+  {
+    "id": "digital_marketing",
+    "canonical": "Digital Marketing",
+    "category": "hard_skill",
+    "aliases": ["digital marketing", "performance marketing", "sem", "ppc", "google ads", "meta ads"],
+    "case_sensitive": false
+  },
+  {
+    "id": "seo",
+    "canonical": "SEO",
+    "category": "hard_skill",
+    "aliases": ["seo", "search engine optimization"],
+    "case_sensitive": false
+  },
+  {
+    "id": "trade_marketing",
+    "canonical": "Trade Marketing",
+    "category": "hard_skill",
+    "aliases": ["trade marketing", "atl/btl", "atl", "btl", "channel sales", "distributor management"],
+    "case_sensitive": false
+  },
+  {
+    "id": "go_to_market",
+    "canonical": "Go-to-Market",
+    "category": "hard_skill",
+    "aliases": ["go-to-market", "go to market", "gtm", "product launch"],
+    "case_sensitive": false
+  },
+  {
+    "id": "product_management",
+    "canonical": "Product Management",
+    "category": "hard_skill",
+    "aliases": ["product management", "product manager", "product roadmap", "agile", "scrum"],
+    "case_sensitive": false
+  },
+  {
+    "id": "ui_ux",
+    "canonical": "UI/UX",
+    "category": "hard_skill",
+    "aliases": ["ui/ux", "ux", "ui", "figma", "user experience", "user interface", "wireframing"],
+    "case_sensitive": false
+  },
+  {
+    "id": "financial_analysis",
+    "canonical": "Financial Analysis",
+    "category": "hard_skill",
+    "aliases": ["financial analysis", "financial modeling", "valuation", "fp&a", "p&l"],
+    "case_sensitive": false
+  },
+  {
+    "id": "accounting",
+    "canonical": "Accounting",
+    "category": "hard_skill",
+    "aliases": ["accounting", "gaap", "ifrs", "tally", "bookkeeping", "reconciliation", "gst", "taxation"],
+    "case_sensitive": false
+  },
+  {
+    "id": "excel",
+    "canonical": "Excel",
+    "category": "hard_skill",
+    "aliases": ["excel", "ms excel", "microsoft excel", "vlookup", "pivot tables"],
+    "case_sensitive": false
+  },
+  {
+    "id": "sap",
+    "canonical": "SAP",
+    "category": "hard_skill",
+    "aliases": ["SAP", "sap erp", "sap fico", "sap mm", "sap sd", "abap"],
+    "case_sensitive": true
+  },
+  {
+    "id": "talent_acquisition",
+    "canonical": "Talent Acquisition",
+    "category": "hard_skill",
+    "aliases": ["talent acquisition", "recruiting", "recruitment", "sourcing", "naukri", "ats"],
+    "case_sensitive": false
+  },
+  {
+    "id": "supply_chain",
+    "canonical": "Supply Chain",
+    "category": "hard_skill",
+    "aliases": ["supply chain", "logistics", "procurement", "inventory management", "vendor management"],
+    "case_sensitive": false
+  },
+  {
+    "id": "pmp",
+    "canonical": "PMP",
+    "category": "certification",
+    "aliases": ["PMP", "project management professional"],
+    "case_sensitive": true
+  },
+  {
+    "id": "aws_certified",
+    "canonical": "AWS Certified",
+    "category": "certification",
+    "aliases": ["aws certified", "solutions architect", "aws developer associate"],
+    "case_sensitive": false
+  },
+  {
+    "id": "cfa",
+    "canonical": "CFA",
+    "category": "certification",
+    "aliases": ["CFA", "chartered financial analyst"],
+    "case_sensitive": true
+  },
+  {
+    "id": "six_sigma",
+    "canonical": "Six Sigma",
+    "category": "certification",
+    "aliases": ["six sigma", "lean six sigma", "green belt", "black belt"],
+    "case_sensitive": false
+  },
+  {
+    "id": "communication",
+    "canonical": "Communication",
+    "category": "soft_skill",
+    "aliases": ["communication", "stakeholder management", "presentation skills"],
+    "case_sensitive": false
+  },
+  {
+    "id": "leadership",
+    "canonical": "Leadership",
+    "category": "soft_skill",
+    "aliases": ["leadership", "team management", "people management", "mentoring"],
+    "case_sensitive": false
+  },
+  {
+    "id": "equity_derivatives",
+    "canonical": "Equity & Derivatives",
+    "category": "hard_skill",
+    "aliases": ["equity", "equities", "derivatives", "futures and options", "f&o", "options trading", "equity dealing", "stock broking"],
+    "case_sensitive": false
+  },
+  {
+    "id": "portfolio_management",
+    "canonical": "Portfolio Management",
+    "category": "hard_skill",
+    "aliases": ["portfolio management", "wealth management", "asset management", "mutual funds", "aum"],
+    "case_sensitive": false
+  },
+  {
+    "id": "nism",
+    "canonical": "NISM",
+    "category": "certification",
+    "aliases": ["NISM", "nism certified", "nism series"],
+    "case_sensitive": true
+  },
+  {
+    "id": "kyc_aml",
+    "canonical": "KYC/AML",
+    "category": "hard_skill",
+    "aliases": ["kyc", "aml", "anti money laundering", "know your customer", "compliance"],
+    "case_sensitive": false
+  },
+  {
+    "id": "banking_operations",
+    "canonical": "Banking Operations",
+    "category": "domain",
+    "aliases": ["banking operations", "retail banking", "corporate banking", "bfsi", "bancassurance", "casa"],
+    "case_sensitive": false
+  },
+  {
+    "id": "credit_analysis",
+    "canonical": "Credit Analysis",
+    "category": "hard_skill",
+    "aliases": ["credit analysis", "credit underwriting", "loan processing", "risk assessment", "credit risk"],
+    "case_sensitive": false
+  },
+  {
+    "id": "mis_reporting",
+    "canonical": "MIS Reporting",
+    "category": "hard_skill",
+    "aliases": ["mis", "mis reporting", "management information system"],
+    "case_sensitive": false
+  },
+  {
+    "id": "tally",
+    "canonical": "Tally",
+    "category": "hard_skill",
+    "aliases": ["tally", "tally erp", "tally erp 9", "tally prime", "tallyprime"],
+    "case_sensitive": false
+  },
+  {
+    "id": "b2b_sales",
+    "canonical": "B2B Sales",
+    "category": "hard_skill",
+    "aliases": ["b2b sales", "enterprise sales", "corporate sales", "key account management", "kam"],
+    "case_sensitive": false
+  },
+  {
+    "id": "business_development",
+    "canonical": "Business Development",
+    "category": "hard_skill",
+    "aliases": ["business development", "lead generation", "client acquisition", "cold calling", "sales pipeline"],
+    "case_sensitive": false
+  },
+  {
+    "id": "retail_sales",
+    "canonical": "Retail Sales",
+    "category": "hard_skill",
+    "aliases": ["retail sales", "b2c sales", "store operations", "merchandising", "pos"],
+    "case_sensitive": false
+  },
+  {
+    "id": "customer_relationship",
+    "canonical": "CRM",
+    "category": "hard_skill",
+    "aliases": ["CRM", "customer relationship management", "client servicing", "client relationship", "account management"],
+    "case_sensitive": true
+  },
+  {
+    "id": "hr_operations",
+    "canonical": "HR Operations",
+    "category": "hard_skill",
+    "aliases": ["hr operations", "human resources", "payroll", "employee relations", "onboarding", "performance appraisal"],
+    "case_sensitive": false
+  },
+  {
+    "id": "ms_office",
+    "canonical": "MS Office",
+    "category": "hard_skill",
+    "aliases": ["ms office", "microsoft office", "ms word", "powerpoint", "ms powerpoint", "outlook"],
+    "case_sensitive": false
+  },
+  {
+    "id": "jira",
+    "canonical": "Jira",
+    "category": "hard_skill",
+    "aliases": ["jira", "confluence", "asana", "trello"],
+    "case_sensitive": false
+  },
+  {
+    "id": "tableau_bi",
+    "canonical": "Business Intelligence",
+    "category": "hard_skill",
+    "aliases": ["business intelligence", "qlik", "looker", "metabase"],
+    "case_sensitive": false
+  }
+]

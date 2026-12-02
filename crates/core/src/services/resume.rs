@@ -917,12 +917,23 @@ fn has_usable_resume_text(text: &str) -> bool {
 
 /// Parse metadata (name, email, phone, links, titles, skills) from resume text
 pub fn parse_candidate_metadata(raw_text: &str, file_name: &str) -> ParsedResume {
+    parse_candidate_metadata_with_aliases(raw_text, file_name, &[])
+}
+
+/// Parse metadata from resume text using both the bundled skill taxonomy and
+/// custom recruiter-defined aliases.
+pub fn parse_candidate_metadata_with_aliases(
+    raw_text: &str,
+    file_name: &str,
+    custom_aliases: &[crate::services::skills::CustomSkillAlias],
+) -> ParsedResume {
     let email = extract_email(raw_text);
     let phone = extract_phone(raw_text);
     let linkedin_url = extract_linkedin(raw_text);
     let (first_name, last_name) = extract_name(raw_text, file_name);
     let (current_title, current_company) = extract_experience_headline(raw_text);
-    let tags = extract_skill_tags(raw_text);
+    let tags = crate::services::skills::SkillTaxonomy::global()
+        .extract_skills_with_aliases(raw_text, custom_aliases);
 
     ParsedResume {
         first_name,
@@ -1576,47 +1587,6 @@ fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
     (found_title, found_company)
 }
 
-fn extract_skill_tags(text: &str) -> Vec<String> {
-    let skill_keywords = [
-        "Rust", "Python", "Go", "Golang", "Java", "C++", "C#", ".NET", "JavaScript", "TypeScript",
-        "React", "Node.js", "Next.js", "Docker", "Kubernetes", "AWS", "PostgreSQL", "SQLite",
-        "Redis", "Kafka", "GraphQL", "REST API", "FMCG", "Brand Strategy", "Salesforce",
-        "Apex", "LWC", "Lightning", "Digital Marketing", "SEO", "Trade Marketing",
-    ];
-
-    let mut detected = Vec::new();
-    let lower_text = text.to_lowercase();
-
-    for skill in skill_keywords {
-        let matched = match skill {
-            "Go" => Regex::new(r"\bGo\b")
-                .map(|re| re.is_match(text))
-                .unwrap_or(false),
-            "C++" => Regex::new(r"(?i)(?:^|[^a-z0-9])c ?\+\+(?:[^a-z0-9]|$)")
-                .map(|re| re.is_match(&lower_text))
-                .unwrap_or(false),
-            "C#" => Regex::new(r"(?i)(?:^|[^a-z0-9])c ?#(?:[^a-z0-9]|$)")
-                .map(|re| re.is_match(&lower_text))
-                .unwrap_or(false),
-            ".NET" => Regex::new(r"(?i)(?:^|[\s,;/(\[])(?:asp\.net|\.net)\b")
-                .map(|re| re.is_match(&lower_text))
-                .unwrap_or(false),
-            _ => {
-                let skill_lower = skill.to_lowercase();
-                let pattern = format!(r"(?i)\b{}\b", regex::escape(&skill_lower));
-                Regex::new(&pattern)
-                    .map(|re| re.is_match(&lower_text))
-                    .unwrap_or(false)
-            }
-        };
-        if matched {
-            detected.push(skill.to_string());
-        }
-    }
-
-    detected
-}
-
 /// Directory where resumes are stored locally on the user's filesystem
 pub fn get_resume_storage_dir() -> Result<PathBuf> {
     let mut dir = get_app_data_dir();
@@ -1830,7 +1800,8 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     continue;
                 }
 
-                let parsed = parse_candidate_metadata(&raw_text, &display_name);
+                let aliases = db.list_skill_aliases().unwrap_or_default();
+                let parsed = parse_candidate_metadata_with_aliases(&raw_text, &display_name, &aliases);
                 let mut status = "ready".to_string();
                 let mut duplicate_candidate_id = None;
                 let mut error_message = None;
@@ -1945,7 +1916,8 @@ pub fn reparse_staged_resume(
                 };
             }
 
-            let parsed = parse_candidate_metadata(&raw_text, file_name);
+            let aliases = db.list_skill_aliases().unwrap_or_default();
+            let parsed = parse_candidate_metadata_with_aliases(&raw_text, file_name, &aliases);
             let mut status = "ready".to_string();
             let mut duplicate_candidate_id = None;
             if let Some(ref email) = parsed.email {
@@ -2033,7 +2005,8 @@ pub fn reparse_candidate_resume(
     };
 
     db.update_resume_raw_text(resume_id, &raw_text, parse_method)?;
-    let parsed = parse_candidate_metadata(&raw_text, &target_resume.file_name);
+    let aliases = db.list_skill_aliases().unwrap_or_default();
+    let parsed = parse_candidate_metadata_with_aliases(&raw_text, &target_resume.file_name, &aliases);
     let existing = &details.profile;
 
     db.update_candidate_profile(
@@ -2298,7 +2271,8 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
     }
 
     // 2. Parse candidate metadata
-    let parsed = parse_candidate_metadata(&raw_text, original_name);
+    let aliases = db.list_skill_aliases().unwrap_or_default();
+    let parsed = parse_candidate_metadata_with_aliases(&raw_text, original_name, &aliases);
 
     // 3. Save copy to persistent resume directory
     let storage_dir = get_resume_storage_dir()?;

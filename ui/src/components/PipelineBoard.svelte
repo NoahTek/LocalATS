@@ -331,7 +331,7 @@
                   }}
                   class={`cursor-pointer rounded-lg border p-3 transition ${
                     selected
-                      ? "border-blue bg-surface-0"
+                      ? "border-blue bg-blue/10"
                       : "border-surface-0 bg-base hover:border-surface-1"
                   } ${draggingApplicationId === card.application_id ? "opacity-50" : ""}`}
                 >

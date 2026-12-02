@@ -61,13 +61,20 @@ class ThemeStore {
   }
 
   setPreset(preset: ThemePresetId) {
+    if (this.preset !== preset) {
+      this.accentOverride = null;
+    }
     this.preset = preset;
     this.persist();
     this.applyToDom();
   }
 
   setMode(mode: ThemeMode) {
+    const prevResolved = this.resolvedMode;
     this.mode = mode;
+    if (this.resolvedMode !== prevResolved) {
+      this.accentOverride = null;
+    }
     this.persist();
     this.applyToDom();
   }

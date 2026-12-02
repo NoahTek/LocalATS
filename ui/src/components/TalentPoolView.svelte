@@ -158,7 +158,7 @@
               }
             }}
             class={`grid cursor-pointer grid-cols-[minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
-              selected ? "bg-surface-0" : "bg-base hover:bg-surface-0/50"
+              selected ? "bg-blue/10" : "bg-base hover:bg-surface-0/50"
             }`}
           >
             <div class="min-w-0 pr-3">

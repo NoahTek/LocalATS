@@ -205,7 +205,7 @@
           onclick={() => void ats.selectClient(client.id)}
           class={`mb-1.5 flex w-full cursor-pointer flex-col gap-1 rounded-md border p-3 text-left transition ${
             active
-              ? "border-blue bg-surface-0"
+              ? "border-blue bg-blue/10"
               : "border-surface-0 bg-base hover:border-surface-1"
           }`}
         >

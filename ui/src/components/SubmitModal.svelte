@@ -123,7 +123,7 @@
                   onclick={() => (selectedJobId = job.id)}
                   class={`flex w-full cursor-pointer items-center justify-between rounded-md border p-2.5 text-left transition ${
                     active
-                      ? "border-green bg-surface-0"
+                      ? "border-green bg-green/10"
                       : "border-surface-0 bg-base hover:border-surface-1"
                   }`}
                 >

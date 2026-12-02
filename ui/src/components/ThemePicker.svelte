@@ -117,7 +117,7 @@
               onclick={() => themeStore.setPreset(preset.id)}
               class={`flex w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 py-2 text-left transition ${
                 active
-                  ? "border-blue bg-surface-0"
+                  ? "border-blue bg-blue/10"
                   : "border-surface-0 bg-base hover:border-surface-1"
               }`}
             >

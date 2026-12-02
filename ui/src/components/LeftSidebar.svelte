@@ -130,60 +130,6 @@
           {/each}
         </nav>
       </div>
-
-      <!-- Client & Job Context Pickers -->
-      <div class="border-t border-surface-0 pt-3">
-        <div class="mb-2 px-1 text-[10px] font-semibold tracking-wider text-overlay-0 uppercase">
-          Active Pipeline
-        </div>
-        <div class="flex flex-col gap-2">
-          <label class="flex flex-col gap-1 text-xs">
-            <span class="px-1 text-[11px] text-subtext-1">Client</span>
-            <select
-              class="w-full cursor-pointer rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-semibold text-blue outline-none focus:border-blue"
-              value={ats.selectedClientId === null ? "" : String(ats.selectedClientId)}
-              onchange={(e) => {
-                const val = (e.currentTarget as HTMLSelectElement).value;
-                void ats.selectClient(val === "" ? null : Number(val));
-              }}
-            >
-              <option value="" class="bg-base text-text">All Clients</option>
-              {#each ats.clients as client (client.id)}
-                <option value={String(client.id)} class="bg-base text-text">
-                  {client.name}
-                </option>
-              {/each}
-            </select>
-          </label>
-
-          <label class="flex flex-col gap-1 text-xs">
-            <span class="px-1 text-[11px] text-subtext-1">Job</span>
-            <select
-              class="w-full cursor-pointer rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-semibold text-green outline-none focus:border-blue disabled:opacity-60"
-              value={ats.selectedJobId === null ? "" : String(ats.selectedJobId)}
-              disabled={ats.jobs.length === 0}
-              onchange={(e) => {
-                const val = (e.currentTarget as HTMLSelectElement).value;
-                if (val) void ats.selectJob(Number(val));
-              }}
-            >
-              {#if ats.jobs.length === 0}
-                <option value="" class="bg-base text-overlay-0">No Active Jobs</option>
-              {:else}
-                {#each ats.jobs as job (job.id)}
-                  {@const client =
-                    ats.selectedClientId === null
-                      ? ats.clients.find((c) => c.id === job.client_id)
-                      : null}
-                  <option value={String(job.id)} class="bg-base text-text">
-                    {client ? `${client.name} — ${job.title}` : job.title}
-                  </option>
-                {/each}
-              {/if}
-            </select>
-          </label>
-        </div>
-      </div>
     </div>
 
     <!-- Sidebar Footer: Theme Picker -->

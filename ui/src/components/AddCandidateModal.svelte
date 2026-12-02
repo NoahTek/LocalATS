@@ -55,7 +55,7 @@
 
 {#if ats.showAddCandidateModal}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     role="dialog"
     aria-modal="true"
   >
@@ -149,7 +149,7 @@
         <button
           type="submit"
           disabled={saving || !firstName.trim()}
-          class="cursor-pointer rounded-md bg-blue px-4 py-1.5 text-xs font-bold text-crust hover:brightness-110 disabled:opacity-40"
+          class="cursor-pointer rounded-md bg-blue px-4 py-1.5 text-xs font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
         >
           {saving ? "Saving..." : "Save Candidate"}
         </button>

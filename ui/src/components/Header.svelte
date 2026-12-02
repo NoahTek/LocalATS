@@ -10,6 +10,7 @@
     X,
   } from "@lucide/svelte";
   import { ats, type AppTab } from "../lib/state.svelte";
+  import ThemePicker from "./ThemePicker.svelte";
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -38,7 +39,7 @@
   <!-- Brand + Client & Job Pickers -->
   <div class="flex items-center gap-2">
     <div class="flex items-center gap-1.5 pr-0.5">
-      <span class="rounded bg-blue px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-crust">
+      <span class="rounded bg-blue px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-on-accent">
         ATS
       </span>
       <span class="text-sm font-bold text-text">LocalATS</span>
@@ -160,11 +161,13 @@
       type="button"
       disabled={ats.ingesting}
       onclick={() => void ats.openResumeDialog()}
-      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-crust transition hover:brightness-110 disabled:opacity-50"
+      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
     >
       <FileUp class="size-3.5" />
       <span>{ats.ingesting ? "Ingesting..." : "Ingest CVs"}</span>
     </button>
+
+    <ThemePicker />
 
     <button
       type="button"

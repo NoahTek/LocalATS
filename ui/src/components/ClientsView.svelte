@@ -118,7 +118,7 @@
       <button
         type="button"
         onclick={() => (showClientForm = !showClientForm)}
-        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-crust hover:brightness-110"
+        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent hover:brightness-110"
       >
         {#if !showClientForm}
           <Plus class="size-3.5" />
@@ -178,7 +178,7 @@
         <button
           type="submit"
           disabled={savingClient}
-          class="cursor-pointer rounded bg-green py-1.5 font-semibold text-crust hover:brightness-110 disabled:opacity-50"
+          class="cursor-pointer rounded bg-green py-1.5 font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
         >
           {savingClient ? "Saving..." : "Save Client"}
         </button>
@@ -250,7 +250,7 @@
         type="button"
         disabled={ats.clients.length === 0}
         onclick={() => (showJobForm = !showJobForm)}
-        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-crust hover:brightness-110 disabled:opacity-50"
+        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
       >
         {#if !showJobForm}
           <Plus class="size-3.5" />
@@ -319,7 +319,7 @@
           <button
             type="submit"
             disabled={savingJob}
-            class="cursor-pointer rounded bg-green px-4 py-1.5 font-semibold text-crust hover:brightness-110 disabled:opacity-50"
+            class="cursor-pointer rounded bg-green px-4 py-1.5 font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
           >
             {savingJob ? "Creating..." : "Create Job"}
           </button>
@@ -361,7 +361,7 @@
             <button
               type="button"
               onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-blue/50 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-blue transition hover:bg-blue hover:text-crust"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-blue/50 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-blue transition hover:bg-blue hover:text-on-accent"
             >
               <span>Open Board</span>
               <ArrowRight class="size-3.5" />

@@ -365,7 +365,7 @@
             <button
               type="button"
               onclick={() => void ats.deleteCandidate(profile.id)}
-              class="cursor-pointer rounded-md bg-red px-2 py-1 text-[11px] font-bold text-crust hover:brightness-110"
+              class="cursor-pointer rounded-md bg-red px-2 py-1 text-[11px] font-bold text-on-accent hover:brightness-110"
             >
               Confirm?
             </button>
@@ -388,7 +388,7 @@
                 candidateName: fullName(),
               };
             }}
-            class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-2.5 py-1 text-xs font-bold text-crust transition hover:brightness-110"
+            class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-2.5 py-1 text-xs font-bold text-on-accent transition hover:brightness-110"
           >
             <Send class="size-3" />
             <span>Submit</span>
@@ -507,7 +507,7 @@
                 <button
                   type="submit"
                   disabled={savingProfile || !editFirstName.trim()}
-                  class="cursor-pointer rounded bg-green px-3 py-1 text-[11px] font-bold text-crust hover:brightness-110 disabled:opacity-50"
+                  class="cursor-pointer rounded bg-green px-3 py-1 text-[11px] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
                 >
                   {savingProfile ? "Saving..." : "Save Profile"}
                 </button>
@@ -651,7 +651,7 @@
               <button
                 type="submit"
                 disabled={savingNote || !noteDraft.trim()}
-                class="self-end cursor-pointer rounded-md bg-blue px-3 py-1 text-xs font-semibold text-crust transition hover:brightness-110 disabled:opacity-40"
+                class="self-end cursor-pointer rounded-md bg-blue px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
               >
                 {savingNote ? "Saving..." : "Add Note"}
               </button>
@@ -681,7 +681,7 @@
                         type="button"
                         disabled={!editingNoteContent.trim()}
                         onclick={() => void saveNoteEdit(note.id)}
-                        class="cursor-pointer rounded bg-green px-2.5 py-0.5 text-[11px] font-bold text-crust hover:brightness-110 disabled:opacity-40"
+                        class="cursor-pointer rounded bg-green px-2.5 py-0.5 text-[11px] font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
                       >
                         Save
                       </button>
@@ -758,7 +758,7 @@
                 <button
                   type="button"
                   onclick={() => void ats.openResumeExternal(activeResume)}
-                  class="inline-flex cursor-pointer items-center gap-1 rounded bg-blue px-2.5 py-1 text-[11px] font-semibold text-crust hover:brightness-110"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded bg-blue px-2.5 py-1 text-[11px] font-semibold text-on-accent hover:brightness-110"
                 >
                   <span>Open File</span>
                   <ExternalLink class="size-3" />
@@ -830,7 +830,7 @@
                     data-cv-match-active={part.matchIdx === activeMatchIdx ? "true" : undefined}
                     class={`rounded-xs px-0.5 ${
                       part.matchIdx === activeMatchIdx
-                        ? "bg-peach font-bold text-crust"
+                        ? "bg-peach font-bold text-on-accent"
                         : "bg-yellow/30 text-yellow"
                     }`}
                   >{part.text}</mark>{:else}{part.text}{/if}{/each}{/if}</pre>

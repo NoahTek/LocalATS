@@ -92,7 +92,7 @@
       <button
         type="button"
         onclick={() => (ats.showAddCandidateModal = true)}
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-crust transition hover:brightness-110"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110"
       >
         <UserPlus class="size-3.5" />
         <span>Add Candidate</span>
@@ -259,7 +259,7 @@
                     confirmDeleteId = null;
                     void ats.deleteCandidate(candidate.id);
                   }}
-                  class="cursor-pointer rounded-md bg-red px-2 py-1 text-xs font-bold text-crust hover:brightness-110"
+                  class="cursor-pointer rounded-md bg-red px-2 py-1 text-xs font-bold text-on-accent hover:brightness-110"
                 >
                   Confirm
                 </button>

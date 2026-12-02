@@ -1,0 +1,240 @@
+:root[data-mode="dark"] {
+  color-scheme: dark;
+}
+
+:root[data-mode="light"] {
+  color-scheme: light;
+}
+
+:root[data-mode="dark"] select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a6adc8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+:root[data-mode="light"] select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235c6a72' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* Everforest (Default) */
+:root[data-theme="everforest"][data-mode="dark"] {
+  --color-crust: #232a2e;
+  --color-mantle: #2d353b;
+  --color-base: #343f44;
+  --color-surface-0: #3d484d;
+  --color-surface-1: #475258;
+  --color-surface-2: #56635f;
+  --color-overlay-0: #7a8478;
+  --color-subtext-0: #859289;
+  --color-subtext-1: #9da9a0;
+  --color-text: #d3c6aa;
+  --color-rosewater: #e6dfc8;
+  --color-blue: #7fbbb3;
+  --color-sky: #83c092;
+  --color-green: #a7c080;
+  --color-yellow: #dbbc7f;
+  --color-peach: #e69875;
+  --color-mauve: #d699b6;
+  --color-red: #e67e80;
+  --color-on-accent: #232a2e;
+}
+
+:root[data-theme="everforest"][data-mode="light"] {
+  --color-crust: #efebd4;
+  --color-mantle: #f4f0d9;
+  --color-base: #fdf6e3;
+  --color-surface-0: #e6e2cc;
+  --color-surface-1: #dcd8c2;
+  --color-surface-2: #b9beae;
+  --color-overlay-0: #708074;
+  --color-subtext-0: #5c6a72;
+  --color-subtext-1: #4b575e;
+  --color-text: #3a464c;
+  --color-rosewater: #2c373c;
+  --color-blue: #3a94c5;
+  --color-sky: #35a77c;
+  --color-green: #728500;
+  --color-yellow: #b87f00;
+  --color-peach: #d45b12;
+  --color-mauve: #b84a94;
+  --color-red: #d93f3c;
+  --color-on-accent: #fdf6e3;
+}
+
+/* Gruvbox */
+:root[data-theme="gruvbox"][data-mode="dark"] {
+  --color-crust: #1d2021;
+  --color-mantle: #282828;
+  --color-base: #32302f;
+  --color-surface-0: #3c3836;
+  --color-surface-1: #504945;
+  --color-surface-2: #665c54;
+  --color-overlay-0: #928374;
+  --color-subtext-0: #a89984;
+  --color-subtext-1: #d5c4a1;
+  --color-text: #ebdbb2;
+  --color-rosewater: #fbf1c7;
+  --color-blue: #83a598;
+  --color-sky: #8ec07c;
+  --color-green: #b8bb26;
+  --color-yellow: #fabd2f;
+  --color-peach: #fe8019;
+  --color-mauve: #d3869b;
+  --color-red: #fb4934;
+  --color-on-accent: #1d2021;
+}
+
+:root[data-theme="gruvbox"][data-mode="light"] {
+  --color-crust: #ebdbb2;
+  --color-mantle: #f2e5bc;
+  --color-base: #fbf1c7;
+  --color-surface-0: #e2d3aa;
+  --color-surface-1: #d5c4a1;
+  --color-surface-2: #bdae93;
+  --color-overlay-0: #7c6f64;
+  --color-subtext-0: #665c54;
+  --color-subtext-1: #504945;
+  --color-text: #3c3836;
+  --color-rosewater: #282828;
+  --color-blue: #076678;
+  --color-sky: #427b58;
+  --color-green: #79740e;
+  --color-yellow: #b57614;
+  --color-peach: #af3a03;
+  --color-mauve: #8f3f71;
+  --color-red: #9d0006;
+  --color-on-accent: #fbf1c7;
+}
+
+/* Catppuccin (Mocha / Latte) */
+:root[data-theme="catppuccin"][data-mode="dark"] {
+  --color-crust: #11111b;
+  --color-mantle: #181825;
+  --color-base: #1e1e2e;
+  --color-surface-0: #313244;
+  --color-surface-1: #45475a;
+  --color-surface-2: #585b70;
+  --color-overlay-0: #6c7086;
+  --color-subtext-0: #a6adc8;
+  --color-subtext-1: #bac2de;
+  --color-text: #cdd6f4;
+  --color-rosewater: #f5e0dc;
+  --color-blue: #89b4fa;
+  --color-sky: #89dceb;
+  --color-green: #a6e3a1;
+  --color-yellow: #f9e2af;
+  --color-peach: #fab387;
+  --color-mauve: #cba6f7;
+  --color-red: #f38ba8;
+  --color-on-accent: #11111b;
+}
+
+:root[data-theme="catppuccin"][data-mode="light"] {
+  --color-crust: #dce0e8;
+  --color-mantle: #e6e9ef;
+  --color-base: #eff1f5;
+  --color-surface-0: #ccd0da;
+  --color-surface-1: #bcc0cc;
+  --color-surface-2: #9ca0b0;
+  --color-overlay-0: #6c6f85;
+  --color-subtext-0: #5c5f77;
+  --color-subtext-1: #4c4f69;
+  --color-text: #3b3e54;
+  --color-rosewater: #27293a;
+  --color-blue: #1e66f5;
+  --color-sky: #0486bd;
+  --color-green: #388e25;
+  --color-yellow: #c47a0e;
+  --color-peach: #dc5205;
+  --color-mauve: #8839ef;
+  --color-red: #d20f39;
+  --color-on-accent: #eff1f5;
+}
+
+/* Rose Pine (Dark / Dawn) */
+:root[data-theme="rose-pine"][data-mode="dark"] {
+  --color-crust: #191724;
+  --color-mantle: #1f1d2e;
+  --color-base: #26233a;
+  --color-surface-0: #312e49;
+  --color-surface-1: #403d52;
+  --color-surface-2: #524f67;
+  --color-overlay-0: #6e6a86;
+  --color-subtext-0: #908caa;
+  --color-subtext-1: #c4bddb;
+  --color-text: #e0def4;
+  --color-rosewater: #ebbcba;
+  --color-blue: #9ccfd8;
+  --color-sky: #79b8c7;
+  --color-green: #6db5a0;
+  --color-yellow: #f6c177;
+  --color-peach: #ea9a97;
+  --color-mauve: #c4a7e7;
+  --color-red: #eb6f92;
+  --color-on-accent: #191724;
+}
+
+:root[data-theme="rose-pine"][data-mode="light"] {
+  --color-crust: #ede4dc;
+  --color-mantle: #f4ece4;
+  --color-base: #faf4ed;
+  --color-surface-0: #e3d9cf;
+  --color-surface-1: #d4c9be;
+  --color-surface-2: #b8b0aa;
+  --color-overlay-0: #6e6a86;
+  --color-subtext-0: #575279;
+  --color-subtext-1: #464263;
+  --color-text: #393552;
+  --color-rosewater: #29253d;
+  --color-blue: #286983;
+  --color-sky: #46838e;
+  --color-green: #387a68;
+  --color-yellow: #c87f19;
+  --color-peach: #c25c57;
+  --color-mauve: #836ba0;
+  --color-red: #b44b68;
+  --color-on-accent: #faf4ed;
+}
+
+/* Tokyo Night (Night / Day) */
+:root[data-theme="tokyo-night"][data-mode="dark"] {
+  --color-crust: #16161e;
+  --color-mantle: #1a1b26;
+  --color-base: #24283b;
+  --color-surface-0: #2f3549;
+  --color-surface-1: #414868;
+  --color-surface-2: #565f89;
+  --color-overlay-0: #6c7399;
+  --color-subtext-0: #9aa5ce;
+  --color-subtext-1: #a9b1d6;
+  --color-text: #c0caf5;
+  --color-rosewater: #e0e6ff;
+  --color-blue: #7aa2f7;
+  --color-sky: #7dcfff;
+  --color-green: #9ece6a;
+  --color-yellow: #e0af68;
+  --color-peach: #ff9e64;
+  --color-mauve: #bb9af7;
+  --color-red: #f7768e;
+  --color-on-accent: #16161e;
+}
+
+:root[data-theme="tokyo-night"][data-mode="light"] {
+  --color-crust: #d5d6db;
+  --color-mantle: #e1e2e7;
+  --color-base: #eef0f5;
+  --color-surface-0: #c4c8da;
+  --color-surface-1: #b4b9ce;
+  --color-surface-2: #8f95ab;
+  --color-overlay-0: #63677d;
+  --color-subtext-0: #50546b;
+  --color-subtext-1: #3e4359;
+  --color-text: #2e334a;
+  --color-rosewater: #1c2033;
+  --color-blue: #2e7de9;
+  --color-sky: #007197;
+  --color-green: #4d702a;
+  --color-yellow: #8c6626;
+  --color-peach: #b15c00;
+  --color-mauve: #7847bd;
+  --color-red: #d92659;
+  --color-on-accent: #eef0f5;
+}

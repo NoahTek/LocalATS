@@ -60,7 +60,7 @@
 
 {#if ats.submitModal}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     role="dialog"
     aria-modal="true"
   >
@@ -97,7 +97,7 @@
                 }}
                 class={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-semibold transition ${
                   active
-                    ? "border-blue bg-blue text-crust"
+                    ? "border-blue bg-blue text-on-accent"
                     : "border-surface-0 bg-base text-text hover:border-surface-1"
                 }`}
               >
@@ -157,7 +157,7 @@
           type="button"
           disabled={!selectedJobId || submitting}
           onclick={() => void confirm()}
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-green px-4 py-1.5 text-xs font-bold text-crust hover:brightness-110 disabled:opacity-40"
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-green px-4 py-1.5 text-xs font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
         >
           <span>{submitting ? "Submitting..." : "Confirm Submission"}</span>
           <ArrowRight class="size-3.5" />

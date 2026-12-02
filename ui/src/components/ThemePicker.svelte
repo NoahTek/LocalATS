@@ -1,0 +1,237 @@
+<script lang="ts">
+  import { Check, Monitor, Moon, Palette, RotateCcw, Sun } from "@lucide/svelte";
+  import { THEME_PRESETS, themeStore, type ThemeMode } from "../lib/theme.svelte";
+
+  let open = $state(false);
+  let containerEl = $state<HTMLDivElement | null>(null);
+
+  const activePreview = $derived(
+    themeStore.resolvedMode === "light"
+      ? themeStore.currentPreset.light
+      : themeStore.currentPreset.dark
+  );
+
+  const modeOptions: { id: ThemeMode; label: string }[] = [
+    { id: "dark", label: "Dark" },
+    { id: "light", label: "Light" },
+    { id: "system", label: "System" },
+  ];
+
+  $effect(() => {
+    if (!open) return;
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (containerEl && !containerEl.contains(e.target as Node)) {
+        open = false;
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        open = false;
+      }
+    };
+
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  });
+</script>
+
+<div class="relative" bind:this={containerEl}>
+  <button
+    type="button"
+    onclick={() => (open = !open)}
+    class={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
+      open
+        ? "border-blue bg-surface-0 text-blue"
+        : "border-surface-1 bg-base text-subtext-0 hover:border-blue hover:text-blue"
+    }`}
+    title={`Theme: ${themeStore.currentPreset.name} (${themeStore.resolvedMode})`}
+    aria-haspopup="true"
+    aria-expanded={open}
+    aria-label="Customize theme"
+  >
+    <Palette class="size-3.5" />
+    <span class="hidden xl:inline">{themeStore.currentPreset.name}</span>
+  </button>
+
+  {#if open}
+    <div
+      role="dialog"
+      aria-label="Theme settings"
+      class="absolute right-0 top-full z-50 mt-1.5 w-72 rounded-xl border border-surface-1 bg-mantle p-3 shadow-2xl"
+    >
+      <!-- Mode Selector -->
+      <div class="mb-3">
+        <div class="mb-1.5 flex items-center justify-between">
+          <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+            Appearance
+          </span>
+          {#if themeStore.mode === "system"}
+            <span class="text-[10px] text-subtext-0 capitalize">
+              Using {themeStore.resolvedMode}
+            </span>
+          {/if}
+        </div>
+        <div class="grid grid-cols-3 gap-1 rounded-lg border border-surface-0 bg-base p-1">
+          {#each modeOptions as opt (opt.id)}
+            {@const active = themeStore.mode === opt.id}
+            <button
+              type="button"
+              onclick={() => themeStore.setMode(opt.id)}
+              class={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                active
+                  ? "bg-surface-1 font-semibold text-rosewater"
+                  : "text-subtext-0 hover:text-text"
+              }`}
+            >
+              {#if opt.id === "dark"}
+                <Moon class="size-3" />
+              {:else if opt.id === "light"}
+                <Sun class="size-3" />
+              {:else}
+                <Monitor class="size-3" />
+              {/if}
+              <span>{opt.label}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <!-- Preset Themes -->
+      <div class="mb-3">
+        <div class="mb-1.5 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          Theme
+        </div>
+        <div class="space-y-1">
+          {#each THEME_PRESETS as preset (preset.id)}
+            {@const active = themeStore.preset === preset.id}
+            {@const preview = themeStore.resolvedMode === "light" ? preset.light : preset.dark}
+            <button
+              type="button"
+              onclick={() => themeStore.setPreset(preset.id)}
+              class={`flex w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 py-2 text-left transition ${
+                active
+                  ? "border-blue bg-surface-0"
+                  : "border-surface-0 bg-base hover:border-surface-1"
+              }`}
+            >
+              <div class="flex min-w-0 items-center gap-2.5">
+                <div
+                  class="flex shrink-0 items-center gap-0.5 rounded-md border p-1"
+                  style={`background-color: ${preview.crust}; border-color: ${preview.base};`}
+                >
+                  <span
+                    class="size-2.5 rounded-full"
+                    style={`background-color: ${preview.accent};`}
+                  ></span>
+                  <span
+                    class="size-2.5 rounded-full"
+                    style={`background-color: ${preview.swatches[1]};`}
+                  ></span>
+                  <span
+                    class="size-2.5 rounded-full"
+                    style={`background-color: ${preview.text};`}
+                  ></span>
+                </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <span class="truncate text-xs font-semibold text-text">
+                      {preset.name}
+                    </span>
+                    {#if preset.isDefault}
+                      <span class="rounded bg-surface-1 px-1 py-0.25 text-[9px] font-medium text-subtext-0">
+                        Default
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="truncate text-[10px] text-overlay-0">{preset.tagline}</div>
+                </div>
+              </div>
+              {#if active}
+                <Check class="size-3.5 shrink-0 text-blue" />
+              {/if}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <!-- Accent Override -->
+      <div class="border-t border-surface-0 pt-2.5">
+        <div class="mb-2 flex items-center justify-between">
+          <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+            Accent Color
+          </span>
+          {#if themeStore.accentOverride !== null}
+            <button
+              type="button"
+              onclick={() => themeStore.setAccent(null)}
+              class="inline-flex cursor-pointer items-center gap-1 text-[10px] font-medium text-blue hover:underline"
+            >
+              <RotateCcw class="size-2.5" />
+              <span>Reset</span>
+            </button>
+          {/if}
+        </div>
+
+        <div class="flex items-center justify-between gap-1.5">
+          <button
+            type="button"
+            onclick={() => themeStore.setAccent(null)}
+            class={`relative flex size-6 cursor-pointer items-center justify-center rounded-full border transition ${
+              themeStore.accentOverride === null
+                ? "border-text ring-2 ring-blue/40"
+                : "border-surface-1 hover:scale-105"
+            }`}
+            style={`background-color: ${activePreview.accent};`}
+            title="Preset default accent"
+            aria-label="Use preset default accent"
+          >
+            {#if themeStore.accentOverride === null}
+              <span class="size-1.5 rounded-full bg-on-accent"></span>
+            {/if}
+          </button>
+
+          {#each activePreview.swatches.slice(1) as swatch}
+            {@const selected = themeStore.accentOverride?.toLowerCase() === swatch.toLowerCase()}
+            <button
+              type="button"
+              onclick={() => themeStore.setAccent(swatch)}
+              class={`relative flex size-6 cursor-pointer items-center justify-center rounded-full border transition ${
+                selected
+                  ? "border-text ring-2 ring-blue/40"
+                  : "border-surface-1 hover:scale-105"
+              }`}
+              style={`background-color: ${swatch};`}
+              title={`Use accent ${swatch}`}
+              aria-label={`Use accent ${swatch}`}
+            >
+              {#if selected}
+                <span class="size-1.5 rounded-full bg-on-accent"></span>
+              {/if}
+            </button>
+          {/each}
+
+          <label
+            class="relative flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-surface-1 bg-base text-[10px] font-bold text-subtext-0 transition hover:border-blue hover:text-text"
+            title="Pick custom accent color"
+          >
+            <input
+              type="color"
+              value={themeStore.activeAccent}
+              oninput={(e) => themeStore.setAccent((e.currentTarget as HTMLInputElement).value)}
+              class="absolute inset-0 cursor-pointer opacity-0"
+              aria-label="Custom accent color"
+            />
+            <span>+</span>
+          </label>
+        </div>
+      </div>
+    </div>
+  {/if}
+</div>

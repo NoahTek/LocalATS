@@ -75,7 +75,7 @@
 
 {#if modal}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     role="dialog"
     aria-modal="true"
   >
@@ -285,7 +285,7 @@
             type="button"
             disabled={committing || selectedCount === 0}
             onclick={() => void confirmIngest()}
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-4 py-1.5 text-xs font-bold text-crust hover:brightness-110 disabled:opacity-40"
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-4 py-1.5 text-xs font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
           >
             <span>{committing ? "Ingesting..." : `Ingest Selected (${selectedCount})`}</span>
             <ArrowRight class="size-3.5" />

@@ -1,24 +1,26 @@
 @import "tailwindcss";
+@import "./themes.css";
 
 @theme {
-  --color-crust: #11111b;
-  --color-mantle: #181825;
-  --color-base: #1e1e2e;
-  --color-surface-0: #313244;
-  --color-surface-1: #45475a;
-  --color-surface-2: #585b70;
-  --color-overlay-0: #6c7086;
-  --color-subtext-0: #a6adc8;
-  --color-subtext-1: #bac2de;
-  --color-text: #cdd6f4;
-  --color-rosewater: #f5e0dc;
-  --color-blue: #89b4fa;
-  --color-sky: #89dceb;
-  --color-green: #a6e3a1;
-  --color-yellow: #f9e2af;
-  --color-peach: #fab387;
-  --color-mauve: #cba6f7;
-  --color-red: #f38ba8;
+  --color-crust: #232a2e;
+  --color-mantle: #2d353b;
+  --color-base: #343f44;
+  --color-surface-0: #3d484d;
+  --color-surface-1: #475258;
+  --color-surface-2: #56635f;
+  --color-overlay-0: #7a8478;
+  --color-subtext-0: #859289;
+  --color-subtext-1: #9da9a0;
+  --color-text: #d3c6aa;
+  --color-rosewater: #e6dfc8;
+  --color-blue: #7fbbb3;
+  --color-sky: #83c092;
+  --color-green: #a7c080;
+  --color-yellow: #dbbc7f;
+  --color-peach: #e69875;
+  --color-mauve: #d699b6;
+  --color-red: #e67e80;
+  --color-on-accent: #232a2e;
 }
 
 :root {
@@ -31,21 +33,21 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: #11111b;
-  color: #cdd6f4;
+  background-color: var(--color-crust);
+  color: var(--color-text);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 select {
   appearance: none;
   -webkit-appearance: none;
-  background-color: #1e1e2e;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a6adc8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-color: var(--color-base);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23859289' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 0.5rem center;
   padding-right: 1.5rem;
 }
 
 input[type="checkbox"] {
-  accent-color: #89b4fa;
+  accent-color: var(--color-blue);
 }

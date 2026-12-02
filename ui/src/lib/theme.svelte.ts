@@ -1,0 +1,131 @@
+import {
+  DEFAULT_THEME_CONFIG,
+  THEME_PRESETS,
+  THEME_STORAGE_KEY,
+  getPresetMeta,
+  isValidHexColor,
+  parseThemeConfig,
+  pickContrastForeground,
+  resolveThemeMode,
+  type ResolvedThemeMode,
+  type ThemeConfig,
+  type ThemeMode,
+  type ThemePresetId,
+} from "./theme-utils";
+
+export { THEME_PRESETS };
+export type { ResolvedThemeMode, ThemeConfig, ThemeMode, ThemePresetId };
+
+class ThemeStore {
+  preset = $state<ThemePresetId>(DEFAULT_THEME_CONFIG.preset);
+  mode = $state<ThemeMode>(DEFAULT_THEME_CONFIG.mode);
+  accentOverride = $state<string | null>(DEFAULT_THEME_CONFIG.accentOverride);
+  systemPrefersLight = $state(false);
+
+  private initialized = false;
+
+  resolvedMode = $derived<ResolvedThemeMode>(
+    resolveThemeMode(this.mode, this.systemPrefersLight)
+  );
+
+  currentPreset = $derived(getPresetMeta(this.preset));
+
+  activeAccent = $derived<string>(
+    this.accentOverride ??
+      (this.resolvedMode === "light"
+        ? this.currentPreset.light.accent
+        : this.currentPreset.dark.accent)
+  );
+
+  init() {
+    if (typeof window === "undefined" || this.initialized) return;
+    this.initialized = true;
+
+    const stored = parseThemeConfig(window.localStorage.getItem(THEME_STORAGE_KEY));
+    this.preset = stored.preset;
+    this.mode = stored.mode;
+    this.accentOverride = stored.accentOverride;
+
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    this.systemPrefersLight = mq.matches;
+
+    const onChange = (event: MediaQueryListEvent) => {
+      this.systemPrefersLight = event.matches;
+      if (this.mode === "system") {
+        this.applyToDom();
+      }
+    };
+    mq.addEventListener("change", onChange);
+
+    this.applyToDom();
+  }
+
+  setPreset(preset: ThemePresetId) {
+    this.preset = preset;
+    this.persist();
+    this.applyToDom();
+  }
+
+  setMode(mode: ThemeMode) {
+    this.mode = mode;
+    this.persist();
+    this.applyToDom();
+  }
+
+  setAccent(hex: string | null) {
+    if (hex === null) {
+      this.accentOverride = null;
+    } else if (isValidHexColor(hex)) {
+      this.accentOverride = hex.toLowerCase();
+    } else {
+      return;
+    }
+    this.persist();
+    this.applyToDom();
+  }
+
+  resetAll() {
+    this.preset = DEFAULT_THEME_CONFIG.preset;
+    this.mode = DEFAULT_THEME_CONFIG.mode;
+    this.accentOverride = null;
+    this.persist();
+    this.applyToDom();
+  }
+
+  private persist() {
+    if (typeof window === "undefined") return;
+    const payload: ThemeConfig = {
+      preset: this.preset,
+      mode: this.mode,
+      accentOverride: this.accentOverride,
+    };
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+
+  private applyToDom() {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    const resolved = this.resolvedMode;
+
+    root.dataset.theme = this.preset;
+    root.dataset.mode = resolved;
+    root.classList.toggle("dark", resolved === "dark");
+
+    if (this.accentOverride) {
+      root.style.setProperty("--color-blue", this.accentOverride);
+      root.style.setProperty(
+        "--color-on-accent",
+        pickContrastForeground(this.accentOverride)
+      );
+    } else {
+      root.style.removeProperty("--color-blue");
+      root.style.removeProperty("--color-on-accent");
+    }
+  }
+}
+
+export const themeStore = new ThemeStore();

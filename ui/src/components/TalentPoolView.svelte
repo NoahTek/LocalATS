@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { BriefcaseBusiness, FolderUp, Mail, Phone, Send, Trash2, UserPlus } from "@lucide/svelte";
+  import { BriefcaseBusiness, FolderUp, Mail, Phone, Send, UserPlus } from "@lucide/svelte";
   import type { CandidateProfile } from "../lib/api";
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
-
-  let confirmDeleteId = $state<number | null>(null);
 
   const sourceFilters: { value: string | null; label: string }[] = [
     { value: null, label: "All Sources" },
@@ -243,32 +241,6 @@
                 <Send class="size-3" />
                 <span>Submit</span>
               </button>
-              {#if confirmDeleteId === candidate.id}
-                <button
-                  type="button"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    confirmDeleteId = null;
-                    void ats.deleteCandidate(candidate.id);
-                  }}
-                  class="cursor-pointer rounded-md bg-red px-2 py-1 text-xs font-bold text-on-accent hover:brightness-110"
-                >
-                  Confirm
-                </button>
-              {:else}
-                <button
-                  type="button"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    confirmDeleteId = candidate.id;
-                  }}
-                  class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 p-1.5 text-red transition hover:border-red/60 hover:bg-red/10"
-                  title="Delete candidate"
-                  aria-label="Delete candidate"
-                >
-                  <Trash2 class="size-3.5" />
-                </button>
-              {/if}
             </div>
           </div>
         {/each}

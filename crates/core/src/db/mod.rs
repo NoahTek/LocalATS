@@ -9,7 +9,7 @@ use crate::models::{
     CandidateBoardCard, CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume,
     Client, EmploymentType, Job, JobApplication, JobStatus, NewCandidateProfile, NewClient,
     NewJob, NewJobApplication, NewPipelineStage, PipelineStage, StageType, SubmissionDetail,
-    UpdateCandidateProfile,
+    UpdateCandidateProfile, UpdateClient, UpdateJob,
 };
 use crate::services::resume::normalize_for_search;
 
@@ -215,6 +215,53 @@ impl Database {
         Ok(clients)
     }
 
+    pub fn update_client(&self, id: i64, patch: &UpdateClient) -> Result<Client> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            r#"
+            UPDATE clients
+            SET name = ?1,
+                website = ?2,
+                contact_name = ?3,
+                contact_email = ?4,
+                contact_phone = ?5,
+                fee_percentage = ?6,
+                notes = ?7,
+                status = COALESCE(?8, status),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?9
+            "#,
+            params![
+                patch.name.trim(),
+                patch.website,
+                patch.contact_name,
+                patch.contact_email,
+                patch.contact_phone,
+                patch.fee_percentage,
+                patch.notes,
+                patch.status,
+                id,
+            ],
+        )?;
+
+        if affected == 0 {
+            anyhow::bail!("Client {} not found", id);
+        }
+
+        drop(conn);
+        self.get_client(id)?
+            .context("Updated client not found")
+    }
+
+    pub fn delete_client(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM clients WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            anyhow::bail!("Client {} not found", id);
+        }
+        Ok(())
+    }
+
     // ─────────────────────────────────────────────────────────────
     // Job Methods
     // ─────────────────────────────────────────────────────────────
@@ -375,6 +422,60 @@ impl Database {
         }
 
         Ok(jobs)
+    }
+
+    pub fn update_job(&self, id: i64, patch: &UpdateJob) -> Result<Job> {
+        let conn = self.conn.lock().unwrap();
+        let emp_type = patch.employment_type.as_ref().map(|e| e.to_string());
+        let status = patch.status.as_ref().map(|s| s.to_string());
+
+        let affected = conn.execute(
+            r#"
+            UPDATE jobs
+            SET client_id = COALESCE(?1, client_id),
+                title = ?2,
+                department = ?3,
+                location = ?4,
+                employment_type = COALESCE(?5, employment_type),
+                salary_min = ?6,
+                salary_max = ?7,
+                currency = COALESCE(?8, currency),
+                status = COALESCE(?9, status),
+                description = ?10,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?11
+            "#,
+            params![
+                patch.client_id,
+                patch.title.trim(),
+                patch.department,
+                patch.location,
+                emp_type,
+                patch.salary_min,
+                patch.salary_max,
+                patch.currency,
+                status,
+                patch.description,
+                id,
+            ],
+        )?;
+
+        if affected == 0 {
+            anyhow::bail!("Job {} not found", id);
+        }
+
+        drop(conn);
+        self.get_job(id)?
+            .context("Updated job not found")
+    }
+
+    pub fn delete_job(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM jobs WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            anyhow::bail!("Job {} not found", id);
+        }
+        Ok(())
     }
 
     // ─────────────────────────────────────────────────────────────

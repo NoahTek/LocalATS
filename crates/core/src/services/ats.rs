@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use crate::db::Database;
 use crate::models::{
-    CandidateBoardCard, CandidateNote, CandidateProfile, CandidateResume, PipelineStage,
-    SubmissionDetail, UpdateCandidateProfile,
+    CandidateBoardCard, CandidateNote, CandidateProfile, CandidateResume, Client, Job,
+    PipelineStage, SubmissionDetail, UpdateCandidateProfile, UpdateClient, UpdateJob,
 };
 use crate::services::resume;
 
@@ -133,6 +133,53 @@ pub fn update_note(
         return Err("Note content cannot be empty.".to_string());
     }
     db.update_note(note_id, trimmed).map_err(err_str)
+}
+
+/// Normalize and update a client account.
+pub fn update_client(
+    db: &Database,
+    client_id: i64,
+    mut client: UpdateClient,
+) -> Result<Client, String> {
+    client.name = client.name.trim().to_string();
+    if client.name.is_empty() {
+        return Err("Client name cannot be empty.".to_string());
+    }
+    if let Some(status) = client.status.take() {
+        let trimmed = status.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            if !matches!(trimmed.as_str(), "active" | "archived") {
+                return Err(format!("Invalid client status: {status}"));
+            }
+            client.status = Some(trimmed);
+        }
+    }
+    db.update_client(client_id, &client).map_err(err_str)
+}
+
+/// Delete a client account and cascade-delete its jobs and applications.
+pub fn delete_client(db: &Database, client_id: i64) -> Result<(), String> {
+    db.delete_client(client_id).map_err(err_str)
+}
+
+/// Normalize and update a job requisition.
+pub fn update_job(db: &Database, job_id: i64, mut job: UpdateJob) -> Result<Job, String> {
+    job.title = job.title.trim().to_string();
+    if job.title.is_empty() {
+        return Err("Job title cannot be empty.".to_string());
+    }
+    job.currency = job
+        .currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    db.update_job(job_id, &job).map_err(err_str)
+}
+
+/// Delete a job requisition and cascade-delete its stages and applications.
+pub fn delete_job(db: &Database, job_id: i64) -> Result<(), String> {
+    db.delete_job(job_id).map_err(err_str)
 }
 
 /// Normalize and update a candidate profile.

@@ -5,12 +5,13 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, Reques
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use localats_core::db::Database;
 use localats_core::models::{
     CandidateNote, CandidatePoolEntry, CandidateProfile, Client, Job, JobApplication,
     NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCandidateProfile,
+    UpdateClient, UpdateJob,
 };
 use localats_core::services::ats::{
     self, CandidateDetails, IngestBatchResult, JobBoardData,
@@ -156,7 +157,9 @@ pub fn build_router(state: ServerState) -> Router {
     let api_routes = Router::new()
         .route("/health", get(health))
         .route("/clients", get(list_clients).post(create_client))
+        .route("/clients/{id}", put(update_client).delete(delete_client))
         .route("/jobs", get(list_jobs).post(create_job))
+        .route("/jobs/{id}", put(update_job).delete(delete_job))
         .route("/jobs/{id}/board", get(get_job_board))
         .route("/applications", post(submit_candidate_to_job))
         .route("/applications/{id}/move", post(move_candidate_stage))
@@ -268,6 +271,36 @@ async fn create_client(
     Ok(Json(res))
 }
 
+fn map_ats_err(msg: String) -> ApiError {
+    if msg.contains("not found") {
+        ApiError::not_found(msg)
+    } else {
+        ApiError::bad_request(msg)
+    }
+}
+
+async fn update_client(
+    State(state): State<ServerState>,
+    AxumPath(client_id): AxumPath<i64>,
+    Json(client): Json<UpdateClient>,
+) -> Result<Json<Client>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        ats::update_client(&db, client_id, client).map_err(map_ats_err)
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+async fn delete_client(
+    State(state): State<ServerState>,
+    AxumPath(client_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || ats::delete_client(&db, client_id).map_err(map_ats_err)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn list_jobs(
     State(state): State<ServerState>,
     Query(query): Query<ListJobsQuery>,
@@ -288,6 +321,25 @@ async fn create_job(
     let db = state.db.clone();
     let res = run_blocking(move || db.create_job(&job).map_err(|e| ApiError::bad_request(e.to_string()))).await?;
     Ok(Json(res))
+}
+
+async fn update_job(
+    State(state): State<ServerState>,
+    AxumPath(job_id): AxumPath<i64>,
+    Json(job): Json<UpdateJob>,
+) -> Result<Json<Job>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || ats::update_job(&db, job_id, job).map_err(map_ats_err)).await?;
+    Ok(Json(res))
+}
+
+async fn delete_job(
+    State(state): State<ServerState>,
+    AxumPath(job_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || ats::delete_job(&db, job_id).map_err(map_ats_err)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn get_job_board(

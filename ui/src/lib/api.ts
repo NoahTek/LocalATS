@@ -80,6 +80,10 @@ export interface NewClient {
   notes?: string | null;
 }
 
+export interface UpdateClient extends NewClient {
+  status?: string | null;
+}
+
 export interface Job {
   id: number;
   client_id: number;
@@ -98,6 +102,19 @@ export interface Job {
 
 export interface NewJob {
   client_id: number;
+  title: string;
+  department?: string | null;
+  location?: string | null;
+  employment_type?: EmploymentType | null;
+  salary_min?: number | null;
+  salary_max?: number | null;
+  currency?: string | null;
+  status?: JobStatus | null;
+  description?: string | null;
+}
+
+export interface UpdateJob {
+  client_id?: number | null;
   title: string;
   department?: string | null;
   location?: string | null;
@@ -289,6 +306,16 @@ export const api = {
       ? tauriInvoke<Client>("create_client", { client })
       : apiJson<Client>("/api/clients", "POST", client),
 
+  updateClient: (clientId: number, client: UpdateClient) =>
+    isTauri
+      ? tauriInvoke<Client>("update_client", { clientId, client })
+      : apiJson<Client>(`/api/clients/${clientId}`, "PUT", client),
+
+  deleteClient: (clientId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_client", { clientId })
+      : apiFetch<void>(`/api/clients/${clientId}`, { method: "DELETE" }),
+
   listJobs: (clientId?: number | null) => {
     if (isTauri) {
       return tauriInvoke<Job[]>("list_jobs", { clientId: clientId ?? null });
@@ -299,6 +326,16 @@ export const api = {
 
   createJob: (job: NewJob) =>
     isTauri ? tauriInvoke<Job>("create_job", { job }) : apiJson<Job>("/api/jobs", "POST", job),
+
+  updateJob: (jobId: number, job: UpdateJob) =>
+    isTauri
+      ? tauriInvoke<Job>("update_job", { jobId, job })
+      : apiJson<Job>(`/api/jobs/${jobId}`, "PUT", job),
+
+  deleteJob: (jobId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_job", { jobId })
+      : apiFetch<void>(`/api/jobs/${jobId}`, { method: "DELETE" }),
 
   getJobBoard: (jobId: number) =>
     isTauri

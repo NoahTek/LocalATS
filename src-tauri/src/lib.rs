@@ -20,8 +20,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_clients,
             commands::create_client,
+            commands::update_client,
+            commands::delete_client,
             commands::list_jobs,
             commands::create_job,
+            commands::update_job,
+            commands::delete_job,
             commands::get_job_board,
             commands::move_candidate_stage,
             commands::submit_candidate_to_job,

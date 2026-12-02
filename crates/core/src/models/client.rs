@@ -26,3 +26,15 @@ pub struct NewClient {
     pub fee_percentage: Option<f64>,
     pub notes: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateClient {
+    pub name: String,
+    pub website: Option<String>,
+    pub contact_name: Option<String>,
+    pub contact_email: Option<String>,
+    pub contact_phone: Option<String>,
+    pub fee_percentage: Option<f64>,
+    pub notes: Option<String>,
+    pub status: Option<String>,
+}

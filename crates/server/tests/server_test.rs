@@ -90,7 +90,7 @@ async fn test_spa_and_crud_endpoints() {
     let pool: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
     assert!(!pool.is_empty());
 
-    // 3. Create client via POST
+    // 3. Create, update, and delete client + job via REST endpoints
     let payload = serde_json::json!({ "name": "Browser Test Client" }).to_string();
     let res = app
         .clone()
@@ -110,6 +110,150 @@ async fn test_spa_and_crud_endpoints() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(client["name"], "Browser Test Client");
+    let client_id = client["id"].as_i64().unwrap();
+
+    // Update client via PUT
+    let update_client_payload = serde_json::json!({
+        "name": "Browser Test Client Updated",
+        "website": "https://updated.example.com",
+        "contact_name": "Alex",
+        "fee_percentage": 18.5
+    })
+    .to_string();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/clients/{client_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(update_client_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let updated_client: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(updated_client["name"], "Browser Test Client Updated");
+    assert_eq!(updated_client["fee_percentage"], 18.5);
+
+    // Create job, update via PUT, delete via DELETE
+    let create_job_payload = serde_json::json!({
+        "client_id": client_id,
+        "title": "Platform Engineer"
+    })
+    .to_string();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/jobs")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_job_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let job_id = job["id"].as_i64().unwrap();
+
+    let update_job_payload = serde_json::json!({
+        "title": "Staff Platform Engineer",
+        "status": "closed",
+        "employment_type": "contract",
+        "location": "Remote"
+    })
+    .to_string();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/jobs/{job_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(update_job_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let updated_job: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(updated_job["title"], "Staff Platform Engineer");
+    assert_eq!(updated_job["status"], "closed");
+    assert_eq!(updated_job["employment_type"], "contract");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/jobs/{job_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // Deleting missing job returns 404
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/jobs/{job_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Delete client via DELETE
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/clients/{client_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    // Deleting missing client returns 404
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/clients/{client_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

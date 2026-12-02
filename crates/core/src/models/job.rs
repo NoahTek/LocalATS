@@ -102,3 +102,17 @@ pub struct NewJob {
     pub status: Option<JobStatus>,
     pub description: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateJob {
+    pub client_id: Option<i64>,
+    pub title: String,
+    pub department: Option<String>,
+    pub location: Option<String>,
+    pub employment_type: Option<EmploymentType>,
+    pub salary_min: Option<f64>,
+    pub salary_max: Option<f64>,
+    pub currency: Option<String>,
+    pub status: Option<JobStatus>,
+    pub description: Option<String>,
+}

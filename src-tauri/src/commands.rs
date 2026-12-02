@@ -4,6 +4,7 @@ use localats_core::db::Database;
 use localats_core::models::{
     CandidateNote, CandidatePoolEntry, CandidateProfile, Client, Job, JobApplication,
     NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCandidateProfile,
+    UpdateClient, UpdateJob,
 };
 use localats_core::services::ats::{
     self, CandidateDetails, IngestBatchResult, JobBoardData,
@@ -28,6 +29,20 @@ pub fn create_client(db: State<'_, Database>, client: NewClient) -> Result<Clien
 }
 
 #[tauri::command]
+pub fn update_client(
+    db: State<'_, Database>,
+    client_id: i64,
+    client: UpdateClient,
+) -> Result<Client, String> {
+    ats::update_client(&db, client_id, client)
+}
+
+#[tauri::command]
+pub fn delete_client(db: State<'_, Database>, client_id: i64) -> Result<(), String> {
+    ats::delete_client(&db, client_id)
+}
+
+#[tauri::command]
 pub fn list_jobs(db: State<'_, Database>, client_id: Option<i64>) -> Result<Vec<Job>, String> {
     db.list_jobs(client_id).map_err(err_str)
 }
@@ -35,6 +50,20 @@ pub fn list_jobs(db: State<'_, Database>, client_id: Option<i64>) -> Result<Vec<
 #[tauri::command]
 pub fn create_job(db: State<'_, Database>, job: NewJob) -> Result<Job, String> {
     db.create_job(&job).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn update_job(
+    db: State<'_, Database>,
+    job_id: i64,
+    job: UpdateJob,
+) -> Result<Job, String> {
+    ats::update_job(&db, job_id, job)
+}
+
+#[tauri::command]
+pub fn delete_job(db: State<'_, Database>, job_id: i64) -> Result<(), String> {
+    ats::delete_job(&db, job_id)
 }
 
 #[tauri::command]
@@ -300,5 +329,107 @@ mod tests {
         // Delete candidate
         ats::delete_candidate(&db, target.id).unwrap();
         assert!(ats::get_candidate_details(&db, target.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_client_and_job_update_and_delete() {
+        use localats_core::models::{EmploymentType, JobStatus, UpdateClient, UpdateJob};
+
+        let db = Database::open_in_memory().expect("in-memory db");
+        seed_sample_data_if_empty(&db).expect("seed");
+
+        let clients = db.list_clients().unwrap();
+        let client = &clients[0];
+
+        // Blank client name rejected
+        assert!(ats::update_client(
+            &db,
+            client.id,
+            UpdateClient {
+                name: "   ".to_string(),
+                website: None,
+                contact_name: None,
+                contact_email: None,
+                contact_phone: None,
+                fee_percentage: None,
+                notes: None,
+                status: None,
+            },
+        )
+        .is_err());
+
+        let updated_client = ats::update_client(
+            &db,
+            client.id,
+            UpdateClient {
+                name: "  Renamed Client  ".to_string(),
+                website: Some("https://renamed.example.com".to_string()),
+                contact_name: Some("Priya".to_string()),
+                contact_email: Some("priya@renamed.example.com".to_string()),
+                contact_phone: Some("+91 99999 00000".to_string()),
+                fee_percentage: Some(22.5),
+                notes: Some("Updated notes".to_string()),
+                status: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(updated_client.name, "Renamed Client");
+        assert_eq!(updated_client.fee_percentage, Some(22.5));
+
+        let jobs = db.list_jobs(Some(client.id)).unwrap();
+        let job = &jobs[0];
+
+        // Blank job title rejected
+        assert!(ats::update_job(
+            &db,
+            job.id,
+            UpdateJob {
+                client_id: None,
+                title: "  ".to_string(),
+                department: None,
+                location: None,
+                employment_type: None,
+                salary_min: None,
+                salary_max: None,
+                currency: None,
+                status: None,
+                description: None,
+            },
+        )
+        .is_err());
+
+        let updated_job = ats::update_job(
+            &db,
+            job.id,
+            UpdateJob {
+                client_id: Some(client.id),
+                title: "  Principal Engineer  ".to_string(),
+                department: Some("Platform".to_string()),
+                location: Some("Remote".to_string()),
+                employment_type: Some(EmploymentType::Contract),
+                salary_min: Some(4000000.0),
+                salary_max: Some(6000000.0),
+                currency: Some("USD".to_string()),
+                status: Some(JobStatus::Draft),
+                description: Some("Updated role summary".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(updated_job.title, "Principal Engineer");
+        assert_eq!(updated_job.employment_type, EmploymentType::Contract);
+        assert_eq!(updated_job.status, JobStatus::Draft);
+        assert_eq!(updated_job.currency, "USD");
+
+        // Deleting a job removes it and its stages while keeping candidates
+        let cand_count_before = db.list_candidate_profiles(None).unwrap().len();
+        ats::delete_job(&db, job.id).unwrap();
+        assert!(db.get_job(job.id).unwrap().is_none());
+        assert!(db.list_stages_for_job(job.id).unwrap().is_empty());
+
+        // Deleting a client cascades remaining jobs while keeping candidates
+        ats::delete_client(&db, client.id).unwrap();
+        assert!(db.get_client(client.id).unwrap().is_none());
+        assert!(db.list_jobs(Some(client.id)).unwrap().is_empty());
+        assert_eq!(db.list_candidate_profiles(None).unwrap().len(), cand_count_before);
     }
 }

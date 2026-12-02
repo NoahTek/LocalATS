@@ -17,6 +17,8 @@ import {
   type PreviewIngestResult,
   type ResumePreviewItem,
   type UpdateCandidateProfile,
+  type UpdateClient,
+  type UpdateJob,
 } from "./api";
 
 export type AppTab = "pipeline" | "talent_pool" | "clients";
@@ -109,7 +111,7 @@ class AtsStore {
   async init() {
     this.loading = true;
     try {
-      await Promise.all([this.refreshClients(), this.refreshTalentPool()]);
+      await Promise.all([this.refreshClients(true), this.refreshTalentPool()]);
       const firstCard = this.boardCards[0];
       const firstCandidate = this.talentPool[0];
       if (firstCard) {
@@ -124,10 +126,13 @@ class AtsStore {
     }
   }
 
-  async refreshClients() {
+  async refreshClients(autoSelectFirst = false) {
     const clients = await api.listClients();
     this.clients = clients;
-    if (this.selectedClientId === null && clients.length > 0) {
+    if (this.selectedClientId !== null && !clients.some((c) => c.id === this.selectedClientId)) {
+      this.selectedClientId = clients[0]?.id ?? null;
+      this.selectedJobId = null;
+    } else if (autoSelectFirst && this.selectedClientId === null && clients.length > 0) {
       this.selectedClientId = clients[0].id;
     }
     await this.refreshJobs();
@@ -329,12 +334,82 @@ class AtsStore {
     return client;
   }
 
+  async updateClient(clientId: number, payload: UpdateClient) {
+    try {
+      const client = await api.updateClient(clientId, payload);
+      await this.refreshClients();
+      if (this.selectedCandidateId !== null) {
+        await this.selectCandidate(this.selectedCandidateId);
+      }
+      this.showNotice("success", `Client "${client.name}" updated.`);
+      return client;
+    } catch (e) {
+      this.showNotice("error", `Failed to update client: ${String(e)}`);
+      throw e;
+    }
+  }
+
+  async deleteClient(clientId: number) {
+    const targetName = this.clients.find((c) => c.id === clientId)?.name;
+    try {
+      await api.deleteClient(clientId);
+      await Promise.all([this.refreshClients(), this.refreshTalentPool()]);
+      if (this.selectedCandidateId !== null) {
+        await this.selectCandidate(this.selectedCandidateId);
+      }
+      this.showNotice(
+        "success",
+        targetName ? `Client "${targetName}" deleted.` : "Client deleted."
+      );
+    } catch (e) {
+      this.showNotice("error", `Failed to delete client: ${String(e)}`);
+    }
+  }
+
   async createJob(payload: NewJob) {
     const job = await api.createJob(payload);
+    if (this.selectedClientId !== null && this.selectedClientId !== job.client_id) {
+      this.selectedClientId = job.client_id;
+    }
     await this.refreshJobs();
     await this.selectJob(job.id);
     this.showNotice("success", `Requisition "${job.title}" created.`);
     return job;
+  }
+
+  async updateJob(jobId: number, payload: UpdateJob) {
+    try {
+      const job = await api.updateJob(jobId, payload);
+      await this.refreshJobs();
+      if (this.selectedCandidateId !== null) {
+        await this.selectCandidate(this.selectedCandidateId);
+      }
+      this.showNotice("success", `Requisition "${job.title}" updated.`);
+      return job;
+    } catch (e) {
+      this.showNotice("error", `Failed to update requisition: ${String(e)}`);
+      throw e;
+    }
+  }
+
+  async deleteJob(jobId: number) {
+    const targetTitle = this.jobs.find((j) => j.id === jobId)?.title;
+    try {
+      await api.deleteJob(jobId);
+      if (this.selectedJobId === jobId) {
+        this.selectedJobId = null;
+      }
+      await Promise.all([this.refreshJobs(), this.refreshTalentPool()]);
+      if (this.selectedCandidateId !== null) {
+        await this.selectCandidate(this.selectedCandidateId);
+      }
+      this.showNotice(
+        "success",
+        targetTitle ? `Requisition "${targetTitle}" deleted.` : "Requisition deleted."
+      );
+    } catch (e) {
+      this.showNotice("error", `Failed to delete requisition: ${String(e)}`);
+    }
   }
 
   async createCandidate(payload: NewCandidateProfile) {

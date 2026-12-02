@@ -2,8 +2,8 @@ use std::path::Path;
 
 use localats_core::db::Database;
 use localats_core::models::{
-    CandidateNote, CandidatePoolEntry, CandidateProfile, Client, Job, JobApplication,
-    NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCandidateProfile,
+    CandidateNote, CandidatePoolEntry, CandidateProfile, Client, ClientNote, Job, JobApplication,
+    JobNote, NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCandidateProfile,
     UpdateClient, UpdateJob,
 };
 use localats_core::services::ats::{
@@ -191,6 +191,62 @@ pub fn update_note(
 #[tauri::command]
 pub fn delete_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
     db.delete_note(note_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn list_client_notes(db: State<'_, Database>, client_id: i64) -> Result<Vec<ClientNote>, String> {
+    db.list_client_notes(client_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn add_client_note(
+    db: State<'_, Database>,
+    client_id: i64,
+    content: String,
+) -> Result<ClientNote, String> {
+    ats::add_client_note(&db, client_id, &content)
+}
+
+#[tauri::command]
+pub fn update_client_note(
+    db: State<'_, Database>,
+    note_id: i64,
+    content: String,
+) -> Result<ClientNote, String> {
+    ats::update_client_note(&db, note_id, &content)
+}
+
+#[tauri::command]
+pub fn delete_client_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
+    db.delete_client_note(note_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn list_job_notes(db: State<'_, Database>, job_id: i64) -> Result<Vec<JobNote>, String> {
+    db.list_job_notes(job_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn add_job_note(
+    db: State<'_, Database>,
+    job_id: i64,
+    content: String,
+) -> Result<JobNote, String> {
+    ats::add_job_note(&db, job_id, &content)
+}
+
+#[tauri::command]
+pub fn update_job_note(
+    db: State<'_, Database>,
+    note_id: i64,
+    content: String,
+) -> Result<JobNote, String> {
+    ats::update_job_note(&db, note_id, &content)
+}
+
+#[tauri::command]
+pub fn delete_job_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
+    db.delete_job_note(note_id).map_err(err_str)
 }
 
 #[tauri::command]
@@ -431,5 +487,40 @@ mod tests {
         assert!(db.get_client(client.id).unwrap().is_none());
         assert!(db.list_jobs(Some(client.id)).unwrap().is_empty());
         assert_eq!(db.list_candidate_profiles(None).unwrap().len(), cand_count_before);
+    }
+
+    #[test]
+    fn test_client_and_job_notes_crud_and_cascade() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        seed_sample_data_if_empty(&db).expect("seed");
+
+        let client = db.list_clients().unwrap().into_iter().next().unwrap();
+        let job = db.list_jobs(Some(client.id)).unwrap().into_iter().next().unwrap();
+
+        assert!(ats::add_client_note(&db, client.id, "   ").is_err());
+        let c_note = ats::add_client_note(&db, client.id, "  Fee agreed at 18%  ").unwrap();
+        assert_eq!(c_note.content, "Fee agreed at 18%");
+        let c_edited = ats::update_client_note(&db, c_note.id, "Fee updated to 20%").unwrap();
+        assert_eq!(c_edited.content, "Fee updated to 20%");
+        assert_eq!(db.list_client_notes(client.id).unwrap().len(), 1);
+
+        assert!(ats::add_job_note(&db, job.id, "   ").is_err());
+        let j_note = ats::add_job_note(&db, job.id, "  Prioritize Rust + SQLite  ").unwrap();
+        assert_eq!(j_note.content, "Prioritize Rust + SQLite");
+        let j_edited = ats::update_job_note(&db, j_note.id, "Prioritize distributed systems").unwrap();
+        assert_eq!(j_edited.content, "Prioritize distributed systems");
+        assert_eq!(db.list_job_notes(job.id).unwrap().len(), 1);
+
+        db.delete_job_note(j_note.id).unwrap();
+        assert!(db.list_job_notes(job.id).unwrap().is_empty());
+
+        let j_note_2 = ats::add_job_note(&db, job.id, "Cascade check").unwrap();
+        assert_eq!(db.list_job_notes(job.id).unwrap().len(), 1);
+        ats::delete_job(&db, job.id).unwrap();
+        assert!(db.list_job_notes(job.id).unwrap().is_empty());
+        assert!(db.delete_job_note(j_note_2.id).is_err());
+
+        ats::delete_client(&db, client.id).unwrap();
+        assert!(db.list_client_notes(client.id).unwrap().is_empty());
     }
 }

@@ -210,6 +210,20 @@ export interface CandidateNote {
   created_at: string;
 }
 
+export interface ClientNote {
+  id: number;
+  client_id: number;
+  content: string;
+  created_at: string;
+}
+
+export interface JobNote {
+  id: number;
+  job_id: number;
+  content: string;
+  created_at: string;
+}
+
 export interface CandidateResume {
   id: number;
   candidate_profile_id: number;
@@ -437,6 +451,46 @@ export const api = {
     isTauri
       ? tauriInvoke<void>("delete_note", { noteId })
       : apiFetch<void>(`/api/notes/${noteId}`, { method: "DELETE" }),
+
+  listClientNotes: (clientId: number) =>
+    isTauri
+      ? tauriInvoke<ClientNote[]>("list_client_notes", { clientId })
+      : apiFetch<ClientNote[]>(`/api/clients/${clientId}/notes`),
+
+  addClientNote: (clientId: number, content: string) =>
+    isTauri
+      ? tauriInvoke<ClientNote>("add_client_note", { clientId, content })
+      : apiJson<ClientNote>(`/api/clients/${clientId}/notes`, "POST", { content }),
+
+  updateClientNote: (noteId: number, content: string) =>
+    isTauri
+      ? tauriInvoke<ClientNote>("update_client_note", { noteId, content })
+      : apiJson<ClientNote>(`/api/client-notes/${noteId}`, "PATCH", { content }),
+
+  deleteClientNote: (noteId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_client_note", { noteId })
+      : apiFetch<void>(`/api/client-notes/${noteId}`, { method: "DELETE" }),
+
+  listJobNotes: (jobId: number) =>
+    isTauri
+      ? tauriInvoke<JobNote[]>("list_job_notes", { jobId })
+      : apiFetch<JobNote[]>(`/api/jobs/${jobId}/notes`),
+
+  addJobNote: (jobId: number, content: string) =>
+    isTauri
+      ? tauriInvoke<JobNote>("add_job_note", { jobId, content })
+      : apiJson<JobNote>(`/api/jobs/${jobId}/notes`, "POST", { content }),
+
+  updateJobNote: (noteId: number, content: string) =>
+    isTauri
+      ? tauriInvoke<JobNote>("update_job_note", { noteId, content })
+      : apiJson<JobNote>(`/api/job-notes/${noteId}`, "PATCH", { content }),
+
+  deleteJobNote: (noteId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_job_note", { noteId })
+      : apiFetch<void>(`/api/job-notes/${noteId}`, { method: "DELETE" }),
 
   ingestResumes: (paths: string[]) =>
     tauriInvoke<IngestBatchResult>("ingest_resumes", { paths }),

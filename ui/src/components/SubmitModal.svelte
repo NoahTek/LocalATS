@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ArrowRight, X } from "@lucide/svelte";
   import { api, type Job } from "../lib/api";
+  import { formatSalary } from "../lib/format";
   import { ats } from "../lib/state.svelte";
 
   let selectedClientId = $state<number>(0);
@@ -29,22 +30,6 @@
     } else {
       selectedJobId = jobs[0]?.id ?? 0;
     }
-  }
-
-  function formatSalary(job: Job): string {
-    const min = job.salary_min;
-    const max = job.salary_max;
-    const currency = job.currency || "INR";
-    if (min === null && max === null) return "Competitive";
-    if (currency === "INR") {
-      const fmt = (v: number) => `₹${(v / 100000).toFixed(1).replace(/\.0$/, "")}L`;
-      if (min !== null && max !== null) return `${fmt(min)} - ${fmt(max)}`;
-      return min !== null ? `${fmt(min)}+` : `Up to ${fmt(max!)}`;
-    }
-    if (min !== null && max !== null) {
-      return `${currency} ${min.toLocaleString()} - ${max.toLocaleString()}`;
-    }
-    return `${currency} ${(min ?? max ?? 0).toLocaleString()}`;
   }
 
   async function confirm() {
@@ -133,7 +118,9 @@
                       {job.department ?? "General"} • {job.location ?? "Remote"}
                     </div>
                   </div>
-                  <span class="text-xs font-semibold text-green">{formatSalary(job)}</span>
+                  <span class="text-xs font-semibold text-green">
+                    {formatSalary(job.salary_min, job.salary_max, job.currency)}
+                  </span>
                 </button>
               {/each}
             </div>

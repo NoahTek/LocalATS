@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ArrowRight, Search, Star, X } from "@lucide/svelte";
   import type { CandidateBoardCard, StageType } from "../lib/api";
+  import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
 
   let draggingApplicationId = $state<number | null>(null);
@@ -97,15 +98,6 @@
       return ats.stages[idx + 1].id;
     }
     return null;
-  }
-
-  function parseTags(tags: string | null): string[] {
-    if (!tags) return [];
-    return tags
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean)
-      .slice(0, 3);
   }
 
   function handleDragStart(e: DragEvent, card: CandidateBoardCard) {
@@ -355,7 +347,7 @@
               {#each stageCards as card, idx (card.application_id)}
                 {@const selected = ats.selectedCandidateId === card.candidate_profile_id}
                 {@const nextId = nextStageId(stage.id)}
-                {@const tags = parseTags(card.tags)}
+                {@const tags = parseTags(card.tags, 3)}
                 {@const showLineBefore = isDropTarget && dropInsertIndex === idx}
 
                 {#if showLineBefore}

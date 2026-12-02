@@ -7,9 +7,9 @@ use crate::get_app_data_dir;
 
 use crate::models::{
     CandidateBoardCard, CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume,
-    Client, EmploymentType, Job, JobApplication, JobStatus, NewCandidateProfile, NewClient,
-    NewJob, NewJobApplication, NewPipelineStage, PipelineStage, StageType, SubmissionDetail,
-    UpdateCandidateProfile, UpdateClient, UpdateJob,
+    Client, ClientNote, EmploymentType, Job, JobApplication, JobNote, JobStatus,
+    NewCandidateProfile, NewClient, NewJob, NewJobApplication, NewPipelineStage, PipelineStage,
+    StageType, SubmissionDetail, UpdateCandidateProfile, UpdateClient, UpdateJob,
 };
 use crate::services::resume::normalize_for_search;
 
@@ -1275,6 +1275,127 @@ impl Database {
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(notes)
+    }
+
+    fn insert_entity_note(
+        &self,
+        table: &str,
+        fk_col: &str,
+        entity_id: i64,
+        content: &str,
+    ) -> Result<(i64, i64, String, chrono::DateTime<chrono::Utc>)> {
+        let conn = self.conn.lock().unwrap();
+        let insert_sql = format!("INSERT INTO {table} ({fk_col}, content) VALUES (?1, ?2)");
+        conn.execute(&insert_sql, params![entity_id, content])?;
+        let id = conn.last_insert_rowid();
+        let select_sql = format!("SELECT id, {fk_col}, content, created_at FROM {table} WHERE id = ?1");
+        let mut stmt = conn.prepare(&select_sql)?;
+        let row = stmt.query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(row)
+    }
+
+    fn update_entity_note(
+        &self,
+        table: &str,
+        fk_col: &str,
+        note_id: i64,
+        content: &str,
+    ) -> Result<(i64, i64, String, chrono::DateTime<chrono::Utc>)> {
+        let conn = self.conn.lock().unwrap();
+        let update_sql = format!("UPDATE {table} SET content = ?1 WHERE id = ?2");
+        let affected = conn.execute(&update_sql, params![content, note_id])?;
+        if affected == 0 {
+            anyhow::bail!("Note {} not found", note_id);
+        }
+        let select_sql = format!("SELECT id, {fk_col}, content, created_at FROM {table} WHERE id = ?1");
+        let mut stmt = conn.prepare(&select_sql)?;
+        let row = stmt.query_row(params![note_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(row)
+    }
+
+    fn delete_entity_note(&self, table: &str, note_id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let delete_sql = format!("DELETE FROM {table} WHERE id = ?1");
+        let affected = conn.execute(&delete_sql, params![note_id])?;
+        if affected == 0 {
+            anyhow::bail!("Note {} not found", note_id);
+        }
+        Ok(())
+    }
+
+    fn list_entity_notes(
+        &self,
+        table: &str,
+        fk_col: &str,
+        entity_id: i64,
+    ) -> Result<Vec<(i64, i64, String, chrono::DateTime<chrono::Utc>)>> {
+        let conn = self.conn.lock().unwrap();
+        let select_sql = format!(
+            "SELECT id, {fk_col}, content, created_at FROM {table} WHERE {fk_col} = ?1 ORDER BY created_at DESC, id DESC"
+        );
+        let mut stmt = conn.prepare(&select_sql)?;
+        let rows = stmt
+            .query_map(params![entity_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn add_client_note(&self, client_id: i64, content: &str) -> Result<ClientNote> {
+        let (id, client_id, content, created_at) =
+            self.insert_entity_note("client_notes", "client_id", client_id, content)?;
+        Ok(ClientNote { id, client_id, content, created_at })
+    }
+
+    pub fn update_client_note(&self, note_id: i64, content: &str) -> Result<ClientNote> {
+        let (id, client_id, content, created_at) =
+            self.update_entity_note("client_notes", "client_id", note_id, content)?;
+        Ok(ClientNote { id, client_id, content, created_at })
+    }
+
+    pub fn delete_client_note(&self, note_id: i64) -> Result<()> {
+        self.delete_entity_note("client_notes", note_id)
+    }
+
+    pub fn list_client_notes(&self, client_id: i64) -> Result<Vec<ClientNote>> {
+        let rows = self.list_entity_notes("client_notes", "client_id", client_id)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, client_id, content, created_at)| ClientNote {
+                id,
+                client_id,
+                content,
+                created_at,
+            })
+            .collect())
+    }
+
+    pub fn add_job_note(&self, job_id: i64, content: &str) -> Result<JobNote> {
+        let (id, job_id, content, created_at) =
+            self.insert_entity_note("job_notes", "job_id", job_id, content)?;
+        Ok(JobNote { id, job_id, content, created_at })
+    }
+
+    pub fn update_job_note(&self, note_id: i64, content: &str) -> Result<JobNote> {
+        let (id, job_id, content, created_at) =
+            self.update_entity_note("job_notes", "job_id", note_id, content)?;
+        Ok(JobNote { id, job_id, content, created_at })
+    }
+
+    pub fn delete_job_note(&self, note_id: i64) -> Result<()> {
+        self.delete_entity_note("job_notes", note_id)
+    }
+
+    pub fn list_job_notes(&self, job_id: i64) -> Result<Vec<JobNote>> {
+        let rows = self.list_entity_notes("job_notes", "job_id", job_id)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, job_id, content, created_at)| JobNote {
+                id,
+                job_id,
+                content,
+                created_at,
+            })
+            .collect())
     }
 
     // ─────────────────────────────────────────────────────────────

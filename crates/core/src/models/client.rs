@@ -38,3 +38,11 @@ pub struct UpdateClient {
     pub notes: Option<String>,
     pub status: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientNote {
+    pub id: i64,
+    pub client_id: i64,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}

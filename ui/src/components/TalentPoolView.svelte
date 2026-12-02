@@ -1,6 +1,7 @@
 <script lang="ts">
   import { BriefcaseBusiness, FolderUp, Mail, Phone, Send, Trash2, UserPlus } from "@lucide/svelte";
   import type { CandidateProfile } from "../lib/api";
+  import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
 
   let confirmDeleteId = $state<number | null>(null);
@@ -35,15 +36,6 @@
   function headline(c: CandidateProfile): string {
     if (c.current_title && c.current_company) return `${c.current_title} @ ${c.current_company}`;
     return c.current_title ?? c.current_company ?? "Available";
-  }
-
-  function parseTags(tags: string | null): string[] {
-    if (!tags) return [];
-    return tags
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean)
-      .slice(0, 3);
   }
 
   function splitSnippet(snippet: string): { text: string; match: boolean }[] {
@@ -145,7 +137,7 @@
       {:else}
         {#each ats.talentPool as candidate (candidate.id)}
           {@const selected = ats.selectedCandidateId === candidate.id}
-          {@const tags = parseTags(candidate.tags)}
+          {@const tags = parseTags(candidate.tags, 3)}
 
           <div
             role="button"

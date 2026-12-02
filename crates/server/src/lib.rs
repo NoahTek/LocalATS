@@ -9,8 +9,8 @@ use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use localats_core::db::Database;
 use localats_core::models::{
-    CandidateNote, CandidatePoolEntry, CandidateProfile, Client, Job, JobApplication,
-    NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCandidateProfile,
+    CandidateNote, CandidatePoolEntry, CandidateProfile, Client, ClientNote, Job, JobApplication,
+    JobNote, NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCandidateProfile,
     UpdateClient, UpdateJob,
 };
 use localats_core::services::ats::{
@@ -158,9 +158,13 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/health", get(health))
         .route("/clients", get(list_clients).post(create_client))
         .route("/clients/{id}", put(update_client).delete(delete_client))
+        .route("/clients/{id}/notes", get(list_client_notes).post(add_client_note))
+        .route("/client-notes/{id}", patch(update_client_note).delete(delete_client_note))
         .route("/jobs", get(list_jobs).post(create_job))
         .route("/jobs/{id}", put(update_job).delete(delete_job))
         .route("/jobs/{id}/board", get(get_job_board))
+        .route("/jobs/{id}/notes", get(list_job_notes).post(add_job_note))
+        .route("/job-notes/{id}", patch(update_job_note).delete(delete_job_note))
         .route("/applications", post(submit_candidate_to_job))
         .route("/applications/{id}/move", post(move_candidate_stage))
         .route("/applications/{id}/rating", patch(update_application_rating))
@@ -533,6 +537,110 @@ async fn delete_note(
     run_blocking(move || {
         db.delete_note(note_id)
             .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_client_notes(
+    State(state): State<ServerState>,
+    AxumPath(client_id): AxumPath<i64>,
+) -> Result<Json<Vec<ClientNote>>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        db.list_client_notes(client_id)
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+async fn add_client_note(
+    State(state): State<ServerState>,
+    AxumPath(client_id): AxumPath<i64>,
+    Json(body): Json<UpdateNoteBody>,
+) -> Result<Json<ClientNote>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        ats::add_client_note(&db, client_id, &body.content).map_err(ApiError::bad_request)
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+async fn update_client_note(
+    State(state): State<ServerState>,
+    AxumPath(note_id): AxumPath<i64>,
+    Json(body): Json<UpdateNoteBody>,
+) -> Result<Json<ClientNote>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        ats::update_client_note(&db, note_id, &body.content).map_err(map_ats_err)
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+async fn delete_client_note(
+    State(state): State<ServerState>,
+    AxumPath(note_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        db.delete_client_note(note_id)
+            .map_err(|e| map_ats_err(e.to_string()))
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_job_notes(
+    State(state): State<ServerState>,
+    AxumPath(job_id): AxumPath<i64>,
+) -> Result<Json<Vec<JobNote>>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        db.list_job_notes(job_id)
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+async fn add_job_note(
+    State(state): State<ServerState>,
+    AxumPath(job_id): AxumPath<i64>,
+    Json(body): Json<UpdateNoteBody>,
+) -> Result<Json<JobNote>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        ats::add_job_note(&db, job_id, &body.content).map_err(ApiError::bad_request)
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+async fn update_job_note(
+    State(state): State<ServerState>,
+    AxumPath(note_id): AxumPath<i64>,
+    Json(body): Json<UpdateNoteBody>,
+) -> Result<Json<JobNote>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        ats::update_job_note(&db, note_id, &body.content).map_err(map_ats_err)
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+async fn delete_job_note(
+    State(state): State<ServerState>,
+    AxumPath(note_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        db.delete_job_note(note_id)
+            .map_err(|e| map_ats_err(e.to_string()))
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

@@ -116,3 +116,11 @@ pub struct UpdateJob {
     pub status: Option<JobStatus>,
     pub description: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct JobNote {
+    pub id: i64,
+    pub job_id: i64,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}

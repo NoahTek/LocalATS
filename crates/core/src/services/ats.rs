@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use crate::db::Database;
 use crate::models::{
-    CandidateBoardCard, CandidateNote, CandidateProfile, CandidateResume, Client, Job,
-    PipelineStage, SubmissionDetail, UpdateCandidateProfile, UpdateClient, UpdateJob,
+    CandidateBoardCard, CandidateNote, CandidateProfile, CandidateResume, Client, ClientNote, Job,
+    JobNote, PipelineStage, SubmissionDetail, UpdateCandidateProfile, UpdateClient, UpdateJob,
 };
 use crate::services::resume;
 
@@ -107,6 +107,14 @@ pub fn get_candidate_details(
     }))
 }
 
+fn validate_note_content(content: &str) -> Result<&str, String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("Note content cannot be empty.".to_string());
+    }
+    Ok(trimmed)
+}
+
 /// Validate and append a recruiter note for a candidate.
 pub fn add_note(
     db: &Database,
@@ -114,10 +122,7 @@ pub fn add_note(
     job_application_id: Option<i64>,
     content: &str,
 ) -> Result<CandidateNote, String> {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return Err("Note content cannot be empty.".to_string());
-    }
+    let trimmed = validate_note_content(content)?;
     db.add_note(candidate_id, job_application_id, trimmed)
         .map_err(err_str)
 }
@@ -128,11 +133,48 @@ pub fn update_note(
     note_id: i64,
     content: &str,
 ) -> Result<CandidateNote, String> {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return Err("Note content cannot be empty.".to_string());
-    }
+    let trimmed = validate_note_content(content)?;
     db.update_note(note_id, trimmed).map_err(err_str)
+}
+
+/// Validate and append a timestamped note for a client account.
+pub fn add_client_note(
+    db: &Database,
+    client_id: i64,
+    content: &str,
+) -> Result<ClientNote, String> {
+    let trimmed = validate_note_content(content)?;
+    db.add_client_note(client_id, trimmed).map_err(err_str)
+}
+
+/// Validate and update an existing client note.
+pub fn update_client_note(
+    db: &Database,
+    note_id: i64,
+    content: &str,
+) -> Result<ClientNote, String> {
+    let trimmed = validate_note_content(content)?;
+    db.update_client_note(note_id, trimmed).map_err(err_str)
+}
+
+/// Validate and append a timestamped note for a job requisition.
+pub fn add_job_note(
+    db: &Database,
+    job_id: i64,
+    content: &str,
+) -> Result<JobNote, String> {
+    let trimmed = validate_note_content(content)?;
+    db.add_job_note(job_id, trimmed).map_err(err_str)
+}
+
+/// Validate and update an existing job note.
+pub fn update_job_note(
+    db: &Database,
+    note_id: i64,
+    content: &str,
+) -> Result<JobNote, String> {
+    let trimmed = validate_note_content(content)?;
+    db.update_job_note(note_id, trimmed).map_err(err_str)
 }
 
 /// Normalize and update a client account.

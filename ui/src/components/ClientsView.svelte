@@ -9,6 +9,7 @@
     X,
   } from "@lucide/svelte";
   import type { Client, EmploymentType, Job, JobStatus } from "../lib/api";
+  import { employmentLabel, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
 
   interface ClientDraft {
@@ -239,41 +240,6 @@
       savingJobEdit = false;
     }
   }
-
-  function formatSalary(min: number | null, max: number | null, currency: string): string {
-    if (min === null && max === null) return "Competitive";
-    if (currency === "INR") {
-      const fmt = (v: number) => `₹${(v / 100000).toFixed(1).replace(/\.0$/, "")}L`;
-      if (min !== null && max !== null) return `${fmt(min)} - ${fmt(max)}`;
-      return min !== null ? `${fmt(min)}+` : `Up to ${fmt(max!)}`;
-    }
-    if (min !== null && max !== null) return `${currency} ${min.toLocaleString()} - ${max.toLocaleString()}`;
-    return `${currency} ${(min ?? max ?? 0).toLocaleString()}`;
-  }
-
-  function jobStatusBadgeClass(status: JobStatus): string {
-    switch (status) {
-      case "open":
-        return "bg-surface-0 text-blue";
-      case "closed":
-        return "bg-red/15 text-red";
-      case "draft":
-        return "bg-yellow/15 text-yellow";
-    }
-  }
-
-  function employmentLabel(t: EmploymentType): string {
-    switch (t) {
-      case "full_time":
-        return "Full-time";
-      case "contract":
-        return "Contract";
-      case "part_time":
-        return "Part-time";
-      case "internship":
-        return "Internship";
-    }
-  }
 </script>
 
 {#snippet clientFormFields(draft: ClientDraft)}
@@ -499,12 +465,14 @@
             onclick={() => {
               confirmDeleteClientId = null;
               void ats.selectClient(client.id);
+              void ats.openClientTab(client.id, { focus: true });
             }}
             onkeydown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
                 confirmDeleteClientId = null;
                 void ats.selectClient(client.id);
+                void ats.openClientTab(client.id, { focus: true });
               }
             }}
             class={`mb-1.5 flex w-full cursor-pointer flex-col gap-1 rounded-md border p-3 text-left transition ${
@@ -686,7 +654,23 @@
               </div>
             </form>
           {:else}
-            <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-surface-0 bg-base p-4">
+            {@const jobActive = ats.inspectorEntity === "job" && ats.inspectedJobId === job.id}
+            <div
+              role="button"
+              tabindex="0"
+              onclick={() => void ats.openJobTab(job.id, { focus: true })}
+              onkeydown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  void ats.openJobTab(job.id, { focus: true });
+                }
+              }}
+              class={`flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-lg border p-4 transition ${
+                jobActive
+                  ? "border-blue bg-blue/10"
+                  : "border-surface-0 bg-base hover:border-surface-1"
+              }`}
+            >
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <h3 class="text-sm font-bold text-rosewater">{job.title}</h3>
@@ -717,7 +701,10 @@
               <div class="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onclick={() => startEditJob(job)}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    startEditJob(job);
+                  }}
                   class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-subtext-1 transition hover:border-blue hover:text-blue"
                   title="Edit requisition"
                   aria-label="Edit requisition"
@@ -729,7 +716,8 @@
                 {#if confirmDeleteJobId === job.id}
                   <button
                     type="button"
-                    onclick={() => {
+                    onclick={(e) => {
+                      e.stopPropagation();
                       confirmDeleteJobId = null;
                       void ats.deleteJob(job.id);
                     }}
@@ -740,7 +728,10 @@
                   </button>
                   <button
                     type="button"
-                    onclick={() => (confirmDeleteJobId = null)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      confirmDeleteJobId = null;
+                    }}
                     class="cursor-pointer rounded-md border border-surface-1 bg-mantle p-1.5 text-overlay-0 hover:text-text"
                     title="Cancel delete"
                     aria-label="Cancel delete requisition"
@@ -750,7 +741,8 @@
                 {:else}
                   <button
                     type="button"
-                    onclick={() => {
+                    onclick={(e) => {
+                      e.stopPropagation();
                       editingJobId = null;
                       confirmDeleteJobId = job.id;
                     }}
@@ -764,7 +756,10 @@
 
                 <button
                   type="button"
-                  onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    void ats.jumpToBoard(job.client_id, job.id);
+                  }}
                   class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-blue/50 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-blue transition hover:bg-blue hover:text-on-accent"
                 >
                   <span>Open Board</span>

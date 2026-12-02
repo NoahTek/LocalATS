@@ -6,6 +6,7 @@
   import ClientsView from "./components/ClientsView.svelte";
   import Header from "./components/Header.svelte";
   import InspectorPanel from "./components/InspectorPanel.svelte";
+  import LeftSidebar from "./components/LeftSidebar.svelte";
   import PipelineBoard from "./components/PipelineBoard.svelte";
   import SubmitModal from "./components/SubmitModal.svelte";
   import TalentPoolView from "./components/TalentPoolView.svelte";
@@ -143,6 +144,8 @@
     </div>
   {:else}
     <div class="flex flex-1 overflow-hidden">
+      <LeftSidebar />
+
       {#if ats.currentTab === "pipeline"}
         <PipelineBoard />
       {:else if ats.currentTab === "talent_pool"}

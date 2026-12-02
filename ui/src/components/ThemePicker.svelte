@@ -2,8 +2,22 @@
   import { Check, Monitor, Moon, Palette, RotateCcw, Sun } from "@lucide/svelte";
   import { THEME_PRESETS, themeStore, type ThemeMode } from "../lib/theme.svelte";
 
+  interface Props {
+    placement?: "header" | "sidebar" | "sidebar-collapsed";
+  }
+
+  let { placement = "header" }: Props = $props();
+
   let open = $state(false);
   let containerEl = $state<HTMLDivElement | null>(null);
+
+  const popoverPositionClass = $derived(
+    placement === "sidebar"
+      ? "left-0 bottom-full mb-1.5"
+      : placement === "sidebar-collapsed"
+        ? "left-full bottom-0 ml-2"
+        : "right-0 top-full mt-1.5"
+  );
 
   const activePreview = $derived(
     themeStore.resolvedMode === "light"
@@ -46,7 +60,13 @@
   <button
     type="button"
     onclick={() => (open = !open)}
-    class={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
+    class={`inline-flex cursor-pointer items-center gap-2 rounded-md border text-xs font-medium transition ${
+      placement === "sidebar"
+        ? "w-full justify-between px-2.5 py-1.5"
+        : placement === "sidebar-collapsed"
+          ? "justify-center p-2"
+          : "px-2.5 py-1.5"
+    } ${
       open
         ? "border-blue bg-surface-0 text-blue"
         : "border-surface-1 bg-base text-subtext-0 hover:border-blue hover:text-blue"
@@ -56,15 +76,26 @@
     aria-expanded={open}
     aria-label="Customize theme"
   >
-    <Palette class="size-3.5" />
-    <span class="hidden xl:inline">{themeStore.currentPreset.name}</span>
+    <span class="inline-flex min-w-0 items-center gap-2">
+      <Palette class="size-3.5 shrink-0" />
+      {#if placement === "sidebar"}
+        <span class="truncate">{themeStore.currentPreset.name}</span>
+      {:else if placement === "header"}
+        <span class="hidden xl:inline">{themeStore.currentPreset.name}</span>
+      {/if}
+    </span>
+    {#if placement === "sidebar"}
+      <span class="shrink-0 text-[10px] text-overlay-0 capitalize">
+        {themeStore.resolvedMode}
+      </span>
+    {/if}
   </button>
 
   {#if open}
     <div
       role="dialog"
       aria-label="Theme settings"
-      class="absolute right-0 top-full z-50 mt-1.5 w-72 rounded-xl border border-surface-1 bg-mantle p-3 shadow-2xl"
+      class={`absolute z-50 w-72 rounded-xl border border-surface-1 bg-mantle p-3 shadow-2xl ${popoverPositionClass}`}
     >
       <!-- Mode Selector -->
       <div class="mb-3">

@@ -67,7 +67,12 @@ class AtsStore {
   showAddCandidateModal = $state(false);
   reviewModal = $state<ReviewModalState | null>(null);
   skipReviewOnMultiIngest = $state(false);
+  sidebarCollapsed = $state(false);
   inspectorCollapsed = $state(false);
+
+  toggleSidebar() {
+    this.sidebarCollapsed = !this.sidebarCollapsed;
+  }
 
   toggleInspector() {
     this.inspectorCollapsed = !this.inspectorCollapsed;

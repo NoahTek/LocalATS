@@ -9,6 +9,7 @@
     ExternalLink,
     FileText,
     Mail,
+    PanelRightClose,
     PanelRightOpen,
     Pencil,
     Phone,
@@ -328,6 +329,22 @@
   </aside>
 {:else}
 <aside class="flex h-full w-96 shrink-0 flex-col overflow-hidden border-l border-surface-0 bg-mantle">
+  <!-- Inspector Bar Header -->
+  <div class="flex items-center justify-between border-b border-surface-0 bg-mantle px-3 py-2">
+    <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+      Inspector
+    </span>
+    <button
+      type="button"
+      onclick={() => ats.toggleInspector()}
+      class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue"
+      title="Collapse candidate inspector"
+      aria-label="Collapse candidate inspector"
+    >
+      <PanelRightClose class="size-3.5" />
+    </button>
+  </div>
+
   {#if !profile}
     <div class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
       <div class="flex h-10 w-10 items-center justify-center rounded-full bg-surface-0 text-blue">

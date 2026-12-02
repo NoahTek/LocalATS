@@ -1,0 +1,297 @@
+<script lang="ts">
+  import { ArrowRight, FolderUp, X } from "@lucide/svelte";
+  import { api, type CommitResumeItem, type Job } from "../lib/api";
+  import { ats } from "../lib/state.svelte";
+
+  let source = $state("bulk_sourcing");
+  let selectedClientId = $state<string>("all");
+  let selectedJobId = $state<string>("");
+  let clientJobs = $state<Job[]>([]);
+  let committing = $state(false);
+
+  const modal = $derived(ats.reviewModal);
+  const items = $derived(modal?.items ?? []);
+  const selectedCount = $derived(items.filter((i) => i.selected && i.status !== "error").length);
+  const readyCount = $derived(items.filter((i) => i.status === "ready").length);
+  const dupCount = $derived(items.filter((i) => i.status === "duplicate").length);
+  const missingEmailCount = $derived(items.filter((i) => i.status === "missing_email").length);
+
+  $effect(() => {
+    if (!ats.reviewModal) return;
+    selectedClientId = "all";
+    selectedJobId = "";
+    void loadJobs("all");
+  });
+
+  async function loadJobs(clientFilter: string) {
+    const cid = clientFilter === "all" ? null : Number(clientFilter);
+    clientJobs = await api.listJobs(cid);
+  }
+
+  function toggleAll(checked: boolean) {
+    if (!ats.reviewModal) return;
+    ats.reviewModal.items = ats.reviewModal.items.map((item) =>
+      item.status === "error" ? item : { ...item, selected: checked }
+    );
+  }
+
+  function removeRow(id: string) {
+    if (!ats.reviewModal) return;
+    ats.reviewModal.items = ats.reviewModal.items.filter((i) => i.id !== id);
+  }
+
+  async function confirmIngest() {
+    if (!ats.reviewModal) return;
+    const toCommit: CommitResumeItem[] = ats.reviewModal.items
+      .filter((i) => i.selected && i.status !== "error")
+      .map((i) => ({
+        staged_path: i.staged_path,
+        file_name: i.file_name,
+        first_name: i.first_name.trim() || "Candidate",
+        last_name: i.last_name.trim(),
+        email: i.email?.trim() || null,
+        phone: i.phone?.trim() || null,
+        linkedin_url: i.linkedin_url?.trim() || null,
+        current_title: i.current_title?.trim() || null,
+        current_company: i.current_company?.trim() || null,
+        tags: i.tags.trim() || null,
+        update_if_duplicate: i.update_if_duplicate,
+      }));
+
+    if (toCommit.length === 0) {
+      ats.showNotice("info", "Select at least one candidate to ingest.");
+      return;
+    }
+
+    committing = true;
+    try {
+      const targetJob = selectedJobId ? Number(selectedJobId) : null;
+      await ats.commitReviewedIngest(toCommit, source, targetJob);
+    } finally {
+      committing = false;
+    }
+  }
+</script>
+
+{#if modal}
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+    role="dialog"
+    aria-modal="true"
+  >
+    <div class="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl">
+      <!-- Header -->
+      <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
+        <div>
+          <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
+            <FolderUp class="size-4 text-blue" />
+            <span>Review Parsed Resumes ({items.length})</span>
+          </h2>
+          <p class="text-xs text-subtext-0">
+            Verify or fix extracted fields before saving to Talent Pool.
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={() => (ats.reviewModal = null)}
+          class="cursor-pointer rounded p-1 text-overlay-0 hover:text-text"
+          aria-label="Close"
+        >
+          <X class="size-4" />
+        </button>
+      </div>
+
+      <!-- Batch Options -->
+      <div class="grid grid-cols-1 gap-3 border-b border-surface-0 bg-base/50 px-5 py-3 text-xs md:grid-cols-3">
+        <label class="flex flex-col gap-1">
+          <span class="text-[11px] font-semibold text-subtext-0">Source Channel</span>
+          <select
+            bind:value={source}
+            class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
+          >
+            <option value="bulk_sourcing">Bulk Sourcing</option>
+            <option value="naukri">Naukri</option>
+            <option value="linkedin">LinkedIn</option>
+            <option value="direct">Direct</option>
+            <option value="resume_ingestion">CV Ingest</option>
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-[11px] font-semibold text-subtext-0">Optional: Filter Client</span>
+          <select
+            value={selectedClientId}
+            onchange={(e) => {
+              selectedClientId = (e.currentTarget as HTMLSelectElement).value;
+              selectedJobId = "";
+              void loadJobs(selectedClientId);
+            }}
+            class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
+          >
+            <option value="all">All Clients</option>
+            {#each ats.clients as client (client.id)}
+              <option value={String(client.id)}>{client.name}</option>
+            {/each}
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-[11px] font-semibold text-subtext-0">Optional: Auto-Submit to Job</span>
+          <select
+            bind:value={selectedJobId}
+            class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
+          >
+            <option value="">Talent Pool only (no job submission)</option>
+            {#each clientJobs as job (job.id)}
+              {@const cl = ats.clients.find((c) => c.id === job.client_id)}
+              <option value={String(job.id)}>
+                {cl ? `${cl.name} — ${job.title}` : job.title}
+              </option>
+            {/each}
+          </select>
+        </label>
+      </div>
+
+      <!-- Summary Counts -->
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-surface-0 px-5 py-2 text-[11px]">
+        <div class="flex flex-wrap items-center gap-3">
+          <span class="font-semibold text-green">{readyCount} Ready</span>
+          <span class="font-semibold text-yellow">{dupCount} Duplicate email</span>
+          <span class="font-semibold text-peach">{missingEmailCount} Missing email</span>
+          {#if modal.errors.length > 0}
+            <span class="font-semibold text-red">{modal.errors.length} Parse error(s)</span>
+          {/if}
+        </div>
+        <label class="flex cursor-pointer items-center gap-1.5 text-subtext-1">
+          <input
+            type="checkbox"
+            checked={selectedCount > 0 && selectedCount === items.filter((i) => i.status !== "error").length}
+            onchange={(e) => toggleAll((e.currentTarget as HTMLInputElement).checked)}
+          />
+          Select all valid
+        </label>
+      </div>
+
+      <!-- Review Table -->
+      <div class="flex-1 overflow-y-auto p-3">
+        <div class="space-y-2">
+          {#each items as item (item.id)}
+            <div
+              class={`grid grid-cols-[24px_150px_1fr_1fr_1.3fr_1fr_1.2fr_110px_28px] items-center gap-2 rounded-lg border p-2 text-xs ${
+                item.status === "error"
+                  ? "border-red/40 bg-red/10 opacity-75"
+                  : item.selected
+                    ? "border-surface-1 bg-base"
+                    : "border-surface-0 bg-mantle opacity-60"
+              }`}
+            >
+              <input
+                type="checkbox"
+                disabled={item.status === "error"}
+                bind:checked={item.selected}
+              />
+
+              <div class="min-w-0">
+                <div class="truncate font-medium text-text" title={item.file_name}>
+                  {item.file_name}
+                </div>
+                <div class="text-[10px] text-overlay-0">{item.raw_text_len} chars</div>
+              </div>
+
+              {#if item.status === "error"}
+                <div class="col-span-6 truncate text-red">
+                  {item.error_message ?? "Failed to parse resume"}
+                </div>
+              {:else}
+                <input
+                  bind:value={item.first_name}
+                  placeholder="First name"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={item.last_name}
+                  placeholder="Last name"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={item.email}
+                  placeholder="Email (optional)"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={item.current_title}
+                  placeholder="Title"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={item.tags}
+                  placeholder="Skills / tags"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                />
+              {/if}
+
+              <div class="flex flex-col items-end gap-1">
+                {#if item.status === "ready"}
+                  <span class="rounded bg-green/15 px-1.5 py-0.5 text-[10px] font-semibold text-green">
+                    Ready
+                  </span>
+                {:else if item.status === "duplicate"}
+                  <span class="rounded bg-yellow/15 px-1.5 py-0.5 text-[10px] font-semibold text-yellow">
+                    Duplicate
+                  </span>
+                  <label class="flex cursor-pointer items-center gap-1 text-[10px] text-subtext-0">
+                    <input type="checkbox" bind:checked={item.update_if_duplicate} />
+                    Update
+                  </label>
+                {:else if item.status === "missing_email"}
+                  <span class="rounded bg-peach/15 px-1.5 py-0.5 text-[10px] font-semibold text-peach">
+                    No email
+                  </span>
+                {:else}
+                  <span class="rounded bg-red/15 px-1.5 py-0.5 text-[10px] font-semibold text-red">
+                    Error
+                  </span>
+                {/if}
+              </div>
+
+              <button
+                type="button"
+                onclick={() => removeRow(item.id)}
+                class="flex cursor-pointer items-center justify-center text-overlay-0 hover:text-red"
+                title="Remove from batch"
+                aria-label="Remove from batch"
+              >
+                <X class="size-3.5" />
+              </button>
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <!-- Footer -->
+      <div class="flex items-center justify-between border-t border-surface-0 bg-base px-5 py-3">
+        <span class="text-[11px] text-overlay-0">
+          Tip: You can disable this review step in Talent Pool ("Skip review") for instant batch drops.
+        </span>
+        <div class="flex items-center gap-2.5">
+          <button
+            type="button"
+            onclick={() => (ats.reviewModal = null)}
+            class="cursor-pointer rounded-md bg-surface-0 px-3.5 py-1.5 text-xs font-semibold text-text hover:bg-surface-1"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={committing || selectedCount === 0}
+            onclick={() => void confirmIngest()}
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-4 py-1.5 text-xs font-bold text-crust hover:brightness-110 disabled:opacity-40"
+          >
+            <span>{committing ? "Ingesting..." : `Ingest Selected (${selectedCount})`}</span>
+            <ArrowRight class="size-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}

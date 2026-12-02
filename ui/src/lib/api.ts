@@ -90,6 +90,11 @@ export interface CandidateProfile {
   updated_at: string;
 }
 
+export interface CandidatePoolEntry extends CandidateProfile {
+  cv_snippet: string | null;
+  submission_count: number;
+}
+
 export interface NewCandidateProfile {
   first_name: string;
   last_name: string;
@@ -102,6 +107,8 @@ export interface NewCandidateProfile {
   tags?: string | null;
   notes?: string | null;
 }
+
+export type UpdateCandidateProfile = NewCandidateProfile;
 
 export interface CandidateBoardCard {
   application_id: number;
@@ -182,6 +189,52 @@ export interface IngestBatchResult {
   errors: string[];
 }
 
+export interface ResumePreviewItem {
+  id: string;
+  staged_path: string;
+  file_name: string;
+  first_name: string;
+  last_name: string;
+  email: string | null;
+  phone: string | null;
+  linkedin_url: string | null;
+  current_title: string | null;
+  current_company: string | null;
+  tags: string;
+  raw_text_len: number;
+  status: "ready" | "duplicate" | "missing_email" | "error";
+  duplicate_candidate_id: number | null;
+  error_message: string | null;
+}
+
+export interface PreviewIngestResult {
+  items: ResumePreviewItem[];
+  errors: string[];
+}
+
+export interface CommitResumeItem {
+  staged_path: string;
+  file_name: string;
+  first_name: string;
+  last_name: string;
+  email: string | null;
+  phone: string | null;
+  linkedin_url: string | null;
+  current_title: string | null;
+  current_company: string | null;
+  tags: string | null;
+  update_if_duplicate: boolean;
+}
+
+export interface CommitIngestResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  submitted: number;
+  ingested: IngestedResumeItem[];
+  errors: string[];
+}
+
 export const api = {
   listClients: () => invoke<Client[]>("list_clients"),
   createClient: (client: NewClient) => invoke<Client>("create_client", { client }),
@@ -197,8 +250,22 @@ export const api = {
     invoke<CandidateProfile[]>("list_candidates", { sourceFilter: sourceFilter ?? null }),
   searchCandidates: (query: string, limit = 50) =>
     invoke<CandidateProfile[]>("search_candidates", { query, limit }),
+  queryTalentPool: (query: string, sourceFilter?: string | null, limit = 200) =>
+    invoke<CandidatePoolEntry[]>("query_talent_pool", {
+      query,
+      sourceFilter: sourceFilter ?? null,
+      limit,
+    }),
   createCandidate: (profile: NewCandidateProfile) =>
     invoke<CandidateProfile>("create_candidate", { profile }),
+  updateCandidate: (candidateId: number, profile: UpdateCandidateProfile) =>
+    invoke<CandidateProfile>("update_candidate", { candidateId, profile }),
+  deleteCandidate: (candidateId: number) =>
+    invoke<void>("delete_candidate", { candidateId }),
+  updateApplicationRating: (applicationId: number, rating: number | null) =>
+    invoke<void>("update_application_rating", { applicationId, rating }),
+  updateApplicationStatus: (applicationId: number, status: string) =>
+    invoke<void>("update_application_status", { applicationId, status }),
   getCandidateDetails: (candidateId: number) =>
     invoke<CandidateDetails | null>("get_candidate_details", { candidateId }),
   addNote: (candidateId: number, content: string, jobApplicationId?: number | null) =>
@@ -207,7 +274,22 @@ export const api = {
       jobApplicationId: jobApplicationId ?? null,
       content,
     }),
+  updateNote: (noteId: number, content: string) =>
+    invoke<CandidateNote>("update_note", { noteId, content }),
+  deleteNote: (noteId: number) => invoke<void>("delete_note", { noteId }),
   ingestResumes: (paths: string[]) => invoke<IngestBatchResult>("ingest_resumes", { paths }),
+  previewIngestResumes: (paths: string[]) =>
+    invoke<PreviewIngestResult>("preview_ingest_resumes", { paths }),
+  commitIngestResumes: (
+    items: CommitResumeItem[],
+    source?: string | null,
+    jobId?: number | null
+  ) =>
+    invoke<CommitIngestResult>("commit_ingest_resumes", {
+      items,
+      source: source ?? null,
+      jobId: jobId ?? null,
+    }),
   openResumeExternal: (filePath: string) =>
     invoke<void>("open_resume_external", { filePath }),
 };

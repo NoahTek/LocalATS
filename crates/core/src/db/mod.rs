@@ -4,11 +4,12 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
-    CandidateBoardCard, CandidateNote, CandidateProfile, CandidateResume, Client,
-    EmploymentType, Job, JobApplication, JobStatus, NewCandidateProfile, NewClient,
-    NewJob, NewJobApplication, NewPipelineStage, PipelineStage, StageType,
-    SubmissionDetail,
+    CandidateBoardCard, CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume,
+    Client, EmploymentType, Job, JobApplication, JobStatus, NewCandidateProfile, NewClient,
+    NewJob, NewJobApplication, NewPipelineStage, PipelineStage, StageType, SubmissionDetail,
+    UpdateCandidateProfile,
 };
+use crate::services::resume::normalize_for_search;
 
 pub const DEFAULT_SCHEMA: &str = include_str!("schema.sql");
 
@@ -58,6 +59,72 @@ impl Database {
 
         conn.execute_batch(DEFAULT_SCHEMA)
             .context("Failed to execute initial database schema")?;
+
+        // Ensure existing rows in candidate_search_fts use normalized search tokens
+        let ids: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT id FROM candidate_profiles")?;
+            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for cid in ids {
+            Self::sync_candidate_fts_conn(&conn, cid)?;
+        }
+        Ok(())
+    }
+
+    fn sync_candidate_fts_conn(conn: &Connection, candidate_profile_id: i64) -> Result<()> {
+        let row: Option<(String, String, Option<String>, Option<String>, Option<String>)> = conn
+            .query_row(
+                r#"
+                SELECT first_name, last_name, email, current_title, tags
+                FROM candidate_profiles WHERE id = ?1
+                "#,
+                params![candidate_profile_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+
+        let Some((first_name, last_name, email, current_title, tags)) = row else {
+            return Ok(());
+        };
+
+        let raw_resume_text: Option<String> = conn
+            .query_row(
+                r#"
+                SELECT raw_text FROM candidate_resumes
+                WHERE candidate_profile_id = ?1
+                ORDER BY uploaded_at DESC, id DESC
+                LIMIT 1
+                "#,
+                params![candidate_profile_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        let full_name = format!("{} {}", first_name, last_name).trim().to_string();
+        let norm_title = normalize_for_search(current_title.as_deref().unwrap_or(""));
+        let norm_tags = normalize_for_search(tags.as_deref().unwrap_or(""));
+        let norm_resume = normalize_for_search(raw_resume_text.as_deref().unwrap_or(""));
+
+        conn.execute(
+            "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+            params![candidate_profile_id],
+        )?;
+        conn.execute(
+            r#"
+            INSERT INTO candidate_search_fts (candidate_profile_id, full_name, email, current_title, tags, resume_text)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "#,
+            params![
+                candidate_profile_id,
+                full_name,
+                email.unwrap_or_default(),
+                norm_title,
+                norm_tags,
+                norm_resume,
+            ],
+        )?;
         Ok(())
     }
 
@@ -409,9 +476,83 @@ impl Database {
         )?;
 
         let id = conn.last_insert_rowid();
+        Self::sync_candidate_fts_conn(&conn, id)?;
         drop(conn);
         self.get_candidate_profile(id)?
             .context("Newly created candidate profile not found")
+    }
+
+    pub fn update_candidate_profile(
+        &self,
+        id: i64,
+        patch: &UpdateCandidateProfile,
+    ) -> Result<CandidateProfile> {
+        let conn = self.conn.lock().unwrap();
+        let source = patch
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("direct")
+            .to_string();
+
+        let affected = conn.execute(
+            r#"
+            UPDATE candidate_profiles
+            SET first_name = ?1,
+                last_name = ?2,
+                email = ?3,
+                phone = ?4,
+                linkedin_url = ?5,
+                current_company = ?6,
+                current_title = ?7,
+                source = ?8,
+                tags = ?9,
+                notes = ?10,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?11
+            "#,
+            params![
+                patch.first_name.trim(),
+                patch.last_name.trim(),
+                patch.email,
+                patch.phone,
+                patch.linkedin_url,
+                patch.current_company,
+                patch.current_title,
+                source,
+                patch.tags,
+                patch.notes,
+                id,
+            ],
+        )?;
+
+        if affected == 0 {
+            anyhow::bail!("Candidate profile {} not found", id);
+        }
+
+        Self::sync_candidate_fts_conn(&conn, id)?;
+        drop(conn);
+        self.get_candidate_profile(id)?
+            .context("Updated candidate profile not found")
+    }
+
+    pub fn delete_candidate_profile(&self, id: i64) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT file_path FROM candidate_resumes WHERE candidate_profile_id = ?1",
+        )?;
+        let resume_paths = stmt
+            .query_map(params![id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+
+        let affected = conn.execute("DELETE FROM candidate_profiles WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            anyhow::bail!("Candidate profile {} not found", id);
+        }
+
+        Ok(resume_paths)
     }
 
     pub fn get_candidate_profile(&self, id: i64) -> Result<Option<CandidateProfile>> {
@@ -643,17 +784,131 @@ impl Database {
     }
 
     pub fn move_candidate_stage(&self, application_id: i64, target_stage_id: i64, new_position: i32) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let (job_id, old_stage_id): (i64, Option<i64>) = tx
+            .query_row(
+                "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1",
+                params![application_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .with_context(|| format!("Job application {} not found", application_id))?;
+
+        let mut target_ids: Vec<i64> = {
+            let mut stmt = tx.prepare(
+                r#"
+                SELECT id FROM job_applications
+                WHERE job_id = ?1
+                  AND current_stage_id = ?2
+                  AND status = 'active'
+                  AND id != ?3
+                ORDER BY stage_position ASC, updated_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map(params![job_id, target_stage_id, application_id], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let insert_idx = (new_position.max(0) as usize).min(target_ids.len());
+        target_ids.insert(insert_idx, application_id);
+
+        let stage_changed = old_stage_id != Some(target_stage_id);
+
+        for (idx, id) in target_ids.iter().enumerate() {
+            if *id == application_id && stage_changed {
+                tx.execute(
+                    r#"
+                    UPDATE job_applications
+                    SET current_stage_id = ?1,
+                        stage_position = ?2,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?3
+                    "#,
+                    params![target_stage_id, idx as i32, id],
+                )?;
+            } else {
+                tx.execute(
+                    r#"
+                    UPDATE job_applications
+                    SET current_stage_id = ?1,
+                        stage_position = ?2
+                    WHERE id = ?3
+                    "#,
+                    params![target_stage_id, idx as i32, id],
+                )?;
+            }
+        }
+
+        if let Some(prev_stage_id) = old_stage_id.filter(|&sid| sid != target_stage_id) {
+            let old_ids: Vec<i64> = {
+                let mut stmt = tx.prepare(
+                    r#"
+                    SELECT id FROM job_applications
+                    WHERE job_id = ?1
+                      AND current_stage_id = ?2
+                      AND status = 'active'
+                    ORDER BY stage_position ASC, updated_at DESC
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![job_id, prev_stage_id], |r| r.get::<_, i64>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+
+            for (idx, id) in old_ids.iter().enumerate() {
+                tx.execute(
+                    "UPDATE job_applications SET stage_position = ?1 WHERE id = ?2",
+                    params![idx as i32, id],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_application_rating(&self, application_id: i64, rating: Option<i32>) -> Result<()> {
+        if let Some(r) = rating {
+            if !(1..=5).contains(&r) {
+                anyhow::bail!("Rating must be between 1 and 5");
+            }
+        }
         let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let affected = conn.execute(
             r#"
             UPDATE job_applications
-            SET current_stage_id = ?1,
-                stage_position = ?2,
+            SET rating = ?1,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?3
+            WHERE id = ?2
             "#,
-            params![target_stage_id, new_position, application_id],
+            params![rating, application_id],
         )?;
+        if affected == 0 {
+            anyhow::bail!("Job application {} not found", application_id);
+        }
+        Ok(())
+    }
+
+    pub fn update_application_status(&self, application_id: i64, status: &str) -> Result<()> {
+        match status {
+            "active" | "hired" | "rejected" | "withdrawn" => {}
+            _ => anyhow::bail!("Invalid application status: {}", status),
+        }
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            r#"
+            UPDATE job_applications
+            SET status = ?1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?2
+            "#,
+            params![status, application_id],
+        )?;
+        if affected == 0 {
+            anyhow::bail!("Job application {} not found", application_id);
+        }
         Ok(())
     }
 
@@ -716,6 +971,7 @@ impl Database {
         )?;
 
         let id = conn.last_insert_rowid();
+        Self::sync_candidate_fts_conn(&conn, candidate_profile_id)?;
         let mut stmt = conn.prepare(
             r#"
             SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at
@@ -833,6 +1089,43 @@ impl Database {
         Ok(note)
     }
 
+    pub fn update_note(&self, note_id: i64, content: &str) -> Result<CandidateNote> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE candidate_notes SET content = ?1 WHERE id = ?2",
+            params![content, note_id],
+        )?;
+        if affected == 0 {
+            anyhow::bail!("Note {} not found", note_id);
+        }
+
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, candidate_profile_id, job_application_id, content, created_at
+            FROM candidate_notes WHERE id = ?1
+            "#,
+        )?;
+        let note = stmt.query_row(params![note_id], |row| {
+            Ok(CandidateNote {
+                id: row.get(0)?,
+                candidate_profile_id: row.get(1)?,
+                job_application_id: row.get(2)?,
+                content: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        Ok(note)
+    }
+
+    pub fn delete_note(&self, note_id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM candidate_notes WHERE id = ?1", params![note_id])?;
+        if affected == 0 {
+            anyhow::bail!("Note {} not found", note_id);
+        }
+        Ok(())
+    }
+
     pub fn list_notes_for_candidate(&self, candidate_profile_id: i64) -> Result<Vec<CandidateNote>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -862,8 +1155,28 @@ impl Database {
     // ─────────────────────────────────────────────────────────────
 
     pub fn search_candidates_fts(&self, query: &str, limit: usize) -> Result<Vec<CandidateProfile>> {
+        let normalized = normalize_for_search(query);
+        let cleaned: String = normalized
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '_' {
+                    c
+                } else {
+                    ' '
+                }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        if cleaned.is_empty() {
+            return self.list_candidate_profiles(None);
+        }
+
         let conn = self.conn.lock().unwrap();
-        let fts_query = format!("{}*", query.trim());
+        let fts_query = format!("{}*", cleaned);
         let mut stmt = conn.prepare(
             r#"
             SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
@@ -896,5 +1209,155 @@ impl Database {
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(profiles)
+    }
+
+    /// Query the Talent Pool with optional FTS5 search, source filter, CV snippet previews, and submission counts.
+    pub fn query_talent_pool(
+        &self,
+        query: &str,
+        source_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CandidatePoolEntry>> {
+        let normalized = normalize_for_search(query);
+        let cleaned: String = normalized
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '_' {
+                    c
+                } else {
+                    ' '
+                }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        let conn = self.conn.lock().unwrap();
+
+        if cleaned.is_empty() {
+            let mut entries = Vec::new();
+            if let Some(src) = source_filter {
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
+                           p.current_company, p.current_title, p.source, p.tags, p.notes,
+                           p.created_at, p.updated_at,
+                           (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+                    FROM candidate_profiles p
+                    WHERE p.source = ?1
+                    ORDER BY p.created_at DESC
+                    LIMIT ?2
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![src, limit as i64], |row| {
+                    Ok(CandidatePoolEntry {
+                        profile: CandidateProfile {
+                            id: row.get(0)?,
+                            first_name: row.get(1)?,
+                            last_name: row.get(2)?,
+                            email: row.get(3)?,
+                            phone: row.get(4)?,
+                            linkedin_url: row.get(5)?,
+                            current_company: row.get(6)?,
+                            current_title: row.get(7)?,
+                            source: row.get(8)?,
+                            tags: row.get(9)?,
+                            notes: row.get(10)?,
+                            created_at: row.get(11)?,
+                            updated_at: row.get(12)?,
+                        },
+                        cv_snippet: None,
+                        submission_count: row.get(13)?,
+                    })
+                })?;
+                for r in rows {
+                    entries.push(r?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
+                           p.current_company, p.current_title, p.source, p.tags, p.notes,
+                           p.created_at, p.updated_at,
+                           (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+                    FROM candidate_profiles p
+                    ORDER BY p.created_at DESC
+                    LIMIT ?1
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![limit as i64], |row| {
+                    Ok(CandidatePoolEntry {
+                        profile: CandidateProfile {
+                            id: row.get(0)?,
+                            first_name: row.get(1)?,
+                            last_name: row.get(2)?,
+                            email: row.get(3)?,
+                            phone: row.get(4)?,
+                            linkedin_url: row.get(5)?,
+                            current_company: row.get(6)?,
+                            current_title: row.get(7)?,
+                            source: row.get(8)?,
+                            tags: row.get(9)?,
+                            notes: row.get(10)?,
+                            created_at: row.get(11)?,
+                            updated_at: row.get(12)?,
+                        },
+                        cv_snippet: None,
+                        submission_count: row.get(13)?,
+                    })
+                })?;
+                for r in rows {
+                    entries.push(r?);
+                }
+            }
+            return Ok(entries);
+        }
+
+        let fts_query = format!("{}*", cleaned);
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
+                   p.current_company, p.current_title, p.source, p.tags, p.notes,
+                   p.created_at, p.updated_at,
+                   snippet(candidate_search_fts, 5, '[[', ']]', '...', 16) AS cv_snippet,
+                   (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+            FROM candidate_search_fts f
+            JOIN candidate_profiles p ON f.candidate_profile_id = p.id
+            WHERE candidate_search_fts MATCH ?1
+              AND (?2 IS NULL OR p.source = ?2)
+            ORDER BY rank
+            LIMIT ?3
+            "#,
+        )?;
+
+        let entries = stmt
+            .query_map(params![fts_query, source_filter, limit as i64], |row| {
+                let raw_snip: Option<String> = row.get(13)?;
+                let cv_snippet = raw_snip.filter(|s| s.contains("[[") && s.contains("]]"));
+                Ok(CandidatePoolEntry {
+                    profile: CandidateProfile {
+                        id: row.get(0)?,
+                        first_name: row.get(1)?,
+                        last_name: row.get(2)?,
+                        email: row.get(3)?,
+                        phone: row.get(4)?,
+                        linkedin_url: row.get(5)?,
+                        current_company: row.get(6)?,
+                        current_title: row.get(7)?,
+                        source: row.get(8)?,
+                        tags: row.get(9)?,
+                        notes: row.get(10)?,
+                        created_at: row.get(11)?,
+                        updated_at: row.get(12)?,
+                    },
+                    cv_snippet,
+                    submission_count: row.get(14)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(entries)
     }
 }

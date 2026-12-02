@@ -1,6 +1,10 @@
 use std::path::Path;
 use localats_core::db::Database;
-use localats_core::services::resume::{extract_text_from_pdf, ingest_resume_file, parse_candidate_metadata};
+use localats_core::models::NewCandidateProfile;
+use localats_core::services::resume::{
+    extract_text_from_file, extract_text_from_pdf, ingest_resume_file, normalize_for_search,
+    parse_candidate_metadata, preview_resume_files,
+};
 
 #[test]
 fn test_resume_metadata_parser() {
@@ -60,5 +64,80 @@ fn test_real_pdf_ingestion_and_fts_search() {
         let fts_results = db.search_candidates_fts(search_word, 10).expect("FTS search should succeed");
         assert!(!fts_results.is_empty(), "FTS5 should match candidate from resume text word '{}'", search_word);
         assert_eq!(fts_results[0].id, profile.id);
+    }
+}
+
+#[test]
+fn test_search_token_normalization_and_fts() {
+    assert_eq!(normalize_for_search("C++ and C# and F#"), "cplusplus and csharp and fsharp");
+    assert_eq!(normalize_for_search("ASP.NET and .NET Core, john@mail.net"), "ASP dotnet and dotnet Core, john@mail.net");
+    assert_eq!(normalize_for_search("Built with Node.js and React.js"), "Built with Node Nodejs and React Reactjs");
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let c1 = db
+        .create_candidate_profile(&NewCandidateProfile {
+            first_name: "Alice".to_string(),
+            last_name: "Dev".to_string(),
+            email: Some("alice@example.com".to_string()),
+            phone: None,
+            linkedin_url: None,
+            current_company: None,
+            current_title: Some("Senior .NET Engineer".to_string()),
+            source: Some("direct".to_string()),
+            tags: Some("C++, Node.js".to_string()),
+            notes: None,
+        })
+        .unwrap();
+
+    let c2 = db
+        .create_candidate_profile(&NewCandidateProfile {
+            first_name: "Bob".to_string(),
+            last_name: "Marketer".to_string(),
+            email: Some("bob@example.com".to_string()),
+            phone: None,
+            linkedin_url: None,
+            current_company: None,
+            current_title: Some("Campaign Manager".to_string()),
+            source: Some("direct".to_string()),
+            tags: Some("Communication, SEO".to_string()),
+            notes: None,
+        })
+        .unwrap();
+
+    // Searching "C++" must match Alice only, NOT Bob ("Communication")
+    let cpp_hits = db.search_candidates_fts("C++", 10).unwrap();
+    assert_eq!(cpp_hits.len(), 1);
+    assert_eq!(cpp_hits[0].id, c1.id);
+
+    let net_hits = db.search_candidates_fts(".NET", 10).unwrap();
+    assert_eq!(net_hits.len(), 1);
+    assert_eq!(net_hits[0].id, c1.id);
+
+    let node_hits = db.search_candidates_fts("Node.js", 10).unwrap();
+    assert_eq!(node_hits.len(), 1);
+    assert_eq!(node_hits[0].id, c1.id);
+
+    let _ = c2;
+}
+
+#[test]
+fn test_real_docx_doc_and_zip_extraction() {
+    let docx_path = Path::new("/home/manu/Projects/ats-ai/testdata/Jayabharathi.docx");
+    if docx_path.exists() {
+        let text = extract_text_from_file(docx_path).expect("DOCX extraction should succeed");
+        assert!(text.trim().len() > 50, "DOCX text should not be empty");
+    }
+
+    let doc_path = Path::new("/home/manu/Projects/ats-ai/testdata/Naukri_BalaKumar[5y_0m].doc");
+    if doc_path.exists() {
+        let text = extract_text_from_file(doc_path).expect("OLE2 DOC extraction should succeed");
+        assert!(text.trim().len() > 50, "DOC text should not be empty");
+    }
+
+    let zip_path = Path::new("/home/manu/Projects/OpenATS/resumes_batch_48.zip");
+    if zip_path.exists() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let preview = preview_resume_files(&db, &[zip_path.to_string_lossy().to_string()]);
+        assert!(!preview.items.is_empty(), "ZIP preview should extract resume entries");
     }
 }

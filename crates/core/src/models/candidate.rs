@@ -38,6 +38,20 @@ pub struct NewCandidateProfile {
     pub notes: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCandidateProfile {
+    pub first_name: String,
+    pub last_name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub linkedin_url: Option<String>,
+    pub current_company: Option<String>,
+    pub current_title: Option<String>,
+    pub source: Option<String>,
+    pub tags: Option<String>,
+    pub notes: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JobApplication {
     pub id: i64,
@@ -113,4 +127,13 @@ pub struct CandidateBoardCard {
     pub stage_position: i32,
     pub applied_at: DateTime<Utc>,
     pub days_in_stage: i64,
+}
+
+/// Candidate profile enriched for Talent Pool listing & FTS5 search results
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidatePoolEntry {
+    #[serde(flatten)]
+    pub profile: CandidateProfile,
+    pub cv_snippet: Option<String>,
+    pub submission_count: i64,
 }

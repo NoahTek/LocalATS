@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ArrowRight, BriefcaseBusiness, Building2, Plus } from "@lucide/svelte";
   import type { EmploymentType } from "../lib/api";
   import { ats } from "../lib/state.svelte";
 
@@ -108,15 +109,21 @@
   <section class="flex flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle">
     <div class="flex items-center justify-between border-b border-surface-0 bg-base px-4 py-3">
       <div>
-        <h2 class="text-sm font-bold text-text">Clients ({ats.clients.length})</h2>
+        <h2 class="inline-flex items-center gap-1.5 text-sm font-bold text-text">
+          <Building2 class="size-4 text-blue" />
+          <span>Clients ({ats.clients.length})</span>
+        </h2>
         <p class="text-[11px] text-overlay-0">Agency client accounts</p>
       </div>
       <button
         type="button"
         onclick={() => (showClientForm = !showClientForm)}
-        class="cursor-pointer rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-crust hover:brightness-110"
+        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-crust hover:brightness-110"
       >
-        {showClientForm ? "Cancel" : "+ Client"}
+        {#if !showClientForm}
+          <Plus class="size-3.5" />
+        {/if}
+        <span>{showClientForm ? "Cancel" : "Client"}</span>
       </button>
     </div>
 
@@ -229,8 +236,11 @@
   <section class="flex flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle">
     <div class="flex items-center justify-between border-b border-surface-0 bg-base px-4 py-3">
       <div>
-        <h2 class="text-sm font-bold text-text">
-          {selectedClient ? `${selectedClient.name} — Requisitions` : "All Open Requisitions"} ({ats.jobs.length})
+        <h2 class="inline-flex items-center gap-1.5 text-sm font-bold text-text">
+          <BriefcaseBusiness class="size-4 text-green" />
+          <span>
+            {selectedClient ? `${selectedClient.name} — Requisitions` : "All Open Requisitions"} ({ats.jobs.length})
+          </span>
         </h2>
         <p class="text-[11px] text-overlay-0">
           Each requisition auto-provisions default Kanban stages (Applied → Hired)
@@ -240,9 +250,12 @@
         type="button"
         disabled={ats.clients.length === 0}
         onclick={() => (showJobForm = !showJobForm)}
-        class="cursor-pointer rounded-md bg-green px-3 py-1 text-xs font-semibold text-crust hover:brightness-110 disabled:opacity-50"
+        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-crust hover:brightness-110 disabled:opacity-50"
       >
-        {showJobForm ? "Cancel" : "+ New Requisition"}
+        {#if !showJobForm}
+          <Plus class="size-3.5" />
+        {/if}
+        <span>{showJobForm ? "Cancel" : "New Requisition"}</span>
       </button>
     </div>
 
@@ -348,9 +361,10 @@
             <button
               type="button"
               onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
-              class="cursor-pointer rounded-md border border-blue/50 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-blue transition hover:bg-blue hover:text-crust"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-blue/50 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-blue transition hover:bg-blue hover:text-crust"
             >
-              Open Board →
+              <span>Open Board</span>
+              <ArrowRight class="size-3.5" />
             </button>
           </div>
         {/each}

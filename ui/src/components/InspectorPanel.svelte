@@ -1,10 +1,62 @@
 <script lang="ts">
+  import {
+    ArrowRight,
+    BriefcaseBusiness,
+    Check,
+    ChevronDown,
+    ChevronUp,
+    Copy,
+    ExternalLink,
+    FileText,
+    Mail,
+    PanelRightOpen,
+    Pencil,
+    Phone,
+    Plus,
+    Search,
+    Send,
+    Star,
+    Tag,
+    Trash2,
+    UserRound,
+    X,
+  } from "@lucide/svelte";
   import { ats, type InspectorTab } from "../lib/state.svelte";
 
   let noteDraft = $state("");
   let savingNote = $state(false);
   let copiedCv = $state(false);
   let selectedResumeIndex = $state(0);
+
+  // Inline profile edit state
+  let editingProfile = $state(false);
+  let savingProfile = $state(false);
+  let confirmDeleteCandidate = $state(false);
+  let editFirstName = $state("");
+  let editLastName = $state("");
+  let editTitle = $state("");
+  let editCompany = $state("");
+  let editEmail = $state("");
+  let editPhone = $state("");
+  let editLinkedin = $state("");
+  let editSource = $state("direct");
+  let editProfileNotes = $state("");
+
+  // Inline tag editor state
+  let tagDraft = $state("");
+
+  // Inline note edit state
+  let editingNoteId = $state<number | null>(null);
+  let editingNoteContent = $state("");
+
+  // In-CV search & highlight state
+  let cvSearchOverride = $state<string | null>(null);
+  let activeMatchIdx = $state(0);
+  let cvPreRef = $state<HTMLPreElement | null>(null);
+
+  const effectiveCvQuery = $derived(
+    cvSearchOverride !== null ? cvSearchOverride : ats.searchQuery
+  );
 
   const details = $derived(ats.selectedDetails);
   const profile = $derived(details?.profile ?? null);
@@ -16,12 +68,174 @@
     resumes[selectedResumeIndex] ?? resumes[0] ?? null
   );
 
+  interface CvHighlightPart {
+    text: string;
+    match: boolean;
+    matchIdx: number;
+  }
+
+  function buildCvHighlightRegex(query: string): RegExp | null {
+    const tokens = query
+      .trim()
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+    if (tokens.length === 0) return null;
+    const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return new RegExp(`(${escaped.join("|")})`, "gi");
+  }
+
+  const cvHighlightResult = $derived.by(() => {
+    const raw = activeResume?.raw_text || "";
+    if (!raw) {
+      return { parts: [] as CvHighlightPart[], total: 0 };
+    }
+    const re = buildCvHighlightRegex(effectiveCvQuery);
+    if (!re) {
+      return {
+        parts: [{ text: raw, match: false, matchIdx: -1 }],
+        total: 0,
+      };
+    }
+
+    const parts: CvHighlightPart[] = [];
+    let last = 0;
+    let count = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(raw)) !== null) {
+      if (m[0].length === 0) {
+        re.lastIndex++;
+        continue;
+      }
+      if (m.index > last) {
+        parts.push({ text: raw.slice(last, m.index), match: false, matchIdx: -1 });
+      }
+      parts.push({ text: m[0], match: true, matchIdx: count });
+      count++;
+      last = re.lastIndex;
+    }
+    if (last < raw.length) {
+      parts.push({ text: raw.slice(last), match: false, matchIdx: -1 });
+    }
+    return { parts, total: count };
+  });
+
   $effect(() => {
-    // Reset resume selection when switching candidates
+    // Reset local inspector state when switching candidates
     void ats.selectedCandidateId;
     selectedResumeIndex = 0;
     copiedCv = false;
+    editingProfile = false;
+    confirmDeleteCandidate = false;
+    editingNoteId = null;
+    editingNoteContent = "";
+    tagDraft = "";
+    cvSearchOverride = null;
+    activeMatchIdx = 0;
   });
+
+  $effect(() => {
+    const total = cvHighlightResult.total;
+    if (total === 0) {
+      activeMatchIdx = 0;
+    } else if (activeMatchIdx >= total) {
+      activeMatchIdx = 0;
+    }
+  });
+
+  function jumpToMatch(delta: number) {
+    const total = cvHighlightResult.total;
+    if (total === 0) return;
+    activeMatchIdx = (activeMatchIdx + delta + total) % total;
+    requestAnimationFrame(() => {
+      const target = cvPreRef?.querySelector("[data-cv-match-active='true']");
+      target?.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  }
+
+  function startEditProfile() {
+    if (!profile) return;
+    editFirstName = profile.first_name;
+    editLastName = profile.last_name;
+    editTitle = profile.current_title ?? "";
+    editCompany = profile.current_company ?? "";
+    editEmail = profile.email ?? "";
+    editPhone = profile.phone ?? "";
+    editLinkedin = profile.linkedin_url ?? "";
+    editSource = profile.source || "direct";
+    editProfileNotes = profile.notes ?? "";
+    editingProfile = true;
+    ats.inspectorTab = "summary";
+  }
+
+  async function saveProfileEdit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!profile || !editFirstName.trim()) return;
+    savingProfile = true;
+    try {
+      await ats.updateCandidate(profile.id, {
+        first_name: editFirstName.trim(),
+        last_name: editLastName.trim(),
+        email: editEmail.trim() || null,
+        phone: editPhone.trim() || null,
+        linkedin_url: editLinkedin.trim() || null,
+        current_title: editTitle.trim() || null,
+        current_company: editCompany.trim() || null,
+        source: editSource.trim() || "direct",
+        tags: profile.tags,
+        notes: editProfileNotes.trim() || null,
+      });
+      editingProfile = false;
+    } finally {
+      savingProfile = false;
+    }
+  }
+
+  async function saveTagsList(nextTags: string[]) {
+    if (!profile) return;
+    await ats.updateCandidate(profile.id, {
+      first_name: profile.first_name,
+      last_name: profile.last_name,
+      email: profile.email,
+      phone: profile.phone,
+      linkedin_url: profile.linkedin_url,
+      current_company: profile.current_company,
+      current_title: profile.current_title,
+      source: profile.source,
+      tags: nextTags.length > 0 ? nextTags.join(", ") : null,
+      notes: profile.notes,
+    });
+  }
+
+  async function addTag(e: SubmitEvent) {
+    e.preventDefault();
+    const raw = tagDraft.trim();
+    if (!raw || !profile) return;
+    const existing = parseTags(profile.tags);
+    const additions = raw
+      .split(",")
+      .map((t) => t.trim())
+      .filter((t) => t && !existing.some((e) => e.toLowerCase() === t.toLowerCase()));
+    if (additions.length === 0) {
+      tagDraft = "";
+      return;
+    }
+    tagDraft = "";
+    await saveTagsList([...existing, ...additions]);
+  }
+
+  async function removeTag(tagToRemove: string) {
+    if (!profile) return;
+    const next = parseTags(profile.tags).filter((t) => t !== tagToRemove);
+    await saveTagsList(next);
+  }
+
+  async function saveNoteEdit(noteId: number) {
+    if (!profile || !editingNoteContent.trim()) return;
+    await ats.updateNote(profile.id, noteId, editingNoteContent);
+    editingNoteId = null;
+    editingNoteContent = "";
+  }
 
   function fullName(): string {
     if (!profile) return "";
@@ -93,11 +307,31 @@
   ];
 </script>
 
+{#if ats.inspectorCollapsed}
+  <aside class="flex h-full w-9 shrink-0 flex-col items-center border-l border-surface-0 bg-mantle py-3">
+    <button
+      type="button"
+      onclick={() => ats.toggleInspector()}
+      class="cursor-pointer rounded bg-surface-0 p-1.5 text-blue hover:bg-surface-1"
+      title="Expand candidate inspector"
+      aria-label="Expand candidate inspector"
+    >
+      <PanelRightOpen class="size-3.5" />
+    </button>
+    {#if profile}
+      <span
+        class="mt-4 text-[11px] font-medium tracking-wider text-subtext-0 [writing-mode:vertical-rl]"
+      >
+        {fullName()}
+      </span>
+    {/if}
+  </aside>
+{:else}
 <aside class="flex h-full w-96 shrink-0 flex-col overflow-hidden border-l border-surface-0 bg-mantle">
   {#if !profile}
     <div class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-      <div class="flex h-10 w-10 items-center justify-center rounded-full bg-surface-0 text-sm font-bold text-blue">
-        CV
+      <div class="flex h-10 w-10 items-center justify-center rounded-full bg-surface-0 text-blue">
+        <UserRound class="size-5" />
       </div>
       <h2 class="text-sm font-semibold text-text">No Candidate Selected</h2>
       <p class="text-xs leading-relaxed text-overlay-0">
@@ -112,18 +346,54 @@
           <h2 class="truncate text-base font-bold text-rosewater">{fullName()}</h2>
           <p class="truncate text-xs text-subtext-0">{headline()}</p>
         </div>
-        <button
-          type="button"
-          onclick={() => {
-            ats.submitModal = {
-              candidateId: profile.id,
-              candidateName: fullName(),
-            };
-          }}
-          class="shrink-0 cursor-pointer rounded-md bg-green px-2.5 py-1 text-xs font-bold text-crust transition hover:brightness-110"
-        >
-          Submit to Job
-        </button>
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onclick={() => (editingProfile ? (editingProfile = false) : startEditProfile())}
+            class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[11px] font-medium text-subtext-1 hover:border-blue hover:text-blue"
+            title="Edit candidate profile"
+          >
+            {#if editingProfile}
+              <X class="size-3" />
+              <span>Cancel</span>
+            {:else}
+              <Pencil class="size-3" />
+              <span>Edit</span>
+            {/if}
+          </button>
+          {#if confirmDeleteCandidate}
+            <button
+              type="button"
+              onclick={() => void ats.deleteCandidate(profile.id)}
+              class="cursor-pointer rounded-md bg-red px-2 py-1 text-[11px] font-bold text-crust hover:brightness-110"
+            >
+              Confirm?
+            </button>
+          {:else}
+            <button
+              type="button"
+              onclick={() => (confirmDeleteCandidate = true)}
+              class="cursor-pointer rounded-md border border-surface-1 bg-mantle p-1.5 text-red hover:border-red/60 hover:bg-red/10"
+              title="Delete candidate"
+              aria-label="Delete candidate"
+            >
+              <Trash2 class="size-3.5" />
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={() => {
+              ats.submitModal = {
+                candidateId: profile.id,
+                candidateName: fullName(),
+              };
+            }}
+            class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-2.5 py-1 text-xs font-bold text-crust transition hover:brightness-110"
+          >
+            <Send class="size-3" />
+            <span>Submit</span>
+          </button>
+        </div>
       </div>
 
       <!-- Sub-tabs -->
@@ -133,17 +403,26 @@
           <button
             type="button"
             onclick={() => (ats.inspectorTab = tab.id)}
-            class={`cursor-pointer rounded-md border px-2.5 py-1 text-xs transition ${
+            class={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition ${
               active
                 ? "border-blue bg-surface-0 font-semibold text-blue"
                 : "border-surface-0 bg-mantle text-subtext-0 hover:text-text"
             }`}
           >
-            {#if tab.id === "submissions"}
-              Submissions ({submissions.length})
+            {#if tab.id === "summary"}
+              <UserRound class="size-3" />
+            {:else if tab.id === "cv_text"}
+              <FileText class="size-3" />
             {:else}
-              {tab.label}
+              <BriefcaseBusiness class="size-3" />
             {/if}
+            <span>
+              {#if tab.id === "submissions"}
+                Submissions ({submissions.length})
+              {:else}
+                {tab.label}
+              {/if}
+            </span>
           </button>
         {/each}
       </div>
@@ -153,47 +432,161 @@
     <div class="flex-1 overflow-y-auto p-4">
       {#if ats.inspectorTab === "summary"}
         <div class="flex flex-col gap-4">
-          <!-- Contact Info -->
-          <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
-            <div class="mb-2 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
-              Contact & Source
+          {#if editingProfile}
+            <form
+              onsubmit={saveProfileEdit}
+              class="flex flex-col gap-2 rounded-lg border border-blue/40 bg-base p-3 text-xs"
+            >
+              <div class="text-[11px] font-semibold tracking-wider text-blue uppercase">
+                Edit Profile Details
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <input
+                  required
+                  bind:value={editFirstName}
+                  placeholder="First name *"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={editLastName}
+                  placeholder="Last name"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={editTitle}
+                  placeholder="Current title"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={editCompany}
+                  placeholder="Current company"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  type="email"
+                  bind:value={editEmail}
+                  placeholder="Email"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={editPhone}
+                  placeholder="Phone"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+                />
+                <input
+                  bind:value={editLinkedin}
+                  placeholder="LinkedIn URL"
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+                />
+                <select
+                  bind:value={editSource}
+                  class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+                >
+                  <option value="direct">direct</option>
+                  <option value="naukri">naukri</option>
+                  <option value="linkedin">linkedin</option>
+                  <option value="bulk_sourcing">bulk_sourcing</option>
+                  <option value="resume_ingestion">resume_ingestion</option>
+                  <option value="referral">referral</option>
+                </select>
+              </div>
+              <textarea
+                rows="2"
+                bind:value={editProfileNotes}
+                placeholder="Profile summary..."
+                class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+              ></textarea>
+              <div class="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onclick={() => (editingProfile = false)}
+                  class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[11px] font-medium text-text hover:bg-surface-1"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProfile || !editFirstName.trim()}
+                  class="cursor-pointer rounded bg-green px-3 py-1 text-[11px] font-bold text-crust hover:brightness-110 disabled:opacity-50"
+                >
+                  {savingProfile ? "Saving..." : "Save Profile"}
+                </button>
+              </div>
+            </form>
+          {:else}
+            <!-- Contact Info -->
+            <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
+              <div class="mb-2 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+                Contact & Source
+              </div>
+              <dl class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <dt class="inline-flex items-center gap-1.5 text-overlay-0">
+                    <Mail class="size-3" />
+                    <span>Email</span>
+                  </dt>
+                  <dd class="select-all truncate text-subtext-1">{profile.email ?? "—"}</dd>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <dt class="inline-flex items-center gap-1.5 text-overlay-0">
+                    <Phone class="size-3" />
+                    <span>Phone</span>
+                  </dt>
+                  <dd class="select-all truncate text-subtext-1">{profile.phone ?? "—"}</dd>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <dt class="inline-flex items-center gap-1.5 text-overlay-0">
+                    <ExternalLink class="size-3" />
+                    <span>LinkedIn</span>
+                  </dt>
+                  <dd class="truncate text-blue">{profile.linkedin_url ?? "—"}</dd>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <dt class="inline-flex items-center gap-1.5 text-overlay-0">
+                    <Tag class="size-3" />
+                    <span>Source</span>
+                  </dt>
+                  <dd class="font-medium text-sky">{profile.source}</dd>
+                </div>
+              </dl>
             </div>
-            <dl class="space-y-1.5">
-              <div class="flex justify-between gap-2">
-                <dt class="text-overlay-0">Email</dt>
-                <dd class="select-all truncate text-subtext-1">{profile.email ?? "—"}</dd>
-              </div>
-              <div class="flex justify-between gap-2">
-                <dt class="text-overlay-0">Phone</dt>
-                <dd class="select-all truncate text-subtext-1">{profile.phone ?? "—"}</dd>
-              </div>
-              <div class="flex justify-between gap-2">
-                <dt class="text-overlay-0">LinkedIn</dt>
-                <dd class="truncate text-blue">{profile.linkedin_url ?? "—"}</dd>
-              </div>
-              <div class="flex justify-between gap-2">
-                <dt class="text-overlay-0">Source</dt>
-                <dd class="font-medium text-sky">{profile.source}</dd>
-              </div>
-            </dl>
-          </div>
+          {/if}
 
           <!-- Skills -->
           <div>
             <div class="mb-1.5 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
               Skills & Tags
             </div>
-            {#if parseTags(profile.tags).length === 0}
-              <p class="text-xs text-overlay-0">No tags parsed.</p>
-            {:else}
-              <div class="flex flex-wrap gap-1.5">
-                {#each parseTags(profile.tags) as tag}
-                  <span class="rounded bg-surface-0 px-2 py-0.5 text-xs text-blue">
-                    {tag}
-                  </span>
-                {/each}
-              </div>
-            {/if}
+            <div class="flex flex-wrap gap-1.5">
+              {#each parseTags(profile.tags) as tag}
+                <span class="inline-flex items-center gap-1 rounded bg-surface-0 px-2 py-0.5 text-xs text-blue">
+                  <span>{tag}</span>
+                  <button
+                    type="button"
+                    onclick={() => void removeTag(tag)}
+                    class="cursor-pointer text-overlay-0 hover:text-red"
+                    aria-label={`Remove ${tag}`}
+                  >
+                    <X class="size-3" />
+                  </button>
+                </span>
+              {/each}
+            </div>
+            <form onsubmit={addTag} class="mt-2 flex gap-1.5">
+              <input
+                bind:value={tagDraft}
+                placeholder="Add skill tags (comma-separated)..."
+                class="flex-1 rounded border border-surface-1 bg-base px-2.5 py-1 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!tagDraft.trim()}
+                class="inline-flex cursor-pointer items-center gap-1 rounded bg-surface-0 px-2.5 py-1 text-xs font-semibold text-blue hover:bg-surface-1 disabled:opacity-40"
+              >
+                <Plus class="size-3" />
+                <span>Tag</span>
+              </button>
+            </form>
           </div>
 
           <!-- Resumes -->
@@ -202,25 +595,29 @@
               Resumes ({resumes.length})
             </div>
             {#if resumes.length === 0}
-              <p class="text-xs text-overlay-0">No PDF resumes attached yet.</p>
+              <p class="text-xs text-overlay-0">No resumes attached yet.</p>
             {:else}
               <div class="space-y-1.5">
                 {#each resumes as resume (resume.id)}
                   <div class="flex items-center justify-between gap-2 rounded-md border border-surface-0 bg-base px-3 py-2 text-xs">
-                    <div class="min-w-0">
-                      <div class="truncate font-medium text-text">{resume.file_name}</div>
-                      <div class="text-[11px] text-overlay-0">
-                        {formatSize(resume.file_size)}
-                        {resume.file_size ? "•" : ""}
-                        {formatDate(resume.uploaded_at)}
+                    <div class="flex min-w-0 items-center gap-2">
+                      <FileText class="size-4 shrink-0 text-blue" />
+                      <div class="min-w-0">
+                        <div class="truncate font-medium text-text">{resume.file_name}</div>
+                        <div class="text-[11px] text-overlay-0">
+                          {formatSize(resume.file_size)}
+                          {resume.file_size ? "•" : ""}
+                          {formatDate(resume.uploaded_at)}
+                        </div>
                       </div>
                     </div>
                     <button
                       type="button"
                       onclick={() => void ats.openResumeExternal(resume.file_path)}
-                      class="shrink-0 cursor-pointer rounded bg-surface-0 px-2 py-1 text-[11px] font-semibold text-blue hover:bg-surface-1"
+                      class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-surface-0 px-2 py-1 text-[11px] font-semibold text-blue hover:bg-surface-1"
                     >
-                      Open PDF
+                      <span>Open</span>
+                      <ExternalLink class="size-3" />
                     </button>
                   </div>
                 {/each}
@@ -263,10 +660,59 @@
             <div class="space-y-2">
               {#each notes as note (note.id)}
                 <div class="rounded-md border border-surface-0 bg-base p-2.5 text-xs">
-                  <p class="whitespace-pre-wrap text-subtext-1">{note.content}</p>
-                  <div class="mt-1 text-[10px] text-overlay-0">
-                    {formatDate(note.created_at)}
-                  </div>
+                  {#if editingNoteId === note.id}
+                    <textarea
+                      rows="2"
+                      bind:value={editingNoteContent}
+                      class="w-full rounded border border-surface-1 bg-mantle p-1.5 text-xs text-text focus:border-blue focus:outline-none"
+                    ></textarea>
+                    <div class="mt-1.5 flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onclick={() => {
+                          editingNoteId = null;
+                          editingNoteContent = "";
+                        }}
+                        class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[11px] text-subtext-1 hover:bg-surface-1"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!editingNoteContent.trim()}
+                        onclick={() => void saveNoteEdit(note.id)}
+                        class="cursor-pointer rounded bg-green px-2.5 py-0.5 text-[11px] font-bold text-crust hover:brightness-110 disabled:opacity-40"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  {:else}
+                    <p class="whitespace-pre-wrap text-subtext-1">{note.content}</p>
+                    <div class="mt-1.5 flex items-center justify-between text-[10px] text-overlay-0">
+                      <span>{formatDate(note.created_at)}</span>
+                      <div class="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onclick={() => {
+                            editingNoteId = note.id;
+                            editingNoteContent = note.content;
+                          }}
+                          class="inline-flex cursor-pointer items-center gap-1 font-medium text-blue hover:underline"
+                        >
+                          <Pencil class="size-2.5" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => void ats.deleteNote(profile.id, note.id)}
+                          class="inline-flex cursor-pointer items-center gap-1 font-medium text-red hover:underline"
+                        >
+                          <Trash2 class="size-2.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+                  {/if}
                 </div>
               {/each}
             </div>
@@ -299,21 +745,95 @@
                 <button
                   type="button"
                   onclick={() => void copyCvText()}
-                  class="cursor-pointer rounded border border-surface-1 bg-base px-2.5 py-1 text-[11px] font-medium text-text hover:bg-surface-0"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded border border-surface-1 bg-base px-2.5 py-1 text-[11px] font-medium text-text hover:bg-surface-0"
                 >
-                  {copiedCv ? "Copied!" : "Copy Text"}
+                  {#if copiedCv}
+                    <Check class="size-3 text-green" />
+                    <span>Copied!</span>
+                  {:else}
+                    <Copy class="size-3" />
+                    <span>Copy Text</span>
+                  {/if}
                 </button>
                 <button
                   type="button"
                   onclick={() => void ats.openResumeExternal(activeResume.file_path)}
-                  class="cursor-pointer rounded bg-blue px-2.5 py-1 text-[11px] font-semibold text-crust hover:brightness-110"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded bg-blue px-2.5 py-1 text-[11px] font-semibold text-crust hover:brightness-110"
                 >
-                  Open PDF
+                  <span>Open File</span>
+                  <ExternalLink class="size-3" />
                 </button>
               </div>
             </div>
 
-            <pre class="max-h-[calc(100vh-230px)] overflow-y-auto rounded-lg border border-surface-0 bg-base p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-subtext-1 select-text">{activeResume.raw_text || "No text could be extracted from this PDF."}</pre>
+            <!-- In-CV Keyword Search & Highlight Bar -->
+            <div class="flex items-center gap-1.5 rounded-md border border-surface-0 bg-base px-2.5 py-1.5 text-xs">
+              <Search class="size-3.5 shrink-0 text-overlay-0" />
+              <input
+                type="text"
+                value={effectiveCvQuery}
+                oninput={(e) => {
+                  cvSearchOverride = (e.currentTarget as HTMLInputElement).value;
+                  activeMatchIdx = 0;
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    jumpToMatch(e.shiftKey ? -1 : 1);
+                  }
+                }}
+                placeholder="Highlight keywords in CV..."
+                class="min-w-0 flex-1 bg-transparent text-xs text-text placeholder:text-overlay-0 focus:outline-none"
+              />
+              {#if effectiveCvQuery.trim()}
+                <span class="shrink-0 text-[11px] text-subtext-0">
+                  {cvHighlightResult.total > 0
+                    ? `${activeMatchIdx + 1}/${cvHighlightResult.total}`
+                    : "0"}
+                </span>
+                <button
+                  type="button"
+                  disabled={cvHighlightResult.total === 0}
+                  onclick={() => jumpToMatch(-1)}
+                  class="cursor-pointer rounded bg-surface-0 p-1 text-text hover:bg-surface-1 disabled:opacity-40"
+                  title="Previous match"
+                  aria-label="Previous match"
+                >
+                  <ChevronUp class="size-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={cvHighlightResult.total === 0}
+                  onclick={() => jumpToMatch(1)}
+                  class="cursor-pointer rounded bg-surface-0 p-1 text-text hover:bg-surface-1 disabled:opacity-40"
+                  title="Next match"
+                  aria-label="Next match"
+                >
+                  <ChevronDown class="size-3" />
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (cvSearchOverride = "")}
+                  class="cursor-pointer p-0.5 text-overlay-0 hover:text-text"
+                  title="Clear CV highlight"
+                  aria-label="Clear CV highlight"
+                >
+                  <X class="size-3" />
+                </button>
+              {/if}
+            </div>
+
+            <pre
+              bind:this={cvPreRef}
+              class="max-h-[calc(100vh-275px)] overflow-y-auto rounded-lg border border-surface-0 bg-base p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-subtext-1 select-text"
+            >{#if !activeResume.raw_text}No text could be extracted from this resume.{:else}{#each cvHighlightResult.parts as part}{#if part.match}<mark
+                    data-cv-match-active={part.matchIdx === activeMatchIdx ? "true" : undefined}
+                    class={`rounded-xs px-0.5 ${
+                      part.matchIdx === activeMatchIdx
+                        ? "bg-peach font-bold text-crust"
+                        : "bg-yellow/30 text-yellow"
+                    }`}
+                  >{part.text}</mark>{:else}{part.text}{/if}{/each}{/if}</pre>
           </div>
         {/if}
       {:else}
@@ -335,14 +855,61 @@
                     {sub.stage_name ?? sub.status}
                   </span>
                 </div>
-                <div class="mt-2.5 flex items-center justify-between border-t border-surface-0 pt-2 text-[11px] text-overlay-0">
+
+                <!-- Interactive Rating & Status -->
+                <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-surface-0/70 pt-2">
+                  <div class="flex items-center gap-1" role="group" aria-label="Candidate rating">
+                    {#each [1, 2, 3, 4, 5] as star}
+                      {@const filled = (sub.rating ?? 0) >= star}
+                      <button
+                        type="button"
+                        onclick={() =>
+                          void ats.updateApplicationRating(
+                            sub.application_id,
+                            sub.rating === star ? null : star
+                          )
+                        }
+                        class="cursor-pointer p-0.5 transition"
+                        title={`Rate ${star} star${star === 1 ? "" : "s"}`}
+                        aria-label={`Rate ${star} star${star === 1 ? "" : "s"}`}
+                      >
+                        <Star
+                          class={`size-3.5 ${
+                            filled
+                              ? "fill-yellow text-yellow"
+                              : "text-surface-2 hover:text-yellow/70"
+                          }`}
+                        />
+                      </button>
+                    {/each}
+                  </div>
+
+                  <select
+                    value={sub.status}
+                    onchange={(e) =>
+                      void ats.updateApplicationStatus(
+                        sub.application_id,
+                        (e.currentTarget as HTMLSelectElement).value
+                      )
+                    }
+                    class="cursor-pointer rounded border border-surface-1 bg-mantle px-1.5 py-0.5 text-[11px] font-medium text-text focus:border-blue focus:outline-none"
+                  >
+                    <option value="active">Active</option>
+                    <option value="hired">Hired</option>
+                    <option value="rejected">Rejected</option>
+                    <option value="withdrawn">Withdrawn</option>
+                  </select>
+                </div>
+
+                <div class="mt-2 flex items-center justify-between border-t border-surface-0 pt-2 text-[11px] text-overlay-0">
                   <span>Applied {formatDate(sub.applied_at)}</span>
                   <button
                     type="button"
                     onclick={() => void ats.jumpToBoard(sub.client_id, sub.job_id)}
-                    class="cursor-pointer font-semibold text-green hover:underline"
+                    class="inline-flex cursor-pointer items-center gap-1 font-semibold text-green hover:underline"
                   >
-                    View on Board →
+                    <span>View on Board</span>
+                    <ArrowRight class="size-3" />
                   </button>
                 </div>
               </div>
@@ -353,3 +920,4 @@
     </div>
   {/if}
 </aside>
+{/if}

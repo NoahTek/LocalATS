@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { UserPlus, X } from "@lucide/svelte";
   import { ats } from "../lib/state.svelte";
 
   let firstName = $state("");
@@ -63,13 +64,17 @@
       class="w-full max-w-lg overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl"
     >
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
-        <h2 class="text-sm font-bold text-text">Add Candidate to Talent Pool</h2>
+        <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
+          <UserPlus class="size-4 text-blue" />
+          <span>Add Candidate to Talent Pool</span>
+        </h2>
         <button
           type="button"
           onclick={close}
-          class="cursor-pointer rounded px-2 py-0.5 text-sm text-overlay-0 hover:text-text"
+          class="cursor-pointer rounded p-1 text-overlay-0 hover:text-text"
+          aria-label="Close"
         >
-          ✕
+          <X class="size-4" />
         </button>
       </div>
 

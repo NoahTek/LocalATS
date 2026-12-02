@@ -3,18 +3,32 @@ import {
   api,
   type CandidateBoardCard,
   type CandidateDetails,
+  type CandidatePoolEntry,
   type CandidateProfile,
   type Client,
+  type CommitResumeItem,
   type IngestBatchResult,
   type Job,
   type NewCandidateProfile,
   type NewClient,
   type NewJob,
   type PipelineStage,
+  type ResumePreviewItem,
+  type UpdateCandidateProfile,
 } from "./api";
 
 export type AppTab = "pipeline" | "talent_pool" | "clients";
 export type InspectorTab = "summary" | "cv_text" | "submissions";
+
+export interface EditablePreviewItem extends ResumePreviewItem {
+  selected: boolean;
+  update_if_duplicate: boolean;
+}
+
+export interface ReviewModalState {
+  items: EditablePreviewItem[];
+  errors: string[];
+}
 
 export interface SubmitModalState {
   candidateId: number;
@@ -37,7 +51,7 @@ class AtsStore {
   jobs = $state<Job[]>([]);
   stages = $state<PipelineStage[]>([]);
   boardCards = $state<CandidateBoardCard[]>([]);
-  talentPool = $state<CandidateProfile[]>([]);
+  talentPool = $state<CandidatePoolEntry[]>([]);
 
   selectedClientId = $state<number | null>(null);
   selectedJobId = $state<number | null>(null);
@@ -49,6 +63,13 @@ class AtsStore {
 
   submitModal = $state<SubmitModalState | null>(null);
   showAddCandidateModal = $state(false);
+  reviewModal = $state<ReviewModalState | null>(null);
+  skipReviewOnMultiIngest = $state(false);
+  inspectorCollapsed = $state(false);
+
+  toggleInspector() {
+    this.inspectorCollapsed = !this.inspectorCollapsed;
+  }
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -150,15 +171,11 @@ class AtsStore {
   }
 
   async refreshTalentPool() {
-    const q = this.searchQuery.trim();
-    if (q) {
-      const results = await api.searchCandidates(q, 50);
-      this.talentPool = this.sourceFilter
-        ? results.filter((c) => c.source === this.sourceFilter)
-        : results;
-    } else {
-      this.talentPool = await api.listCandidates(this.sourceFilter);
-    }
+    this.talentPool = await api.queryTalentPool(
+      this.searchQuery,
+      this.sourceFilter,
+      200
+    );
   }
 
   async setSourceFilter(source: string | null) {
@@ -213,6 +230,85 @@ class AtsStore {
     }
   }
 
+  async updateNote(candidateId: number, noteId: number, content: string) {
+    try {
+      await api.updateNote(noteId, content);
+      await this.selectCandidate(candidateId);
+      this.showNotice("success", "Note updated.");
+    } catch (e) {
+      this.showNotice("error", `Failed to update note: ${String(e)}`);
+    }
+  }
+
+  async deleteNote(candidateId: number, noteId: number) {
+    try {
+      await api.deleteNote(noteId);
+      await this.selectCandidate(candidateId);
+      this.showNotice("success", "Note deleted.");
+    } catch (e) {
+      this.showNotice("error", `Failed to delete note: ${String(e)}`);
+    }
+  }
+
+  async updateCandidate(candidateId: number, payload: UpdateCandidateProfile) {
+    try {
+      await api.updateCandidate(candidateId, payload);
+      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
+      if (this.selectedCandidateId === candidateId) {
+        await this.selectCandidate(candidateId);
+      }
+      this.showNotice("success", "Candidate profile updated.");
+    } catch (e) {
+      this.showNotice("error", `Failed to update candidate: ${String(e)}`);
+      throw e;
+    }
+  }
+
+  async deleteCandidate(candidateId: number) {
+    try {
+      await api.deleteCandidate(candidateId);
+      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
+      if (this.selectedCandidateId === candidateId) {
+        const nextId =
+          this.boardCards[0]?.candidate_profile_id ?? this.talentPool[0]?.id ?? null;
+        if (nextId !== null) {
+          await this.selectCandidate(nextId);
+        } else {
+          this.selectedCandidateId = null;
+          this.selectedDetails = null;
+        }
+      }
+      this.showNotice("success", "Candidate deleted.");
+    } catch (e) {
+      this.showNotice("error", `Failed to delete candidate: ${String(e)}`);
+    }
+  }
+
+  async updateApplicationRating(applicationId: number, rating: number | null) {
+    try {
+      await api.updateApplicationRating(applicationId, rating);
+      await this.refreshBoard();
+      if (this.selectedCandidateId !== null) {
+        await this.selectCandidate(this.selectedCandidateId);
+      }
+    } catch (e) {
+      this.showNotice("error", `Failed to update rating: ${String(e)}`);
+    }
+  }
+
+  async updateApplicationStatus(applicationId: number, status: string) {
+    try {
+      await api.updateApplicationStatus(applicationId, status);
+      await this.refreshBoard();
+      if (this.selectedCandidateId !== null) {
+        await this.selectCandidate(this.selectedCandidateId);
+      }
+      this.showNotice("success", `Submission marked as ${status}.`);
+    } catch (e) {
+      this.showNotice("error", `Failed to update status: ${String(e)}`);
+    }
+  }
+
   async createClient(payload: NewClient) {
     const client = await api.createClient(payload);
     await this.refreshClients();
@@ -238,16 +334,130 @@ class AtsStore {
     return profile;
   }
 
+  private isSupportedResumePath(path: string): boolean {
+    const lower = path.toLowerCase();
+    return (
+      lower.endsWith(".pdf") ||
+      lower.endsWith(".docx") ||
+      lower.endsWith(".doc") ||
+      lower.endsWith(".zip")
+    );
+  }
+
+  async handleResumeFiles(paths: string[]) {
+    const supported = paths.filter((p) => this.isSupportedResumePath(p));
+    if (supported.length === 0) {
+      this.showNotice("info", "No supported resume files selected (PDF, DOCX, DOC, or ZIP).");
+      return;
+    }
+
+    const hasZip = supported.some((p) => p.toLowerCase().endsWith(".zip"));
+    const isSingleNonZip = supported.length === 1 && !hasZip;
+
+    if (isSingleNonZip) {
+      await this.ingestResumes(supported);
+      return;
+    }
+
+    this.ingesting = true;
+    try {
+      const preview = await api.previewIngestResumes(supported);
+      const editableItems: EditablePreviewItem[] = preview.items.map((item) => ({
+        ...item,
+        email: item.email ?? "",
+        current_title: item.current_title ?? "",
+        selected: item.status === "ready" || item.status === "missing_email",
+        update_if_duplicate: false,
+      }));
+
+      if (this.skipReviewOnMultiIngest) {
+        const autoCommit: CommitResumeItem[] = editableItems
+          .filter((i) => i.selected && i.status !== "error")
+          .map((i) => ({
+            staged_path: i.staged_path,
+            file_name: i.file_name,
+            first_name: i.first_name.trim() || "Candidate",
+            last_name: i.last_name.trim(),
+            email: i.email?.trim() || null,
+            phone: i.phone?.trim() || null,
+            linkedin_url: i.linkedin_url?.trim() || null,
+            current_title: i.current_title?.trim() || null,
+            current_company: i.current_company?.trim() || null,
+            tags: i.tags.trim() || null,
+            update_if_duplicate: false,
+          }));
+        await this.commitReviewedIngest(autoCommit, "bulk_sourcing", null);
+        return;
+      }
+
+      if (editableItems.length === 0) {
+        this.showNotice(
+          "error",
+          preview.errors[0] ?? "No resumes could be extracted from selection."
+        );
+        return;
+      }
+
+      this.reviewModal = {
+        items: editableItems,
+        errors: preview.errors,
+      };
+    } catch (e) {
+      this.showNotice("error", `Resume preview failed: ${String(e)}`);
+    } finally {
+      this.ingesting = false;
+    }
+  }
+
+  async commitReviewedIngest(
+    items: CommitResumeItem[],
+    source: string | null,
+    jobId: number | null
+  ) {
+    this.ingesting = true;
+    try {
+      const res = await api.commitIngestResumes(items, source, jobId);
+      this.reviewModal = null;
+      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
+      if (res.ingested.length > 0) {
+        await this.selectCandidate(res.ingested[0].profile.id);
+        this.currentTab = jobId ? "pipeline" : "talent_pool";
+      }
+
+      const summary = [
+        res.created > 0 ? `${res.created} created` : null,
+        res.updated > 0 ? `${res.updated} updated` : null,
+        res.skipped > 0 ? `${res.skipped} duplicate(s) skipped` : null,
+        res.submitted > 0 ? `${res.submitted} submitted` : null,
+        res.errors.length > 0 ? `${res.errors.length} error(s)` : null,
+      ]
+        .filter(Boolean)
+        .join(" • ");
+
+      this.showNotice(
+        res.errors.length > 0 && res.ingested.length === 0 ? "error" : "success",
+        summary || "Batch ingest complete."
+      );
+    } catch (e) {
+      this.showNotice("error", `Batch ingest failed: ${String(e)}`);
+    } finally {
+      this.ingesting = false;
+    }
+  }
+
   async ingestResumes(paths: string[]): Promise<IngestBatchResult | null> {
-    const pdfPaths = paths.filter((p) => p.toLowerCase().endsWith(".pdf"));
-    if (pdfPaths.length === 0) {
-      this.showNotice("info", "No PDF files selected.");
+    const resumePaths = paths.filter((p) => {
+      const lower = p.toLowerCase();
+      return lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".doc");
+    });
+    if (resumePaths.length === 0) {
+      this.showNotice("info", "No supported resume files selected.");
       return null;
     }
 
     this.ingesting = true;
     try {
-      const res = await api.ingestResumes(pdfPaths);
+      const res = await api.ingestResumes(resumePaths);
       await this.refreshTalentPool();
       if (res.ingested.length > 0) {
         await this.selectCandidate(res.ingested[0].profile.id);
@@ -255,7 +465,7 @@ class AtsStore {
       }
 
       if (res.errors.length > 0 && res.ingested.length === 0) {
-        this.showNotice("error", `Failed to ingest PDFs: ${res.errors[0]}`);
+        this.showNotice("error", `Failed to ingest resume: ${res.errors[0]}`);
       } else if (res.errors.length > 0) {
         this.showNotice(
           "info",
@@ -276,13 +486,15 @@ class AtsStore {
   async openResumeDialog() {
     try {
       const selected = await open({
-        title: "Select Candidate Resume PDFs",
+        title: "Select Resumes (PDF, DOCX, DOC, ZIP)",
         multiple: true,
-        filters: [{ name: "PDF Resumes", extensions: ["pdf"] }],
+        filters: [
+          { name: "Resumes & Archives", extensions: ["pdf", "docx", "doc", "zip"] },
+        ],
       });
       if (!selected) return;
       const paths = Array.isArray(selected) ? selected : [selected];
-      await this.ingestResumes(paths);
+      await this.handleResumeFiles(paths);
     } catch (e) {
       this.showNotice("error", `Could not open file picker: ${String(e)}`);
     }

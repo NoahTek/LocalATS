@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { BriefcaseBusiness, FolderUp, Mail, Phone, Send, Trash2, UserPlus } from "@lucide/svelte";
   import type { CandidateProfile } from "../lib/api";
   import { ats } from "../lib/state.svelte";
+
+  let confirmDeleteId = $state<number | null>(null);
 
   const sourceFilters: { value: string | null; label: string }[] = [
     { value: null, label: "All Sources" },
@@ -42,6 +45,24 @@
       .filter(Boolean)
       .slice(0, 3);
   }
+
+  function splitSnippet(snippet: string): { text: string; match: boolean }[] {
+    const parts: { text: string; match: boolean }[] = [];
+    const regex = /\[\[(.*?)\]\]/g;
+    let lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(snippet)) !== null) {
+      if (m.index > lastIndex) {
+        parts.push({ text: snippet.slice(lastIndex, m.index), match: false });
+      }
+      parts.push({ text: m[1], match: true });
+      lastIndex = regex.lastIndex;
+    }
+    if (lastIndex < snippet.length) {
+      parts.push({ text: snippet.slice(lastIndex), match: false });
+    }
+    return parts;
+  }
 </script>
 
 <div class="flex h-full flex-1 flex-col gap-4 overflow-hidden p-5">
@@ -55,20 +76,26 @@
     </div>
 
     <div class="flex items-center gap-2">
+      <label class="flex cursor-pointer items-center gap-1.5 text-xs text-subtext-0">
+        <input type="checkbox" bind:checked={ats.skipReviewOnMultiIngest} />
+        Skip review
+      </label>
       <button
         type="button"
         disabled={ats.ingesting}
         onclick={() => void ats.openResumeDialog()}
-        class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
       >
-        {ats.ingesting ? "Ingesting..." : "Bulk Ingest PDFs"}
+        <FolderUp class="size-3.5" />
+        <span>{ats.ingesting ? "Ingesting..." : "Bulk Ingest (PDF/Word/ZIP)"}</span>
       </button>
       <button
         type="button"
         onclick={() => (ats.showAddCandidateModal = true)}
-        class="cursor-pointer rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-crust transition hover:brightness-110"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-crust transition hover:brightness-110"
       >
-        + Add Candidate
+        <UserPlus class="size-3.5" />
+        <span>Add Candidate</span>
       </button>
     </div>
   </div>
@@ -135,17 +162,56 @@
             }`}
           >
             <div class="min-w-0 pr-3">
-              <div class="truncate text-sm font-semibold text-text">
-                {fullName(candidate)}
+              <div class="flex items-center gap-2">
+                <span class="truncate text-sm font-semibold text-text">
+                  {fullName(candidate)}
+                </span>
+                {#if candidate.submission_count > 0}
+                  <button
+                    type="button"
+                    onclick={async (e) => {
+                      e.stopPropagation();
+                      await ats.selectCandidate(candidate.id);
+                      ats.inspectorTab = "submissions";
+                    }}
+                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-surface-0 px-1.5 py-0.5 text-[10px] font-semibold text-blue hover:bg-surface-1"
+                    title="View job submissions"
+                  >
+                    <BriefcaseBusiness class="size-2.5" />
+                    <span>{candidate.submission_count} job{candidate.submission_count === 1 ? "" : "s"}</span>
+                  </button>
+                {/if}
               </div>
               <div class="truncate text-xs text-overlay-0">
                 {headline(candidate)}
               </div>
+              {#if candidate.cv_snippet}
+                <div
+                  class="mt-1 truncate text-[11px] text-subtext-0"
+                  title="Matched in CV text"
+                >
+                  {#each splitSnippet(candidate.cv_snippet) as part}
+                    {#if part.match}
+                      <mark class="rounded-sm bg-yellow/25 px-0.5 font-semibold text-yellow">
+                        {part.text}
+                      </mark>
+                    {:else}
+                      <span>{part.text}</span>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
             </div>
 
-            <div class="min-w-0 pr-3 text-xs">
-              <div class="truncate text-subtext-1">{candidate.email ?? "—"}</div>
-              <div class="truncate text-overlay-0">{candidate.phone ?? "—"}</div>
+            <div class="min-w-0 space-y-0.5 pr-3 text-xs">
+              <div class="flex items-center gap-1.5 truncate text-subtext-1">
+                <Mail class="size-3 shrink-0 text-overlay-0" />
+                <span class="truncate">{candidate.email ?? "—"}</span>
+              </div>
+              <div class="flex items-center gap-1.5 truncate text-overlay-0">
+                <Phone class="size-3 shrink-0 text-overlay-0" />
+                <span class="truncate">{candidate.phone ?? "—"}</span>
+              </div>
             </div>
 
             <div>
@@ -170,7 +236,7 @@
               {/if}
             </div>
 
-            <div class="flex items-center justify-end gap-2">
+            <div class="flex items-center justify-end gap-1.5">
               <button
                 type="button"
                 onclick={(e) => {
@@ -180,10 +246,37 @@
                     candidateName: fullName(candidate),
                   };
                 }}
-                class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-green transition hover:bg-surface-1"
+                class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-green transition hover:bg-surface-1"
               >
-                + Submit
+                <Send class="size-3" />
+                <span>Submit</span>
               </button>
+              {#if confirmDeleteId === candidate.id}
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    confirmDeleteId = null;
+                    void ats.deleteCandidate(candidate.id);
+                  }}
+                  class="cursor-pointer rounded-md bg-red px-2 py-1 text-xs font-bold text-crust hover:brightness-110"
+                >
+                  Confirm
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    confirmDeleteId = candidate.id;
+                  }}
+                  class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 p-1.5 text-red transition hover:border-red/60 hover:bg-red/10"
+                  title="Delete candidate"
+                  aria-label="Delete candidate"
+                >
+                  <Trash2 class="size-3.5" />
+                </button>
+              {/if}
             </div>
           </div>
         {/each}

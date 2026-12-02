@@ -108,9 +108,79 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     assert_eq!(fts_results.len(), 1);
     assert_eq!(fts_results[0].id, candidate.id);
 
+    // Verify FTS5 snippet preview and submission count in Talent Pool query
+    let pool_hits = db.query_talent_pool("asynchronous", None, 10)?;
+    assert_eq!(pool_hits.len(), 1);
+    assert_eq!(pool_hits[0].submission_count, 1);
+    let snippet = pool_hits[0].cv_snippet.as_deref().expect("expected cv_snippet");
+    assert!(snippet.contains("[[asynchronous]]"), "unexpected snippet: {snippet}");
+
     // Search by keyword in name or tags
     let name_search = db.search_candidates_fts("Hardik", 10)?;
     assert_eq!(name_search.len(), 1);
+
+    // 10. Verify vertical card position preservation on reorder & cross-stage drop
+    let cand2 = db.create_candidate_profile(&NewCandidateProfile {
+        first_name: "Priya".to_string(),
+        last_name: "Nair".to_string(),
+        email: Some("priya.nair@example.com".to_string()),
+        phone: None,
+        linkedin_url: None,
+        current_company: None,
+        current_title: Some("Systems Engineer".to_string()),
+        source: Some("direct".to_string()),
+        tags: None,
+        notes: None,
+    })?;
+    let cand3 = db.create_candidate_profile(&NewCandidateProfile {
+        first_name: "Rohan".to_string(),
+        last_name: "Verma".to_string(),
+        email: Some("rohan.verma@example.com".to_string()),
+        phone: None,
+        linkedin_url: None,
+        current_company: None,
+        current_title: Some("Backend Lead".to_string()),
+        source: Some("direct".to_string()),
+        tags: None,
+        notes: None,
+    })?;
+
+    let app2 = db.submit_candidate_to_job(&NewJobApplication {
+        job_id: job.id,
+        candidate_profile_id: cand2.id,
+        current_stage_id: Some(interview_stage.id),
+        stage_position: Some(1),
+        rating: Some(4),
+        status: Some("active".to_string()),
+    })?;
+    let app3 = db.submit_candidate_to_job(&NewJobApplication {
+        job_id: job.id,
+        candidate_profile_id: cand3.id,
+        current_stage_id: Some(interview_stage.id),
+        stage_position: Some(2),
+        rating: Some(5),
+        status: Some("active".to_string()),
+    })?;
+
+    // Move app3 to position 0 (top of Client Interview)
+    db.move_candidate_stage(app3.id, interview_stage.id, 0)?;
+    let ordered: Vec<i64> = db
+        .list_board_cards_for_job(job.id)?
+        .into_iter()
+        .filter(|c| c.stage_id == interview_stage.id)
+        .map(|c| c.application_id)
+        .collect();
+    assert_eq!(ordered, vec![app3.id, application.id, app2.id]);
+
+    // Move app2 to index 1 (middle)
+    db.move_candidate_stage(app2.id, interview_stage.id, 1)?;
+    let ordered_mid: Vec<i64> = db
+        .list_board_cards_for_job(job.id)?
+        .into_iter()
+        .filter(|c| c.stage_id == interview_stage.id)
+        .map(|c| c.application_id)
+        .collect();
+    assert_eq!(ordered_mid, vec![app3.id, app2.id, application.id]);
 
     Ok(())
 }

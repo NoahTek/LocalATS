@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { FileUp, X } from "@lucide/svelte";
   import AddCandidateModal from "./components/AddCandidateModal.svelte";
+  import BulkIngestReviewModal from "./components/BulkIngestReviewModal.svelte";
   import ClientsView from "./components/ClientsView.svelte";
   import Header from "./components/Header.svelte";
   import InspectorPanel from "./components/InspectorPanel.svelte";
@@ -24,9 +26,12 @@
           fileDropActive = false;
         } else if (event.payload.type === "drop") {
           fileDropActive = false;
-          const pdfs = event.payload.paths.filter((p) => p.toLowerCase().endsWith(".pdf"));
-          if (pdfs.length > 0) {
-            void ats.ingestResumes(pdfs);
+          const supported = event.payload.paths.filter((p) => {
+            const l = p.toLowerCase();
+            return l.endsWith(".pdf") || l.endsWith(".docx") || l.endsWith(".doc") || l.endsWith(".zip");
+          });
+          if (supported.length > 0) {
+            void ats.handleResumeFiles(supported);
           }
         }
       })
@@ -60,9 +65,10 @@
       <button
         type="button"
         onclick={() => ats.clearNotice()}
-        class="cursor-pointer px-1 font-bold opacity-80 hover:opacity-100"
+        class="cursor-pointer p-0.5 opacity-80 hover:opacity-100"
+        aria-label="Dismiss notice"
       >
-        ✕
+        <X class="size-3.5" />
       </button>
     </div>
   {/if}
@@ -87,8 +93,9 @@
 
   {#if fileDropActive}
     <div class="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-crust/80 backdrop-blur-xs">
-      <div class="rounded-xl border-2 border-dashed border-blue bg-mantle px-8 py-6 text-center">
-        <div class="text-sm font-bold text-blue">Drop PDF Resumes to Ingest</div>
+      <div class="flex flex-col items-center rounded-xl border-2 border-dashed border-blue bg-mantle px-8 py-6 text-center">
+        <FileUp class="mb-2 size-8 text-blue" />
+        <div class="text-sm font-bold text-blue">Drop Resumes to Ingest (PDF, DOCX, DOC, ZIP)</div>
         <div class="mt-1 text-xs text-subtext-0">
           Text and metadata will be extracted locally into SQLite FTS5
         </div>
@@ -98,4 +105,5 @@
 
   <SubmitModal />
   <AddCandidateModal />
+  <BulkIngestReviewModal />
 </div>

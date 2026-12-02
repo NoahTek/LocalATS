@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ArrowRight, X } from "@lucide/svelte";
   import { api, type Job } from "../lib/api";
   import { ats } from "../lib/state.svelte";
 
@@ -31,8 +32,19 @@
   }
 
   function formatSalary(job: Job): string {
-    if (job.salary_min === null || job.salary_max === null) return "Competitive";
-    return `₹${Math.round(job.salary_min / 100000)}L - ₹${Math.round(job.salary_max / 100000)}L`;
+    const min = job.salary_min;
+    const max = job.salary_max;
+    const currency = job.currency || "INR";
+    if (min === null && max === null) return "Competitive";
+    if (currency === "INR") {
+      const fmt = (v: number) => `₹${(v / 100000).toFixed(1).replace(/\.0$/, "")}L`;
+      if (min !== null && max !== null) return `${fmt(min)} - ${fmt(max)}`;
+      return min !== null ? `${fmt(min)}+` : `Up to ${fmt(max!)}`;
+    }
+    if (min !== null && max !== null) {
+      return `${currency} ${min.toLocaleString()} - ${max.toLocaleString()}`;
+    }
+    return `${currency} ${(min ?? max ?? 0).toLocaleString()}`;
   }
 
   async function confirm() {
@@ -61,9 +73,10 @@
         <button
           type="button"
           onclick={() => (ats.submitModal = null)}
-          class="cursor-pointer rounded px-2 py-0.5 text-sm text-overlay-0 hover:text-text"
+          class="cursor-pointer rounded p-1 text-overlay-0 hover:text-text"
+          aria-label="Close"
         >
-          ✕
+          <X class="size-4" />
         </button>
       </div>
 
@@ -144,9 +157,10 @@
           type="button"
           disabled={!selectedJobId || submitting}
           onclick={() => void confirm()}
-          class="cursor-pointer rounded-md bg-green px-4 py-1.5 text-xs font-bold text-crust hover:brightness-110 disabled:opacity-40"
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-green px-4 py-1.5 text-xs font-bold text-crust hover:brightness-110 disabled:opacity-40"
         >
-          {submitting ? "Submitting..." : "Confirm Submission →"}
+          <span>{submitting ? "Submitting..." : "Confirm Submission"}</span>
+          <ArrowRight class="size-3.5" />
         </button>
       </div>
     </div>

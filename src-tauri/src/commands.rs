@@ -2,11 +2,13 @@ use std::path::Path;
 
 use localats_core::db::Database;
 use localats_core::models::{
-    CandidateBoardCard, CandidateNote, CandidateProfile, CandidateResume, Client, Job,
-    JobApplication, NewCandidateProfile, NewClient, NewJob, NewJobApplication, PipelineStage,
-    SubmissionDetail,
+    CandidateBoardCard, CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume,
+    Client, Job, JobApplication, NewCandidateProfile, NewClient, NewJob, NewJobApplication,
+    PipelineStage, SubmissionDetail, UpdateCandidateProfile,
 };
-use localats_core::services::resume;
+use localats_core::services::resume::{
+    self, CommitIngestResult, CommitResumeItem, PreviewIngestResult,
+};
 use serde::Serialize;
 use tauri::State;
 
@@ -41,7 +43,8 @@ pub struct IngestBatchResult {
 }
 
 pub(crate) fn sanitize_fts_query(query: &str) -> String {
-    query
+    let normalized = resume::normalize_for_search(query);
+    normalized
         .trim()
         .chars()
         .map(|c| {
@@ -109,6 +112,38 @@ pub(crate) fn add_note_impl(
     }
     db.add_note(candidate_id, job_application_id, trimmed)
         .map_err(err_str)
+}
+
+pub(crate) fn update_note_impl(
+    db: &Database,
+    note_id: i64,
+    content: &str,
+) -> Result<CandidateNote, String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("Note content cannot be empty.".to_string());
+    }
+    db.update_note(note_id, trimmed).map_err(err_str)
+}
+
+pub(crate) fn update_candidate_impl(
+    db: &Database,
+    candidate_id: i64,
+    mut profile: UpdateCandidateProfile,
+) -> Result<CandidateProfile, String> {
+    profile.first_name = profile.first_name.trim().to_string();
+    profile.last_name = profile.last_name.trim().to_string();
+    if profile.first_name.is_empty() {
+        return Err("First name cannot be empty.".to_string());
+    }
+    db.update_candidate_profile(candidate_id, &profile)
+        .map_err(err_str)
+}
+
+pub(crate) fn delete_candidate_impl(db: &Database, candidate_id: i64) -> Result<(), String> {
+    let paths = db.delete_candidate_profile(candidate_id).map_err(err_str)?;
+    resume::delete_stored_resume_files(&paths);
+    Ok(())
 }
 
 pub(crate) fn ingest_resumes_impl(db: &Database, paths: &[String]) -> IngestBatchResult {
@@ -190,11 +225,56 @@ pub fn search_candidates(
 }
 
 #[tauri::command]
+pub fn query_talent_pool(
+    db: State<'_, Database>,
+    query: String,
+    source_filter: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<CandidatePoolEntry>, String> {
+    db.query_talent_pool(&query, source_filter.as_deref(), limit.unwrap_or(200))
+        .map_err(err_str)
+}
+
+#[tauri::command]
 pub fn create_candidate(
     db: State<'_, Database>,
     profile: NewCandidateProfile,
 ) -> Result<CandidateProfile, String> {
     db.create_candidate_profile(&profile).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn update_candidate(
+    db: State<'_, Database>,
+    candidate_id: i64,
+    profile: UpdateCandidateProfile,
+) -> Result<CandidateProfile, String> {
+    update_candidate_impl(&db, candidate_id, profile)
+}
+
+#[tauri::command]
+pub fn delete_candidate(db: State<'_, Database>, candidate_id: i64) -> Result<(), String> {
+    delete_candidate_impl(&db, candidate_id)
+}
+
+#[tauri::command]
+pub fn update_application_rating(
+    db: State<'_, Database>,
+    application_id: i64,
+    rating: Option<i32>,
+) -> Result<(), String> {
+    db.update_application_rating(application_id, rating)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn update_application_status(
+    db: State<'_, Database>,
+    application_id: i64,
+    status: String,
+) -> Result<(), String> {
+    db.update_application_status(application_id, &status)
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -216,11 +296,48 @@ pub fn add_note(
 }
 
 #[tauri::command]
+pub fn update_note(
+    db: State<'_, Database>,
+    note_id: i64,
+    content: String,
+) -> Result<CandidateNote, String> {
+    update_note_impl(&db, note_id, &content)
+}
+
+#[tauri::command]
+pub fn delete_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
+    db.delete_note(note_id).map_err(err_str)
+}
+
+#[tauri::command]
 pub fn ingest_resumes(
     db: State<'_, Database>,
     paths: Vec<String>,
 ) -> Result<IngestBatchResult, String> {
     Ok(ingest_resumes_impl(&db, &paths))
+}
+
+#[tauri::command]
+pub fn preview_ingest_resumes(
+    db: State<'_, Database>,
+    paths: Vec<String>,
+) -> Result<PreviewIngestResult, String> {
+    Ok(resume::preview_resume_files(&db, &paths))
+}
+
+#[tauri::command]
+pub fn commit_ingest_resumes(
+    db: State<'_, Database>,
+    items: Vec<CommitResumeItem>,
+    source: Option<String>,
+    job_id: Option<i64>,
+) -> Result<CommitIngestResult, String> {
+    Ok(resume::commit_reviewed_resumes(
+        &db,
+        &items,
+        source.as_deref(),
+        job_id,
+    ))
 }
 
 #[tauri::command]
@@ -235,7 +352,8 @@ mod tests {
 
     #[test]
     fn test_sanitize_fts_query_handles_special_chars() {
-        assert_eq!(sanitize_fts_query("  rust, c++ (aws)-2025! "), "rust c aws 2025");
+        assert_eq!(sanitize_fts_query("  rust, c++ (aws)-2025! "), "rust cplusplus aws 2025");
+        assert_eq!(sanitize_fts_query("C# .NET Node.js"), "csharp dotnet Node Nodejs");
         assert_eq!(sanitize_fts_query("---   ..."), "");
         assert_eq!(sanitize_fts_query("bulk_sourcing"), "bulk_sourcing");
     }
@@ -275,5 +393,57 @@ mod tests {
         let batch = ingest_resumes_impl(&db, &["/nonexistent/resume.pdf".to_string()]);
         assert!(batch.ingested.is_empty());
         assert_eq!(batch.errors.len(), 1);
+    }
+
+    #[test]
+    fn test_candidate_profile_notes_rating_and_status_updates() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        seed_sample_data_if_empty(&db).expect("seed");
+
+        let candidates = db.list_candidate_profiles(None).unwrap();
+        let target = &candidates[0];
+
+        // Update candidate profile and verify FTS reflects new skills/title
+        let updated = update_candidate_impl(
+            &db,
+            target.id,
+            UpdateCandidateProfile {
+                first_name: target.first_name.clone(),
+                last_name: target.last_name.clone(),
+                email: target.email.clone(),
+                phone: target.phone.clone(),
+                linkedin_url: target.linkedin_url.clone(),
+                current_company: Some("Updated Co".to_string()),
+                current_title: Some("Principal Architect".to_string()),
+                source: Some(target.source.clone()),
+                tags: Some("Rust, Svelte, Tauri".to_string()),
+                notes: Some("Updated summary".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.current_company.as_deref(), Some("Updated Co"));
+        let hits = search_candidates_impl(&db, "Tauri", Some(10)).unwrap();
+        assert!(hits.iter().any(|c| c.id == target.id));
+
+        // Note edit and delete
+        let note = add_note_impl(&db, target.id, None, "Initial note").unwrap();
+        let edited_note = update_note_impl(&db, note.id, "Edited note").unwrap();
+        assert_eq!(edited_note.content, "Edited note");
+        db.delete_note(note.id).unwrap();
+        let details = get_candidate_details_impl(&db, target.id).unwrap().unwrap();
+        assert!(!details.notes.iter().any(|n| n.id == note.id));
+
+        // Rating and status on submission
+        if let Some(sub) = details.submissions.first() {
+            db.update_application_rating(sub.application_id, Some(3)).unwrap();
+            db.update_application_status(sub.application_id, "rejected").unwrap();
+            let refreshed = get_candidate_details_impl(&db, target.id).unwrap().unwrap();
+            assert_eq!(refreshed.submissions[0].rating, Some(3));
+            assert_eq!(refreshed.submissions[0].status, "rejected");
+        }
+
+        // Delete candidate
+        delete_candidate_impl(&db, target.id).unwrap();
+        assert!(get_candidate_details_impl(&db, target.id).unwrap().is_none());
     }
 }

@@ -7,8 +7,8 @@ pub use client::{Client, NewClient};
 pub use job::{Job, NewJob, EmploymentType, JobStatus};
 pub use pipeline::{PipelineStage, NewPipelineStage, StageType};
 pub use candidate::{
-    CandidateProfile, NewCandidateProfile,
+    CandidateProfile, NewCandidateProfile, UpdateCandidateProfile,
     JobApplication, NewJobApplication,
     CandidateResume, CandidateNote,
-    SubmissionDetail, CandidateBoardCard,
+    SubmissionDetail, CandidateBoardCard, CandidatePoolEntry,
 };

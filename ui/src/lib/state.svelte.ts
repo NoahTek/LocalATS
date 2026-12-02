@@ -114,7 +114,7 @@ class AtsStore {
   reviewModal = $state<ReviewModalState | null>(null);
   skipReviewOnMultiIngest = $state(false);
   sidebarCollapsed = $state(false);
-  inspectorCollapsed = $state(false);
+  inspectorCollapsed = $state(true);
 
   toggleSidebar() {
     this.sidebarCollapsed = !this.sidebarCollapsed;
@@ -156,13 +156,6 @@ class AtsStore {
     this.loading = true;
     try {
       await Promise.all([this.refreshClients(true), this.refreshTalentPool()]);
-      const firstCard = this.boardCards[0];
-      const firstCandidate = this.talentPool[0];
-      if (firstCard) {
-        await this.openCandidateTab(firstCard.candidate_profile_id, { focus: true });
-      } else if (firstCandidate) {
-        await this.openCandidateTab(firstCandidate.id, { focus: true });
-      }
     } catch (e) {
       this.showNotice("error", `Failed to initialize database: ${String(e)}`, 0);
     } finally {
@@ -202,14 +195,27 @@ class AtsStore {
     return { nextIds, nextActive };
   }
 
-  async openCandidateTab(candidateId: number, opts?: { focus?: boolean }) {
+  private applyInspectorOpen(
+    entity: InspectorEntity,
+    opts?: { focus?: boolean; expand?: boolean }
+  ) {
+    if (opts?.focus ?? true) {
+      this.inspectorEntity = entity;
+    }
+    if (opts?.expand ?? true) {
+      this.inspectorCollapsed = false;
+    }
+  }
+
+  async openCandidateTab(
+    candidateId: number,
+    opts?: { focus?: boolean; expand?: boolean }
+  ) {
     if (!this.openTalentIds.includes(candidateId)) {
       this.openTalentIds = [...this.openTalentIds, candidateId];
     }
     this.selectedCandidateId = candidateId;
-    if (opts?.focus ?? true) {
-      this.inspectorEntity = "talent";
-    }
+    this.applyInspectorOpen("talent", opts);
     const details = await api.getCandidateDetails(candidateId);
     if (details) {
       this.candidateDetailsCache = {
@@ -232,14 +238,12 @@ class AtsStore {
     this.ensureValidInspectorEntity();
   }
 
-  async openJobTab(jobId: number, opts?: { focus?: boolean }) {
+  async openJobTab(jobId: number, opts?: { focus?: boolean; expand?: boolean }) {
     if (!this.openJobIds.includes(jobId)) {
       this.openJobIds = [...this.openJobIds, jobId];
     }
     this.inspectedJobId = jobId;
-    if (opts?.focus ?? true) {
-      this.inspectorEntity = "job";
-    }
+    this.applyInspectorOpen("job", opts);
     if (!(jobId in this.allJobsCache)) {
       const all = await api.listJobs(null);
       const nextCache = { ...this.allJobsCache };
@@ -269,14 +273,12 @@ class AtsStore {
     this.ensureValidInspectorEntity();
   }
 
-  async openClientTab(clientId: number, opts?: { focus?: boolean }) {
+  async openClientTab(clientId: number, opts?: { focus?: boolean; expand?: boolean }) {
     if (!this.openClientIds.includes(clientId)) {
       this.openClientIds = [...this.openClientIds, clientId];
     }
     this.inspectedClientId = clientId;
-    if (opts?.focus ?? true) {
-      this.inspectorEntity = "client";
-    }
+    this.applyInspectorOpen("client", opts);
     const [jobs, notes] = await Promise.all([
       api.listJobs(clientId),
       api.listClientNotes(clientId),
@@ -297,6 +299,25 @@ class AtsStore {
     const { [clientId]: _n, ...restNotes } = this.clientNotesCache;
     this.clientJobsCache = restJobs;
     this.clientNotesCache = restNotes;
+    this.ensureValidInspectorEntity();
+  }
+
+  closeAllTabs(entity: InspectorEntity) {
+    if (entity === "talent") {
+      this.openTalentIds = [];
+      this.selectedCandidateId = null;
+      this.candidateDetailsCache = {};
+    } else if (entity === "job") {
+      this.openJobIds = [];
+      this.inspectedJobId = null;
+      this.jobBoardsCache = {};
+      this.jobNotesCache = {};
+    } else {
+      this.openClientIds = [];
+      this.inspectedClientId = null;
+      this.clientJobsCache = {};
+      this.clientNotesCache = {};
+    }
     this.ensureValidInspectorEntity();
   }
 

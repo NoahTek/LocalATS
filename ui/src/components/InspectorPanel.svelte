@@ -72,9 +72,42 @@
     >
       <PanelRightOpen class="size-3.5" />
     </button>
+
+    {#if visibleCategories.length > 0}
+      <div class="mt-3 flex flex-col items-center gap-1.5">
+        {#each visibleCategories as cat (cat.id)}
+          {@const active = ats.inspectorEntity === cat.id}
+          <button
+            type="button"
+            onclick={() => {
+              ats.inspectorEntity = cat.id;
+              ats.inspectorCollapsed = false;
+            }}
+            class={`flex cursor-pointer flex-col items-center gap-0.5 rounded border px-1 py-1 text-[10px] font-semibold transition ${
+              active
+                ? "border-blue bg-surface-0 text-blue"
+                : "border-transparent text-subtext-0 hover:border-surface-1 hover:bg-base hover:text-text"
+            }`}
+            title={`${cat.label} (${cat.count} open)`}
+            aria-label={`Open ${cat.label} inspector (${cat.count} open)`}
+          >
+            {#if cat.id === "talent"}
+              <UserRound class="size-3" />
+            {:else if cat.id === "job"}
+              <BriefcaseBusiness class="size-3" />
+            {:else}
+              <Building2 class="size-3" />
+            {/if}
+            <span class="leading-none">{cat.count}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+
     {#if collapsedLabel}
+      <div class="my-2.5 h-px w-5 bg-surface-0"></div>
       <span
-        class="mt-4 text-[11px] font-medium tracking-wider text-subtext-0 [writing-mode:vertical-rl]"
+        class="truncate text-[11px] font-medium tracking-wider text-subtext-0 [writing-mode:vertical-rl]"
       >
         {collapsedLabel}
       </span>
@@ -110,30 +143,43 @@
       </div>
     {:else}
       <!-- Tier 1: Entity Category Switcher (only categories with >= 1 open tab) -->
-      <div class="flex items-center gap-1 border-b border-surface-0 bg-base/50 px-2.5 py-1.5">
+      <div class="flex flex-wrap items-center gap-1 border-b border-surface-0 bg-base/50 px-2.5 py-1.5">
         {#each visibleCategories as cat (cat.id)}
           {@const active = ats.inspectorEntity === cat.id}
-          <button
-            type="button"
-            onclick={() => (ats.inspectorEntity = cat.id)}
-            class={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition ${
+          <div
+            class={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${
               active
                 ? "border-blue bg-surface-0 font-semibold text-blue"
                 : "border-transparent text-subtext-0 hover:border-surface-0 hover:bg-base hover:text-text"
             }`}
           >
-            {#if cat.id === "talent"}
-              <UserRound class="size-3" />
-            {:else if cat.id === "job"}
-              <BriefcaseBusiness class="size-3" />
-            {:else}
-              <Building2 class="size-3" />
-            {/if}
-            <span>{cat.label}</span>
-            <span class="rounded-full bg-mantle px-1.5 text-[10px] font-semibold text-subtext-1">
-              {cat.count}
-            </span>
-          </button>
+            <button
+              type="button"
+              onclick={() => (ats.inspectorEntity = cat.id)}
+              class="inline-flex cursor-pointer items-center gap-1.5"
+            >
+              {#if cat.id === "talent"}
+                <UserRound class="size-3" />
+              {:else if cat.id === "job"}
+                <BriefcaseBusiness class="size-3" />
+              {:else}
+                <Building2 class="size-3" />
+              {/if}
+              <span>{cat.label}</span>
+              <span class="rounded-full bg-mantle px-1.5 text-[10px] font-semibold text-subtext-1">
+                {cat.count}
+              </span>
+            </button>
+            <button
+              type="button"
+              onclick={() => ats.closeAllTabs(cat.id)}
+              class="cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-mantle hover:text-red"
+              title={`Close all ${cat.label} tabs`}
+              aria-label={`Close all ${cat.label} tabs`}
+            >
+              <X class="size-3" />
+            </button>
+          </div>
         {/each}
       </div>
 

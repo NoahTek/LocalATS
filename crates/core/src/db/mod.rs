@@ -59,6 +59,12 @@ impl Database {
         conn.execute_batch(DEFAULT_SCHEMA)
             .context("Failed to execute initial database schema")?;
 
+        // Safe migration for existing databases created before parse_method existed
+        let _ = conn.execute(
+            "ALTER TABLE candidate_resumes ADD COLUMN parse_method TEXT NOT NULL DEFAULT 'digital'",
+            [],
+        );
+
         // Ensure existing rows in candidate_search_fts use normalized search tokens
         let ids: Vec<i64> = {
             let mut stmt = conn.prepare("SELECT id FROM candidate_profiles")?;
@@ -1081,7 +1087,7 @@ impl Database {
         Self::sync_candidate_fts_conn(&conn, candidate_profile_id)?;
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at
+            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, uploaded_at
             FROM candidate_resumes WHERE id = ?1
             "#,
         )?;
@@ -1094,7 +1100,8 @@ impl Database {
                 file_path: row.get(3)?,
                 file_size: row.get(4)?,
                 raw_text: row.get(5)?,
-                uploaded_at: row.get(6)?,
+                parse_method: row.get(6)?,
+                uploaded_at: row.get(7)?,
             })
         })?;
 
@@ -1105,7 +1112,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at
+            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, uploaded_at
             FROM candidate_resumes
             WHERE candidate_profile_id = ?1
             ORDER BY uploaded_at DESC, id DESC
@@ -1120,7 +1127,8 @@ impl Database {
                 file_path: row.get(3)?,
                 file_size: row.get(4)?,
                 raw_text: row.get(5)?,
-                uploaded_at: row.get(6)?,
+                parse_method: row.get(6)?,
+                uploaded_at: row.get(7)?,
             })
         })?;
 
@@ -1135,7 +1143,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at
+            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, uploaded_at
             FROM candidate_resumes
             WHERE candidate_profile_id = ?1
             ORDER BY uploaded_at DESC, id DESC
@@ -1152,7 +1160,8 @@ impl Database {
                     file_path: row.get(3)?,
                     file_size: row.get(4)?,
                     raw_text: row.get(5)?,
-                    uploaded_at: row.get(6)?,
+                    parse_method: row.get(6)?,
+                    uploaded_at: row.get(7)?,
                 })
             })
             .optional()?;
@@ -1164,7 +1173,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at
+            SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, uploaded_at
             FROM candidate_resumes
             WHERE id = ?1
             "#,
@@ -1179,7 +1188,8 @@ impl Database {
                     file_path: row.get(3)?,
                     file_size: row.get(4)?,
                     raw_text: row.get(5)?,
-                    uploaded_at: row.get(6)?,
+                    parse_method: row.get(6)?,
+                    uploaded_at: row.get(7)?,
                 })
             })
             .optional()?;
@@ -1636,6 +1646,31 @@ impl Database {
             "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Update extracted raw_text and parse_method for a stored resume (triggers FTS5 sync).
+    pub fn update_resume_raw_text(
+        &self,
+        resume_id: i64,
+        raw_text: &str,
+        parse_method: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE candidate_resumes SET raw_text = ?1, parse_method = ?2 WHERE id = ?3",
+            params![raw_text, parse_method, resume_id],
+        )?;
+        Ok(())
+    }
+
+    /// Update parse_method for a stored resume.
+    pub fn update_resume_parse_method(&self, resume_id: i64, parse_method: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE candidate_resumes SET parse_method = ?1 WHERE id = ?2",
+            params![parse_method, resume_id],
         )?;
         Ok(())
     }

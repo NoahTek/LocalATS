@@ -8,10 +8,12 @@
     Copy,
     ExternalLink,
     FileText,
+    Loader2,
     Mail,
     Pencil,
     Phone,
     Plus,
+    RotateCw,
     Search,
     Send,
     Star,
@@ -233,6 +235,37 @@
       return `${profile.current_title} @ ${profile.current_company}`;
     }
     return profile.current_title ?? profile.current_company ?? "Candidate";
+  }
+
+  let reparsingCv = $state(false);
+  let reparseEngine = $state("ocria-nano");
+
+  function formatParseMethod(method: string | undefined): string {
+    switch (method) {
+      case "ocria-nano":
+        return "OCRia-nano";
+      case "tesseract":
+        return "Tesseract";
+      case "indra-ocr":
+        return "Indra OCR";
+      case "digital":
+      case "off":
+      default:
+        return "Digital";
+    }
+  }
+
+  async function reparseActiveCv() {
+    if (!profile || !activeResume || reparsingCv) return;
+    reparsingCv = true;
+    try {
+      await ats.reparseCandidateResume(profile.id, activeResume.id, reparseEngine);
+      ats.showNotice("success", `Re-parsed ${activeResume.file_name} with ${reparseEngine}.`);
+    } catch (e) {
+      ats.showNotice("error", `Re-parse failed: ${String(e)}`);
+    } finally {
+      reparsingCv = false;
+    }
   }
 
   async function copyCvText() {
@@ -596,26 +629,60 @@
             {/if}
 
             <div class="flex items-center gap-1.5">
+              <span class="whitespace-nowrap rounded bg-surface-0 px-1.5 py-0.5 text-[10px] font-medium text-subtext-0">
+                Parsed: {formatParseMethod(activeResume.parse_method)}
+              </span>
+
+              <div class="inline-flex items-center overflow-hidden rounded border border-surface-1 bg-base">
+                <select
+                  bind:value={reparseEngine}
+                  disabled={reparsingCv}
+                  aria-label="OCR model for re-parse"
+                  class="bg-transparent px-1.5 py-1 text-[11px] text-text focus:outline-none"
+                >
+                  <option value="ocria-nano">OCRia-nano</option>
+                  <option value="tesseract">Tesseract</option>
+                  <option value="indra-ocr">Indra OCR</option>
+                  <option value="off">Digital only</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={reparsingCv}
+                  onclick={() => void reparseActiveCv()}
+                  title={reparsingCv ? "Re-parsing..." : "Re-parse CV with selected model"}
+                  aria-label="Re-parse CV"
+                  class="inline-flex cursor-pointer items-center justify-center border-l border-surface-1 bg-surface-0 p-1.5 text-text hover:bg-surface-1 disabled:opacity-50"
+                >
+                  {#if reparsingCv}
+                    <Loader2 class="size-3.5 animate-spin text-blue" />
+                  {:else}
+                    <RotateCw class="size-3.5" />
+                  {/if}
+                </button>
+              </div>
+
               <button
                 type="button"
                 onclick={() => void copyCvText()}
-                class="inline-flex cursor-pointer items-center gap-1 rounded border border-surface-1 bg-base px-2.5 py-1 text-[11px] font-medium text-text hover:bg-surface-0"
+                title={copiedCv ? "Copied!" : "Copy CV text"}
+                aria-label="Copy CV text"
+                class="inline-flex cursor-pointer items-center justify-center rounded border border-surface-1 bg-base p-1.5 text-text hover:bg-surface-0"
               >
                 {#if copiedCv}
-                  <Check class="size-3 text-green" />
-                  <span>Copied!</span>
+                  <Check class="size-3.5 text-green" />
                 {:else}
-                  <Copy class="size-3" />
-                  <span>Copy Text</span>
+                  <Copy class="size-3.5" />
                 {/if}
               </button>
+
               <button
                 type="button"
                 onclick={() => void ats.openResumeExternal(activeResume)}
-                class="inline-flex cursor-pointer items-center gap-1 rounded bg-blue px-2.5 py-1 text-[11px] font-semibold text-on-accent hover:brightness-110"
+                title="Open file"
+                aria-label="Open file"
+                class="inline-flex cursor-pointer items-center justify-center rounded bg-blue p-1.5 text-on-accent hover:brightness-110"
               >
-                <span>Open File</span>
-                <ExternalLink class="size-3" />
+                <ExternalLink class="size-3.5" />
               </button>
             </div>
           </div>

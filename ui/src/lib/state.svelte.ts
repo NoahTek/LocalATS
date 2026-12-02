@@ -815,6 +815,16 @@ class AtsStore {
     return profile;
   }
 
+  async reparseCandidateResume(candidateId: number, resumeId: number, ocrEngine: string) {
+    const updated = await api.reparseCandidateResume(candidateId, resumeId, ocrEngine);
+    this.candidateDetailsCache = {
+      ...this.candidateDetailsCache,
+      [candidateId]: updated,
+    };
+    await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
+    return updated;
+  }
+
   private isSupportedResumeName(name: string): boolean {
     const lower = name.toLowerCase();
     return (

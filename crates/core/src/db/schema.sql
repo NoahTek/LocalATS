@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS candidate_resumes (
     file_path TEXT NOT NULL,
     file_size INTEGER,
     raw_text TEXT,
+    parse_method TEXT NOT NULL DEFAULT 'digital',
     uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

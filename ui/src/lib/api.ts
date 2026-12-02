@@ -231,6 +231,7 @@ export interface CandidateResume {
   file_path: string;
   file_size: number | null;
   raw_text: string | null;
+  parse_method?: string;
   uploaded_at: string;
 }
 
@@ -279,6 +280,7 @@ export interface ResumePreviewItem {
   tags: string;
   raw_text: string;
   raw_text_len: number;
+  parse_method: string;
   status: "ready" | "duplicate" | "missing_email" | "error";
   duplicate_candidate_id: number | null;
   error_message: string | null;
@@ -302,6 +304,7 @@ export interface CommitResumeItem {
   tags: string | null;
   update_if_duplicate: boolean;
   raw_text?: string | null;
+  parse_method?: string | null;
 }
 
 export interface CommitIngestResult {
@@ -576,4 +579,17 @@ export const api = {
           file_name: fileName,
           ocr_engine: ocrEngine,
         }),
+
+  reparseCandidateResume: (candidateId: number, resumeId: number, ocrEngine: string) =>
+    isTauri
+      ? tauriInvoke<CandidateDetails>("reparse_candidate_resume", {
+          candidateId,
+          resumeId,
+          ocrEngine,
+        })
+      : apiJson<CandidateDetails>(
+          `/api/candidates/${candidateId}/resumes/${resumeId}/reparse`,
+          "POST",
+          { ocr_engine: ocrEngine }
+        ),
 };

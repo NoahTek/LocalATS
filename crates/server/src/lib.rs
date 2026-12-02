@@ -191,6 +191,10 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/resumes/commit", post(commit_ingest_resumes))
         .route("/resumes/reparse", post(reparse_staged_resume_handler))
+        .route(
+            "/candidates/{id}/resumes/{resume_id}/reparse",
+            post(reparse_candidate_resume_handler),
+        )
         .route("/resumes/{id}/file", get(serve_resume_file))
         .route("/settings/ocr", get(get_ocr_engine).put(set_ocr_engine))
         .layer(middleware::from_fn_with_state(state.clone(), security_guard));
@@ -228,6 +232,26 @@ async fn reparse_staged_resume_handler(
     .await
     .expect("reparse task panicked");
     Json(res)
+}
+
+#[derive(Deserialize)]
+struct ReparseCandidateBody {
+    ocr_engine: String,
+}
+
+async fn reparse_candidate_resume_handler(
+    State(state): State<ServerState>,
+    axum::extract::Path((candidate_id, resume_id)): axum::extract::Path<(i64, i64)>,
+    Json(body): Json<ReparseCandidateBody>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        resume::reparse_candidate_resume(&db, candidate_id, resume_id, &body.ocr_engine)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(res))
 }
 
 async fn get_ocr_engine(State(state): State<ServerState>) -> impl IntoResponse {

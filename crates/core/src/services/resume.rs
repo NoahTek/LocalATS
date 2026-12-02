@@ -46,6 +46,7 @@ pub struct ResumePreviewItem {
     pub tags: String,
     pub raw_text: String,
     pub raw_text_len: usize,
+    pub parse_method: String,
     pub status: String, // "ready" | "duplicate" | "missing_email" | "error"
     pub duplicate_candidate_id: Option<i64>,
     pub error_message: Option<String>,
@@ -72,6 +73,8 @@ pub struct CommitResumeItem {
     pub update_if_duplicate: bool,
     #[serde(default)]
     pub raw_text: Option<String>,
+    #[serde(default)]
+    pub parse_method: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -335,17 +338,23 @@ fn run_indra_ocr(path: &Path) -> Option<String> {
     }
 }
 
-fn run_ocr_fallback(path: &Path, engine: OcrEngine) -> Option<String> {
+fn run_ocr_fallback_with_method(path: &Path, engine: OcrEngine) -> Option<(String, &'static str)> {
     match engine {
         OcrEngine::Off => None,
-        OcrEngine::OcriaNano => run_lit_ocr(path, "ocria-nano").or_else(|| run_indra_ocr(path)),
-        OcrEngine::Tesseract => run_lit_ocr(path, "tesseract").or_else(|| run_indra_ocr(path)),
-        OcrEngine::IndraOcr => run_indra_ocr(path).or_else(|| run_lit_ocr(path, "ocria-nano")),
+        OcrEngine::OcriaNano => run_lit_ocr(path, "ocria-nano")
+            .map(|t| (t, "ocria-nano"))
+            .or_else(|| run_indra_ocr(path).map(|t| (t, "indra-ocr"))),
+        OcrEngine::Tesseract => run_lit_ocr(path, "tesseract")
+            .map(|t| (t, "tesseract"))
+            .or_else(|| run_indra_ocr(path).map(|t| (t, "indra-ocr"))),
+        OcrEngine::IndraOcr => run_indra_ocr(path)
+            .map(|t| (t, "indra-ocr"))
+            .or_else(|| run_lit_ocr(path, "ocria-nano").map(|t| (t, "ocria-nano"))),
     }
 }
 
-/// Extract clean text from a PDF file using the configured OCR engine when digital text fails the quality gate.
-pub fn extract_text_from_pdf_with_ocr(path: &Path, ocr: OcrEngine) -> Result<String> {
+/// Extract clean text from a PDF file, returning `(text, parse_method)`.
+pub fn extract_text_from_pdf_with_method(path: &Path, ocr: OcrEngine) -> Result<(String, &'static str)> {
     let mut digital_text = String::new();
     let mut digital_err: Option<anyhow::Error> = None;
 
@@ -374,22 +383,27 @@ pub fn extract_text_from_pdf_with_ocr(path: &Path, ocr: OcrEngine) -> Result<Str
     }
 
     if is_text_quality_sufficient(&digital_text) {
-        return Ok(digital_text);
+        return Ok((digital_text, "digital"));
     }
 
-    if let Some(ocr_text) = run_ocr_fallback(path, ocr) {
-        return Ok(ocr_text);
+    if let Some((ocr_text, method)) = run_ocr_fallback_with_method(path, ocr) {
+        return Ok((ocr_text, method));
     }
 
     if !digital_text.trim().is_empty() {
-        return Ok(digital_text);
+        return Ok((digital_text, "digital"));
     }
 
     if let Some(err) = digital_err {
         return Err(err);
     }
 
-    Ok(digital_text)
+    Ok((digital_text, "digital"))
+}
+
+/// Extract clean text from a PDF file using the configured OCR engine when digital text fails the quality gate.
+pub fn extract_text_from_pdf_with_ocr(path: &Path, ocr: OcrEngine) -> Result<String> {
+    extract_text_from_pdf_with_method(path, ocr).map(|(t, _)| t)
 }
 
 /// Extract clean text from a PDF file, preferring `pdftotext -layout` when available and falling back to `pdf_extract`.
@@ -795,6 +809,11 @@ pub fn extract_text_from_file(path: &Path) -> Result<String> {
 
 /// Unified resume text extractor with an explicit OCR engine configuration.
 pub fn extract_text_from_file_with_ocr(path: &Path, ocr: OcrEngine) -> Result<String> {
+    extract_text_from_file_with_method(path, ocr).map(|(t, _)| t)
+}
+
+/// Unified resume text extractor returning `(text, parse_method)`.
+pub fn extract_text_from_file_with_method(path: &Path, ocr: OcrEngine) -> Result<(String, &'static str)> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -802,9 +821,9 @@ pub fn extract_text_from_file_with_ocr(path: &Path, ocr: OcrEngine) -> Result<St
         .unwrap_or_default();
 
     match ext.as_str() {
-        "pdf" => extract_text_from_pdf_with_ocr(path, ocr),
-        "docx" => extract_text_from_docx(path),
-        "doc" => extract_text_from_doc(path),
+        "pdf" => extract_text_from_pdf_with_method(path, ocr),
+        "docx" => extract_text_from_docx(path).map(|t| (t, "digital")),
+        "doc" => extract_text_from_doc(path).map(|t| (t, "digital")),
         _ => {
             // Sniff magic bytes
             let mut header = [0u8; 8];
@@ -812,11 +831,11 @@ pub fn extract_text_from_file_with_ocr(path: &Path, ocr: OcrEngine) -> Result<St
                 let _ = f.read(&mut header);
             }
             if header.starts_with(b"%PDF") {
-                extract_text_from_pdf_with_ocr(path, ocr)
+                extract_text_from_pdf_with_method(path, ocr)
             } else if header.starts_with(b"PK\x03\x04") {
-                extract_text_from_docx(path)
+                extract_text_from_docx(path).map(|t| (t, "digital"))
             } else if header.starts_with(b"\xD0\xCF\x11\xE0") || looks_like_html(&header) {
-                extract_text_from_doc(path)
+                extract_text_from_doc(path).map(|t| (t, "digital"))
             } else {
                 anyhow::bail!("Unsupported resume file format: {:?}", path)
             }
@@ -1784,8 +1803,8 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
 
     for (file_path, display_name) in files {
         let id = Uuid::new_v4().to_string();
-        match extract_text_from_file_with_ocr(&file_path, resolve_ocr_engine(db)) {
-            Ok(raw_text) => {
+        match extract_text_from_file_with_method(&file_path, resolve_ocr_engine(db)) {
+            Ok((raw_text, parse_method)) => {
                 if !has_usable_resume_text(&raw_text) {
                     let msg = "No readable text extracted (possibly a scanned or image-only PDF)".to_string();
                     errors.push(format!("{display_name}: {msg}"));
@@ -1803,6 +1822,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                         tags: String::new(),
                         raw_text_len: raw_text.len(),
                         raw_text,
+                        parse_method: parse_method.to_string(),
                         status: "error".to_string(),
                         duplicate_candidate_id: None,
                         error_message: Some(msg),
@@ -1842,6 +1862,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     tags: parsed.tags.join(", "),
                     raw_text_len: raw_text.len(),
                     raw_text,
+                    parse_method: parse_method.to_string(),
                     status,
                     duplicate_candidate_id,
                     error_message,
@@ -1863,6 +1884,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     tags: String::new(),
                     raw_text: String::new(),
                     raw_text_len: 0,
+                    parse_method: "digital".to_string(),
                     status: "error".to_string(),
                     duplicate_candidate_id: None,
                     error_message: Some(err.to_string()),
@@ -1889,16 +1911,16 @@ pub fn reparse_staged_resume(
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
 
     let extracted = if is_pdf && engine != OcrEngine::Off {
-        run_ocr_fallback(path, engine)
-            .map(Ok)
-            .unwrap_or_else(|| extract_text_from_file_with_ocr(path, engine))
+        run_ocr_fallback_with_method(path, engine)
+            .map(|(t, m)| Ok((t, m)))
+            .unwrap_or_else(|| extract_text_from_file_with_method(path, engine))
     } else {
-        extract_text_from_file_with_ocr(path, engine)
+        extract_text_from_file_with_method(path, engine)
     };
 
     let id = Uuid::new_v4().to_string();
     match extracted {
-        Ok(raw_text) => {
+        Ok((raw_text, parse_method)) => {
             if !has_usable_resume_text(&raw_text) {
                 return ResumePreviewItem {
                     id,
@@ -1914,6 +1936,7 @@ pub fn reparse_staged_resume(
                     tags: String::new(),
                     raw_text_len: raw_text.len(),
                     raw_text,
+                    parse_method: parse_method.to_string(),
                     status: "error".to_string(),
                     duplicate_candidate_id: None,
                     error_message: Some(
@@ -1949,6 +1972,7 @@ pub fn reparse_staged_resume(
                 tags: parsed.tags.join(", "),
                 raw_text_len: raw_text.len(),
                 raw_text,
+                parse_method: parse_method.to_string(),
                 status,
                 duplicate_candidate_id,
                 error_message: None,
@@ -1968,11 +1992,77 @@ pub fn reparse_staged_resume(
             tags: String::new(),
             raw_text: String::new(),
             raw_text_len: 0,
+            parse_method: engine.as_str().to_string(),
             status: "error".to_string(),
             duplicate_candidate_id: None,
             error_message: Some(err.to_string()),
         },
     }
+}
+
+/// Re-extract and re-parse an already-ingested candidate resume, updating its stored text and profile metadata.
+pub fn reparse_candidate_resume(
+    db: &Database,
+    candidate_id: i64,
+    resume_id: i64,
+    ocr_engine: &str,
+) -> Result<crate::services::ats::CandidateDetails> {
+    let details = crate::services::ats::get_candidate_details(db, candidate_id)
+        .map_err(anyhow::Error::msg)?
+        .ok_or_else(|| anyhow::anyhow!("Candidate not found"))?;
+    let target_resume = details
+        .resumes
+        .iter()
+        .find(|r| r.id == resume_id)
+        .ok_or_else(|| anyhow::anyhow!("Resume not found for candidate"))?;
+
+    let path = Path::new(&target_resume.file_path);
+    let engine = OcrEngine::from_str_lossy(ocr_engine);
+    let is_pdf = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+
+    let (raw_text, parse_method) = if is_pdf && engine != OcrEngine::Off {
+        match run_ocr_fallback_with_method(path, engine) {
+            Some(pair) => pair,
+            None => extract_text_from_file_with_method(path, engine)?,
+        }
+    } else {
+        extract_text_from_file_with_method(path, engine)?
+    };
+
+    db.update_resume_raw_text(resume_id, &raw_text, parse_method)?;
+    let parsed = parse_candidate_metadata(&raw_text, &target_resume.file_name);
+    let existing = &details.profile;
+
+    db.update_candidate_profile(
+        candidate_id,
+        &UpdateCandidateProfile {
+            first_name: if parsed.first_name.trim().is_empty() {
+                existing.first_name.clone()
+            } else {
+                parsed.first_name
+            },
+            last_name: parsed.last_name,
+            email: parsed.email.or_else(|| existing.email.clone()),
+            phone: parsed.phone.or_else(|| existing.phone.clone()),
+            linkedin_url: parsed.linkedin_url.or_else(|| existing.linkedin_url.clone()),
+            current_company: parsed.current_company.or_else(|| existing.current_company.clone()),
+            current_title: parsed.current_title.or_else(|| existing.current_title.clone()),
+            source: Some(existing.source.clone()),
+            tags: if parsed.tags.is_empty() {
+                existing.tags.clone()
+            } else {
+                Some(parsed.tags.join(", "))
+            },
+            notes: existing.notes.clone(),
+        },
+    )?;
+
+    crate::services::ats::get_candidate_details(db, candidate_id)
+        .map_err(anyhow::Error::msg)?
+        .ok_or_else(|| anyhow::anyhow!("Candidate not found"))
 }
 
 /// Commit reviewed resume items into SQLite, copying files into managed storage and optionally submitting to a job.
@@ -2140,7 +2230,7 @@ pub fn commit_reviewed_resumes_checked(
             updated += 1;
         }
 
-        let resume = match db.add_resume(
+        let mut resume = match db.add_resume(
             profile.id,
             &item.file_name,
             target_path.to_str().unwrap_or(""),
@@ -2153,6 +2243,10 @@ pub fn commit_reviewed_resumes_checked(
                 continue;
             }
         };
+        if let Some(ref method) = item.parse_method {
+            let _ = db.update_resume_parse_method(resume.id, method);
+            resume.parse_method = method.clone();
+        }
 
         if let Some(ref staging) = canonical_staging {
             cleanup_staged_file_if_managed(src_path, staging);

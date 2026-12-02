@@ -51,6 +51,22 @@
     return rowOcrEngine[id] ?? "indra-ocr";
   }
 
+  function formatMethod(method: string): string {
+    switch (method) {
+      case "ocria-nano":
+        return "OCRia-nano";
+      case "tesseract":
+        return "Tesseract";
+      case "indra-ocr":
+        return "Indra OCR";
+      case "digital":
+      case "off":
+        return "Digital";
+      default:
+        return method;
+    }
+  }
+
   async function reparseRow(item: EditablePreviewItem, engine?: string) {
     if (!ats.reviewModal || reparsingId) return;
     const chosen = engine ?? getRowEngine(item.id);
@@ -96,6 +112,7 @@
         tags: i.tags.trim() || null,
         update_if_duplicate: i.update_if_duplicate,
         raw_text: i.raw_text || null,
+        parse_method: i.parse_method || null,
       }));
 
     if (toCommit.length === 0) {
@@ -214,11 +231,11 @@
 
       <!-- Review Table -->
       <div class="flex-1 overflow-auto p-3">
-        <div class="min-w-[1020px] space-y-2">
+        <div class="min-w-[900px] space-y-2">
           {#each items as item (item.id)}
             {@const isReparsing = reparsingId === item.id}
             <div
-              class={`grid grid-cols-[20px_minmax(135px,1.1fr)_minmax(85px,0.85fr)_minmax(85px,0.85fr)_minmax(135px,1.15fr)_minmax(95px,0.85fr)_minmax(90px,0.85fr)_minmax(85px,0.85fr)_116px_64px_24px] items-center gap-2 rounded-lg border p-2 text-xs ${
+              class={`grid grid-cols-[20px_minmax(135px,1.1fr)_minmax(85px,0.85fr)_minmax(85px,0.85fr)_minmax(135px,1.15fr)_minmax(95px,0.85fr)_minmax(90px,0.85fr)_minmax(85px,0.85fr)_64px_24px] items-center gap-2 rounded-lg border p-2 text-xs ${
                 item.status === "error"
                   ? "border-red/40 bg-red/10 opacity-75"
                   : item.selected
@@ -236,9 +253,10 @@
                 <div class="truncate font-medium text-text" title={item.file_name}>
                   {item.file_name}
                 </div>
-                <div class="mt-0.5 flex items-center gap-2 text-[10px] text-overlay-0">
+                <div class="mt-0.5 flex items-center gap-1.5 text-[10px] text-overlay-0">
                   <span>{item.raw_text_len} chars</span>
                   {#if item.raw_text_len > 0}
+                    <span>•</span>
                     <button
                       type="button"
                       onclick={() => (viewingItemId = item.id)}
@@ -253,7 +271,7 @@
               </div>
 
               {#if item.status === "error"}
-                <div class="col-span-7 truncate text-red">
+                <div class="col-span-6 truncate text-red">
                   {item.error_message ?? "Failed to parse resume"}
                 </div>
               {:else}
@@ -288,36 +306,6 @@
                   class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
                 />
               {/if}
-
-              <!-- Per-row Re-parse with selected OCR model -->
-              <div class="flex items-center gap-1">
-                <select
-                  value={getRowEngine(item.id)}
-                  onchange={(e) => {
-                    rowOcrEngine = { ...rowOcrEngine, [item.id]: e.currentTarget.value };
-                  }}
-                  disabled={isReparsing}
-                  aria-label={`OCR model for ${item.file_name}`}
-                  class="min-w-0 flex-1 rounded border border-surface-1 bg-mantle px-1 py-1 text-[10px] text-text focus:border-blue focus:outline-none"
-                >
-                  <option value="ocria-nano">OCRia-nano</option>
-                  <option value="tesseract">Tesseract</option>
-                  <option value="indra-ocr">Indra OCR</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={isReparsing || reparsingId !== null}
-                  onclick={() => void reparseRow(item)}
-                  title="Re-parse this file with selected OCR model"
-                  class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded border border-surface-1 bg-surface-0 p-1 text-subtext-0 transition hover:bg-surface-1 hover:text-blue disabled:opacity-50"
-                >
-                  {#if isReparsing}
-                    <Loader2 class="size-3 animate-spin text-blue" />
-                  {:else}
-                    <RotateCw class="size-3" />
-                  {/if}
-                </button>
-              </div>
 
               <div class="flex flex-col items-end gap-1">
                 {#if item.status === "ready"}
@@ -392,7 +380,7 @@
         <div class="min-w-0">
           <h3 class="truncate text-sm font-bold text-text">{viewingItem.file_name}</h3>
           <p class="text-[11px] text-subtext-0">
-            {viewingItem.first_name} {viewingItem.last_name} • {viewingItem.email || "No email"} • {viewingItem.phone || "No phone"}
+            {viewingItem.first_name} {viewingItem.last_name} • {viewingItem.email || "No email"} • {viewingItem.phone || "No phone"} • Parsed with: <span class="font-semibold text-text">{formatMethod(viewingItem.parse_method)}</span>
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -407,6 +395,7 @@
             <option value="ocria-nano">OCRia-nano</option>
             <option value="tesseract">Tesseract</option>
             <option value="indra-ocr">Indra OCR</option>
+            <option value="off">Digital only</option>
           </select>
           <button
             type="button"

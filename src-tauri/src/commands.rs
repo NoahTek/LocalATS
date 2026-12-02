@@ -287,6 +287,21 @@ pub async fn reparse_staged_resume(
 }
 
 #[tauri::command]
+pub async fn reparse_candidate_resume(
+    db: State<'_, Database>,
+    candidate_id: i64,
+    resume_id: i64,
+    ocr_engine: String,
+) -> Result<CandidateDetails, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        resume::reparse_candidate_resume(&db, candidate_id, resume_id, &ocr_engine).map_err(err_str)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn commit_ingest_resumes(
     db: State<'_, Database>,
     items: Vec<CommitResumeItem>,

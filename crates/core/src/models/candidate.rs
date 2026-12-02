@@ -83,6 +83,7 @@ pub struct CandidateResume {
     pub file_path: String,
     pub file_size: Option<i64>,
     pub raw_text: Option<String>,
+    pub parse_method: String,
     pub uploaded_at: DateTime<Utc>,
 }
 

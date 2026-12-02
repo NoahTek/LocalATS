@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_candidate_profiles_email_lower
+    ON candidate_profiles (lower(email))
+    WHERE email IS NOT NULL;
+
 -- 5. Applications linking candidate profiles to specific jobs
 CREATE TABLE IF NOT EXISTS job_applications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,3 +168,9 @@ BEGIN
     SET resume_text = coalesce(new.raw_text, '')
     WHERE candidate_profile_id = new.candidate_profile_id;
 END;
+
+-- 9. Application settings key-value store
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);

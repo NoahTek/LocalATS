@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { FileUp, X } from "@lucide/svelte";
+  import { FileUp, Loader2, X } from "@lucide/svelte";
   import AddCandidateModal from "./components/AddCandidateModal.svelte";
   import BulkIngestReviewModal from "./components/BulkIngestReviewModal.svelte";
   import ClientsView from "./components/ClientsView.svelte";
@@ -8,6 +8,7 @@
   import InspectorPanel from "./components/InspectorPanel.svelte";
   import LeftSidebar from "./components/LeftSidebar.svelte";
   import PipelineBoard from "./components/PipelineBoard.svelte";
+  import SettingsView from "./components/SettingsView.svelte";
   import SubmitModal from "./components/SubmitModal.svelte";
   import TalentPoolView from "./components/TalentPoolView.svelte";
   import { isTauri } from "./lib/api";
@@ -150,8 +151,10 @@
         <PipelineBoard />
       {:else if ats.currentTab === "talent_pool"}
         <TalentPoolView />
-      {:else}
+      {:else if ats.currentTab === "clients"}
         <ClientsView />
+      {:else}
+        <SettingsView />
       {/if}
 
       <InspectorPanel />
@@ -173,6 +176,31 @@
   <SubmitModal />
   <AddCandidateModal />
   <BulkIngestReviewModal />
+
+  {#if ats.ingesting}
+    <div
+      class="fixed inset-0 z-[60] flex items-center justify-center bg-crust/70 p-4 backdrop-blur-xs"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="w-full max-w-sm rounded-xl border border-surface-1 bg-mantle p-5 shadow-2xl">
+        <div class="flex items-center gap-3">
+          <Loader2 class="size-5 shrink-0 animate-spin text-blue" />
+          <div class="min-w-0">
+            <div class="text-sm font-semibold text-text">
+              {ats.ingestingMessage ?? "Processing resumes..."}
+            </div>
+            <div class="mt-0.5 text-[11px] text-subtext-0">
+              Running local text extraction, OCR fallback, and deduplication
+            </div>
+          </div>
+        </div>
+        <div class="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-surface-0">
+          <div class="h-full w-1/2 animate-pulse rounded-full bg-blue"></div>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   {#if !isTauri}
     <input

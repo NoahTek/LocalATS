@@ -5,10 +5,10 @@
     Kanban,
     PanelLeftClose,
     PanelLeftOpen,
+    Settings,
     Users,
   } from "@lucide/svelte";
   import { ats, type AppTab } from "../lib/state.svelte";
-  import ThemePicker from "./ThemePicker.svelte";
 
   const tabs: { id: AppTab; label: string }[] = [
     { id: "pipeline", label: "Pipeline" },
@@ -68,7 +68,19 @@
     </nav>
 
     <div class="mt-auto pt-3">
-      <ThemePicker placement="sidebar-collapsed" />
+      <button
+        type="button"
+        onclick={() => (ats.currentTab = "settings")}
+        class={`cursor-pointer rounded p-1.5 transition ${
+          ats.currentTab === "settings"
+            ? "bg-surface-1 text-rosewater"
+            : "text-subtext-0 hover:bg-surface-0 hover:text-text"
+        }`}
+        title="Settings"
+        aria-label="Settings"
+      >
+        <Settings class="size-4" />
+      </button>
     </div>
   </aside>
 {:else}
@@ -132,9 +144,20 @@
       </div>
     </div>
 
-    <!-- Sidebar Footer: Theme Picker -->
+    <!-- Sidebar Footer: Settings -->
     <div class="border-t border-surface-0 p-3">
-      <ThemePicker placement="sidebar" />
+      <button
+        type="button"
+        onclick={() => (ats.currentTab = "settings")}
+        class={`inline-flex w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition ${
+          ats.currentTab === "settings"
+            ? "border-blue bg-surface-1 font-semibold text-rosewater"
+            : "border-transparent text-subtext-0 hover:border-surface-0 hover:bg-base hover:text-text"
+        }`}
+      >
+        <Settings class="size-3.5 shrink-0" />
+        <span>Settings</span>
+      </button>
     </div>
   </aside>
 {/if}

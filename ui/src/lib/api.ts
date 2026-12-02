@@ -277,6 +277,7 @@ export interface ResumePreviewItem {
   current_title: string | null;
   current_company: string | null;
   tags: string;
+  raw_text: string;
   raw_text_len: number;
   status: "ready" | "duplicate" | "missing_email" | "error";
   duplicate_candidate_id: number | null;
@@ -300,6 +301,7 @@ export interface CommitResumeItem {
   current_company: string | null;
   tags: string | null;
   update_if_duplicate: boolean;
+  raw_text?: string | null;
 }
 
 export interface CommitIngestResult {
@@ -545,4 +547,33 @@ export const api = {
     link.click();
     link.remove();
   },
+
+  getOcrEngine: async (): Promise<string> => {
+    if (isTauri) {
+      return tauriInvoke<string>("get_ocr_engine");
+    }
+    const res = await apiFetch<{ engine: string }>("/api/settings/ocr");
+    return res.engine;
+  },
+
+  setOcrEngine: async (engine: string): Promise<string> => {
+    if (isTauri) {
+      return tauriInvoke<string>("set_ocr_engine", { engine });
+    }
+    const res = await apiJson<{ engine: string }>("/api/settings/ocr", "PUT", { engine });
+    return res.engine;
+  },
+
+  reparseStagedResume: (stagedPath: string, fileName: string, ocrEngine: string) =>
+    isTauri
+      ? tauriInvoke<ResumePreviewItem>("reparse_staged_resume", {
+          stagedPath,
+          fileName,
+          ocrEngine,
+        })
+      : apiJson<ResumePreviewItem>("/api/resumes/reparse", "POST", {
+          staged_path: stagedPath,
+          file_name: fileName,
+          ocr_engine: ocrEngine,
+        }),
 };

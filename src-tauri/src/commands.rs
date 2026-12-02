@@ -10,7 +10,7 @@ use localats_core::services::ats::{
     self, CandidateDetails, IngestBatchResult, JobBoardData,
 };
 use localats_core::services::resume::{
-    self, CommitIngestResult, CommitResumeItem, PreviewIngestResult,
+    self, CommitIngestResult, CommitResumeItem, PreviewIngestResult, ResumePreviewItem,
 };
 use tauri::State;
 
@@ -250,39 +250,73 @@ pub fn delete_job_note(db: State<'_, Database>, note_id: i64) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub fn ingest_resumes(
+pub async fn ingest_resumes(
     db: State<'_, Database>,
     paths: Vec<String>,
 ) -> Result<IngestBatchResult, String> {
-    Ok(ats::ingest_resumes(&db, &paths))
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || ats::ingest_resumes(&db, &paths))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn preview_ingest_resumes(
+pub async fn preview_ingest_resumes(
     db: State<'_, Database>,
     paths: Vec<String>,
 ) -> Result<PreviewIngestResult, String> {
-    Ok(resume::preview_resume_files(&db, &paths))
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || resume::preview_resume_files(&db, &paths))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn commit_ingest_resumes(
+pub async fn reparse_staged_resume(
+    db: State<'_, Database>,
+    staged_path: String,
+    file_name: String,
+    ocr_engine: String,
+) -> Result<ResumePreviewItem, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        resume::reparse_staged_resume(&db, &staged_path, &file_name, &ocr_engine)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn commit_ingest_resumes(
     db: State<'_, Database>,
     items: Vec<CommitResumeItem>,
     source: Option<String>,
     job_id: Option<i64>,
 ) -> Result<CommitIngestResult, String> {
-    Ok(resume::commit_reviewed_resumes(
-        &db,
-        &items,
-        source.as_deref(),
-        job_id,
-    ))
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        resume::commit_reviewed_resumes(&db, &items, source.as_deref(), job_id)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn open_resume_external(file_path: String) -> Result<(), String> {
     resume::open_resume_in_external_viewer(Path::new(&file_path)).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn get_ocr_engine(db: State<'_, Database>) -> Result<String, String> {
+    Ok(resume::resolve_ocr_engine(&db).as_str().to_string())
+}
+
+#[tauri::command]
+pub fn set_ocr_engine(db: State<'_, Database>, engine: String) -> Result<String, String> {
+    let parsed = resume::OcrEngine::from_str_lossy(&engine);
+    db.set_setting("ocr_engine", parsed.as_str())
+        .map_err(err_str)?;
+    Ok(parsed.as_str().to_string())
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ import {
   type UpdateJob,
 } from "./api";
 
-export type AppTab = "pipeline" | "talent_pool" | "clients";
+export type AppTab = "pipeline" | "talent_pool" | "clients" | "settings";
 export type InspectorEntity = "talent" | "job" | "client";
 export type InspectorTab = "summary" | "cv_text" | "submissions";
 
@@ -53,6 +53,7 @@ class AtsStore {
   inspectorTab = $state<InspectorTab>("summary");
   loading = $state(false);
   ingesting = $state(false);
+  ingestingMessage = $state<string | null>(null);
   notice = $state<NoticeState | null>(null);
 
   clients = $state<Client[]>([]);
@@ -586,6 +587,88 @@ class AtsStore {
     }
   }
 
+  async bulkUpdateCandidates(
+    candidateIds: number[],
+    patch: {
+      source?: string;
+      current_company?: string | null;
+      current_title?: string | null;
+      tags?: string | null;
+      tagMode?: "append" | "replace";
+    }
+  ) {
+    if (candidateIds.length === 0) return;
+    const byId = new Map(this.talentPool.map((c) => [c.id, c]));
+    let updatedCount = 0;
+    try {
+      for (const id of candidateIds) {
+        const existing = byId.get(id);
+        if (!existing) continue;
+        let nextTags = existing.tags;
+        if (patch.tags !== undefined) {
+          if (patch.tagMode === "append" && existing.tags) {
+            const merged = new Set(
+              [...existing.tags.split(","), ...(patch.tags ?? "").split(",")]
+                .map((t) => t.trim())
+                .filter(Boolean)
+            );
+            nextTags = merged.size > 0 ? Array.from(merged).join(", ") : null;
+          } else {
+            nextTags = patch.tags;
+          }
+        }
+        await api.updateCandidate(id, {
+          first_name: existing.first_name,
+          last_name: existing.last_name,
+          email: existing.email,
+          phone: existing.phone,
+          linkedin_url: existing.linkedin_url,
+          current_company:
+            patch.current_company !== undefined ? patch.current_company : existing.current_company,
+          current_title:
+            patch.current_title !== undefined ? patch.current_title : existing.current_title,
+          source: patch.source !== undefined ? patch.source : existing.source,
+          tags: nextTags,
+          notes: existing.notes,
+        });
+        updatedCount += 1;
+      }
+      await Promise.all([
+        this.refreshBoard(),
+        this.refreshTalentPool(),
+        ...candidateIds.map((id) => this.refreshCachedCandidate(id)),
+      ]);
+      this.showNotice(
+        "success",
+        `Updated ${updatedCount} candidate${updatedCount === 1 ? "" : "s"}.`
+      );
+    } catch (e) {
+      this.showNotice("error", `Bulk update failed after ${updatedCount} candidate(s): ${String(e)}`);
+      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
+      throw e;
+    }
+  }
+
+  async bulkDeleteCandidates(candidateIds: number[]) {
+    if (candidateIds.length === 0) return;
+    let deletedCount = 0;
+    try {
+      for (const id of candidateIds) {
+        await api.deleteCandidate(id);
+        this.closeCandidateTab(id);
+        deletedCount += 1;
+      }
+      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
+      this.showNotice(
+        "success",
+        `Deleted ${deletedCount} candidate${deletedCount === 1 ? "" : "s"}.`
+      );
+    } catch (e) {
+      this.showNotice("error", `Bulk delete failed after ${deletedCount} candidate(s): ${String(e)}`);
+      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
+    }
+  }
+
   async updateApplicationRating(applicationId: number, rating: number | null) {
     try {
       await api.updateApplicationRating(applicationId, rating);
@@ -751,6 +834,7 @@ class AtsStore {
     const editableItems: EditablePreviewItem[] = preview.items.map((item) => ({
       ...item,
       email: item.email ?? "",
+      phone: item.phone ?? "",
       current_title: item.current_title ?? "",
       selected: item.status === "ready" || item.status === "missing_email",
       update_if_duplicate: false,
@@ -771,6 +855,7 @@ class AtsStore {
           current_company: i.current_company?.trim() || null,
           tags: i.tags.trim() || null,
           update_if_duplicate: false,
+          raw_text: i.raw_text || null,
         }));
       await this.commitReviewedIngest(autoCommit, "bulk_sourcing", null);
       return;
@@ -826,6 +911,7 @@ class AtsStore {
     }
 
     this.ingesting = true;
+    this.ingestingMessage = `Extracting & parsing ${supported.length} item${supported.length === 1 ? "" : "s"}...`;
     try {
       const preview = await api.previewIngestResumes(supported);
       await this.handlePreviewResult(preview);
@@ -833,6 +919,7 @@ class AtsStore {
       this.showNotice("error", `Resume preview failed: ${String(e)}`);
     } finally {
       this.ingesting = false;
+      this.ingestingMessage = null;
     }
   }
 
@@ -852,6 +939,7 @@ class AtsStore {
     }
 
     this.ingesting = true;
+    this.ingestingMessage = `Uploading & parsing ${supported.length} item${supported.length === 1 ? "" : "s"}...`;
     try {
       const preview = await api.previewIngestResumeFiles(supported);
       await this.handlePreviewResult(preview);
@@ -859,6 +947,7 @@ class AtsStore {
       this.showNotice("error", `Resume preview failed: ${String(e)}`);
     } finally {
       this.ingesting = false;
+      this.ingestingMessage = null;
     }
   }
 
@@ -868,6 +957,7 @@ class AtsStore {
     jobId: number | null
   ) {
     this.ingesting = true;
+    this.ingestingMessage = `Saving ${items.length} resume${items.length === 1 ? "" : "s"} to Talent Pool...`;
     try {
       const res = await api.commitIngestResumes(items, source, jobId);
       this.reviewModal = null;
@@ -895,6 +985,7 @@ class AtsStore {
       this.showNotice("error", `Batch ingest failed: ${String(e)}`);
     } finally {
       this.ingesting = false;
+      this.ingestingMessage = null;
     }
   }
 
@@ -906,6 +997,7 @@ class AtsStore {
     }
 
     this.ingesting = true;
+    this.ingestingMessage = `Ingesting ${resumePaths.length} resume${resumePaths.length === 1 ? "" : "s"}...`;
     try {
       const res = await api.ingestResumes(resumePaths);
       return await this.finalizeBatchIngest(res);
@@ -914,6 +1006,7 @@ class AtsStore {
       return null;
     } finally {
       this.ingesting = false;
+      this.ingestingMessage = null;
     }
   }
 
@@ -925,6 +1018,7 @@ class AtsStore {
     }
 
     this.ingesting = true;
+    this.ingestingMessage = `Ingesting ${resumeFiles.length} resume${resumeFiles.length === 1 ? "" : "s"}...`;
     try {
       const res = await api.ingestResumeFiles(resumeFiles);
       return await this.finalizeBatchIngest(res);
@@ -933,6 +1027,7 @@ class AtsStore {
       return null;
     } finally {
       this.ingesting = false;
+      this.ingestingMessage = null;
     }
   }
 

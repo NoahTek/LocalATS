@@ -51,8 +51,11 @@ pub fn run() {
             commands::delete_job_note,
             commands::ingest_resumes,
             commands::preview_ingest_resumes,
+            commands::reparse_staged_resume,
             commands::commit_ingest_resumes,
             commands::open_resume_external,
+            commands::get_ocr_engine,
+            commands::set_ocr_engine,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LocalATS Tauri application");

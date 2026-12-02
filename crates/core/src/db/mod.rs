@@ -556,6 +556,13 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let source = p.source.clone().unwrap_or_else(|| "direct".to_string());
 
+        let normalized_email = p
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(|e| e.to_lowercase());
+
         conn.execute(
             r#"
             INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, source, tags, notes)
@@ -564,7 +571,7 @@ impl Database {
             params![
                 p.first_name,
                 p.last_name,
-                p.email,
+                normalized_email,
                 p.phone,
                 p.linkedin_url,
                 p.current_company,
@@ -1607,5 +1614,29 @@ impl Database {
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(entries)
+    }
+
+    /// Read a persisted application setting by key.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let val = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    /// Persist an application setting key-value pair.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 }

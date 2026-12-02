@@ -194,3 +194,98 @@ ajay_tn16@yahoo.com
         assert!(p.first_name.to_lowercase().contains("bala"));
     }
 }
+
+#[test]
+fn test_leading_initials_moved_to_last_name() {
+    let cases = [
+        ("M. KARTHIK\nvetrikarthik2000@yahoo.com", "M Karthik Updated CV.docx", "Karthik", "M."),
+        ("CURRICULUM VITAE\nT.UMESH\nt.umesh_1990@yahoo.com", "T Umesh.pdf", "Umesh", "T."),
+        ("V. K. Prasah\nprasah@example.com", "Naukri_VKPRASAH[4y_7m].pdf", "Prasah", "V. K."),
+        ("V.K. Prasah\nprasah@example.com", "Prasah.pdf", "Prasah", "V.K."),
+        ("E.Siva sha\nsivashamail@gmail.com", "Naukri_SIVASHAE[3y_3m].pdf", "Siva", "Sha E."),
+    ];
+
+    for (text, file_name, expected_first, expected_last) in cases {
+        let parsed = parse_candidate_metadata(text, file_name);
+        assert_eq!(parsed.first_name, expected_first, "file={file_name}");
+        assert_eq!(parsed.last_name, expected_last, "file={file_name}");
+    }
+
+    for file_name in [
+        "T Umesh.pdf",
+        "M Karthik Updated CV.docx",
+        "Naukri_VGIRIDHAR[4y_0m].docx",
+        "Naukri_SathishKumar[1y_1m].pdf",
+        "Naukri_Shenbgavalli[5y_6m].pdf",
+    ] {
+        let path = Path::new("/home/manu/Projects/LocalATS/testdata").join(file_name);
+        if path.exists() {
+            let txt = extract_text_from_file(&path).unwrap();
+            let parsed = parse_candidate_metadata(&txt, file_name);
+            assert!(
+                parsed.first_name.trim_end_matches('.').len() > 1,
+                "first_name should not be an initial for {file_name}: got '{}'",
+                parsed.first_name
+            );
+        }
+    }
+}
+
+#[test]
+fn test_noisy_layout_pdf_names_from_testdata() {
+    let cases = [
+        ("Mani Ratnam Tyagi.pdf", "Mani", "Ratnam Tyagi"),
+        ("Naukri_ChandanManojZulya[2y_8m].pdf", "Chandan", "Zulya"),
+        ("Naukri_KumarPramodJagtap[4y_0m].pdf", "Kumar", "Jagtap"),
+        ("Naukri_Kumaresh[1y_1m].pdf", "Kumaresh", "R"),
+    ];
+
+    for (file_name, expected_first, expected_last) in cases {
+        let path = Path::new("/home/manu/Projects/LocalATS/testdata").join(file_name);
+        if path.exists() {
+            let txt = extract_text_from_file(&path).unwrap();
+            let parsed = parse_candidate_metadata(&txt, file_name);
+            assert_eq!(parsed.first_name, expected_first, "file={file_name}");
+            assert_eq!(parsed.last_name, expected_last, "file={file_name}");
+        }
+    }
+}
+
+#[test]
+fn test_text_quality_gate_and_ocr_fallback() {
+    use localats_core::services::resume::{
+        extract_text_from_file_with_ocr, is_text_quality_sufficient, OcrEngine,
+    };
+
+    // Too short -> fails
+    assert!(!is_text_quality_sufficient("Scanned by CamScanner"));
+
+    // Missing '@' -> fails
+    let no_email = "experienced equity dealer working at sharekhan for five years managing client portfolios and derivatives trading in chennai";
+    assert!(!is_text_quality_sufficient(&no_email.repeat(2)));
+
+    // Corrupted CMap text -> fails
+    let corrupted = "To work in an organizaton where I can enhance iy working skill experience and strength and help the organizaton to achieve its objectves at the saie tie Digital mquity dmalmr KOTAK SECURITIES LTD PGDFM Post graduatoo diploma io foaocial maoagmmmot chandan@giail.coi";
+    assert!(!is_text_quality_sufficient(corrupted));
+
+    // Clean resume text -> passes
+    let clean = "Ankit Joshi Noida Sector 72 Phone: 9717105547 Email: ajankijoshi@gmail.com Objectives To be an asset to the organization through continuous learning and hard work in financial markets, equity research, and portfolio management";
+    assert!(is_text_quality_sufficient(clean));
+
+    // Integration: scanned & corrupted-CMap PDFs in testdata when `lit` is installed
+    let mahendra = Path::new("/home/manu/Projects/LocalATS/testdata/Naukri_mahendrachauhan[5y_0m].pdf");
+    if mahendra.exists() {
+        let txt = extract_text_from_file_with_ocr(mahendra, OcrEngine::OcriaNano).unwrap();
+        let parsed = parse_candidate_metadata(&txt, "Naukri_mahendrachauhan[5y_0m].pdf");
+        assert!(parsed.email.is_some(), "expected OCR to extract email for Mahendra");
+    }
+
+    let chandan = Path::new("/home/manu/Projects/LocalATS/testdata/Naukri_ChandanManojZulya[2y_8m].pdf");
+    if chandan.exists() {
+        let txt = extract_text_from_file_with_ocr(chandan, OcrEngine::OcriaNano).unwrap();
+        assert!(
+            txt.to_lowercase().contains("organization"),
+            "expected OCR to fix corrupted CMap text for Chandan"
+        );
+    }
+}

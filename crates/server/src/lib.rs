@@ -17,7 +17,7 @@ use localats_core::services::ats::{
     self, CandidateDetails, IngestBatchResult, JobBoardData,
 };
 use localats_core::services::resume::{
-    self, CommitIngestResult, CommitResumeItem, PreviewIngestResult,
+    self, resolve_ocr_engine, CommitIngestResult, CommitResumeItem, OcrEngine, PreviewIngestResult,
 };
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -190,7 +190,9 @@ pub fn build_router(state: ServerState) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES)),
         )
         .route("/resumes/commit", post(commit_ingest_resumes))
+        .route("/resumes/reparse", post(reparse_staged_resume_handler))
         .route("/resumes/{id}/file", get(serve_resume_file))
+        .route("/settings/ocr", get(get_ocr_engine).put(set_ocr_engine))
         .layer(middleware::from_fn_with_state(state.clone(), security_guard));
 
     Router::new()
@@ -201,6 +203,48 @@ pub fn build_router(state: ServerState) -> Router {
 
 async fn health() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok" }))
+}
+
+#[derive(Deserialize)]
+struct SetOcrEngineBody {
+    engine: String,
+}
+
+#[derive(Deserialize)]
+struct ReparseStagedBody {
+    staged_path: String,
+    file_name: String,
+    ocr_engine: String,
+}
+
+async fn reparse_staged_resume_handler(
+    State(state): State<ServerState>,
+    Json(body): Json<ReparseStagedBody>,
+) -> impl IntoResponse {
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        resume::reparse_staged_resume(&db, &body.staged_path, &body.file_name, &body.ocr_engine)
+    })
+    .await
+    .expect("reparse task panicked");
+    Json(res)
+}
+
+async fn get_ocr_engine(State(state): State<ServerState>) -> impl IntoResponse {
+    let engine = resolve_ocr_engine(&state.db).as_str().to_string();
+    Json(serde_json::json!({ "engine": engine }))
+}
+
+async fn set_ocr_engine(
+    State(state): State<ServerState>,
+    Json(body): Json<SetOcrEngineBody>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let parsed = OcrEngine::from_str_lossy(&body.engine);
+    state
+        .db
+        .set_setting("ocr_engine", parsed.as_str())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "engine": parsed.as_str() })))
 }
 
 #[derive(Deserialize)]

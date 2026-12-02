@@ -1,16 +1,22 @@
 <script lang="ts">
-  import { ArrowRight, FolderUp, X } from "@lucide/svelte";
+  import { ArrowRight, FileText, FolderUp, Loader2, RotateCw, X } from "@lucide/svelte";
   import { api, type CommitResumeItem, type Job } from "../lib/api";
-  import { ats } from "../lib/state.svelte";
+  import { ats, type EditablePreviewItem } from "../lib/state.svelte";
 
   let source = $state("bulk_sourcing");
   let selectedClientId = $state<string>("all");
   let selectedJobId = $state<string>("");
   let clientJobs = $state<Job[]>([]);
   let committing = $state(false);
+  let viewingItemId = $state<string | null>(null);
+  let reparsingId = $state<string | null>(null);
+  let rowOcrEngine = $state<Record<string, string>>({});
 
   const modal = $derived(ats.reviewModal);
   const items = $derived(modal?.items ?? []);
+  const viewingItem = $derived(
+    viewingItemId ? items.find((i) => i.id === viewingItemId) ?? null : null
+  );
   const selectedCount = $derived(items.filter((i) => i.selected && i.status !== "error").length);
   const readyCount = $derived(items.filter((i) => i.status === "ready").length);
   const dupCount = $derived(items.filter((i) => i.status === "duplicate").length);
@@ -37,7 +43,40 @@
 
   function removeRow(id: string) {
     if (!ats.reviewModal) return;
+    if (viewingItemId === id) viewingItemId = null;
     ats.reviewModal.items = ats.reviewModal.items.filter((i) => i.id !== id);
+  }
+
+  function getRowEngine(id: string): string {
+    return rowOcrEngine[id] ?? "indra-ocr";
+  }
+
+  async function reparseRow(item: EditablePreviewItem, engine?: string) {
+    if (!ats.reviewModal || reparsingId) return;
+    const chosen = engine ?? getRowEngine(item.id);
+    rowOcrEngine = { ...rowOcrEngine, [item.id]: chosen };
+    reparsingId = item.id;
+    try {
+      const updated = await api.reparseStagedResume(item.staged_path, item.file_name, chosen);
+      ats.reviewModal.items = ats.reviewModal.items.map((row) =>
+        row.id === item.id
+          ? {
+              ...updated,
+              id: item.id,
+              email: updated.email ?? "",
+              phone: updated.phone ?? "",
+              current_title: updated.current_title ?? "",
+              selected: updated.status === "ready" || updated.status === "missing_email",
+              update_if_duplicate: row.update_if_duplicate,
+            }
+          : row
+      );
+      ats.showNotice("success", `Re-parsed ${item.file_name} with ${chosen}.`);
+    } catch (e) {
+      ats.showNotice("error", `Re-parse failed for ${item.file_name}: ${String(e)}`);
+    } finally {
+      reparsingId = null;
+    }
   }
 
   async function confirmIngest() {
@@ -56,6 +95,7 @@
         current_company: i.current_company?.trim() || null,
         tags: i.tags.trim() || null,
         update_if_duplicate: i.update_if_duplicate,
+        raw_text: i.raw_text || null,
       }));
 
     if (toCommit.length === 0) {
@@ -174,10 +214,11 @@
 
       <!-- Review Table -->
       <div class="flex-1 overflow-auto p-3">
-        <div class="min-w-[780px] space-y-2">
+        <div class="min-w-[1020px] space-y-2">
           {#each items as item (item.id)}
+            {@const isReparsing = reparsingId === item.id}
             <div
-              class={`grid grid-cols-[20px_minmax(130px,1.1fr)_minmax(90px,0.9fr)_minmax(90px,0.9fr)_minmax(140px,1.2fr)_minmax(95px,1fr)_minmax(95px,1fr)_82px_24px] items-center gap-2 rounded-lg border p-2 text-xs ${
+              class={`grid grid-cols-[20px_minmax(135px,1.1fr)_minmax(85px,0.85fr)_minmax(85px,0.85fr)_minmax(135px,1.15fr)_minmax(95px,0.85fr)_minmax(90px,0.85fr)_minmax(85px,0.85fr)_116px_64px_24px] items-center gap-2 rounded-lg border p-2 text-xs ${
                 item.status === "error"
                   ? "border-red/40 bg-red/10 opacity-75"
                   : item.selected
@@ -187,7 +228,7 @@
             >
               <input
                 type="checkbox"
-                disabled={item.status === "error"}
+                disabled={item.status === "error" || isReparsing}
                 bind:checked={item.selected}
               />
 
@@ -195,11 +236,24 @@
                 <div class="truncate font-medium text-text" title={item.file_name}>
                   {item.file_name}
                 </div>
-                <div class="text-[10px] text-overlay-0">{item.raw_text_len} chars</div>
+                <div class="mt-0.5 flex items-center gap-2 text-[10px] text-overlay-0">
+                  <span>{item.raw_text_len} chars</span>
+                  {#if item.raw_text_len > 0}
+                    <button
+                      type="button"
+                      onclick={() => (viewingItemId = item.id)}
+                      class="inline-flex cursor-pointer items-center gap-0.5 font-medium text-blue hover:underline"
+                      title="View extracted CV text"
+                    >
+                      <FileText class="size-2.5" />
+                      <span>View CV</span>
+                    </button>
+                  {/if}
+                </div>
               </div>
 
               {#if item.status === "error"}
-                <div class="col-span-6 truncate text-red">
+                <div class="col-span-7 truncate text-red">
                   {item.error_message ?? "Failed to parse resume"}
                 </div>
               {:else}
@@ -219,6 +273,11 @@
                   class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
                 />
                 <input
+                  bind:value={item.phone}
+                  placeholder="Phone"
+                  class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
+                />
+                <input
                   bind:value={item.current_title}
                   placeholder="Title"
                   class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
@@ -229,6 +288,36 @@
                   class="min-w-0 rounded border border-surface-1 bg-mantle px-2 py-1 text-text focus:border-blue focus:outline-none"
                 />
               {/if}
+
+              <!-- Per-row Re-parse with selected OCR model -->
+              <div class="flex items-center gap-1">
+                <select
+                  value={getRowEngine(item.id)}
+                  onchange={(e) => {
+                    rowOcrEngine = { ...rowOcrEngine, [item.id]: e.currentTarget.value };
+                  }}
+                  disabled={isReparsing}
+                  aria-label={`OCR model for ${item.file_name}`}
+                  class="min-w-0 flex-1 rounded border border-surface-1 bg-mantle px-1 py-1 text-[10px] text-text focus:border-blue focus:outline-none"
+                >
+                  <option value="ocria-nano">OCRia-nano</option>
+                  <option value="tesseract">Tesseract</option>
+                  <option value="indra-ocr">Indra OCR</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={isReparsing || reparsingId !== null}
+                  onclick={() => void reparseRow(item)}
+                  title="Re-parse this file with selected OCR model"
+                  class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded border border-surface-1 bg-surface-0 p-1 text-subtext-0 transition hover:bg-surface-1 hover:text-blue disabled:opacity-50"
+                >
+                  {#if isReparsing}
+                    <Loader2 class="size-3 animate-spin text-blue" />
+                  {:else}
+                    <RotateCw class="size-3" />
+                  {/if}
+                </button>
+              </div>
 
               <div class="flex flex-col items-end gap-1">
                 {#if item.status === "ready"}
@@ -291,6 +380,61 @@
             <ArrowRight class="size-3.5" />
           </button>
         </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if viewingItem}
+  <div class="fixed inset-0 z-[55] flex items-center justify-center bg-crust/80 p-4 backdrop-blur-xs">
+    <div class="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-surface-1 bg-mantle shadow-2xl">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-surface-0 px-4 py-3">
+        <div class="min-w-0">
+          <h3 class="truncate text-sm font-bold text-text">{viewingItem.file_name}</h3>
+          <p class="text-[11px] text-subtext-0">
+            {viewingItem.first_name} {viewingItem.last_name} • {viewingItem.email || "No email"} • {viewingItem.phone || "No phone"}
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <select
+            value={getRowEngine(viewingItem.id)}
+            onchange={(e) => {
+              rowOcrEngine = { ...rowOcrEngine, [viewingItem.id]: e.currentTarget.value };
+            }}
+            disabled={reparsingId !== null}
+            class="rounded border border-surface-1 bg-base px-2 py-1 text-xs text-text focus:border-blue focus:outline-none"
+          >
+            <option value="ocria-nano">OCRia-nano</option>
+            <option value="tesseract">Tesseract</option>
+            <option value="indra-ocr">Indra OCR</option>
+          </select>
+          <button
+            type="button"
+            disabled={reparsingId !== null}
+            onclick={() => void reparseRow(viewingItem)}
+            class="inline-flex cursor-pointer items-center gap-1 rounded border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-text hover:bg-surface-1 disabled:opacity-50"
+          >
+            {#if reparsingId === viewingItem.id}
+              <Loader2 class="size-3 animate-spin text-blue" />
+              <span>Re-parsing...</span>
+            {:else}
+              <RotateCw class="size-3" />
+              <span>Re-parse</span>
+            {/if}
+          </button>
+          <button
+            type="button"
+            onclick={() => (viewingItemId = null)}
+            class="cursor-pointer rounded p-1 text-overlay-0 hover:bg-surface-0 hover:text-text"
+            aria-label="Close CV preview"
+          >
+            <X class="size-4" />
+          </button>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-4">
+        <pre class="whitespace-pre-wrap break-words rounded-lg border border-surface-0 bg-base p-4 font-mono text-xs leading-relaxed text-text">{viewingItem.raw_text}</pre>
       </div>
     </div>
   </div>

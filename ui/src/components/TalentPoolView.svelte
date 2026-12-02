@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BriefcaseBusiness, FolderUp, Mail, Phone, Send, UserPlus } from "@lucide/svelte";
+  import { BriefcaseBusiness, FolderUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
   import type { CandidateProfile } from "../lib/api";
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
@@ -11,6 +11,155 @@
     { value: "bulk_sourcing", label: "Bulk Sourcing" },
     { value: "resume_ingestion", label: "CV Ingest" },
   ];
+
+  let selectedIds = $state<Set<number>>(new Set());
+  let lastAnchorId = $state<number | null>(null);
+  let confirmBulkDelete = $state(false);
+  let bulkBusy = $state(false);
+
+  // Bulk Edit Modal state
+  let showBulkEditModal = $state(false);
+  let applySource = $state(false);
+  let editSource = $state("bulk_sourcing");
+  let applyTitle = $state(false);
+  let editTitle = $state("");
+  let applyCompany = $state(false);
+  let editCompany = $state("");
+  let applyTags = $state(false);
+  let editTags = $state("");
+  let editTagMode = $state<"append" | "replace">("append");
+
+  const visibleIds = $derived(ats.talentPool.map((c) => c.id));
+  const selectionActive = $derived(selectedIds.size > 0);
+  const selectedVisibleCount = $derived(
+    visibleIds.filter((id) => selectedIds.has(id)).length
+  );
+  const allVisibleSelected = $derived(
+    visibleIds.length > 0 && selectedVisibleCount === visibleIds.length
+  );
+  const someVisibleSelected = $derived(
+    selectedVisibleCount > 0 && selectedVisibleCount < visibleIds.length
+  );
+
+  // Prune any selected IDs that are no longer in the current talentPool list
+  $effect(() => {
+    const visibleSet = new Set(visibleIds);
+    const next = new Set<number>();
+    let changed = false;
+    for (const id of selectedIds) {
+      if (visibleSet.has(id)) {
+        next.add(id);
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      selectedIds = next;
+      confirmBulkDelete = false;
+    }
+  });
+
+  function toggleOne(id: number) {
+    const next = new Set(selectedIds);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    selectedIds = next;
+    lastAnchorId = id;
+    confirmBulkDelete = false;
+  }
+
+  function selectRange(targetId: number, additive: boolean) {
+    const anchorIdx = lastAnchorId !== null ? visibleIds.indexOf(lastAnchorId) : -1;
+    const targetIdx = visibleIds.indexOf(targetId);
+    if (anchorIdx === -1 || targetIdx === -1) {
+      toggleOne(targetId);
+      return;
+    }
+    const [start, end] = anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+    const next = additive ? new Set(selectedIds) : new Set<number>();
+    for (let i = start; i <= end; i++) {
+      next.add(visibleIds[i]);
+    }
+    selectedIds = next;
+    confirmBulkDelete = false;
+  }
+
+  function handleRowClick(e: MouseEvent, candidateId: number) {
+    if (e.shiftKey) {
+      e.preventDefault();
+      selectRange(candidateId, e.ctrlKey || e.metaKey);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      toggleOne(candidateId);
+      return;
+    }
+    lastAnchorId = candidateId;
+    void ats.selectCandidate(candidateId);
+  }
+
+  function toggleAllVisible() {
+    if (allVisibleSelected) {
+      selectedIds = new Set();
+    } else {
+      selectedIds = new Set(visibleIds);
+    }
+    confirmBulkDelete = false;
+  }
+
+  function clearSelection() {
+    selectedIds = new Set();
+    confirmBulkDelete = false;
+  }
+
+  function openBulkEdit() {
+    applySource = false;
+    editSource = "bulk_sourcing";
+    applyTitle = false;
+    editTitle = "";
+    applyCompany = false;
+    editCompany = "";
+    applyTags = false;
+    editTags = "";
+    editTagMode = "append";
+    showBulkEditModal = true;
+  }
+
+  async function submitBulkEdit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!applySource && !applyTitle && !applyCompany && !applyTags) {
+      showBulkEditModal = false;
+      return;
+    }
+    bulkBusy = true;
+    try {
+      await ats.bulkUpdateCandidates(Array.from(selectedIds), {
+        source: applySource ? editSource : undefined,
+        current_title: applyTitle ? (editTitle.trim() || null) : undefined,
+        current_company: applyCompany ? (editCompany.trim() || null) : undefined,
+        tags: applyTags ? (editTags.trim() || null) : undefined,
+        tagMode: editTagMode,
+      });
+      showBulkEditModal = false;
+      clearSelection();
+    } finally {
+      bulkBusy = false;
+    }
+  }
+
+  async function executeBulkDelete() {
+    bulkBusy = true;
+    try {
+      await ats.bulkDeleteCandidates(Array.from(selectedIds));
+      clearSelection();
+    } finally {
+      bulkBusy = false;
+    }
+  }
 
   function sourceBadgeClass(source: string): string {
     switch (source) {
@@ -117,9 +266,90 @@
     </span>
   </div>
 
+  <!-- Bulk Selection Action Bar -->
+  {#if selectedIds.size > 0}
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue/50 bg-blue/10 px-4 py-2">
+      <div class="flex items-center gap-3 text-xs">
+        <span class="font-semibold text-blue">
+          {selectedIds.size} candidate{selectedIds.size === 1 ? "" : "s"} selected
+        </span>
+        {#if !allVisibleSelected && visibleIds.length > 0}
+          <button
+            type="button"
+            onclick={toggleAllVisible}
+            class="cursor-pointer font-medium text-text underline hover:text-blue"
+          >
+            Select all {visibleIds.length}
+          </button>
+        {/if}
+        <button
+          type="button"
+          onclick={clearSelection}
+          class="cursor-pointer text-subtext-0 hover:text-text"
+        >
+          Clear
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onclick={openBulkEdit}
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
+        >
+          <Pencil class="size-3" />
+          <span>Edit Selected</span>
+        </button>
+
+        {#if confirmBulkDelete}
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onclick={() => void executeBulkDelete()}
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-red px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+          >
+            <Trash2 class="size-3" />
+            <span>{bulkBusy ? "Deleting..." : `Confirm Delete (${selectedIds.size})`}</span>
+          </button>
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onclick={() => (confirmBulkDelete = false)}
+            class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs text-subtext-0 hover:text-text disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        {:else}
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onclick={() => (confirmBulkDelete = true)}
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-red/40 bg-red/10 px-2.5 py-1 text-xs font-semibold text-red transition hover:bg-red/20 disabled:opacity-50"
+          >
+            <Trash2 class="size-3" />
+            <span>Delete Selected</span>
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
   <!-- Table -->
   <div class="flex flex-1 flex-col overflow-x-auto overflow-y-hidden rounded-lg border border-surface-0 bg-mantle">
-    <div class="grid min-w-[780px] grid-cols-[minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] border-b border-surface-0 bg-base px-4 py-2.5 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
+    <div class="grid min-w-[820px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
+      <div class="flex items-center">
+        <input
+          type="checkbox"
+          checked={allVisibleSelected}
+          indeterminate={someVisibleSelected}
+          onchange={toggleAllVisible}
+          aria-label="Select all visible candidates"
+          class={`size-3.5 cursor-pointer accent-blue transition-opacity ${
+            selectionActive ? "opacity-100" : "opacity-0 hover:opacity-100 focus:opacity-100"
+          }`}
+        />
+      </div>
       <div>Candidate</div>
       <div>Contact</div>
       <div>Source</div>
@@ -127,7 +357,7 @@
       <div class="text-right">Action</div>
     </div>
 
-    <div class="min-w-[780px] flex-1 overflow-y-auto">
+    <div class="min-w-[820px] flex-1 overflow-y-auto">
       {#if ats.talentPool.length === 0}
         <div class="p-8 text-center text-sm text-overlay-0">
           No candidates match your current search or filter.
@@ -135,22 +365,47 @@
       {:else}
         {#each ats.talentPool as candidate (candidate.id)}
           {@const selected = ats.selectedCandidateId === candidate.id}
+          {@const checked = selectedIds.has(candidate.id)}
           {@const tags = parseTags(candidate.tags, 3)}
 
           <div
             role="button"
             tabindex="0"
-            onclick={() => void ats.selectCandidate(candidate.id)}
+            onclick={(e) => handleRowClick(e, candidate.id)}
             onkeydown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
                 void ats.selectCandidate(candidate.id);
               }
             }}
-            class={`grid cursor-pointer grid-cols-[minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
-              selected ? "bg-blue/10" : "bg-base hover:bg-surface-0/50"
+            class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
+              checked
+                ? "bg-blue/15"
+                : selected
+                  ? "bg-blue/10"
+                  : "bg-base hover:bg-surface-0/50"
             }`}
           >
+            <div class="flex items-center">
+              <input
+                type="checkbox"
+                {checked}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  if (e.shiftKey) {
+                    e.preventDefault();
+                    selectRange(candidate.id, true);
+                  }
+                }}
+                onchange={() => toggleOne(candidate.id)}
+                aria-label={`Select ${fullName(candidate)}`}
+                class={`size-3.5 cursor-pointer accent-blue transition-opacity ${
+                  selectionActive
+                    ? "opacity-100"
+                    : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                }`}
+              />
+            </div>
             <div class="min-w-0 pr-3">
               <div class="flex items-center gap-2">
                 <span class="truncate text-sm font-semibold text-text">
@@ -248,3 +503,128 @@
     </div>
   </div>
 </div>
+
+{#if showBulkEditModal}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-crust/75 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-md rounded-xl border border-surface-1 bg-mantle shadow-2xl">
+      <div class="flex items-center justify-between border-b border-surface-0 px-4 py-3">
+        <h2 class="text-sm font-bold text-text">
+          Bulk Edit {selectedIds.size} Candidate{selectedIds.size === 1 ? "" : "s"}
+        </h2>
+        <button
+          type="button"
+          onclick={() => (showBulkEditModal = false)}
+          class="cursor-pointer rounded p-1 text-overlay-0 hover:bg-surface-0 hover:text-text"
+          aria-label="Close bulk edit modal"
+        >
+          <X class="size-4" />
+        </button>
+      </div>
+
+      <form onsubmit={submitBulkEdit} class="space-y-3 p-4 text-xs">
+        <p class="text-[11px] text-subtext-0">
+          Check only the fields you want to update across all selected candidates.
+        </p>
+
+        <!-- Source -->
+        <div class="rounded-md border border-surface-0 bg-base p-2.5">
+          <label class="flex cursor-pointer items-center gap-2 font-semibold text-text">
+            <input type="checkbox" bind:checked={applySource} class="accent-blue" />
+            <span>Update Source</span>
+          </label>
+          {#if applySource}
+            <select
+              bind:value={editSource}
+              class="mt-2 w-full rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
+            >
+              <option value="naukri">Naukri</option>
+              <option value="direct">Direct</option>
+              <option value="bulk_sourcing">Bulk Sourcing</option>
+              <option value="resume_ingestion">CV Ingest</option>
+              <option value="linkedin">LinkedIn</option>
+              <option value="referral">Referral</option>
+            </select>
+          {/if}
+        </div>
+
+        <!-- Current Title -->
+        <div class="rounded-md border border-surface-0 bg-base p-2.5">
+          <label class="flex cursor-pointer items-center gap-2 font-semibold text-text">
+            <input type="checkbox" bind:checked={applyTitle} class="accent-blue" />
+            <span>Update Current Title</span>
+          </label>
+          {#if applyTitle}
+            <input
+              type="text"
+              bind:value={editTitle}
+              placeholder="e.g. Equity Dealer (leave empty to clear)"
+              class="mt-2 w-full rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
+            />
+          {/if}
+        </div>
+
+        <!-- Current Company -->
+        <div class="rounded-md border border-surface-0 bg-base p-2.5">
+          <label class="flex cursor-pointer items-center gap-2 font-semibold text-text">
+            <input type="checkbox" bind:checked={applyCompany} class="accent-blue" />
+            <span>Update Current Company</span>
+          </label>
+          {#if applyCompany}
+            <input
+              type="text"
+              bind:value={editCompany}
+              placeholder="e.g. Sharekhan (leave empty to clear)"
+              class="mt-2 w-full rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
+            />
+          {/if}
+        </div>
+
+        <!-- Tags -->
+        <div class="rounded-md border border-surface-0 bg-base p-2.5">
+          <label class="flex cursor-pointer items-center gap-2 font-semibold text-text">
+            <input type="checkbox" bind:checked={applyTags} class="accent-blue" />
+            <span>Update Skills & Tags</span>
+          </label>
+          {#if applyTags}
+            <div class="mt-2 space-y-2">
+              <div class="flex items-center gap-3 text-[11px] text-subtext-0">
+                <label class="flex cursor-pointer items-center gap-1">
+                  <input type="radio" bind:group={editTagMode} value="append" class="accent-blue" />
+                  Append to existing
+                </label>
+                <label class="flex cursor-pointer items-center gap-1">
+                  <input type="radio" bind:group={editTagMode} value="replace" class="accent-blue" />
+                  Replace existing
+                </label>
+              </div>
+              <input
+                type="text"
+                bind:value={editTags}
+                placeholder="Comma-separated, e.g. Equity, NISM, Derivatives"
+                class="w-full rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
+              />
+            </div>
+          {/if}
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onclick={() => (showBulkEditModal = false)}
+            class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs text-subtext-0 hover:text-text"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={bulkBusy}
+            class="cursor-pointer rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
+          >
+            {bulkBusy ? "Applying..." : `Apply to ${selectedIds.size}`}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}

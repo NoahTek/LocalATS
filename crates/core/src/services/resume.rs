@@ -1,6 +1,8 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 use quick_xml::events::Event;
@@ -42,6 +44,7 @@ pub struct ResumePreviewItem {
     pub current_title: Option<String>,
     pub current_company: Option<String>,
     pub tags: String,
+    pub raw_text: String,
     pub raw_text_len: usize,
     pub status: String, // "ready" | "duplicate" | "missing_email" | "error"
     pub duplicate_candidate_id: Option<i64>,
@@ -67,6 +70,8 @@ pub struct CommitResumeItem {
     pub current_company: Option<String>,
     pub tags: Option<String>,
     pub update_if_duplicate: bool,
+    #[serde(default)]
+    pub raw_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,11 +109,292 @@ pub fn normalize_for_search(text: &str) -> String {
     s.into_owned()
 }
 
-/// Extract clean text from a PDF file
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OcrEngine {
+    OcriaNano,
+    Tesseract,
+    IndraOcr,
+    Off,
+}
+
+impl OcrEngine {
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "indra-ocr" | "indra" => Self::IndraOcr,
+            "tesseract" => Self::Tesseract,
+            "off" | "none" | "disabled" => Self::Off,
+            _ => Self::OcriaNano,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OcriaNano => "ocria-nano",
+            Self::Tesseract => "tesseract",
+            Self::IndraOcr => "indra-ocr",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_env() -> Self {
+        std::env::var("LOCALATS_OCR_ENGINE")
+            .ok()
+            .map(|v| Self::from_str_lossy(&v))
+            .unwrap_or(Self::OcriaNano)
+    }
+}
+
+pub fn resolve_ocr_engine(db: &Database) -> OcrEngine {
+    if let Ok(Some(val)) = db.get_setting("ocr_engine") {
+        if !val.trim().is_empty() {
+            return OcrEngine::from_str_lossy(&val);
+        }
+    }
+    OcrEngine::from_env()
+}
+
+fn dictionary() -> &'static HashSet<&'static str> {
+    static DICT: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    DICT.get_or_init(|| {
+        include_str!("words.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+            .collect()
+    })
+}
+
+/// Returns `true` when digital PDF text is rich and linguistically valid enough to skip OCR.
+pub fn is_text_quality_sufficient(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.len() < 150 {
+        return false;
+    }
+    if !trimmed.contains('@') {
+        return false;
+    }
+
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() < 30 {
+        return false;
+    }
+
+    let mut total_chars = 0usize;
+    let mut printable_chars = 0usize;
+    for c in trimmed.chars() {
+        total_chars += 1;
+        if !c.is_control() || c.is_whitespace() {
+            printable_chars += 1;
+        }
+    }
+    if total_chars == 0 || (printable_chars as f64 / total_chars as f64) <= 0.85 {
+        return false;
+    }
+
+    let dict = dictionary();
+    let mut total_alpha = 0usize;
+    let mut valid_alpha = 0usize;
+    let mut total_lower = 0usize;
+    let mut valid_lower = 0usize;
+
+    for w in &words {
+        if w.contains('@') || w.contains("://") || w.to_ascii_lowercase().starts_with("www.") {
+            continue;
+        }
+        let cleaned = w.trim_matches(|c: char| !c.is_alphabetic());
+        if cleaned.chars().count() < 2 || !cleaned.chars().all(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        let in_dict = dict.contains(lower.as_str());
+        total_alpha += 1;
+        if in_dict {
+            valid_alpha += 1;
+        }
+        if w.chars().next().is_some_and(|c| c.is_lowercase()) {
+            total_lower += 1;
+            if in_dict {
+                valid_lower += 1;
+            }
+        }
+    }
+
+    if total_lower >= 20 && (valid_lower as f64 / total_lower as f64) < 0.85 {
+        return false;
+    }
+    if total_alpha >= 25 && (valid_alpha as f64 / total_alpha as f64) < 0.70 {
+        return false;
+    }
+
+    let lower_text = trimmed.to_ascii_lowercase();
+    if lower_text.contains("@giail.")
+        || lower_text.contains(".coi")
+        || lower_text.contains("@yaho.coi")
+    {
+        return false;
+    }
+
+    true
+}
+
+fn find_cli_binary(name: &str) -> Option<PathBuf> {
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let local_bin = home.join(".local").join("bin").join(name);
+        if local_bin.is_file() {
+            return Some(local_bin);
+        }
+    }
+    None
+}
+
+fn run_lit_ocr(path: &Path, backend: &str) -> Option<String> {
+    let lit_bin = find_cli_binary("lit")?;
+    let tmp = tempfile::tempdir().ok()?;
+    let shot_status = std::process::Command::new(&lit_bin)
+        .arg("screenshot")
+        .arg(path)
+        .arg("-o")
+        .arg(tmp.path())
+        .arg("--dpi")
+        .arg("250")
+        .arg("-q")
+        .status()
+        .ok()?;
+    if !shot_status.success() {
+        return None;
+    }
+
+    let mut pages: Vec<PathBuf> = fs::read_dir(tmp.path())
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("png"))
+        .collect();
+    pages.sort();
+    pages.truncate(8);
+    if pages.is_empty() {
+        return None;
+    }
+
+    let mut combined = String::new();
+    for p in &pages {
+        let out = std::process::Command::new(&lit_bin)
+            .arg("parse")
+            .arg("--ocr-backend")
+            .arg(backend)
+            .arg("-q")
+            .arg(p)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            continue;
+        }
+        let page_txt = String::from_utf8_lossy(&out.stdout);
+        if !page_txt.trim().is_empty() {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(&page_txt);
+        }
+    }
+    let cleaned = clean_extracted_text(&combined);
+    if cleaned.trim().is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn run_indra_ocr(path: &Path) -> Option<String> {
+    let indra_bin = find_cli_binary("indra-ocr")?;
+    let out = std::process::Command::new(&indra_bin)
+        .arg(path)
+        .arg("--format")
+        .arg("md")
+        .arg("--mode")
+        .arg("ocr")
+        .arg("--keep-furniture")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let cleaned = clean_extracted_text(&String::from_utf8_lossy(&out.stdout));
+    if cleaned.trim().is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn run_ocr_fallback(path: &Path, engine: OcrEngine) -> Option<String> {
+    match engine {
+        OcrEngine::Off => None,
+        OcrEngine::OcriaNano => run_lit_ocr(path, "ocria-nano").or_else(|| run_indra_ocr(path)),
+        OcrEngine::Tesseract => run_lit_ocr(path, "tesseract").or_else(|| run_indra_ocr(path)),
+        OcrEngine::IndraOcr => run_indra_ocr(path).or_else(|| run_lit_ocr(path, "ocria-nano")),
+    }
+}
+
+/// Extract clean text from a PDF file using the configured OCR engine when digital text fails the quality gate.
+pub fn extract_text_from_pdf_with_ocr(path: &Path, ocr: OcrEngine) -> Result<String> {
+    let mut digital_text = String::new();
+    let mut digital_err: Option<anyhow::Error> = None;
+
+    if let Ok(output) = std::process::Command::new("pdftotext")
+        .arg("-layout")
+        .arg(path)
+        .arg("-")
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let cleaned = clean_extracted_text(&text);
+            if !cleaned.trim().is_empty() {
+                digital_text = cleaned;
+            }
+        }
+    }
+
+    if digital_text.is_empty() {
+        match pdf_extract::extract_text(path)
+            .with_context(|| format!("Failed to extract text from PDF at {:?}", path))
+        {
+            Ok(raw) => digital_text = clean_extracted_text(&raw),
+            Err(e) => digital_err = Some(e),
+        }
+    }
+
+    if is_text_quality_sufficient(&digital_text) {
+        return Ok(digital_text);
+    }
+
+    if let Some(ocr_text) = run_ocr_fallback(path, ocr) {
+        return Ok(ocr_text);
+    }
+
+    if !digital_text.trim().is_empty() {
+        return Ok(digital_text);
+    }
+
+    if let Some(err) = digital_err {
+        return Err(err);
+    }
+
+    Ok(digital_text)
+}
+
+/// Extract clean text from a PDF file, preferring `pdftotext -layout` when available and falling back to `pdf_extract`.
 pub fn extract_text_from_pdf(path: &Path) -> Result<String> {
-    let text = pdf_extract::extract_text(path)
-        .with_context(|| format!("Failed to extract text from PDF at {:?}", path))?;
-    Ok(clean_extracted_text(&text))
+    extract_text_from_pdf_with_ocr(path, OcrEngine::from_env())
 }
 
 /// Extract clean text from a DOCX file (document body + headers/footers)
@@ -504,6 +790,11 @@ fn extract_printable_runs(bytes: &[u8]) -> String {
 
 /// Unified resume text extractor supporting `.pdf`, `.docx`, and `.doc`.
 pub fn extract_text_from_file(path: &Path) -> Result<String> {
+    extract_text_from_file_with_ocr(path, OcrEngine::from_env())
+}
+
+/// Unified resume text extractor with an explicit OCR engine configuration.
+pub fn extract_text_from_file_with_ocr(path: &Path, ocr: OcrEngine) -> Result<String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -511,7 +802,7 @@ pub fn extract_text_from_file(path: &Path) -> Result<String> {
         .unwrap_or_default();
 
     match ext.as_str() {
-        "pdf" => extract_text_from_pdf(path),
+        "pdf" => extract_text_from_pdf_with_ocr(path, ocr),
         "docx" => extract_text_from_docx(path),
         "doc" => extract_text_from_doc(path),
         _ => {
@@ -521,7 +812,7 @@ pub fn extract_text_from_file(path: &Path) -> Result<String> {
                 let _ = f.read(&mut header);
             }
             if header.starts_with(b"%PDF") {
-                extract_text_from_pdf(path)
+                extract_text_from_pdf_with_ocr(path, ocr)
             } else if header.starts_with(b"PK\x03\x04") {
                 extract_text_from_docx(path)
             } else if header.starts_with(b"\xD0\xCF\x11\xE0") || looks_like_html(&header) {
@@ -555,22 +846,45 @@ fn clean_extracted_text(text: &str) -> String {
     let re_hyphen_break = Regex::new(r"(\p{L})-\n[ ]*(\p{Ll})").unwrap();
     let joined = re_hyphen_break.replace_all(&out, "$1$2");
 
+    let re_wide_gap = Regex::new(r" {6,}").unwrap();
     let mut cleaned_lines = Vec::new();
     let mut empty_run = 0usize;
     for line in joined.lines() {
-        let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        if collapsed.is_empty() {
-            empty_run += 1;
-            if empty_run <= 1 && !cleaned_lines.is_empty() {
-                cleaned_lines.push(String::new());
+        let mut segments: Vec<String> = Vec::new();
+        if let Some(m) = re_wide_gap.find(line) {
+            let left = line[..m.start()].split_whitespace().collect::<Vec<_>>().join(" ");
+            let right = line[m.end()..].split_whitespace().collect::<Vec<_>>().join(" ");
+            if !left.is_empty()
+                && !right.is_empty()
+                && !left.ends_with(':')
+                && !left.ends_with('-')
+                && !right.starts_with(':')
+                && !right.starts_with('-')
+            {
+                segments.push(left);
+                segments.push(right);
             }
-        } else {
-            empty_run = 0;
-            cleaned_lines.push(collapsed);
+        }
+        if segments.is_empty() {
+            segments.push(line.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        for collapsed in segments {
+            if collapsed.is_empty() {
+                empty_run += 1;
+                if empty_run <= 1 && !cleaned_lines.is_empty() {
+                    cleaned_lines.push(String::new());
+                }
+            } else {
+                empty_run = 0;
+                cleaned_lines.push(collapsed);
+            }
         }
     }
 
-    cleaned_lines.join("\n").trim().to_string()
+    let joined_lines = cleaned_lines.join("\n").trim().to_string();
+    // Normalize stray OCR spaces around '@' inside email addresses (e.g. "user@ gmail.com" or "user @gmail.com")
+    let re_space_at = Regex::new(r"([a-zA-Z0-9._%+-])(?:\s+@\s*|@\s+)([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})").unwrap();
+    re_space_at.replace_all(&joined_lines, "$1@$2").into_owned()
 }
 
 fn has_usable_resume_text(text: &str) -> bool {
@@ -802,11 +1116,64 @@ const DISALLOWED_NAME_WORDS: &[&str] = &[
     "executive",
     "analyst",
     "consultant",
+    "delhi",
+    "mumbai",
+    "chennai",
+    "bangalore",
+    "bengaluru",
+    "hyderabad",
+    "pune",
+    "kolkata",
+    "ahmedabad",
+    "pgdfm",
+    "diploma",
+    "post",
+    "graduate",
+    "management",
+    "accounting",
+    "cma",
+    "commerce",
+    "bachelor",
+    "master",
+    "personal",
+    "growth",
 ];
+
+fn is_dotted_initial(w: &str) -> bool {
+    if !w.contains('.') {
+        return false;
+    }
+    let segments: Vec<&str> = w.split('.').filter(|s| !s.is_empty()).collect();
+    !segments.is_empty()
+        && segments
+            .iter()
+            .all(|s| s.len() == 1 && s.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+fn is_initial(word: &str) -> bool {
+    let clean = word.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    let no_dot = clean.strip_suffix('.').unwrap_or(clean);
+    if no_dot.len() == 1 && no_dot.chars().all(|c| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    if is_dotted_initial(clean) {
+        return true;
+    }
+    if clean.len() == 2 && clean.chars().all(|c| c.is_ascii_uppercase()) {
+        return true;
+    }
+    false
+}
 
 fn to_title_case(s: &str) -> String {
     s.split_whitespace()
         .map(|w| {
+            if is_dotted_initial(w) {
+                return w.to_uppercase();
+            }
             let (clean, has_dot) = if let Some(stripped) = w.strip_suffix('.') {
                 (stripped, true)
             } else {
@@ -920,8 +1287,8 @@ fn clean_candidate_name_line(raw: &str) -> String {
         ) {
             break;
         }
-        // Preserve trailing dot for single-letter initials like "K."
-        if cleaned.ends_with('.') && trimmed.len() == 1 {
+        // Preserve trailing dot for single-letter or dotted initials like "K." or "V.K."
+        if cleaned.ends_with('.') && (trimmed.len() == 1 || is_dotted_initial(trimmed)) {
             valid_words.push(format!("{trimmed}."));
         } else {
             valid_words.push(trimmed.to_string());
@@ -1002,7 +1369,21 @@ fn split_full_name(full_name: &str) -> (String, String) {
     match words.len() {
         0 => ("Unknown".to_string(), "Candidate".to_string()),
         1 => (words[0].to_string(), String::new()),
-        _ => (words[0].to_string(), words[1..].join(" ")),
+        _ => {
+            if is_initial(words[0]) {
+                let mut i = 0;
+                while i < words.len() && is_initial(words[i]) {
+                    i += 1;
+                }
+                if i < words.len() {
+                    let first = words[i].to_string();
+                    let mut rest: Vec<&str> = words[i + 1..].to_vec();
+                    rest.extend_from_slice(&words[..i]);
+                    return (first, rest.join(" "));
+                }
+            }
+            (words[0].to_string(), words[1..].join(" "))
+        }
     }
 }
 
@@ -1023,12 +1404,26 @@ fn extract_name(text: &str, file_name: &str) -> (String, String) {
         }
     }
 
-    let lines: Vec<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect();
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Split wide multi-column layout gaps (e.g. from `pdftotext -layout`)
+        if let Some(wide_idx) = raw_line.find("      ") {
+            let right_part = raw_line[wide_idx..].trim();
+            if !right_part.starts_with(':') && !right_part.starts_with('-') {
+                let left_part = raw_line[..wide_idx].trim();
+                if !left_part.is_empty() {
+                    lines.push(left_part.to_string());
+                    lines.push(right_part.to_string());
+                    continue;
+                }
+            }
+        }
+        lines.push(trimmed.to_string());
+    }
 
     // Tier 2: Match top lines against normalized filename tokens (with multi-line continuation)
     let fn_name = deduce_name_from_filename(file_name);
@@ -1046,13 +1441,17 @@ fn extract_name(text: &str, file_name: &str) -> (String, String) {
         let lower_clean = cleaned.to_lowercase();
         for tok in &fn_tokens {
             if lower_clean.contains(tok.as_str()) {
-                if let Some(next_line) = lines.get(i + 1) {
-                    let next_clean = clean_candidate_name_line(next_line);
-                    if is_valid_candidate_name(&next_clean)
-                        && next_clean.split_whitespace().count() == 1
-                        && fn_tokens.iter().any(|t| t.eq_ignore_ascii_case(&next_clean))
-                    {
-                        return split_full_name(&to_title_case(&format!("{cleaned} {next_clean}")));
+                for offset in [1usize, 2usize] {
+                    if let Some(next_line) = lines.get(i + offset) {
+                        let next_clean = clean_candidate_name_line(next_line);
+                        if is_valid_candidate_name(&next_clean)
+                            && next_clean.split_whitespace().count() == 1
+                            && fn_tokens.iter().any(|t| t.eq_ignore_ascii_case(&next_clean))
+                        {
+                            return split_full_name(&to_title_case(&format!(
+                                "{cleaned} {next_clean}"
+                            )));
+                        }
                     }
                 }
                 return split_full_name(&to_title_case(&cleaned));
@@ -1381,10 +1780,11 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
 pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestResult {
     let (files, mut errors) = expand_inputs_to_staged_files(paths);
     let mut items = Vec::new();
+    let mut seen_emails: HashSet<String> = HashSet::new();
 
     for (file_path, display_name) in files {
         let id = Uuid::new_v4().to_string();
-        match extract_text_from_file(&file_path) {
+        match extract_text_from_file_with_ocr(&file_path, resolve_ocr_engine(db)) {
             Ok(raw_text) => {
                 if !has_usable_resume_text(&raw_text) {
                     let msg = "No readable text extracted (possibly a scanned or image-only PDF)".to_string();
@@ -1402,6 +1802,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                         current_company: None,
                         tags: String::new(),
                         raw_text_len: raw_text.len(),
+                        raw_text,
                         status: "error".to_string(),
                         duplicate_candidate_id: None,
                         error_message: Some(msg),
@@ -1412,11 +1813,16 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                 let parsed = parse_candidate_metadata(&raw_text, &display_name);
                 let mut status = "ready".to_string();
                 let mut duplicate_candidate_id = None;
+                let mut error_message = None;
 
                 if let Some(ref email) = parsed.email {
-                    if let Ok(Some(existing)) = db.get_candidate_by_email(email) {
+                    let norm_email = email.trim().to_lowercase();
+                    if let Ok(Some(existing)) = db.get_candidate_by_email(&norm_email) {
                         status = "duplicate".to_string();
                         duplicate_candidate_id = Some(existing.id);
+                    } else if !seen_emails.insert(norm_email) {
+                        status = "duplicate".to_string();
+                        error_message = Some("Duplicate email in this upload batch".to_string());
                     }
                 } else {
                     status = "missing_email".to_string();
@@ -1435,9 +1841,10 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     current_company: parsed.current_company,
                     tags: parsed.tags.join(", "),
                     raw_text_len: raw_text.len(),
+                    raw_text,
                     status,
                     duplicate_candidate_id,
-                    error_message: None,
+                    error_message,
                 });
             }
             Err(err) => {
@@ -1454,6 +1861,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     current_title: None,
                     current_company: None,
                     tags: String::new(),
+                    raw_text: String::new(),
                     raw_text_len: 0,
                     status: "error".to_string(),
                     duplicate_candidate_id: None,
@@ -1464,6 +1872,107 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
     }
 
     PreviewIngestResult { items, errors }
+}
+
+/// Re-extract and re-parse a single staged resume using the requested OCR engine.
+pub fn reparse_staged_resume(
+    db: &Database,
+    staged_path: &str,
+    file_name: &str,
+    ocr_engine: &str,
+) -> ResumePreviewItem {
+    let path = Path::new(staged_path);
+    let engine = OcrEngine::from_str_lossy(ocr_engine);
+    let is_pdf = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+
+    let extracted = if is_pdf && engine != OcrEngine::Off {
+        run_ocr_fallback(path, engine)
+            .map(Ok)
+            .unwrap_or_else(|| extract_text_from_file_with_ocr(path, engine))
+    } else {
+        extract_text_from_file_with_ocr(path, engine)
+    };
+
+    let id = Uuid::new_v4().to_string();
+    match extracted {
+        Ok(raw_text) => {
+            if !has_usable_resume_text(&raw_text) {
+                return ResumePreviewItem {
+                    id,
+                    staged_path: staged_path.to_string(),
+                    file_name: file_name.to_string(),
+                    first_name: String::new(),
+                    last_name: String::new(),
+                    email: None,
+                    phone: None,
+                    linkedin_url: None,
+                    current_title: None,
+                    current_company: None,
+                    tags: String::new(),
+                    raw_text_len: raw_text.len(),
+                    raw_text,
+                    status: "error".to_string(),
+                    duplicate_candidate_id: None,
+                    error_message: Some(
+                        "No readable text extracted (possibly a scanned or image-only PDF)".to_string(),
+                    ),
+                };
+            }
+
+            let parsed = parse_candidate_metadata(&raw_text, file_name);
+            let mut status = "ready".to_string();
+            let mut duplicate_candidate_id = None;
+            if let Some(ref email) = parsed.email {
+                let norm = email.trim().to_lowercase();
+                if let Ok(Some(existing)) = db.get_candidate_by_email(&norm) {
+                    status = "duplicate".to_string();
+                    duplicate_candidate_id = Some(existing.id);
+                }
+            } else {
+                status = "missing_email".to_string();
+            }
+
+            ResumePreviewItem {
+                id,
+                staged_path: staged_path.to_string(),
+                file_name: file_name.to_string(),
+                first_name: parsed.first_name,
+                last_name: parsed.last_name,
+                email: parsed.email,
+                phone: parsed.phone,
+                linkedin_url: parsed.linkedin_url,
+                current_title: parsed.current_title,
+                current_company: parsed.current_company,
+                tags: parsed.tags.join(", "),
+                raw_text_len: raw_text.len(),
+                raw_text,
+                status,
+                duplicate_candidate_id,
+                error_message: None,
+            }
+        }
+        Err(err) => ResumePreviewItem {
+            id,
+            staged_path: staged_path.to_string(),
+            file_name: file_name.to_string(),
+            first_name: String::new(),
+            last_name: String::new(),
+            email: None,
+            phone: None,
+            linkedin_url: None,
+            current_title: None,
+            current_company: None,
+            tags: String::new(),
+            raw_text: String::new(),
+            raw_text_len: 0,
+            status: "error".to_string(),
+            duplicate_candidate_id: None,
+            error_message: Some(err.to_string()),
+        },
+    }
 }
 
 /// Commit reviewed resume items into SQLite, copying files into managed storage and optionally submitting to a job.
@@ -1517,12 +2026,20 @@ pub fn commit_reviewed_resumes_checked(
             }
         }
 
-        let raw_text = match extract_text_from_file(src_path) {
-            Ok(t) => t,
-            Err(err) => {
-                errors.push(format!("{}: {}", item.file_name, err));
-                continue;
-            }
+        let raw_text = match item
+            .raw_text
+            .as_ref()
+            .filter(|t| !t.trim().is_empty())
+            .cloned()
+        {
+            Some(cached) => cached,
+            None => match extract_text_from_file_with_ocr(src_path, resolve_ocr_engine(db)) {
+                Ok(t) => t,
+                Err(err) => {
+                    errors.push(format!("{}: {}", item.file_name, err));
+                    continue;
+                }
+            },
         };
 
         let storage_dir = match get_resume_storage_dir() {
@@ -1681,7 +2198,7 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
     let file_size = fs::metadata(file_path).map(|m| m.len() as i64).ok();
 
     // 1. Extract text from PDF / DOCX / DOC
-    let raw_text = extract_text_from_file(file_path)?;
+    let raw_text = extract_text_from_file_with_ocr(file_path, resolve_ocr_engine(db))?;
     if !has_usable_resume_text(&raw_text) {
         anyhow::bail!("No readable text extracted (possibly a scanned or image-only PDF)");
     }

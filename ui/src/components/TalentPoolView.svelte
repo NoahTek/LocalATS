@@ -226,7 +226,7 @@
         class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
       >
         <FolderUp class="size-3.5" />
-        <span>{ats.ingesting ? "Ingesting..." : "Bulk Ingest (PDF/Word/ZIP)"}</span>
+        <span>{ats.ingesting ? "Ingesting..." : "Upload CV (PDF/Word/ZIP)"}</span>
       </button>
       <button
         type="button"

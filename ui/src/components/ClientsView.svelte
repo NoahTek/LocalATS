@@ -54,8 +54,9 @@
     };
   }
 
-  function parseOptionalNumber(raw: string): number | null {
-    const trimmed = raw.trim();
+  function parseOptionalNumber(raw: string | number | null | undefined): number | null {
+    if (raw === null || raw === undefined) return null;
+    const trimmed = String(raw).trim();
     if (!trimmed) return null;
     const parsed = Number(trimmed);
     return Number.isFinite(parsed) ? parsed : null;

@@ -77,13 +77,25 @@
   }
 
   const collapsedLabel = $derived.by(() => {
-    if (ats.inspectorEntity === "talent" && ats.selectedCandidateId !== null) {
+    if (
+      ats.inspectorEntity === "talent" &&
+      ats.selectedCandidateId !== null &&
+      ats.openTalentIds.includes(ats.selectedCandidateId)
+    ) {
       return candidateTabLabel(ats.selectedCandidateId);
     }
-    if (ats.inspectorEntity === "job" && ats.inspectedJobId !== null) {
+    if (
+      ats.inspectorEntity === "job" &&
+      ats.inspectedJobId !== null &&
+      ats.openJobIds.includes(ats.inspectedJobId)
+    ) {
       return jobTabLabel(ats.inspectedJobId);
     }
-    if (ats.inspectorEntity === "client" && ats.inspectedClientId !== null) {
+    if (
+      ats.inspectorEntity === "client" &&
+      ats.inspectedClientId !== null &&
+      ats.openClientIds.includes(ats.inspectedClientId)
+    ) {
       return clientTabLabel(ats.inspectedClientId);
     }
     return "";

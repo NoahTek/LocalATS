@@ -424,8 +424,11 @@ class AtsStore {
     await this.refreshTalentPool();
   }
 
-  async selectCandidate(candidateId: number) {
-    await this.openCandidateTab(candidateId, { focus: true });
+  async selectCandidate(
+    candidateId: number,
+    opts?: { focus?: boolean; expand?: boolean }
+  ) {
+    await this.openCandidateTab(candidateId, { focus: true, ...opts });
   }
 
   async moveCardToStage(applicationId: number, targetStageId: number, position = 0) {

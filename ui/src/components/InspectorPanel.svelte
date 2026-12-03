@@ -4,6 +4,7 @@
     Building2,
     PanelRightClose,
     PanelRightOpen,
+    RotateCcw,
     UserRound,
     X,
   } from "@lucide/svelte";
@@ -11,6 +12,34 @@
   import ClientInspector from "./ClientInspector.svelte";
   import JobInspector from "./JobInspector.svelte";
   import TalentInspector from "./TalentInspector.svelte";
+
+  const DEFAULT_WIDTH = 384;
+  const MIN_WIDTH = 320;
+  const MAX_WIDTH = 720;
+
+  let inspectorWidth = $state(DEFAULT_WIDTH);
+  let isResizing = $state(false);
+
+  function startResize(e: PointerEvent) {
+    e.preventDefault();
+    isResizing = true;
+    const startX = e.clientX;
+    const startWidth = inspectorWidth;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const delta = startX - moveEvent.clientX;
+      inspectorWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + delta));
+    };
+
+    const onUp = () => {
+      isResizing = false;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
 
   const visibleCategories = $derived.by(() => {
     const items: { id: InspectorEntity; label: string; count: number }[] = [];
@@ -114,21 +143,48 @@
     {/if}
   </aside>
 {:else}
-  <aside class="flex h-full w-96 shrink-0 flex-col overflow-hidden border-l border-surface-0 bg-mantle">
+  <aside
+    class={`relative flex h-full shrink-0 flex-col overflow-hidden border-l border-surface-0 bg-mantle ${
+      isResizing ? "select-none" : ""
+    }`}
+    style:width={`${inspectorWidth}px`}
+  >
+    <!-- Left-edge resize handle -->
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize inspector"
+      onpointerdown={startResize}
+      class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-blue/40"
+    ></div>
+
     <!-- Inspector Bar Header -->
     <div class="flex items-center justify-between border-b border-surface-0 bg-mantle px-3 py-2">
       <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
         Inspector
       </span>
-      <button
-        type="button"
-        onclick={() => ats.toggleInspector()}
-        class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue"
-        title="Collapse inspector"
-        aria-label="Collapse inspector"
-      >
-        <PanelRightClose class="size-3.5" />
-      </button>
+      <div class="flex items-center gap-1">
+        {#if inspectorWidth !== DEFAULT_WIDTH}
+          <button
+            type="button"
+            onclick={() => (inspectorWidth = DEFAULT_WIDTH)}
+            class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue"
+            title="Reset inspector width"
+            aria-label="Reset inspector width"
+          >
+            <RotateCcw class="size-3.5" />
+          </button>
+        {/if}
+        <button
+          type="button"
+          onclick={() => ats.toggleInspector()}
+          class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue"
+          title="Collapse inspector"
+          aria-label="Collapse inspector"
+        >
+          <PanelRightClose class="size-3.5" />
+        </button>
+      </div>
     </div>
 
     {#if visibleCategories.length === 0}

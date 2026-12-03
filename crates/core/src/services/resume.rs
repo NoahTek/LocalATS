@@ -242,18 +242,38 @@ pub fn is_text_quality_sufficient(text: &str) -> bool {
 }
 
 fn find_cli_binary(name: &str) -> Option<PathBuf> {
+    let exe_suffix = std::env::consts::EXE_SUFFIX;
+    let exe_name = if !exe_suffix.is_empty() && !name.ends_with(exe_suffix) {
+        Some(format!("{name}{exe_suffix}"))
+    } else {
+        None
+    };
+
+    let find_in_dir = |dir: &Path| -> Option<PathBuf> {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+        if let Some(ref exe) = exe_name {
+            let exe_cand = dir.join(exe);
+            if exe_cand.is_file() {
+                return Some(exe_cand);
+            }
+        }
+        None
+    };
+
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join(name);
-            if cand.is_file() {
-                return Some(cand);
+            if let Some(found) = find_in_dir(&dir) {
+                return Some(found);
             }
         }
     }
     if let Some(home) = dirs::home_dir() {
-        let local_bin = home.join(".local").join("bin").join(name);
-        if local_bin.is_file() {
-            return Some(local_bin);
+        let local_bin = home.join(".local").join("bin");
+        if let Some(found) = find_in_dir(&local_bin) {
+            return Some(found);
         }
     }
     None

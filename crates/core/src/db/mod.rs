@@ -1422,29 +1422,57 @@ impl Database {
     // Full-Text Search (FTS5)
     // ─────────────────────────────────────────────────────────────
 
-    pub fn search_candidates_fts(&self, query: &str, limit: usize) -> Result<Vec<CandidateProfile>> {
-        let normalized = normalize_for_search(query);
-        let cleaned: String = normalized
-            .trim()
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == ' ' || c == '_' {
-                    c
-                } else {
-                    ' '
-                }
-            })
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+fn build_fts_query(raw: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut rest = raw.trim();
 
-        if cleaned.is_empty() {
-            return self.list_candidate_profiles(None);
+    while !rest.is_empty() {
+        if let Some(after_open) = rest.strip_prefix('"') {
+            if let Some(close_idx) = after_open.find('"') {
+                let phrase_raw = &after_open[..close_idx];
+                let norm = normalize_for_search(phrase_raw)
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() || c == ' ' || c == '_' { c } else { ' ' })
+                    .collect::<String>()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !norm.is_empty() {
+                    parts.push(format!("\"{norm}\""));
+                }
+                rest = after_open[close_idx + 1..].trim_start();
+                continue;
+            }
+            // Unclosed quote: treat the remainder as unquoted tokens so the loop always advances
+            rest = after_open.trim_start();
+            continue;
         }
 
+        let next_quote = rest.find('"').unwrap_or(rest.len());
+        let unquoted = &rest[..next_quote];
+        let norm = normalize_for_search(unquoted)
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == ' ' || c == '_' { c } else { ' ' })
+            .collect::<String>();
+        for tok in norm.split_whitespace() {
+            parts.push(format!("{tok}*"));
+        }
+        rest = rest[next_quote..].trim_start();
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+    pub fn search_candidates_fts(&self, query: &str, limit: usize) -> Result<Vec<CandidateProfile>> {
+        let Some(fts_query) = Self::build_fts_query(query) else {
+            return self.list_candidate_profiles(None);
+        };
+
         let conn = self.conn.lock().unwrap();
-        let fts_query = format!("{}*", cleaned);
         let mut stmt = conn.prepare(
             r#"
             SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
@@ -1583,7 +1611,7 @@ impl Database {
             return Ok(entries);
         }
 
-        let fts_query = format!("{}*", cleaned);
+        let fts_query = Self::build_fts_query(query).unwrap_or_default();
         let mut stmt = conn.prepare(
             r#"
             SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,

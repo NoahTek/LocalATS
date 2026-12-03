@@ -72,14 +72,41 @@
   }
 
   function buildCvHighlightRegex(query: string): RegExp | null {
-    const tokens = query
-      .trim()
-      .split(/\s+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
-    if (tokens.length === 0) return null;
-    const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    return new RegExp(`(${escaped.join("|")})`, "gi");
+    const patterns: string[] = [];
+    let rest = query.trim();
+
+    while (rest.length > 0) {
+      if (rest.startsWith('"')) {
+        const closeIdx = rest.indexOf('"', 1);
+        if (closeIdx !== -1) {
+          const phraseWords = rest
+            .slice(1, closeIdx)
+            .trim()
+            .split(/\s+/)
+            .filter((w) => w.length > 0)
+            .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+          if (phraseWords.length > 0) {
+            patterns.push(phraseWords.join("\\s+"));
+          }
+          rest = rest.slice(closeIdx + 1).trimStart();
+          continue;
+        }
+        rest = rest.slice(1).trimStart();
+        continue;
+      }
+
+      const nextQuote = rest.indexOf('"');
+      const unquoted = nextQuote === -1 ? rest : rest.slice(0, nextQuote);
+      for (const tok of unquoted.trim().split(/\s+/)) {
+        if (tok.length > 0) {
+          patterns.push(tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+        }
+      }
+      rest = nextQuote === -1 ? "" : rest.slice(nextQuote).trimStart();
+    }
+
+    if (patterns.length === 0) return null;
+    return new RegExp(`(${patterns.join("|")})`, "gi");
   }
 
   const cvHighlightResult = $derived.by(() => {

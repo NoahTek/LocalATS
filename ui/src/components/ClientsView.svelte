@@ -56,10 +56,16 @@
 
   function parseOptionalNumber(raw: string | number | null | undefined): number | null {
     if (raw === null || raw === undefined) return null;
-    const trimmed = String(raw).trim();
+    const trimmed = String(raw).replace(/,/g, "").trim();
     if (!trimmed) return null;
     const parsed = Number(trimmed);
     return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  function formatIndianInput(raw: string): string {
+    const digits = raw.replace(/[^\d]/g, "");
+    if (!digits) return "";
+    return Number(digits).toLocaleString("en-IN");
   }
 
   function toClientPayload(draft: ClientDraft) {
@@ -162,13 +168,19 @@
       placeholder="Contact name"
       class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
     />
-    <input
-      bind:value={draft.fee}
-      type="number"
-      step="0.5"
-      placeholder="Fee %"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
+    <div class="relative flex items-center">
+      <input
+        bind:value={draft.fee}
+        type="number"
+        step="0.5"
+        min="0"
+        max="100"
+        placeholder="Fee"
+        aria-label="Fee %"
+        class="w-full rounded border border-surface-1 bg-mantle py-1.5 pl-2.5 pr-12 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+      />
+      <span class="pointer-events-none absolute right-2.5 text-[11px] text-overlay-0">% fee</span>
+    </div>
   </div>
   <div class="grid grid-cols-2 gap-2">
     <input
@@ -234,7 +246,7 @@
       </select>
     </div>
   </div>
-  <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
     <input
       bind:value={draft.department}
       placeholder="Department"
@@ -245,31 +257,41 @@
       placeholder="Location"
       class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
     />
-    <input
-      bind:value={draft.salaryMin}
-      type="number"
-      placeholder="Min salary"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-    <input
-      bind:value={draft.salaryMax}
-      type="number"
-      placeholder="Max salary"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
   </div>
-  <div class="flex gap-2">
+  <div class="grid grid-cols-[84px_1fr_1fr] gap-2">
     <input
       bind:value={draft.currency}
       placeholder="Currency"
-      class="w-24 rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
+      aria-label="Currency"
+      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
     />
     <input
-      bind:value={draft.description}
-      placeholder="Short role summary / description..."
-      class="flex-1 rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+      value={draft.salaryMin}
+      oninput={(e) => {
+        draft.salaryMin = formatIndianInput(e.currentTarget.value);
+      }}
+      type="text"
+      inputmode="numeric"
+      placeholder="Min salary (e.g. 12,00,000)"
+      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+    />
+    <input
+      value={draft.salaryMax}
+      oninput={(e) => {
+        draft.salaryMax = formatIndianInput(e.currentTarget.value);
+      }}
+      type="text"
+      inputmode="numeric"
+      placeholder="Max salary (e.g. 18,00,000)"
+      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
     />
   </div>
+  <textarea
+    rows="2"
+    bind:value={draft.description}
+    placeholder="Short role summary / description..."
+    class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+  ></textarea>
 {/snippet}
 
 <div class="grid h-full flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-[340px_1fr]">
@@ -286,7 +308,11 @@
       <button
         type="button"
         onclick={toggleCreateClient}
-        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent hover:brightness-110"
+        class={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+          showClientForm
+            ? "border border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
+            : "bg-blue text-on-accent hover:brightness-110"
+        }`}
       >
         {#if !showClientForm}
           <Plus class="size-3.5" />
@@ -303,8 +329,8 @@
         {@render clientFormFields(newClient)}
         <button
           type="submit"
-          disabled={savingClient}
-          class="cursor-pointer rounded bg-green py-1.5 font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
+          disabled={savingClient || !newClient.name.trim()}
+          class="cursor-pointer rounded bg-green py-1.5 font-semibold text-on-accent hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {savingClient ? "Saving..." : "Save Client"}
         </button>
@@ -387,7 +413,11 @@
         type="button"
         disabled={ats.clients.length === 0}
         onclick={toggleCreateJob}
-        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
+        class={`inline-flex cursor-pointer items-center gap-1 rounded-md px-3 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+          showJobForm
+            ? "border border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
+            : "bg-green text-on-accent hover:brightness-110"
+        }`}
       >
         {#if !showJobForm}
           <Plus class="size-3.5" />
@@ -397,16 +427,24 @@
     </div>
 
     {#if showJobForm}
+      {@const minSal = parseOptionalNumber(newJob.salaryMin)}
+      {@const maxSal = parseOptionalNumber(newJob.salaryMax)}
+      {@const salaryRangeInvalid = minSal !== null && maxSal !== null && minSal > maxSal}
       <form
         onsubmit={handleCreateJob}
         class="flex flex-col gap-2.5 border-b border-surface-0 bg-base/70 p-4 text-xs"
       >
         {@render jobFormFields(newJob)}
-        <div class="flex justify-end">
+        <div class="flex items-center justify-between gap-2">
+          {#if salaryRangeInvalid}
+            <span class="text-[11px] text-red">Min salary cannot exceed Max salary.</span>
+          {:else}
+            <span></span>
+          {/if}
           <button
             type="submit"
-            disabled={savingJob}
-            class="cursor-pointer rounded bg-green px-4 py-1.5 font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
+            disabled={savingJob || !newJob.title.trim() || salaryRangeInvalid}
+            class="cursor-pointer rounded bg-green px-4 py-1.5 font-semibold text-on-accent hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {savingJob ? "Creating..." : "Create Job"}
           </button>

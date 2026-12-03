@@ -2,7 +2,6 @@ mod commands;
 
 use std::time::Duration;
 use localats_core::db::Database;
-use localats_core::seed::seed_sample_data_if_empty;
 use localats_core::services::resume::cleanup_stale_staging_dirs;
 use tauri::Manager;
 
@@ -13,7 +12,6 @@ pub fn run() {
         .setup(|app| {
             cleanup_stale_staging_dirs(Duration::from_secs(24 * 3600));
             let db = Database::open_default()?;
-            seed_sample_data_if_empty(&db)?;
             app.manage(db);
             Ok(())
         })

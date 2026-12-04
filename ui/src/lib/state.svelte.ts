@@ -23,7 +23,7 @@ import {
   type UpdateJob,
 } from "./api";
 
-export type AppTab = "pipeline" | "talent_pool" | "clients" | "settings";
+export type AppTab = "overview" | "pipeline" | "talent_pool" | "clients" | "settings";
 export type InspectorEntity = "talent" | "job" | "client";
 export type InspectorTab = "summary" | "cv_text" | "submissions";
 
@@ -48,7 +48,7 @@ export interface NoticeState {
 }
 
 class AtsStore {
-  currentTab = $state<AppTab>("pipeline");
+  currentTab = $state<AppTab>("overview");
   inspectorEntity = $state<InspectorEntity>("talent");
   inspectorTab = $state<InspectorTab>("summary");
   loading = $state(false);

@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { BriefcaseBusiness, FolderUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
+  import { BriefcaseBusiness, FileUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
   import type { CandidateProfile } from "../lib/api";
-  import { parseTags } from "../lib/format";
+  import { formatDate, parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
 
@@ -226,10 +226,10 @@
         type="button"
         disabled={ats.ingesting}
         onclick={() => void ats.openResumeDialog()}
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface-1 disabled:opacity-50"
       >
-        <FolderUp class="size-3.5" />
-        <span>{ats.ingesting ? "Ingesting..." : "Upload CV (PDF/Word/ZIP)"}</span>
+        <FileUp class="size-3.5" />
+        <span>{ats.ingesting ? "Ingesting..." : "Ingest CVs"}</span>
       </button>
       <button
         type="button"
@@ -340,7 +340,7 @@
 
   <!-- Table -->
   <div class="flex flex-1 flex-col overflow-x-auto overflow-y-hidden rounded-lg border border-surface-0 bg-mantle">
-    <div class="grid min-w-[820px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
+    <div class="grid min-w-[940px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px_140px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
       <div class="flex items-center">
         <input
           type="checkbox"
@@ -357,10 +357,11 @@
       <div>Contact</div>
       <div>Source</div>
       <div>Skills & Tags</div>
+      <div>Date Added</div>
       <div class="text-right">Action</div>
     </div>
 
-    <div class="min-w-[820px] flex-1 overflow-y-auto">
+    <div class="min-w-[940px] flex-1 overflow-y-auto">
       {#if ats.talentPool.length === 0}
         <div class="p-8 text-center text-sm text-overlay-0">
           No candidates match your current search or filter.
@@ -390,7 +391,7 @@
                 candidateId: candidate.id,
               };
             }}
-            class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
+            class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
               checked
                 ? "bg-blue/15"
                 : selected
@@ -491,6 +492,10 @@
                   </span>
                 {/each}
               {/if}
+            </div>
+
+            <div class="text-xs text-subtext-0">
+              {formatDate(candidate.created_at)}
             </div>
 
             <div class="flex items-center justify-end gap-1.5">

@@ -545,6 +545,10 @@
                 </dt>
                 <dd class="font-medium text-sky">{profile.source}</dd>
               </div>
+              <div class="flex items-center justify-between gap-2">
+                <dt class="text-overlay-0">Date Added</dt>
+                <dd class="text-subtext-0">{formatDate(profile.created_at)}</dd>
+              </div>
             </dl>
           </div>
         {/if}

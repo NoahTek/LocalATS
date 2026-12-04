@@ -279,10 +279,21 @@ fn find_cli_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
+fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn run_lit_ocr(path: &Path, backend: &str) -> Option<String> {
     let lit_bin = find_cli_binary("lit")?;
     let tmp = tempfile::tempdir().ok()?;
-    let shot_status = std::process::Command::new(&lit_bin)
+    let mut shot_cmd = std::process::Command::new(&lit_bin);
+    let shot_status = no_window(&mut shot_cmd)
         .arg("screenshot")
         .arg(path)
         .arg("-o")
@@ -309,7 +320,8 @@ fn run_lit_ocr(path: &Path, backend: &str) -> Option<String> {
 
     let mut combined = String::new();
     for p in &pages {
-        let out = std::process::Command::new(&lit_bin)
+        let mut parse_cmd = std::process::Command::new(&lit_bin);
+        let out = no_window(&mut parse_cmd)
             .arg("parse")
             .arg("--ocr-backend")
             .arg(backend)
@@ -338,7 +350,8 @@ fn run_lit_ocr(path: &Path, backend: &str) -> Option<String> {
 
 fn run_indra_ocr(path: &Path) -> Option<String> {
     let indra_bin = find_cli_binary("indra-ocr")?;
-    let out = std::process::Command::new(&indra_bin)
+    let mut indra_cmd = std::process::Command::new(&indra_bin);
+    let out = no_window(&mut indra_cmd)
         .arg(path)
         .arg("--format")
         .arg("md")
@@ -378,7 +391,8 @@ pub fn extract_text_from_pdf_with_method(path: &Path, ocr: OcrEngine) -> Result<
     let mut digital_text = String::new();
     let mut digital_err: Option<anyhow::Error> = None;
 
-    if let Ok(output) = std::process::Command::new("pdftotext")
+    let mut pdftotext_cmd = std::process::Command::new("pdftotext");
+    if let Ok(output) = no_window(&mut pdftotext_cmd)
         .arg("-layout")
         .arg(path)
         .arg("-")

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Check, Cpu, Palette, ScanText } from "@lucide/svelte";
-  import { api } from "../lib/api";
+  import { Check, Cpu, Info, Palette, ScanText } from "@lucide/svelte";
+  import { api, isTauri } from "../lib/api";
   import { ats } from "../lib/state.svelte";
   import { FONT_SIZE_OPTIONS, themeStore } from "../lib/theme.svelte";
   import ThemePicker from "./ThemePicker.svelte";
@@ -203,6 +203,37 @@
               </button>
             {/each}
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- About Section -->
+    <section class="rounded-lg border border-surface-0 bg-mantle p-4">
+      <div class="flex items-start gap-2.5">
+        <Info class="mt-0.5 size-4 shrink-0 text-blue" />
+        <div class="flex-1">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold text-text">About LocalATS</h2>
+            <span class="rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] font-semibold text-blue">
+              v0.1.0
+            </span>
+          </div>
+          <p class="mt-0.5 text-xs text-subtext-0">
+            Local-first applicant tracking system for recruiting agencies.
+          </p>
+
+          <dl class="mt-3 grid grid-cols-1 gap-2 rounded-md border border-surface-0 bg-base px-3.5 py-3 text-xs sm:grid-cols-2">
+            <div>
+              <dt class="text-[0.6875rem] text-overlay-0">Runtime</dt>
+              <dd class="mt-0.5 font-medium text-text">
+                {isTauri ? "Tauri Desktop" : "Web Server"}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-[0.6875rem] text-overlay-0">Storage &amp; Search</dt>
+              <dd class="mt-0.5 font-medium text-text">SQLite + FTS5 (Local)</dd>
+            </div>
+          </dl>
         </div>
       </div>
     </section>

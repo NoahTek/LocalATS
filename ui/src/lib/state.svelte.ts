@@ -116,6 +116,18 @@ class AtsStore {
   skipReviewOnMultiIngest = $state(false);
   sidebarCollapsed = $state(false);
   inspectorCollapsed = $state(true);
+  showCollapsedInspectorTabs = $state(
+    typeof localStorage !== "undefined"
+      ? localStorage.getItem("localats.showCollapsedInspectorTabs") !== "false"
+      : true
+  );
+
+  setShowCollapsedInspectorTabs(value: boolean) {
+    this.showCollapsedInspectorTabs = value;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("localats.showCollapsedInspectorTabs", String(value));
+    }
+  }
 
   toggleSidebar() {
     this.sidebarCollapsed = !this.sidebarCollapsed;
@@ -424,8 +436,11 @@ class AtsStore {
     await this.refreshTalentPool();
   }
 
-  async selectCandidate(candidateId: number) {
-    await this.openCandidateTab(candidateId, { focus: true });
+  async selectCandidate(
+    candidateId: number,
+    opts?: { focus?: boolean; expand?: boolean }
+  ) {
+    await this.openCandidateTab(candidateId, { focus: true, ...opts });
   }
 
   async moveCardToStage(applicationId: number, targetStageId: number, position = 0) {

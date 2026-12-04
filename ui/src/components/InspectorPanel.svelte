@@ -76,17 +76,39 @@
     return ats.clients.find((c) => c.id === id)?.name ?? `Client #${id}`;
   }
 
-  const collapsedLabel = $derived.by(() => {
-    if (ats.inspectorEntity === "talent" && ats.selectedCandidateId !== null) {
-      return candidateTabLabel(ats.selectedCandidateId);
+  function handleHorizontalWheel(e: WheelEvent) {
+    if (e.deltaY !== 0 && e.deltaX === 0) {
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).scrollLeft += e.deltaY;
     }
-    if (ats.inspectorEntity === "job" && ats.inspectedJobId !== null) {
-      return jobTabLabel(ats.inspectedJobId);
+  }
+
+  const collapsedTabs = $derived.by(() => {
+    if (ats.inspectorEntity === "talent") {
+      return ats.openTalentIds.map((id) => ({
+        id,
+        label: candidateTabLabel(id),
+        active: ats.selectedCandidateId === id,
+        open: () => void ats.openCandidateTab(id, { focus: true }),
+      }));
     }
-    if (ats.inspectorEntity === "client" && ats.inspectedClientId !== null) {
-      return clientTabLabel(ats.inspectedClientId);
+    if (ats.inspectorEntity === "job") {
+      return ats.openJobIds.map((id) => ({
+        id,
+        label: jobTabLabel(id),
+        active: ats.inspectedJobId === id,
+        open: () => void ats.openJobTab(id, { focus: true }),
+      }));
     }
-    return "";
+    if (ats.inspectorEntity === "client") {
+      return ats.openClientIds.map((id) => ({
+        id,
+        label: clientTabLabel(id),
+        active: ats.inspectedClientId === id,
+        open: () => void ats.openClientTab(id, { focus: true }),
+      }));
+    }
+    return [];
   });
 </script>
 
@@ -110,7 +132,6 @@
             type="button"
             onclick={() => {
               ats.inspectorEntity = cat.id;
-              ats.inspectorCollapsed = false;
             }}
             class={`flex cursor-pointer flex-col items-center gap-0.5 rounded border px-1 py-1 text-[10px] font-semibold transition ${
               active
@@ -133,13 +154,26 @@
       </div>
     {/if}
 
-    {#if collapsedLabel}
-      <div class="my-2.5 h-px w-5 bg-surface-0"></div>
-      <span
-        class="truncate text-[11px] font-medium tracking-wider text-subtext-0 [writing-mode:vertical-rl]"
-      >
-        {collapsedLabel}
-      </span>
+    {#if ats.showCollapsedInspectorTabs && collapsedTabs.length > 0}
+      <div class="my-2.5 h-px w-5 shrink-0 bg-surface-0"></div>
+      <div class="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {#each collapsedTabs as tab (tab.id)}
+          <button
+            type="button"
+            onclick={() => tab.open()}
+            title={tab.label}
+            class={`flex w-full shrink-0 cursor-pointer items-center justify-center rounded py-1 transition ${
+              tab.active
+                ? "font-semibold text-blue"
+                : "font-medium text-subtext-0 hover:text-text"
+            }`}
+          >
+            <span class="block max-h-28 truncate text-[11px] tracking-wider [writing-mode:vertical-rl]">
+              {tab.label}
+            </span>
+          </button>
+        {/each}
+      </div>
     {/if}
   </aside>
 {:else}
@@ -241,7 +275,10 @@
 
       <!-- Tier 2: Open-Record Tab Strip -->
       {#if ats.inspectorEntity === "talent" && ats.openTalentIds.length > 0}
-        <div class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5">
+        <div
+          onwheel={handleHorizontalWheel}
+          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {#each ats.openTalentIds as cid (cid)}
             {@const active = ats.selectedCandidateId === cid}
             <div
@@ -272,7 +309,10 @@
           {/each}
         </div>
       {:else if ats.inspectorEntity === "job" && ats.openJobIds.length > 0}
-        <div class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5">
+        <div
+          onwheel={handleHorizontalWheel}
+          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {#each ats.openJobIds as jid (jid)}
             {@const active = ats.inspectedJobId === jid}
             <div
@@ -303,7 +343,10 @@
           {/each}
         </div>
       {:else if ats.inspectorEntity === "client" && ats.openClientIds.length > 0}
-        <div class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5">
+        <div
+          onwheel={handleHorizontalWheel}
+          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {#each ats.openClientIds as clid (clid)}
             {@const active = ats.inspectedClientId === clid}
             <div

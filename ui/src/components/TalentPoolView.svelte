@@ -14,6 +14,7 @@
 
   let selectedIds = $state<Set<number>>(new Set());
   let lastAnchorId = $state<number | null>(null);
+  let focusedCandidateId = $state<number | null>(null);
   let confirmBulkDelete = $state(false);
   let bulkBusy = $state(false);
 
@@ -99,7 +100,7 @@
       return;
     }
     lastAnchorId = candidateId;
-    void ats.selectCandidate(candidateId);
+    focusedCandidateId = candidateId;
   }
 
   function toggleAllVisible() {
@@ -364,7 +365,7 @@
         </div>
       {:else}
         {#each ats.talentPool as candidate (candidate.id)}
-          {@const selected = ats.selectedCandidateId === candidate.id}
+          {@const selected = focusedCandidateId === candidate.id}
           {@const checked = selectedIds.has(candidate.id)}
           {@const tags = parseTags(candidate.tags, 3)}
 
@@ -372,6 +373,7 @@
             role="button"
             tabindex="0"
             onclick={(e) => handleRowClick(e, candidate.id)}
+            ondblclick={() => void ats.selectCandidate(candidate.id)}
             onkeydown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();

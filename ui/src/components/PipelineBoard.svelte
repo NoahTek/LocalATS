@@ -5,6 +5,7 @@
   import { ats } from "../lib/state.svelte";
 
   let draggingApplicationId = $state<number | null>(null);
+  let focusedCandidateId = $state<number | null>(null);
   let dragOverStageId = $state<number | null>(null);
   let dropInsertIndex = $state<number | null>(null);
 
@@ -345,7 +346,7 @@
               </div>
             {:else}
               {#each stageCards as card, idx (card.application_id)}
-                {@const selected = ats.selectedCandidateId === card.candidate_profile_id}
+                {@const selected = focusedCandidateId === card.candidate_profile_id}
                 {@const nextId = nextStageId(stage.id)}
                 {@const tags = parseTags(card.tags, 3)}
                 {@const showLineBefore = isDropTarget && dropInsertIndex === idx}
@@ -361,7 +362,8 @@
                   ondragstart={(e) => handleDragStart(e, card)}
                   ondragend={handleDragEnd}
                   ondragover={(e) => handleCardDragOver(e, stage.id, idx)}
-                  onclick={() => void ats.selectCandidate(card.candidate_profile_id)}
+                  onclick={() => (focusedCandidateId = card.candidate_profile_id)}
+                  ondblclick={() => void ats.selectCandidate(card.candidate_profile_id)}
                   onkeydown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();

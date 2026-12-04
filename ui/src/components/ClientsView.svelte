@@ -355,10 +355,8 @@
         <div
           role="button"
           tabindex="0"
-          onclick={() => {
-            void ats.selectClient(client.id);
-            void ats.openClientTab(client.id, { focus: true });
-          }}
+          onclick={() => void ats.selectClient(client.id)}
+          ondblclick={() => void ats.openClientTab(client.id, { focus: true })}
           onkeydown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -464,7 +462,8 @@
           <div
             role="button"
             tabindex="0"
-            onclick={() => void ats.openJobTab(job.id, { focus: true })}
+            onclick={() => (ats.inspectedJobId = job.id)}
+            ondblclick={() => void ats.openJobTab(job.id, { focus: true })}
             onkeydown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();

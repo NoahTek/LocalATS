@@ -339,8 +339,8 @@
   {/if}
 
   <!-- Table -->
-  <div class="flex flex-1 flex-col overflow-x-auto overflow-y-hidden rounded-lg border border-surface-0 bg-mantle">
-    <div class="grid min-w-[940px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px_140px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
+  <div class="flex-1 overflow-auto rounded-lg border border-surface-0 bg-mantle">
+    <div class="sticky top-0 z-10 grid min-w-[940px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px_140px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
       <div class="flex items-center">
         <input
           type="checkbox"
@@ -361,7 +361,7 @@
       <div class="text-right">Action</div>
     </div>
 
-    <div class="min-w-[940px] flex-1 overflow-y-auto">
+    <div class="min-w-[940px]">
       {#if ats.talentPool.length === 0}
         <div class="p-8 text-center text-sm text-overlay-0">
           No candidates match your current search or filter.
@@ -432,7 +432,7 @@
                       await ats.selectCandidate(candidate.id);
                       ats.inspectorTab = "submissions";
                     }}
-                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-surface-0 px-1.5 py-0.5 text-[10px] font-semibold text-blue hover:bg-surface-1"
+                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-semibold text-blue hover:bg-surface-1"
                     title="View job submissions"
                   >
                     <BriefcaseBusiness class="size-2.5" />
@@ -445,7 +445,7 @@
               </div>
               {#if candidate.cv_snippet}
                 <div
-                  class="mt-1 truncate text-[11px] text-subtext-0"
+                  class="mt-1 truncate text-[0.6875rem] text-subtext-0"
                   title="Matched in CV text"
                 >
                   {#each splitSnippet(candidate.cv_snippet) as part}
@@ -474,7 +474,7 @@
 
             <div>
               <span
-                class={`inline-block rounded border px-2 py-0.5 text-[11px] font-semibold ${sourceBadgeClass(
+                class={`inline-block rounded border px-2 py-0.5 text-[0.6875rem] font-semibold ${sourceBadgeClass(
                   candidate.source
                 )}`}
               >
@@ -487,7 +487,7 @@
                 <span class="text-xs text-surface-2">No skills tagged</span>
               {:else}
                 {#each tags as tag}
-                  <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[11px] text-blue">
+                  <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.6875rem] text-blue">
                     {tag}
                   </span>
                 {/each}
@@ -539,7 +539,7 @@
       </div>
 
       <form onsubmit={submitBulkEdit} class="space-y-3 p-4 text-xs">
-        <p class="text-[11px] text-subtext-0">
+        <p class="text-[0.6875rem] text-subtext-0">
           Check only the fields you want to update across all selected candidates.
         </p>
 
@@ -604,7 +604,7 @@
           </label>
           {#if applyTags}
             <div class="mt-2 space-y-2">
-              <div class="flex items-center gap-3 text-[11px] text-subtext-0">
+              <div class="flex items-center gap-3 text-[0.6875rem] text-subtext-0">
                 <label class="flex cursor-pointer items-center gap-1">
                   <input type="radio" bind:group={editTagMode} value="append" class="accent-blue" />
                   Append to existing

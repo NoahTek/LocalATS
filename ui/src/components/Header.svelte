@@ -22,7 +22,7 @@
 <header class="flex items-center justify-between gap-4 border-b border-surface-0 bg-mantle px-3.5 py-2">
   <!-- Brand -->
   <div class="flex items-center gap-1.5">
-    <span class="rounded bg-blue px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-on-accent">
+    <span class="rounded bg-blue px-1.5 py-0.5 text-[0.6875rem] font-bold tracking-wide text-on-accent">
       ATS
     </span>
     <span class="text-sm font-bold text-text">LocalATS</span>
@@ -47,7 +47,7 @@
       <button
         type="button"
         onclick={() => (ats.currentTab = "talent_pool")}
-        class="absolute right-6 cursor-pointer rounded bg-surface-0 px-1.5 py-0.5 text-[10px] font-semibold text-blue hover:bg-surface-1"
+        class="absolute right-6 cursor-pointer rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-semibold text-blue hover:bg-surface-1"
         title="View matches in Talent Pool"
       >
         {ats.talentPool.length}

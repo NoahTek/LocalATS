@@ -16,10 +16,29 @@ import {
 export { THEME_PRESETS };
 export type { ResolvedThemeMode, ThemeConfig, ThemeMode, ThemePresetId };
 
+export type FontSizePreset = "compact" | "default" | "comfortable" | "large";
+
+export const FONT_SIZE_OPTIONS: { id: FontSizePreset; label: string; px: number }[] = [
+  { id: "compact", label: "Compact", px: 14 },
+  { id: "default", label: "Default", px: 16 },
+  { id: "comfortable", label: "Comfortable", px: 18 },
+  { id: "large", label: "Large", px: 20 },
+];
+
+const FONT_SIZE_STORAGE_KEY = "localats.fontSize";
+
+function parseFontSizePreset(raw: string | null): FontSizePreset {
+  if (raw === "compact" || raw === "default" || raw === "comfortable" || raw === "large") {
+    return raw;
+  }
+  return "default";
+}
+
 class ThemeStore {
   preset = $state<ThemePresetId>(DEFAULT_THEME_CONFIG.preset);
   mode = $state<ThemeMode>(DEFAULT_THEME_CONFIG.mode);
   accentOverride = $state<string | null>(DEFAULT_THEME_CONFIG.accentOverride);
+  fontSize = $state<FontSizePreset>("default");
   systemPrefersLight = $state(false);
 
   private initialized = false;
@@ -45,6 +64,7 @@ class ThemeStore {
     this.preset = stored.preset;
     this.mode = stored.mode;
     this.accentOverride = stored.accentOverride;
+    this.fontSize = parseFontSizePreset(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY));
 
     const mq = window.matchMedia("(prefers-color-scheme: light)");
     this.systemPrefersLight = mq.matches;
@@ -91,10 +111,30 @@ class ThemeStore {
     this.applyToDom();
   }
 
+  setFontSize(size: FontSizePreset) {
+    this.fontSize = size;
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, size);
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
+    }
+    this.applyToDom();
+  }
+
   resetAll() {
     this.preset = DEFAULT_THEME_CONFIG.preset;
     this.mode = DEFAULT_THEME_CONFIG.mode;
     this.accentOverride = null;
+    this.fontSize = "default";
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, "default");
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
+    }
     this.persist();
     this.applyToDom();
   }
@@ -121,6 +161,9 @@ class ThemeStore {
     root.dataset.theme = this.preset;
     root.dataset.mode = resolved;
     root.classList.toggle("dark", resolved === "dark");
+
+    const fontOption = FONT_SIZE_OPTIONS.find((o) => o.id === this.fontSize);
+    root.style.fontSize = `${fontOption?.px ?? 16}px`;
 
     if (this.accentOverride) {
       root.style.setProperty("--color-blue", this.accentOverride);

@@ -3,6 +3,7 @@
   import { Check, Cpu, Palette, ScanText } from "@lucide/svelte";
   import { api } from "../lib/api";
   import { ats } from "../lib/state.svelte";
+  import { FONT_SIZE_OPTIONS, themeStore } from "../lib/theme.svelte";
   import ThemePicker from "./ThemePicker.svelte";
 
   type OcrOption = {
@@ -99,6 +100,32 @@
 
             <div class="flex items-center justify-between gap-4 rounded-md border border-surface-0 bg-base px-3.5 py-3">
               <div>
+                <h3 class="text-xs font-semibold text-text">Font Size</h3>
+                <p class="mt-0.5 text-xs text-subtext-0">
+                  Scale interface text and spacing across the workspace.
+                </p>
+              </div>
+              <div class="inline-flex rounded-md border border-surface-1 bg-mantle p-0.5" role="group" aria-label="Font size">
+                {#each FONT_SIZE_OPTIONS as option (option.id)}
+                  {@const active = themeStore.fontSize === option.id}
+                  <button
+                    type="button"
+                    onclick={() => themeStore.setFontSize(option.id)}
+                    class={`cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition ${
+                      active
+                        ? "bg-blue font-semibold text-on-accent"
+                        : "text-subtext-0 hover:text-text"
+                    }`}
+                    title={`${option.label} (${option.px}px base)`}
+                  >
+                    {option.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-4 rounded-md border border-surface-0 bg-base px-3.5 py-3">
+              <div>
                 <h3 class="text-xs font-semibold text-text">Collapsed Inspector Tabs</h3>
                 <p class="mt-0.5 text-xs text-subtext-0">
                   Show open tab labels in the collapsed inspector rail.
@@ -134,9 +161,9 @@
           <div class="flex items-center justify-between gap-2">
             <h2 class="text-sm font-semibold text-text">OCR Model</h2>
             {#if loadingOcr}
-              <span class="text-[11px] text-subtext-0">Loading...</span>
+              <span class="text-[0.6875rem] text-subtext-0">Loading...</span>
             {:else if savingOcr}
-              <span class="text-[11px] text-blue">Saving...</span>
+              <span class="text-[0.6875rem] text-blue">Saving...</span>
             {/if}
           </div>
           <p class="mt-0.5 text-xs text-subtext-0">
@@ -162,12 +189,12 @@
                     <div class="flex items-center gap-2">
                       <span class="text-xs font-semibold text-text">{opt.label}</span>
                       {#if opt.badge}
-                        <span class="rounded bg-blue/15 px-1.5 py-0.5 text-[10px] font-medium text-blue">
+                        <span class="rounded bg-blue/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-blue">
                           {opt.badge}
                         </span>
                       {/if}
                     </div>
-                    <p class="mt-0.5 text-[11px] text-subtext-0">{opt.description}</p>
+                    <p class="mt-0.5 text-[0.6875rem] text-subtext-0">{opt.description}</p>
                   </div>
                 </div>
                 {#if active}

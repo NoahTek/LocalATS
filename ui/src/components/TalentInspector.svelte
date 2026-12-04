@@ -347,7 +347,7 @@
         <button
           type="button"
           onclick={() => (editingProfile ? (editingProfile = false) : startEditProfile())}
-          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[11px] font-medium text-subtext-1 hover:border-blue hover:text-blue"
+          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 hover:border-blue hover:text-blue"
           title="Edit candidate profile"
         >
           {#if editingProfile}
@@ -362,7 +362,7 @@
           <button
             type="button"
             onclick={() => void ats.deleteCandidate(profile.id)}
-            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[11px] font-bold text-on-accent hover:brightness-110"
+            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110"
           >
             Confirm?
           </button>
@@ -434,7 +434,7 @@
             onsubmit={saveProfileEdit}
             class="flex flex-col gap-2 rounded-lg border border-blue/40 bg-base p-3 text-xs"
           >
-            <div class="text-[11px] font-semibold tracking-wider text-blue uppercase">
+            <div class="text-[0.6875rem] font-semibold tracking-wider text-blue uppercase">
               Edit Profile Details
             </div>
             <div class="grid grid-cols-2 gap-2">
@@ -497,14 +497,14 @@
               <button
                 type="button"
                 onclick={() => (editingProfile = false)}
-                class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[11px] font-medium text-text hover:bg-surface-1"
+                class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[0.6875rem] font-medium text-text hover:bg-surface-1"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingProfile || !editFirstName.trim()}
-                class="cursor-pointer rounded bg-green px-3 py-1 text-[11px] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
+                class="cursor-pointer rounded bg-green px-3 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
               >
                 {savingProfile ? "Saving..." : "Save Profile"}
               </button>
@@ -513,7 +513,7 @@
         {:else}
           <!-- Contact Info -->
           <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
-            <div class="mb-2 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+            <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
               Contact & Source
             </div>
             <dl class="space-y-1.5">
@@ -555,7 +555,7 @@
 
         <!-- Skills -->
         <div>
-          <div class="mb-1.5 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <div class="mb-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Skills & Tags
           </div>
           <div class="flex flex-wrap gap-1.5">
@@ -592,7 +592,7 @@
 
         <!-- Resumes -->
         <div>
-          <div class="mb-1.5 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <div class="mb-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Resumes ({resumes.length})
           </div>
           {#if resumes.length === 0}
@@ -605,7 +605,7 @@
                     <FileText class="size-4 shrink-0 text-blue" />
                     <div class="min-w-0">
                       <div class="truncate font-medium text-text">{resume.file_name}</div>
-                      <div class="text-[11px] text-overlay-0">
+                      <div class="text-[0.6875rem] text-overlay-0">
                         {formatSize(resume.file_size)}
                         {resume.file_size ? "•" : ""}
                         {formatDate(resume.uploaded_at)}
@@ -615,7 +615,7 @@
                   <button
                     type="button"
                     onclick={() => void ats.openResumeExternal(resume)}
-                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-surface-0 px-2 py-1 text-[11px] font-semibold text-blue hover:bg-surface-1"
+                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-surface-0 px-2 py-1 text-[0.6875rem] font-semibold text-blue hover:bg-surface-1"
                   >
                     <span>Open</span>
                     <ExternalLink class="size-3" />
@@ -629,7 +629,7 @@
         <!-- Profile Summary Note -->
         {#if profile.notes}
           <div class="rounded-lg border border-surface-0 bg-base p-3">
-            <div class="mb-1 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+            <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
               Profile Summary
             </div>
             <p class="text-xs leading-relaxed text-subtext-1">{profile.notes}</p>
@@ -671,7 +671,7 @@
             {/if}
 
             <div class="flex items-center gap-1.5">
-              <span class="whitespace-nowrap rounded bg-surface-0 px-1.5 py-0.5 text-[10px] font-medium text-subtext-0">
+              <span class="whitespace-nowrap rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-medium text-subtext-0">
                 Parsed: {formatParseMethod(activeResume.parse_method)}
               </span>
 
@@ -680,7 +680,7 @@
                   bind:value={reparseEngine}
                   disabled={reparsingCv}
                   aria-label="OCR model for re-parse"
-                  class="bg-transparent px-1.5 py-1 text-[11px] text-text focus:outline-none"
+                  class="bg-transparent px-1.5 py-1 text-[0.6875rem] text-text focus:outline-none"
                 >
                   <option value="ocria-nano">OCRia-nano</option>
                   <option value="tesseract">Tesseract</option>
@@ -749,7 +749,7 @@
               class="min-w-0 flex-1 bg-transparent text-xs text-text placeholder:text-overlay-0 focus:outline-none"
             />
             {#if effectiveCvQuery.trim()}
-              <span class="shrink-0 text-[11px] text-subtext-0">
+              <span class="shrink-0 text-[0.6875rem] text-subtext-0">
                 {cvHighlightResult.total > 0
                   ? `${activeMatchIdx + 1}/${cvHighlightResult.total}`
                   : "0"}
@@ -788,7 +788,7 @@
 
           <pre
             bind:this={cvPreRef}
-            class="max-h-[calc(100vh-315px)] overflow-y-auto rounded-lg border border-surface-0 bg-base p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-subtext-1 select-text"
+            class="max-h-[calc(100vh-315px)] overflow-y-auto rounded-lg border border-surface-0 bg-base p-3 font-mono text-[0.6875rem] leading-relaxed whitespace-pre-wrap text-subtext-1 select-text"
           >{#if !activeResume.raw_text}No text could be extracted from this resume.{:else}{#each cvHighlightResult.parts as part}{#if part.match}<mark
                   data-cv-match-active={part.matchIdx === activeMatchIdx ? "true" : undefined}
                   class={`rounded-xs px-0.5 ${
@@ -828,7 +828,7 @@
                     </button>
                   </div>
                 </div>
-                <span class="rounded bg-surface-0 px-2 py-0.5 text-[10px] font-semibold text-blue">
+                <span class="rounded bg-surface-0 px-2 py-0.5 text-[0.625rem] font-semibold text-blue">
                   {sub.stage_name ?? sub.status}
                 </span>
               </div>
@@ -869,7 +869,7 @@
                       (e.currentTarget as HTMLSelectElement).value
                     )
                   }
-                  class="cursor-pointer rounded border border-surface-1 bg-mantle px-1.5 py-0.5 text-[11px] font-medium text-text focus:border-blue focus:outline-none"
+                  class="cursor-pointer rounded border border-surface-1 bg-mantle px-1.5 py-0.5 text-[0.6875rem] font-medium text-text focus:border-blue focus:outline-none"
                 >
                   <option value="active">Active</option>
                   <option value="hired">Hired</option>
@@ -878,7 +878,7 @@
                 </select>
               </div>
 
-              <div class="mt-2 flex items-center justify-between border-t border-surface-0 pt-2 text-[11px] text-overlay-0">
+              <div class="mt-2 flex items-center justify-between border-t border-surface-0 pt-2 text-[0.6875rem] text-overlay-0">
                 <span>Applied {formatDate(sub.applied_at)}</span>
                 <button
                   type="button"

@@ -97,7 +97,7 @@
   <!-- Locked entry stage -->
   <div class="flex items-center justify-between rounded-md border {STAGE_BORDER.applied} bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
     <span class="font-medium text-foreground/80">Applied</span>
-    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide">Locked</span>
+    <span class="rounded bg-muted px-1.5 py-0.5 text-[0.625rem] uppercase tracking-wide">Locked</span>
   </div>
 
   <!-- Customizable middle stages -->
@@ -147,7 +147,7 @@
 
         {#if (stage.candidateCount ?? 0) > 0}
           <span
-            class="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
+            class="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[0.625rem] font-medium text-primary"
             title="{stage.candidateCount} candidate(s) in this stage"
           >
             {stage.candidateCount}
@@ -194,11 +194,11 @@
   <div class="grid grid-cols-2 gap-2">
     <div class="flex items-center justify-between rounded-md border {STAGE_BORDER.hired} bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
       <span class="font-medium text-foreground/80">Hired</span>
-      <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide">Locked</span>
+      <span class="rounded bg-muted px-1.5 py-0.5 text-[0.625rem] uppercase tracking-wide">Locked</span>
     </div>
     <div class="flex items-center justify-between rounded-md border {STAGE_BORDER.rejected} bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
       <span class="font-medium text-foreground/80">Rejected</span>
-      <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide">Locked</span>
+      <span class="rounded bg-muted px-1.5 py-0.5 text-[0.625rem] uppercase tracking-wide">Locked</span>
     </div>
   </div>
 

@@ -101,7 +101,7 @@
         <div class="flex flex-wrap items-center gap-1.5">
           <h2 class="truncate text-base font-bold text-rosewater">{client.name}</h2>
           <span
-            class={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+            class={`rounded px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase ${
               client.status === "archived"
                 ? "bg-yellow/15 text-yellow"
                 : "bg-green/15 text-green"
@@ -116,7 +116,7 @@
         <button
           type="button"
           onclick={() => (editing ? (editing = false) : startEdit())}
-          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[11px] font-medium text-subtext-1 hover:border-blue hover:text-blue"
+          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 hover:border-blue hover:text-blue"
         >
           {#if editing}
             <X class="size-3" />
@@ -131,7 +131,7 @@
           <button
             type="button"
             onclick={() => void ats.deleteClient(client.id)}
-            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[11px] font-bold text-on-accent hover:brightness-110"
+            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110"
           >
             Confirm?
           </button>
@@ -158,7 +158,7 @@
           onsubmit={saveEdit}
           class="flex flex-col gap-2 rounded-lg border border-blue/40 bg-base p-3 text-xs"
         >
-          <div class="text-[11px] font-semibold tracking-wider text-blue uppercase">
+          <div class="text-[0.6875rem] font-semibold tracking-wider text-blue uppercase">
             Edit Client Account
           </div>
           <input
@@ -207,14 +207,14 @@
             <button
               type="button"
               onclick={() => (editing = false)}
-              class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[11px] font-medium text-text hover:bg-surface-1"
+              class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[0.6875rem] font-medium text-text hover:bg-surface-1"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving || !editName.trim()}
-              class="cursor-pointer rounded bg-green px-3 py-1 text-[11px] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
+              class="cursor-pointer rounded bg-green px-3 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
             >
               {saving ? "Saving..." : "Save Client"}
             </button>
@@ -223,7 +223,7 @@
       {:else}
         <!-- Contact & Account Info -->
         <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
-          <div class="mb-2 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Contact & Account
           </div>
           <dl class="space-y-1.5">
@@ -265,7 +265,7 @@
 
       {#if client.notes}
         <div class="rounded-lg border border-surface-0 bg-base p-3">
-          <div class="mb-1 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Account Summary
           </div>
           <p class="whitespace-pre-wrap text-xs leading-relaxed text-subtext-1">{client.notes}</p>
@@ -274,7 +274,7 @@
 
       <!-- Client Requisitions -->
       <div>
-        <div class="mb-1.5 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+        <div class="mb-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
           Requisitions ({clientJobs.length})
         </div>
         {#if clientJobs.length === 0}
@@ -293,21 +293,21 @@
                       {job.title}
                     </span>
                     <span
-                      class={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${jobStatusBadgeClass(
+                      class={`rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase ${jobStatusBadgeClass(
                         job.status
                       )}`}
                     >
                       {job.status}
                     </span>
                   </div>
-                  <div class="truncate text-[11px] text-overlay-0">
+                  <div class="truncate text-[0.6875rem] text-overlay-0">
                     {job.location ?? "Remote"} • {formatSalary(job.salary_min, job.salary_max, job.currency)}
                   </div>
                 </button>
                 <button
                   type="button"
                   onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
-                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-surface-0 px-2 py-1 text-[11px] font-semibold text-green hover:bg-surface-1"
+                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-surface-0 px-2 py-1 text-[0.6875rem] font-semibold text-green hover:bg-surface-1"
                 >
                   <span>Board</span>
                   <ArrowRight class="size-3" />

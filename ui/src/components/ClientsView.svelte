@@ -402,13 +402,13 @@
           <Building2 class="size-4 text-blue" />
           <span>Clients ({ats.clients.length})</span>
         </h2>
-        <p class="text-[11px] text-overlay-0">Agency client accounts</p>
+        <p class="text-[0.6875rem] text-overlay-0">Agency client accounts</p>
       </div>
       <div class="flex items-center gap-1.5">
         <button
           type="button"
           onclick={toggleArchived}
-          class={`cursor-pointer rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+          class={`cursor-pointer rounded-md border px-2 py-1 text-[0.6875rem] font-medium transition ${
             showArchived
               ? "border-yellow/60 bg-yellow/10 text-yellow"
               : "border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
@@ -447,13 +447,13 @@
               <div class="min-w-0">
                 <div class="truncate font-semibold text-text">{client.name}</div>
                 {#if client.contact_name}
-                  <div class="truncate text-[11px] text-overlay-0">{client.contact_name}</div>
+                  <div class="truncate text-[0.6875rem] text-overlay-0">{client.contact_name}</div>
                 {/if}
               </div>
               <button
                 type="button"
                 onclick={() => handleUnarchive(client)}
-                class="shrink-0 cursor-pointer rounded border border-surface-1 px-2 py-1 text-[11px] font-medium text-subtext-1 hover:border-green hover:text-green"
+                class="shrink-0 cursor-pointer rounded border border-surface-1 px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 hover:border-green hover:text-green"
               >
                 Unarchive
               </button>
@@ -527,7 +527,7 @@
             </div>
           {/if}
           {#if client.notes}
-            <p class="line-clamp-2 text-[11px] text-overlay-0">{client.notes}</p>
+            <p class="line-clamp-2 text-[0.6875rem] text-overlay-0">{client.notes}</p>
           {/if}
         </div>
       {/each}
@@ -544,7 +544,7 @@
             {selectedClient ? `${selectedClient.name} — Requisitions` : "All Requisitions"} ({ats.jobs.length})
           </span>
         </h2>
-        <p class="text-[11px] text-overlay-0">
+        <p class="text-[0.6875rem] text-overlay-0">
           Each requisition auto-provisions default Kanban stages (Applied → Hired)
         </p>
       </div>
@@ -605,7 +605,7 @@
         </div>
         <div class="flex items-center justify-between gap-2">
           {#if salaryRangeInvalid}
-            <span class="text-[11px] text-red">Min salary cannot exceed Max salary.</span>
+            <span class="text-[0.6875rem] text-red">Min salary cannot exceed Max salary.</span>
           {:else}
             <span></span>
           {/if}
@@ -654,7 +654,7 @@
               <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-sm font-bold text-rosewater">{job.title}</h3>
                 <span
-                  class={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${jobStatusBadgeClass(
+                  class={`rounded px-2 py-0.5 text-[0.625rem] font-semibold uppercase ${jobStatusBadgeClass(
                     job.status
                   )}`}
                 >
@@ -672,7 +672,7 @@
                   • {formatSalary(job.salary_min, job.salary_max, job.currency)}
                 </span>
                 {#if job.fee_percentage !== null && job.fee_percentage !== undefined}
-                  <span class="rounded bg-surface-1 px-1.5 py-0.5 text-[10px] font-semibold text-green">
+                  <span class="rounded bg-surface-1 px-1.5 py-0.5 text-[0.625rem] font-semibold text-green">
                     {job.fee_percentage}% fee
                   </span>
                 {/if}

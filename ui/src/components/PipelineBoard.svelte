@@ -353,7 +353,7 @@
         <button
           type="button"
           onclick={clearBoardFilters}
-          class="cursor-pointer rounded bg-surface-0 px-2 py-1 text-[11px] font-medium text-blue hover:bg-surface-1"
+          class="cursor-pointer rounded bg-surface-0 px-2 py-1 text-[0.6875rem] font-medium text-blue hover:bg-surface-1"
         >
           Reset Filters
         </button>
@@ -370,7 +370,7 @@
     </div>
 
     <!-- Active Card Count (right) -->
-    <div class="ml-auto flex justify-end text-right text-[11px] text-overlay-0">
+    <div class="ml-auto flex justify-end text-right text-[0.6875rem] text-overlay-0">
       {totalVisibleCards} of {ats.boardCards.length} active card{ats.boardCards.length === 1 ? "" : "s"}
     </div>
   </div>
@@ -420,7 +420,7 @@
               <span class={`h-2 w-2 rounded-full ${style.dot}`}></span>
               <h2 class="text-xs font-semibold text-text">{stage.name}</h2>
             </div>
-            <span class="rounded-full bg-surface-0 px-2 py-0.5 text-[11px] font-medium text-subtext-0">
+            <span class="rounded-full bg-surface-0 px-2 py-0.5 text-[0.6875rem] font-medium text-subtext-0">
               {stageCards.length}
             </span>
           </div>
@@ -437,7 +437,7 @@
             }}
           >
             {#if stageCards.length === 0}
-              <div class="rounded-md border border-dashed border-surface-0/70 p-4 text-center text-[11px] text-overlay-0">
+              <div class="rounded-md border border-dashed border-surface-0/70 p-4 text-center text-[0.6875rem] text-overlay-0">
                 {hasActiveBoardFilter ? "No matching candidates" : "Drop candidate here"}
               </div>
             {:else}
@@ -494,7 +494,7 @@
                       </div>
                     </div>
                     {#if card.rating}
-                      <span class="inline-flex shrink-0 items-center gap-0.5 rounded bg-surface-0 px-1.5 py-0.5 text-[11px] font-semibold text-yellow">
+                      <span class="inline-flex shrink-0 items-center gap-0.5 rounded bg-surface-0 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-yellow">
                         <Star class="size-3 fill-yellow" />
                         <span>{card.rating}</span>
                       </span>
@@ -504,14 +504,14 @@
                   {#if tags.length > 0}
                     <div class="mt-2 flex flex-wrap gap-1">
                       {#each tags as tag}
-                        <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[10px] text-blue">
+                        <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] text-blue">
                           {tag}
                         </span>
                       {/each}
                     </div>
                   {/if}
 
-                  <div class="mt-2.5 flex items-center justify-between border-t border-surface-0/70 pt-2 text-[11px] text-overlay-0">
+                  <div class="mt-2.5 flex items-center justify-between border-t border-surface-0/70 pt-2 text-[0.6875rem] text-overlay-0">
                     <span>{card.days_in_stage}d in stage</span>
                     {#if nextId !== null}
                       <button

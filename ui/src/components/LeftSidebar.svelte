@@ -91,7 +91,7 @@
   <aside class="flex h-full w-60 shrink-0 flex-col border-r border-surface-0 bg-mantle">
     <!-- Sidebar Header -->
     <div class="flex items-center justify-between border-b border-surface-0 px-3 py-2">
-      <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+      <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
         Workspace
       </span>
       <button
@@ -119,7 +119,7 @@
 
       <!-- Navigation -->
       <div>
-        <div class="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-overlay-0 uppercase">
+        <div class="mb-1.5 px-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
           Views
         </div>
         <nav class="flex flex-col gap-1" aria-label="Main navigation">

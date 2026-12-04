@@ -227,12 +227,12 @@
         onclick={() => (ats.currentTab = "clients")}
         class="group flex cursor-pointer flex-col rounded-lg border border-surface-0 bg-mantle p-3.5 text-left transition hover:border-blue/60 hover:bg-surface-0/40"
       >
-        <div class="flex items-center justify-between text-[11px] font-medium text-subtext-0">
+        <div class="flex items-center justify-between text-[0.6875rem] font-medium text-subtext-0">
           <span>Open Roles</span>
           <BriefcaseBusiness class="size-3.5 text-blue" />
         </div>
         <div class="mt-1.5 text-2xl font-bold text-text">{openJobs.length}</div>
-        <div class="mt-1 text-[11px] text-overlay-0">
+        <div class="mt-1 text-[0.6875rem] text-overlay-0">
           {draftJobsCount > 0 ? `${draftJobsCount} draft` : `${allJobs.length} total jobs`}
         </div>
       </button>
@@ -242,12 +242,12 @@
         onclick={() => (ats.currentTab = "pipeline")}
         class="group flex cursor-pointer flex-col rounded-lg border border-surface-0 bg-mantle p-3.5 text-left transition hover:border-blue/60 hover:bg-surface-0/40"
       >
-        <div class="flex items-center justify-between text-[11px] font-medium text-subtext-0">
+        <div class="flex items-center justify-between text-[0.6875rem] font-medium text-subtext-0">
           <span>Active Pipeline</span>
           <Kanban class="size-3.5 text-yellow" />
         </div>
         <div class="mt-1.5 text-2xl font-bold text-text">{totalActivePipeline}</div>
-        <div class="mt-1 text-[11px] text-overlay-0">
+        <div class="mt-1 text-[0.6875rem] text-overlay-0">
           Across {openJobs.length} open {openJobs.length === 1 ? "role" : "roles"}
         </div>
       </button>
@@ -257,12 +257,12 @@
         onclick={() => (ats.currentTab = "talent_pool")}
         class="group flex cursor-pointer flex-col rounded-lg border border-surface-0 bg-mantle p-3.5 text-left transition hover:border-blue/60 hover:bg-surface-0/40"
       >
-        <div class="flex items-center justify-between text-[11px] font-medium text-subtext-0">
+        <div class="flex items-center justify-between text-[0.6875rem] font-medium text-subtext-0">
           <span>Talent Pool</span>
           <Users class="size-3.5 text-green" />
         </div>
         <div class="mt-1.5 text-2xl font-bold text-text">{ats.talentPool.length}</div>
-        <div class="mt-1 text-[11px] text-overlay-0">
+        <div class="mt-1 text-[0.6875rem] text-overlay-0">
           {unsubmittedCount} unsubmitted
         </div>
       </button>
@@ -272,12 +272,12 @@
         onclick={() => (ats.currentTab = "clients")}
         class="group flex cursor-pointer flex-col rounded-lg border border-surface-0 bg-mantle p-3.5 text-left transition hover:border-blue/60 hover:bg-surface-0/40"
       >
-        <div class="flex items-center justify-between text-[11px] font-medium text-subtext-0">
+        <div class="flex items-center justify-between text-[0.6875rem] font-medium text-subtext-0">
           <span>Clients</span>
           <Building2 class="size-3.5 text-mauve" />
         </div>
         <div class="mt-1.5 text-2xl font-bold text-text">{ats.clients.length}</div>
-        <div class="mt-1 text-[11px] text-overlay-0">Active accounts</div>
+        <div class="mt-1 text-[0.6875rem] text-overlay-0">Active accounts</div>
       </button>
     </section>
 
@@ -290,7 +290,7 @@
             Open Roles &amp; Pipeline
           </h2>
           {#if loadingBoards}
-            <span class="text-[11px] text-overlay-0">Refreshing...</span>
+            <span class="text-[0.6875rem] text-overlay-0">Refreshing...</span>
           {/if}
         </div>
 
@@ -324,11 +324,11 @@
                       <span class="truncate text-sm font-semibold text-text hover:text-blue">
                         {summary.job.title}
                       </span>
-                      <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[10px] font-medium text-subtext-0">
+                      <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-medium text-subtext-0">
                         {summary.clientName}
                       </span>
                     </div>
-                    <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-subtext-0">
+                    <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] text-subtext-0">
                       <span>{employmentLabel(summary.job.employment_type)}</span>
                       {#if summary.job.location}
                         <span>· {summary.job.location}</span>
@@ -340,11 +340,11 @@
                   </button>
 
                   <div class="flex shrink-0 items-center gap-1.5">
-                    <span class="rounded-full bg-surface-0 px-2 py-0.5 text-[11px] font-semibold text-blue">
+                    <span class="rounded-full bg-surface-0 px-2 py-0.5 text-[0.6875rem] font-semibold text-blue">
                       {summary.activeCount} active
                     </span>
                     {#if summary.hiredCount > 0}
-                      <span class="rounded-full bg-green/15 px-2 py-0.5 text-[11px] font-semibold text-green">
+                      <span class="rounded-full bg-green/15 px-2 py-0.5 text-[0.6875rem] font-semibold text-green">
                         {summary.hiredCount} hired
                       </span>
                     {/if}
@@ -367,7 +367,7 @@
                       <button
                         type="button"
                         onclick={() => void ats.jumpToBoard(summary.job.client_id, summary.job.id)}
-                        class={`inline-flex cursor-pointer items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] transition ${
+                        class={`inline-flex cursor-pointer items-center gap-1.5 rounded border px-2 py-0.5 text-[0.6875rem] transition ${
                           count > 0
                             ? "border-surface-1 bg-base text-text hover:border-blue/60"
                             : "border-surface-0 bg-base/50 text-overlay-0 hover:text-subtext-0"
@@ -396,7 +396,7 @@
             <h2 class="text-xs font-semibold tracking-wider text-overlay-0 uppercase">
               Needs Attention
             </h2>
-            <span class="text-[11px] text-overlay-0">Longest in stage</span>
+            <span class="text-[0.6875rem] text-overlay-0">Longest in stage</span>
           </div>
 
           {#if attentionItems.length === 0}
@@ -418,20 +418,20 @@
                     <div class="truncate text-xs font-semibold text-text">
                       {item.card.full_name}
                     </div>
-                    <div class="mt-0.5 truncate text-[11px] text-subtext-0">
+                    <div class="mt-0.5 truncate text-[0.6875rem] text-subtext-0">
                       {item.job.title} · {item.clientName}
                     </div>
                   </div>
                   <div class="flex shrink-0 flex-col items-end gap-1">
                     {#if item.stage}
-                      <span class="inline-flex items-center gap-1 rounded bg-surface-0 px-1.5 py-0.5 text-[10px] font-medium text-text">
+                      <span class="inline-flex items-center gap-1 rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-medium text-text">
                         <span
                           class={`size-1.5 rounded-full ${stageDotClass[item.stage.stage_type] ?? "bg-overlay-0"}`}
                         ></span>
                         {item.stage.name}
                       </span>
                     {/if}
-                    <span class="inline-flex items-center gap-1 text-[10px] text-overlay-0">
+                    <span class="inline-flex items-center gap-1 text-[0.625rem] text-overlay-0">
                       <Clock class="size-2.5" />
                       {item.card.days_in_stage}d in stage
                     </span>
@@ -451,7 +451,7 @@
             <button
               type="button"
               onclick={() => (ats.currentTab = "talent_pool")}
-              class="cursor-pointer text-[11px] font-medium text-blue hover:underline"
+              class="cursor-pointer text-[0.6875rem] font-medium text-blue hover:underline"
             >
               View all
             </button>
@@ -474,7 +474,7 @@
                     <div class="truncate text-xs font-semibold text-text">
                       {candidate.first_name} {candidate.last_name}
                     </div>
-                    <div class="mt-0.5 truncate text-[11px] text-subtext-0">
+                    <div class="mt-0.5 truncate text-[0.6875rem] text-subtext-0">
                       {#if candidate.current_title || candidate.current_company}
                         {[candidate.current_title, candidate.current_company]
                           .filter(Boolean)
@@ -486,11 +486,11 @@
                   </div>
                   <div class="shrink-0">
                     {#if candidate.submission_count === 0}
-                      <span class="rounded bg-yellow/15 px-1.5 py-0.5 text-[10px] font-medium text-yellow">
+                      <span class="rounded bg-yellow/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-yellow">
                         Unsubmitted
                       </span>
                     {:else}
-                      <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[10px] font-medium text-subtext-0">
+                      <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-medium text-subtext-0">
                         {candidate.submission_count} {candidate.submission_count === 1 ? "job" : "jobs"}
                       </span>
                     {/if}

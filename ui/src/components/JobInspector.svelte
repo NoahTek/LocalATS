@@ -222,7 +222,7 @@
         <div class="flex flex-wrap items-center gap-1.5">
           <h2 class="truncate text-base font-bold text-rosewater">{job.title}</h2>
           <span
-            class={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${jobStatusBadgeClass(
+            class={`rounded px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase ${jobStatusBadgeClass(
               job.status
             )}`}
           >
@@ -245,7 +245,7 @@
         <button
           type="button"
           onclick={() => (editing ? (editing = false) : startEdit())}
-          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[11px] font-medium text-subtext-1 hover:border-blue hover:text-blue"
+          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 hover:border-blue hover:text-blue"
         >
           {#if editing}
             <X class="size-3" />
@@ -260,7 +260,7 @@
           <button
             type="button"
             onclick={() => void ats.deleteJob(job.id)}
-            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[11px] font-bold text-on-accent hover:brightness-110"
+            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110"
           >
             Confirm?
           </button>
@@ -296,7 +296,7 @@
           onsubmit={saveEdit}
           class="flex flex-col gap-2 rounded-lg border border-blue/40 bg-base p-3 text-xs"
         >
-          <div class="text-[11px] font-semibold tracking-wider text-blue uppercase">
+          <div class="text-[0.6875rem] font-semibold tracking-wider text-blue uppercase">
             Edit Requisition
           </div>
           <select
@@ -391,14 +391,14 @@
             <button
               type="button"
               onclick={() => (editing = false)}
-              class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[11px] font-medium text-text hover:bg-surface-1"
+              class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[0.6875rem] font-medium text-text hover:bg-surface-1"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving || !editTitle.trim()}
-              class="cursor-pointer rounded bg-green px-3 py-1 text-[11px] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
+              class="cursor-pointer rounded bg-green px-3 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
             >
               {saving ? "Saving..." : "Save Job"}
             </button>
@@ -407,7 +407,7 @@
       {:else}
         <!-- Role Details -->
         <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
-          <div class="mb-2 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Requisition Details
           </div>
           <dl class="space-y-1.5">
@@ -446,7 +446,7 @@
       <!-- Description -->
       {#if job.description}
         <div class="rounded-lg border border-surface-0 bg-base p-3">
-          <div class="mb-1 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Description
           </div>
           <p class="whitespace-pre-wrap text-xs leading-relaxed text-subtext-1">
@@ -459,13 +459,13 @@
       {#if board}
         <div>
           <div class="mb-1.5 flex items-center justify-between">
-            <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+            <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
               Active Pipeline ({board.cards.length})
             </span>
             <button
               type="button"
               onclick={openEditPipeline}
-              class="flex cursor-pointer items-center gap-1 rounded border border-surface-0 bg-base px-2 py-0.5 text-[11px] text-subtext-1 hover:border-surface-1 hover:text-text"
+              class="flex cursor-pointer items-center gap-1 rounded border border-surface-0 bg-base px-2 py-0.5 text-[0.6875rem] text-subtext-1 hover:border-surface-1 hover:text-text"
             >
               <SlidersHorizontal class="h-3 w-3" />
               Edit
@@ -475,7 +475,7 @@
             <div class="mb-2.5 flex flex-wrap gap-1.5">
               {#each board.stages as stage (stage.id)}
                 {@const count = board.cards.filter((c) => c.stage_id === stage.id).length}
-                <span class="rounded border {STAGE_BORDER[stage.stage_type] ?? 'border-surface-0'} bg-base px-2 py-0.5 text-[11px] text-subtext-1">
+                <span class="rounded border {STAGE_BORDER[stage.stage_type] ?? 'border-surface-0'} bg-base px-2 py-0.5 text-[0.6875rem] text-subtext-1">
                   {stage.name}: <strong class="text-blue">{count}</strong>
                 </span>
               {/each}
@@ -495,11 +495,11 @@
                 >
                   <div class="min-w-0">
                     <div class="truncate font-semibold text-rosewater">{card.full_name}</div>
-                    <div class="truncate text-[11px] text-overlay-0">
+                    <div class="truncate text-[0.6875rem] text-overlay-0">
                       {card.current_title ?? card.current_company ?? "Candidate"}
                     </div>
                   </div>
-                  <span class="shrink-0 rounded bg-surface-0 px-2 py-0.5 text-[10px] font-semibold text-blue">
+                  <span class="shrink-0 rounded bg-surface-0 px-2 py-0.5 text-[0.625rem] font-semibold text-blue">
                     {stageName}
                   </span>
                 </button>

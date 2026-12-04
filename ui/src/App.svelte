@@ -193,7 +193,7 @@
             <div class="text-sm font-semibold text-text">
               {ats.ingestingMessage ?? "Processing resumes..."}
             </div>
-            <div class="mt-0.5 text-[11px] text-subtext-0">
+            <div class="mt-0.5 text-[0.6875rem] text-subtext-0">
               Running local text extraction, OCR fallback, and deduplication
             </div>
           </div>

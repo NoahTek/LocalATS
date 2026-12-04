@@ -177,6 +177,22 @@ pub fn update_application_status(
 }
 
 #[tauri::command]
+pub fn delete_job_application(
+    db: State<'_, Database>,
+    application_id: i64,
+) -> Result<(), String> {
+    ats::delete_job_application(&db, application_id)
+}
+
+#[tauri::command]
+pub fn delete_candidate_resume(
+    db: State<'_, Database>,
+    resume_id: i64,
+) -> Result<(), String> {
+    ats::delete_candidate_resume(&db, resume_id)
+}
+
+#[tauri::command]
 pub fn get_candidate_details(
     db: State<'_, Database>,
     candidate_id: i64,

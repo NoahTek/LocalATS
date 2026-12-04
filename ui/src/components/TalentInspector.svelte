@@ -33,6 +33,8 @@
   let editingProfile = $state(false);
   let savingProfile = $state(false);
   let confirmDeleteCandidate = $state(false);
+  let confirmDeleteSubmissionId = $state<number | null>(null);
+  let confirmDeleteResumeId = $state<number | null>(null);
   let editFirstName = $state("");
   let editLastName = $state("");
   let editTitle = $state("");
@@ -726,6 +728,36 @@
               >
                 <ExternalLink class="size-3.5" />
               </button>
+
+              {#if confirmDeleteResumeId === activeResume.id}
+                <button
+                  type="button"
+                  onclick={() => {
+                    confirmDeleteResumeId = null;
+                    void ats.deleteResume(activeResume.id, profile.id);
+                  }}
+                  class="cursor-pointer rounded bg-red px-2 py-1 text-[0.6875rem] font-semibold text-on-accent hover:brightness-110"
+                >
+                  Confirm Delete
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (confirmDeleteResumeId = null)}
+                  class="cursor-pointer rounded border border-surface-1 bg-base px-2 py-1 text-[0.6875rem] text-subtext-0 hover:text-text"
+                >
+                  Cancel
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  onclick={() => (confirmDeleteResumeId = activeResume.id)}
+                  title="Delete CV"
+                  aria-label="Delete CV"
+                  class="inline-flex cursor-pointer items-center justify-center rounded border border-surface-1 bg-base p-1.5 text-subtext-0 hover:border-red hover:text-red"
+                >
+                  <Trash2 class="size-3.5" />
+                </button>
+              {/if}
             </div>
           </div>
 
@@ -880,14 +912,43 @@
 
               <div class="mt-2 flex items-center justify-between border-t border-surface-0 pt-2 text-[0.6875rem] text-overlay-0">
                 <span>Applied {formatDate(sub.applied_at)}</span>
-                <button
-                  type="button"
-                  onclick={() => void ats.jumpToBoard(sub.client_id, sub.job_id)}
-                  class="inline-flex cursor-pointer items-center gap-1 font-semibold text-green hover:underline"
-                >
-                  <span>View on Board</span>
-                  <ArrowRight class="size-3" />
-                </button>
+                <div class="flex items-center gap-3">
+                  {#if confirmDeleteSubmissionId === sub.application_id}
+                    <button
+                      type="button"
+                      onclick={() => {
+                        confirmDeleteSubmissionId = null;
+                        void ats.deleteSubmission(sub.application_id, profile.id, sub.job_id);
+                      }}
+                      class="cursor-pointer font-semibold text-red hover:underline"
+                    >
+                      Confirm Remove
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => (confirmDeleteSubmissionId = null)}
+                      class="cursor-pointer text-subtext-0 hover:text-text"
+                    >
+                      Cancel
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      onclick={() => (confirmDeleteSubmissionId = sub.application_id)}
+                      class="cursor-pointer text-subtext-0 hover:text-red"
+                    >
+                      Remove
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    onclick={() => void ats.jumpToBoard(sub.client_id, sub.job_id)}
+                    class="inline-flex cursor-pointer items-center gap-1 font-semibold text-green hover:underline"
+                  >
+                    <span>View on Board</span>
+                    <ArrowRight class="size-3" />
+                  </button>
+                </div>
               </div>
             </div>
           {/each}

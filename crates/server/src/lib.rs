@@ -5,7 +5,7 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, Reques
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use localats_core::db::Database;
 use localats_core::models::{
@@ -168,6 +168,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/jobs/{id}/notes", get(list_job_notes).post(add_job_note))
         .route("/job-notes/{id}", patch(update_job_note).delete(delete_job_note))
         .route("/applications", post(submit_candidate_to_job))
+        .route("/applications/{id}", delete(delete_job_application))
         .route("/applications/{id}/move", post(move_candidate_stage))
         .route("/applications/{id}/rating", patch(update_application_rating))
         .route("/applications/{id}/status", patch(update_application_status))
@@ -183,6 +184,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/candidates/retag", post(retag_all_candidates_handler))
         .route("/notes/{id}", patch(update_note).delete(delete_note))
         .route("/talent-pool", get(query_talent_pool))
+        .route("/resumes/{id}", delete(delete_candidate_resume))
         .route(
             "/resumes/ingest",
             post(ingest_resumes_multipart).layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES)),
@@ -628,6 +630,30 @@ async fn delete_note(
     run_blocking(move || {
         db.delete_note(note_id)
             .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_job_application(
+    State(state): State<ServerState>,
+    AxumPath(application_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        ats::delete_job_application(&db, application_id).map_err(ApiError::bad_request)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_candidate_resume(
+    State(state): State<ServerState>,
+    AxumPath(resume_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        ats::delete_candidate_resume(&db, resume_id).map_err(ApiError::bad_request)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

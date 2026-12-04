@@ -955,6 +955,29 @@ impl Database {
         Ok(resume_paths)
     }
 
+    pub fn delete_job_application(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM job_applications WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            anyhow::bail!("Job application {} not found", id);
+        }
+        Ok(())
+    }
+
+    pub fn delete_candidate_resume(&self, id: i64) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        let file_path: String = conn
+            .query_row(
+                "SELECT file_path FROM candidate_resumes WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(|_| anyhow::anyhow!("Candidate resume {} not found", id))?;
+
+        conn.execute("DELETE FROM candidate_resumes WHERE id = ?1", params![id])?;
+        Ok(file_path)
+    }
+
     pub fn get_candidate_profile(&self, id: i64) -> Result<Option<CandidateProfile>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -1195,6 +1218,20 @@ impl Database {
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
+        let target_stage_type: String = tx
+            .query_row(
+                "SELECT stage_type FROM pipeline_stages WHERE id = ?1",
+                params![target_stage_id],
+                |row| row.get(0),
+            )
+            .with_context(|| format!("Pipeline stage {} not found", target_stage_id))?;
+
+        let synced_status = match target_stage_type.as_str() {
+            "hired" => "hired",
+            "rejected" => "rejected",
+            _ => "active",
+        };
+
         let mut target_ids: Vec<i64> = {
             let mut stmt = tx.prepare(
                 r#"
@@ -1224,10 +1261,11 @@ impl Database {
                     UPDATE job_applications
                     SET current_stage_id = ?1,
                         stage_position = ?2,
+                        status = ?3,
                         updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ?3
+                    WHERE id = ?4
                     "#,
-                    params![target_stage_id, idx as i32, id],
+                    params![target_stage_id, idx as i32, synced_status, id],
                 )?;
             } else {
                 tx.execute(
@@ -1296,19 +1334,74 @@ impl Database {
             "active" | "hired" | "rejected" | "withdrawn" => {}
             _ => anyhow::bail!("Invalid application status: {}", status),
         }
-        let conn = self.conn.lock().unwrap();
-        let affected = conn.execute(
-            r#"
-            UPDATE job_applications
-            SET status = ?1,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?2
-            "#,
-            params![status, application_id],
-        )?;
-        if affected == 0 {
-            anyhow::bail!("Job application {} not found", application_id);
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let (job_id, current_stage_id): (i64, Option<i64>) = tx
+            .query_row(
+                "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1",
+                params![application_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .with_context(|| format!("Job application {} not found", application_id))?;
+
+        let new_stage_id: Option<i64> = match status {
+            "hired" | "rejected" => tx
+                .query_row(
+                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type = ?2 ORDER BY position ASC LIMIT 1",
+                    params![job_id, status],
+                    |row| row.get(0),
+                )
+                .ok(),
+            "active" => {
+                let is_terminal = current_stage_id
+                    .and_then(|sid| {
+                        tx.query_row(
+                            "SELECT stage_type FROM pipeline_stages WHERE id = ?1",
+                            params![sid],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .ok()
+                    })
+                    .is_some_and(|st| st == "hired" || st == "rejected");
+                if is_terminal {
+                    tx.query_row(
+                        "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type NOT IN ('hired', 'rejected') ORDER BY position ASC LIMIT 1",
+                        params![job_id],
+                        |row| row.get(0),
+                    )
+                    .ok()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
+        if let Some(stage_id) = new_stage_id {
+            tx.execute(
+                r#"
+                UPDATE job_applications
+                SET status = ?1,
+                    current_stage_id = ?2,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?3
+                "#,
+                params![status, stage_id, application_id],
+            )?;
+        } else {
+            tx.execute(
+                r#"
+                UPDATE job_applications
+                SET status = ?1,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?2
+                "#,
+                params![status, application_id],
+            )?;
         }
+
+        tx.commit()?;
         Ok(())
     }
 
@@ -1323,7 +1416,7 @@ impl Database {
                    CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
-            WHERE a.job_id = ?1 AND a.status = 'active' AND a.current_stage_id IS NOT NULL
+            WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
             ORDER BY a.stage_position ASC, a.updated_at DESC
             "#,
         )?;

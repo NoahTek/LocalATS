@@ -298,6 +298,24 @@
         <button
           type="button"
           disabled={bulkBusy}
+          onclick={() => {
+            const ids = Array.from(selectedIds);
+            if (ids.length === 0) return;
+            ats.submitModal = {
+              candidateId: ids[0],
+              candidateIds: ids,
+              candidateName: `${ids.length} selected candidate${ids.length === 1 ? "" : "s"}`,
+            };
+          }}
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+        >
+          <Send class="size-3" />
+          <span>Submit to Job</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
           onclick={openBulkEdit}
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
         >

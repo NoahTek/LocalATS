@@ -472,6 +472,16 @@ export const api = {
       ? tauriInvoke<void>("update_application_status", { applicationId, status })
       : apiJson<void>(`/api/applications/${applicationId}/status`, "PATCH", { status }),
 
+  deleteJobApplication: (applicationId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_job_application", { applicationId })
+      : apiFetch<void>(`/api/applications/${applicationId}`, { method: "DELETE" }),
+
+  deleteCandidateResume: (resumeId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_candidate_resume", { resumeId })
+      : apiFetch<void>(`/api/resumes/${resumeId}`, { method: "DELETE" }),
+
   getCandidateDetails: (candidateId: number) =>
     isTauri
       ? tauriInvoke<CandidateDetails | null>("get_candidate_details", { candidateId })

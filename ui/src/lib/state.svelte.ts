@@ -39,6 +39,7 @@ export interface ReviewModalState {
 
 export interface SubmitModalState {
   candidateId: number;
+  candidateIds?: number[];
   candidateName: string;
 }
 
@@ -522,6 +523,66 @@ class AtsStore {
       this.showNotice("success", "Candidate submitted to requisition.");
     } catch (e) {
       this.showNotice("error", `Submission failed: ${String(e)}`);
+    }
+  }
+
+  async submitCandidates(candidateIds: number[], jobId: number) {
+    let submitted = 0;
+    let failed = 0;
+    for (const candidateId of candidateIds) {
+      try {
+        await api.submitCandidateToJob({
+          job_id: jobId,
+          candidate_profile_id: candidateId,
+          stage_position: 0,
+          rating: 4,
+          status: "active",
+        });
+        submitted += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    this.submitModal = null;
+    await Promise.all([
+      this.refreshBoard(),
+      this.refreshTalentPool(),
+      this.refreshCachedJob(jobId),
+    ]);
+    if (failed === 0) {
+      this.showNotice("success", `Submitted ${submitted} candidate${submitted === 1 ? "" : "s"} to requisition.`);
+    } else if (submitted > 0) {
+      this.showNotice("info", `Submitted ${submitted} candidate(s); ${failed} skipped or failed.`);
+    } else {
+      this.showNotice("error", "Failed to submit selected candidates.");
+    }
+  }
+
+  async deleteSubmission(applicationId: number, candidateId: number, jobId: number) {
+    try {
+      await api.deleteJobApplication(applicationId);
+      await Promise.all([
+        this.refreshBoard(),
+        this.refreshTalentPool(),
+        this.refreshCachedCandidate(candidateId),
+        this.refreshCachedJob(jobId),
+      ]);
+      this.showNotice("success", "Submission removed.");
+    } catch (e) {
+      this.showNotice("error", `Failed to remove submission: ${String(e)}`);
+    }
+  }
+
+  async deleteResume(resumeId: number, candidateId: number) {
+    try {
+      await api.deleteCandidateResume(resumeId);
+      await Promise.all([
+        this.refreshTalentPool(),
+        this.refreshCachedCandidate(candidateId),
+      ]);
+      this.showNotice("success", "CV deleted.");
+    } catch (e) {
+      this.showNotice("error", `Failed to delete CV: ${String(e)}`);
     }
   }
 

@@ -36,7 +36,11 @@
     if (!ats.submitModal || !selectedJobId) return;
     submitting = true;
     try {
-      await ats.submitCandidate(ats.submitModal.candidateId, selectedJobId);
+      if (ats.submitModal.candidateIds && ats.submitModal.candidateIds.length > 0) {
+        await ats.submitCandidates(ats.submitModal.candidateIds, selectedJobId);
+      } else {
+        await ats.submitCandidate(ats.submitModal.candidateId, selectedJobId);
+      }
     } finally {
       submitting = false;
     }

@@ -126,6 +126,8 @@
   let editSalaryMin = $state("");
   let editSalaryMax = $state("");
   let editCurrency = $state("INR");
+  let editFee = $state("");
+  let saveFeeAsDefault = $state(false);
   let editDescription = $state("");
 
   const job = $derived(ats.inspectedJob);
@@ -152,9 +154,22 @@
     editSalaryMin = job.salary_min !== null ? String(job.salary_min) : "";
     editSalaryMax = job.salary_max !== null ? String(job.salary_max) : "";
     editCurrency = job.currency || "INR";
+    editFee = job.fee_percentage !== null && job.fee_percentage !== undefined ? String(job.fee_percentage) : "";
+    saveFeeAsDefault = false;
     editDescription = job.description ?? "";
     editing = true;
   }
+
+  $effect(() => {
+    if (
+      job &&
+      ats.pendingEditTarget?.kind === "job" &&
+      ats.pendingEditTarget.id === job.id
+    ) {
+      ats.pendingEditTarget = null;
+      startEdit();
+    }
+  });
 
   function parseOptionalNumber(raw: string): number | null {
     const trimmed = raw.trim();
@@ -178,6 +193,8 @@
         salary_min: parseOptionalNumber(editSalaryMin),
         salary_max: parseOptionalNumber(editSalaryMax),
         currency: editCurrency.trim() || "INR",
+        fee_percentage: String(editFee ?? "").trim() ? Number(editFee) : null,
+        save_fee_as_client_default: saveFeeAsDefault,
         description: editDescription.trim() || null,
       });
       editing = false;
@@ -345,6 +362,25 @@
             placeholder="Currency (e.g. INR, USD)"
             class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
           />
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <input
+              type="number"
+              step="0.5"
+              min="0"
+              max="100"
+              bind:value={editFee}
+              placeholder="Fee % (optional)"
+              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+            />
+            <label class="flex cursor-pointer items-center gap-2 text-xs text-subtext-1 sm:col-span-2">
+              <input
+                type="checkbox"
+                bind:checked={saveFeeAsDefault}
+                class="h-3.5 w-3.5 rounded border-surface-1 text-blue focus:ring-blue"
+              />
+              <span>Set as default fee for {ats.clients.find((c) => c.id === job.client_id)?.name ?? "this company"}</span>
+            </label>
+          </div>
           <textarea
             rows="3"
             bind:value={editDescription}
@@ -393,6 +429,12 @@
                 {formatSalary(job.salary_min, job.salary_max, job.currency)}
               </dd>
             </div>
+            {#if job.fee_percentage !== null && job.fee_percentage !== undefined}
+              <div class="flex items-center justify-between gap-2">
+                <dt class="text-overlay-0">Placement Fee</dt>
+                <dd class="font-semibold text-green">{job.fee_percentage}%</dd>
+              </div>
+            {/if}
             <div class="flex items-center justify-between gap-2">
               <dt class="text-overlay-0">Created</dt>
               <dd class="text-subtext-0">{formatDate(job.created_at)}</dd>

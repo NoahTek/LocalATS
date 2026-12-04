@@ -23,7 +23,6 @@
   let editContactEmail = $state("");
   let editContactPhone = $state("");
   let editWebsite = $state("");
-  let editFee = $state("");
   let editStatus = $state("active");
   let editNotes = $state("");
 
@@ -46,25 +45,34 @@
     editContactEmail = client.contact_email ?? "";
     editContactPhone = client.contact_phone ?? "";
     editWebsite = client.website ?? "";
-    editFee = client.fee_percentage !== null ? String(client.fee_percentage) : "";
     editStatus = client.status || "active";
     editNotes = client.notes ?? "";
     editing = true;
   }
+
+  $effect(() => {
+    if (
+      client &&
+      ats.pendingEditTarget?.kind === "client" &&
+      ats.pendingEditTarget.id === client.id
+    ) {
+      ats.pendingEditTarget = null;
+      startEdit();
+    }
+  });
 
   async function saveEdit(e: SubmitEvent) {
     e.preventDefault();
     if (!client || !editName.trim()) return;
     saving = true;
     try {
-      const feeNum = editFee.trim() ? Number(editFee.trim()) : null;
       await ats.updateClient(client.id, {
         name: editName.trim(),
         contact_name: editContactName.trim() || null,
         contact_email: editContactEmail.trim() || null,
         contact_phone: editContactPhone.trim() || null,
         website: editWebsite.trim() || null,
-        fee_percentage: feeNum !== null && Number.isFinite(feeNum) ? feeNum : null,
+        fee_percentage: client.fee_percentage,
         status: editStatus,
         notes: editNotes.trim() || null,
       });
@@ -102,9 +110,6 @@
             {client.status}
           </span>
         </div>
-        {#if client.fee_percentage !== null}
-          <p class="mt-0.5 text-xs font-medium text-green">{client.fee_percentage}% placement fee</p>
-        {/if}
       </div>
 
       <div class="flex shrink-0 items-center gap-1.5">
@@ -166,13 +171,6 @@
             <input
               bind:value={editContactName}
               placeholder="Contact name"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <input
-              type="number"
-              step="0.5"
-              bind:value={editFee}
-              placeholder="Fee %"
               class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
             />
             <input

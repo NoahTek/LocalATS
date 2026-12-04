@@ -72,6 +72,10 @@ impl Database {
             "ALTER TABLE clients ADD COLUMN default_pipeline_stages TEXT",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE jobs ADD COLUMN fee_percentage REAL",
+            [],
+        );
 
         // Ensure existing rows in candidate_search_fts use normalized search tokens
         let ids: Vec<i64> = {
@@ -237,6 +241,41 @@ impl Database {
         Ok(clients)
     }
 
+    pub fn list_archived_clients(&self) -> Result<Vec<Client>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, name, website, contact_name, contact_email, contact_phone,
+                   fee_percentage, notes, default_pipeline_stages, status, created_at, updated_at
+            FROM clients
+            WHERE status = 'archived'
+            ORDER BY name ASC
+            "#,
+        )?;
+
+        let clients = stmt.query_map([], |row| {
+            let default_stages_json: Option<String> = row.get(8)?;
+            let default_pipeline_stages = default_stages_json
+                .and_then(|s| serde_json::from_str(&s).ok());
+            Ok(Client {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                website: row.get(2)?,
+                contact_name: row.get(3)?,
+                contact_email: row.get(4)?,
+                contact_phone: row.get(5)?,
+                fee_percentage: row.get(6)?,
+                notes: row.get(7)?,
+                default_pipeline_stages,
+                status: row.get(9)?,
+                created_at: row.get(10)?,
+                updated_at: row.get(11)?,
+            })
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(clients)
+    }
+
     pub fn update_client(&self, id: i64, patch: &UpdateClient) -> Result<Client> {
         let conn = self.conn.lock().unwrap();
         let affected = conn.execute(
@@ -294,10 +333,22 @@ impl Database {
         let status = job.status.clone().unwrap_or_default().to_string();
         let currency = job.currency.clone().unwrap_or_else(|| "INR".to_string());
 
+        let effective_fee: Option<f64> = if job.fee_percentage.is_some() {
+            job.fee_percentage
+        } else {
+            conn.query_row(
+                "SELECT fee_percentage FROM clients WHERE id = ?1",
+                params![job.client_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten()
+        };
+
         conn.execute(
             r#"
-            INSERT INTO jobs (client_id, title, department, location, employment_type, salary_min, salary_max, currency, status, description)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            INSERT INTO jobs (client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             "#,
             params![
                 job.client_id,
@@ -308,10 +359,18 @@ impl Database {
                 job.salary_min,
                 job.salary_max,
                 currency,
+                effective_fee,
                 status,
                 job.description,
             ],
         )?;
+
+        if job.save_fee_as_client_default == Some(true) {
+            conn.execute(
+                "UPDATE clients SET fee_percentage = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![effective_fee, job.client_id],
+            )?;
+        }
 
         let job_id = conn.last_insert_rowid();
 
@@ -402,14 +461,14 @@ impl Database {
         let mut stmt = conn.prepare(
             r#"
             SELECT id, client_id, title, department, location, employment_type,
-                   salary_min, salary_max, currency, status, description, created_at, updated_at
+                   salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at
             FROM jobs WHERE id = ?1
             "#,
         )?;
 
         let job = stmt.query_row(params![id], |row| {
             let emp_str: String = row.get(5)?;
-            let status_str: String = row.get(9)?;
+            let status_str: String = row.get(10)?;
             Ok(Job {
                 id: row.get(0)?,
                 client_id: row.get(1)?,
@@ -420,10 +479,11 @@ impl Database {
                 salary_min: row.get(6)?,
                 salary_max: row.get(7)?,
                 currency: row.get(8)?,
+                fee_percentage: row.get(9)?,
                 status: JobStatus::from(status_str.as_str()),
-                description: row.get(10)?,
-                created_at: row.get(11)?,
-                updated_at: row.get(12)?,
+                description: row.get(11)?,
+                created_at: row.get(12)?,
+                updated_at: row.get(13)?,
             })
         }).optional()?;
 
@@ -438,7 +498,7 @@ impl Database {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT id, client_id, title, department, location, employment_type,
-                       salary_min, salary_max, currency, status, description, created_at, updated_at
+                       salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at
                 FROM jobs
                 WHERE client_id = ?1
                 ORDER BY created_at DESC
@@ -446,7 +506,7 @@ impl Database {
             )?;
             let rows = stmt.query_map(params![cid], |row| {
                 let emp_str: String = row.get(5)?;
-                let status_str: String = row.get(9)?;
+                let status_str: String = row.get(10)?;
                 Ok(Job {
                     id: row.get(0)?,
                     client_id: row.get(1)?,
@@ -457,10 +517,11 @@ impl Database {
                     salary_min: row.get(6)?,
                     salary_max: row.get(7)?,
                     currency: row.get(8)?,
+                    fee_percentage: row.get(9)?,
                     status: JobStatus::from(status_str.as_str()),
-                    description: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
+                    description: row.get(11)?,
+                    created_at: row.get(12)?,
+                    updated_at: row.get(13)?,
                 })
             })?;
             for j in rows {
@@ -470,14 +531,14 @@ impl Database {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT id, client_id, title, department, location, employment_type,
-                       salary_min, salary_max, currency, status, description, created_at, updated_at
+                       salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at
                 FROM jobs
                 ORDER BY created_at DESC
                 "#,
             )?;
             let rows = stmt.query_map([], |row| {
                 let emp_str: String = row.get(5)?;
-                let status_str: String = row.get(9)?;
+                let status_str: String = row.get(10)?;
                 Ok(Job {
                     id: row.get(0)?,
                     client_id: row.get(1)?,
@@ -488,10 +549,11 @@ impl Database {
                     salary_min: row.get(6)?,
                     salary_max: row.get(7)?,
                     currency: row.get(8)?,
+                    fee_percentage: row.get(9)?,
                     status: JobStatus::from(status_str.as_str()),
-                    description: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
+                    description: row.get(11)?,
+                    created_at: row.get(12)?,
+                    updated_at: row.get(13)?,
                 })
             })?;
             for j in rows {
@@ -518,10 +580,11 @@ impl Database {
                 salary_min = ?6,
                 salary_max = ?7,
                 currency = COALESCE(?8, currency),
-                status = COALESCE(?9, status),
-                description = ?10,
+                fee_percentage = ?9,
+                status = COALESCE(?10, status),
+                description = ?11,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?11
+            WHERE id = ?12
             "#,
             params![
                 patch.client_id,
@@ -532,6 +595,7 @@ impl Database {
                 patch.salary_min,
                 patch.salary_max,
                 patch.currency,
+                patch.fee_percentage,
                 status,
                 patch.description,
                 id,
@@ -540,6 +604,18 @@ impl Database {
 
         if affected == 0 {
             anyhow::bail!("Job {} not found", id);
+        }
+
+        if patch.save_fee_as_client_default == Some(true) {
+            let cid: i64 = conn.query_row(
+                "SELECT client_id FROM jobs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )?;
+            conn.execute(
+                "UPDATE clients SET fee_percentage = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![patch.fee_percentage, cid],
+            )?;
         }
 
         drop(conn);

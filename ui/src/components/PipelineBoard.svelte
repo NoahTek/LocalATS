@@ -3,6 +3,7 @@
   import { api, type CandidateBoardCard, type StageType } from "../lib/api";
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import ContextMenu from "./ContextMenu.svelte";
   import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
 
   let draggingApplicationId = $state<number | null>(null);
@@ -17,6 +18,7 @@
 
   // Edit pipeline modal state
   let showEditPipeline = $state(false);
+  let candidateContextMenu = $state<{ x: number; y: number; candidateId: number } | null>(null);
   let editStages = $state<EditableStage[]>([]);
   let saveAsClientDefault = $state(false);
   let savingPipeline = $state(false);
@@ -454,6 +456,14 @@
                   tabindex="0"
                   draggable="true"
                   ondragstart={(e) => handleDragStart(e, card)}
+                  oncontextmenu={(e) => {
+                    e.preventDefault();
+                    candidateContextMenu = {
+                      x: e.clientX,
+                      y: e.clientY,
+                      candidateId: card.candidate_profile_id,
+                    };
+                  }}
                   ondragend={handleDragEnd}
                   ondragover={(e) => handleCardDragOver(e, stage.id, idx)}
                   onclick={() => (focusedCandidateId = card.candidate_profile_id)}
@@ -608,4 +618,17 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if candidateContextMenu}
+  {@const menu = candidateContextMenu}
+  <ContextMenu
+    x={menu.x}
+    y={menu.y}
+    label="Edit Candidate"
+    onEdit={() => {
+      void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
+    }}
+    onClose={() => (candidateContextMenu = null)}
+  />
 {/if}

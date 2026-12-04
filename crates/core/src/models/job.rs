@@ -83,6 +83,7 @@ pub struct Job {
     pub salary_min: Option<f64>,
     pub salary_max: Option<f64>,
     pub currency: String, // Defaults to "INR"
+    pub fee_percentage: Option<f64>,
     pub status: JobStatus,
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -99,6 +100,10 @@ pub struct NewJob {
     pub salary_min: Option<f64>,
     pub salary_max: Option<f64>,
     pub currency: Option<String>, // If None, defaults to "INR"
+    #[serde(default)]
+    pub fee_percentage: Option<f64>,
+    #[serde(default)]
+    pub save_fee_as_client_default: Option<bool>,
     pub status: Option<JobStatus>,
     pub description: Option<String>,
     #[serde(default)]
@@ -117,6 +122,10 @@ pub struct UpdateJob {
     pub salary_min: Option<f64>,
     pub salary_max: Option<f64>,
     pub currency: Option<String>,
+    #[serde(default)]
+    pub fee_percentage: Option<f64>,
+    #[serde(default)]
+    pub save_fee_as_client_default: Option<bool>,
     pub status: Option<JobStatus>,
     pub description: Option<String>,
 }

@@ -31,6 +31,8 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
         salary_min: Some(3500000.0),
         salary_max: Some(5000000.0),
         currency: None, // Defaults to "INR"
+        fee_percentage: None,
+        save_fee_as_client_default: None,
         status: None,
         description: Some("Lead distributed systems and Rust microservices".to_string()),
         pipeline_stages: None,

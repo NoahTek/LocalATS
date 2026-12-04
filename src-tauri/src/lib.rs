@@ -17,6 +17,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_clients,
+            commands::list_archived_clients,
             commands::create_client,
             commands::update_client,
             commands::delete_client,

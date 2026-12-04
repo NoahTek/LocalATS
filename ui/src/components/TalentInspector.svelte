@@ -189,6 +189,17 @@
     ats.inspectorTab = "summary";
   }
 
+  $effect(() => {
+    if (
+      profile &&
+      ats.pendingEditTarget?.kind === "candidate" &&
+      ats.pendingEditTarget.id === profile.id
+    ) {
+      ats.pendingEditTarget = null;
+      startEditProfile();
+    }
+  });
+
   async function saveProfileEdit(e: SubmitEvent) {
     e.preventDefault();
     if (!profile || !editFirstName.trim()) return;

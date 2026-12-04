@@ -157,6 +157,7 @@ pub fn build_router(state: ServerState) -> Router {
     let api_routes = Router::new()
         .route("/health", get(health))
         .route("/clients", get(list_clients).post(create_client))
+        .route("/clients/archived", get(list_archived_clients))
         .route("/clients/{id}", put(update_client).delete(delete_client))
         .route("/clients/{id}/notes", get(list_client_notes).post(add_client_note))
         .route("/client-notes/{id}", patch(update_client_note).delete(delete_client_note))
@@ -333,6 +334,12 @@ struct CommitResumesBody {
 async fn list_clients(State(state): State<ServerState>) -> Result<Json<Vec<Client>>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || db.list_clients().map_err(|e| ApiError::internal(e.to_string()))).await?;
+    Ok(Json(res))
+}
+
+async fn list_archived_clients(State(state): State<ServerState>) -> Result<Json<Vec<Client>>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || db.list_archived_clients().map_err(|e| ApiError::internal(e.to_string()))).await?;
     Ok(Json(res))
 }
 

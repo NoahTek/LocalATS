@@ -24,6 +24,11 @@ pub fn list_clients(db: State<'_, Database>) -> Result<Vec<Client>, String> {
 }
 
 #[tauri::command]
+pub fn list_archived_clients(db: State<'_, Database>) -> Result<Vec<Client>, String> {
+    db.list_archived_clients().map_err(err_str)
+}
+
+#[tauri::command]
 pub fn create_client(db: State<'_, Database>, client: NewClient) -> Result<Client, String> {
     db.create_client(&client).map_err(err_str)
 }
@@ -507,6 +512,8 @@ mod tests {
                 salary_min: None,
                 salary_max: None,
                 currency: None,
+                fee_percentage: None,
+                save_fee_as_client_default: None,
                 status: None,
                 description: None,
             },
@@ -525,6 +532,8 @@ mod tests {
                 salary_min: Some(4000000.0),
                 salary_max: Some(6000000.0),
                 currency: Some("USD".to_string()),
+                fee_percentage: None,
+                save_fee_as_client_default: None,
                 status: Some(JobStatus::Draft),
                 description: Some("Updated role summary".to_string()),
             },

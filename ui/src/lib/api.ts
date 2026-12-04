@@ -95,6 +95,7 @@ export interface Job {
   salary_min: number | null;
   salary_max: number | null;
   currency: string;
+  fee_percentage: number | null;
   status: JobStatus;
   description: string | null;
   created_at: string;
@@ -110,6 +111,8 @@ export interface NewJob {
   salary_min?: number | null;
   salary_max?: number | null;
   currency?: string | null;
+  fee_percentage?: number | null;
+  save_fee_as_client_default?: boolean | null;
   status?: JobStatus | null;
   description?: string | null;
   pipeline_stages?: PipelineStageTemplate[] | null;
@@ -125,6 +128,8 @@ export interface UpdateJob {
   salary_min?: number | null;
   salary_max?: number | null;
   currency?: string | null;
+  fee_percentage?: number | null;
+  save_fee_as_client_default?: boolean | null;
   status?: JobStatus | null;
   description?: string | null;
   pipeline_stages?: PipelineStageTemplate[] | null;
@@ -346,6 +351,11 @@ export interface CommitIngestResult {
 export const api = {
   listClients: () =>
     isTauri ? tauriInvoke<Client[]>("list_clients") : apiFetch<Client[]>("/api/clients"),
+
+  listArchivedClients: () =>
+    isTauri
+      ? tauriInvoke<Client[]>("list_archived_clients")
+      : apiFetch<Client[]>("/api/clients/archived"),
 
   createClient: (client: NewClient) =>
     isTauri

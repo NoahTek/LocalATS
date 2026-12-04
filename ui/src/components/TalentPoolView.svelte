@@ -3,6 +3,7 @@
   import type { CandidateProfile } from "../lib/api";
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import ContextMenu from "./ContextMenu.svelte";
 
   const sourceFilters: { value: string | null; label: string }[] = [
     { value: null, label: "All Sources" },
@@ -17,6 +18,7 @@
   let focusedCandidateId = $state<number | null>(null);
   let confirmBulkDelete = $state(false);
   let bulkBusy = $state(false);
+  let candidateContextMenu = $state<{ x: number; y: number; candidateId: number } | null>(null);
 
   // Bulk Edit Modal state
   let showBulkEditModal = $state(false);
@@ -380,6 +382,14 @@
                 void ats.selectCandidate(candidate.id);
               }
             }}
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              candidateContextMenu = {
+                x: e.clientX,
+                y: e.clientY,
+                candidateId: candidate.id,
+              };
+            }}
             class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
               checked
                 ? "bg-blue/15"
@@ -629,4 +639,17 @@
       </form>
     </div>
   </div>
+{/if}
+
+{#if candidateContextMenu}
+  {@const menu = candidateContextMenu}
+  <ContextMenu
+    x={menu.x}
+    y={menu.y}
+    label="Edit Candidate"
+    onEdit={() => {
+      void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
+    }}
+    onClose={() => (candidateContextMenu = null)}
+  />
 {/if}

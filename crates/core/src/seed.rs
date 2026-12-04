@@ -55,6 +55,8 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         salary_min: Some(1800000.0),
         salary_max: Some(2400000.0),
         currency: Some("INR".to_string()),
+        fee_percentage: None,
+        save_fee_as_client_default: None,
         status: None,
         description: Some(
             "Brand marketing and trade campaigns across retail FMCG channels.".to_string(),
@@ -72,6 +74,8 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         salary_min: Some(4000000.0),
         salary_max: Some(5500000.0),
         currency: Some("INR".to_string()),
+        fee_percentage: None,
+        save_fee_as_client_default: None,
         status: None,
         description: Some("High-throughput distributed systems in Rust and Go.".to_string()),
         pipeline_stages: None,

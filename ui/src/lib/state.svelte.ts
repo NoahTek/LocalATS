@@ -64,6 +64,7 @@ class AtsStore {
 
   selectedClientId = $state<number | null>(null);
   selectedJobId = $state<number | null>(null);
+  pendingEditTarget = $state<{ kind: "client" | "job" | "candidate"; id: number } | null>(null);
   selectedCandidateId = $state<number | null>(null);
 
   openTalentIds = $state<number[]>([]);
@@ -222,8 +223,11 @@ class AtsStore {
 
   async openCandidateTab(
     candidateId: number,
-    opts?: { focus?: boolean; expand?: boolean }
+    opts?: { focus?: boolean; expand?: boolean; edit?: boolean }
   ) {
+    if (opts?.edit) {
+      this.pendingEditTarget = { kind: "candidate", id: candidateId };
+    }
     if (!this.openTalentIds.includes(candidateId)) {
       this.openTalentIds = [...this.openTalentIds, candidateId];
     }
@@ -251,7 +255,10 @@ class AtsStore {
     this.ensureValidInspectorEntity();
   }
 
-  async openJobTab(jobId: number, opts?: { focus?: boolean; expand?: boolean }) {
+  async openJobTab(jobId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean }) {
+    if (opts?.edit) {
+      this.pendingEditTarget = { kind: "job", id: jobId };
+    }
     if (!this.openJobIds.includes(jobId)) {
       this.openJobIds = [...this.openJobIds, jobId];
     }
@@ -286,7 +293,10 @@ class AtsStore {
     this.ensureValidInspectorEntity();
   }
 
-  async openClientTab(clientId: number, opts?: { focus?: boolean; expand?: boolean }) {
+  async openClientTab(clientId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean }) {
+    if (opts?.edit) {
+      this.pendingEditTarget = { kind: "client", id: clientId };
+    }
     if (!this.openClientIds.includes(clientId)) {
       this.openClientIds = [...this.openClientIds, clientId];
     }

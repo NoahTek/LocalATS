@@ -154,7 +154,7 @@
       </div>
     {/if}
 
-    {#if collapsedTabs.length > 0}
+    {#if ats.showCollapsedInspectorTabs && collapsedTabs.length > 0}
       <div class="my-2.5 h-px w-5 shrink-0 bg-surface-0"></div>
       <div class="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {#each collapsedTabs as tab (tab.id)}

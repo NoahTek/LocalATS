@@ -116,6 +116,18 @@ class AtsStore {
   skipReviewOnMultiIngest = $state(false);
   sidebarCollapsed = $state(false);
   inspectorCollapsed = $state(true);
+  showCollapsedInspectorTabs = $state(
+    typeof localStorage !== "undefined"
+      ? localStorage.getItem("localats.showCollapsedInspectorTabs") !== "false"
+      : true
+  );
+
+  setShowCollapsedInspectorTabs(value: boolean) {
+    this.showCollapsedInspectorTabs = value;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("localats.showCollapsedInspectorTabs", String(value));
+    }
+  }
 
   toggleSidebar() {
     this.sidebarCollapsed = !this.sidebarCollapsed;

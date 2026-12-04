@@ -101,6 +101,10 @@ pub struct NewJob {
     pub currency: Option<String>, // If None, defaults to "INR"
     pub status: Option<JobStatus>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub pipeline_stages: Option<Vec<super::pipeline::PipelineStageTemplate>>,
+    #[serde(default)]
+    pub save_as_client_default: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

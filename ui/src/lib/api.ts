@@ -65,6 +65,7 @@ export interface Client {
   contact_phone: string | null;
   fee_percentage: number | null;
   notes: string | null;
+  default_pipeline_stages?: PipelineStageTemplate[] | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -111,6 +112,8 @@ export interface NewJob {
   currency?: string | null;
   status?: JobStatus | null;
   description?: string | null;
+  pipeline_stages?: PipelineStageTemplate[] | null;
+  save_as_client_default?: boolean | null;
 }
 
 export interface UpdateJob {
@@ -124,6 +127,8 @@ export interface UpdateJob {
   currency?: string | null;
   status?: JobStatus | null;
   description?: string | null;
+  pipeline_stages?: PipelineStageTemplate[] | null;
+  save_as_client_default?: boolean | null;
 }
 
 export interface PipelineStage {
@@ -134,6 +139,28 @@ export interface PipelineStage {
   stage_type: StageType;
   created_at: string;
   updated_at: string;
+}
+
+export interface PipelineStageTemplate {
+  name: string;
+  stage_type: StageType;
+}
+
+export interface UpdatePipelineStageInput {
+  id?: number | null;
+  name: string;
+  stage_type: StageType;
+}
+
+export interface StageDeleteMigration {
+  stage_id: number;
+  move_to_stage_id?: number | null;
+}
+
+export interface UpdateJobPipeline {
+  stages: UpdatePipelineStageInput[];
+  delete_stage_migrations?: StageDeleteMigration[];
+  save_as_client_default?: boolean;
 }
 
 export interface CandidateProfile {
@@ -360,6 +387,11 @@ export const api = {
     isTauri
       ? tauriInvoke<JobBoardData>("get_job_board", { jobId })
       : apiFetch<JobBoardData>(`/api/jobs/${jobId}/board`),
+
+  updateJobPipeline: (jobId: number, payload: UpdateJobPipeline) =>
+    isTauri
+      ? tauriInvoke<PipelineStage[]>("update_job_pipeline", { jobId, payload })
+      : apiJson<PipelineStage[]>(`/api/jobs/${jobId}/pipeline`, "PUT", payload),
 
   moveCandidateStage: (applicationId: number, targetStageId: number, newPosition = 0) =>
     isTauri

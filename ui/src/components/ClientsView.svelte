@@ -3,6 +3,7 @@
   import type { EmploymentType, JobStatus } from "../lib/api";
   import { employmentLabel, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
 
   interface ClientDraft {
     name: string;
@@ -135,6 +136,27 @@
     }
   }
 
+  let customizePipeline = $state(false);
+  let customStages = $state<EditableStage[]>([]);
+  let saveAsClientDefault = $state(false);
+
+  function initCustomStages(clientId: number) {
+    const client = ats.clients.find((c) => c.id === clientId);
+    if (client?.default_pipeline_stages && client.default_pipeline_stages.length > 0) {
+      customStages = client.default_pipeline_stages.map((s) => ({
+        name: s.name,
+        stage_type: s.stage_type,
+      }));
+    } else {
+      customStages = [
+        { name: "Screening", stage_type: "screening" },
+        { name: "Interview", stage_type: "interview" },
+        { name: "Shortlisted", stage_type: "shortlisted" },
+        { name: "Offer", stage_type: "offer" },
+      ];
+    }
+  }
+
   async function handleCreateJob(e: SubmitEvent) {
     e.preventDefault();
     const targetClientId = newJob.clientId || ats.selectedClientId || ats.clients[0]?.id;
@@ -144,8 +166,19 @@
       await ats.createJob({
         ...toJobPayload(newJob),
         client_id: targetClientId,
+        ...(customizePipeline
+          ? {
+              pipeline_stages: customStages.map((s) => ({
+                name: s.name.trim() || s.stage_type,
+                stage_type: s.stage_type,
+              })),
+              save_as_client_default: saveAsClientDefault,
+            }
+          : {}),
       });
       newJob = emptyJobDraft(ats.selectedClientId ?? ats.clients[0]?.id ?? 0);
+      customizePipeline = false;
+      saveAsClientDefault = false;
       showJobForm = false;
     } catch (err) {
       ats.showNotice("error", `Could not create requisition: ${String(err)}`);
@@ -433,6 +466,35 @@
         class="flex flex-col gap-2.5 border-b border-surface-0 bg-base/70 p-4 text-xs"
       >
         {@render jobFormFields(newJob)}
+
+        <div class="rounded border border-surface-0 bg-mantle/60 p-2.5">
+          <label class="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-text">
+            <span>Customize pipeline stages</span>
+            <input
+              type="checkbox"
+              checked={customizePipeline}
+              onchange={(e) => {
+                const checked = (e.currentTarget as HTMLInputElement).checked;
+                customizePipeline = checked;
+                if (checked) {
+                  const cid = newJob.clientId || ats.selectedClientId || ats.clients[0]?.id || 0;
+                  initCustomStages(cid);
+                }
+              }}
+              class="h-3.5 w-3.5 rounded border-surface-1 text-blue focus:ring-blue"
+            />
+          </label>
+          {#if customizePipeline}
+            {@const targetClient = ats.clients.find((c) => c.id === (newJob.clientId || ats.selectedClientId || ats.clients[0]?.id))}
+            <div class="mt-2.5">
+              <PipelineStageEditor
+                bind:stages={customStages}
+                bind:saveAsClientDefault={saveAsClientDefault}
+                clientName={targetClient?.name ?? null}
+              />
+            </div>
+          {/if}
+        </div>
         <div class="flex items-center justify-between gap-2">
           {#if salaryRangeInvalid}
             <span class="text-[11px] text-red">Min salary cannot exceed Max salary.</span>

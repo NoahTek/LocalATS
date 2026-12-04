@@ -59,6 +59,8 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         description: Some(
             "Brand marketing and trade campaigns across retail FMCG channels.".to_string(),
         ),
+        pipeline_stages: None,
+        save_as_client_default: None,
     })?;
 
     let job2 = db.create_job(&NewJob {
@@ -72,6 +74,8 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         currency: Some("INR".to_string()),
         status: None,
         description: Some("High-throughput distributed systems in Rust and Go.".to_string()),
+        pipeline_stages: None,
+        save_as_client_default: None,
     })?;
 
     let c1 = db.create_candidate_profile(&NewCandidateProfile {
@@ -176,7 +180,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         .unwrap_or(&stages1[0]);
     let interview1 = stages1
         .iter()
-        .find(|s| s.name == "Client Interview")
+        .find(|s| s.name == "Interview")
         .unwrap_or(&stages1[0]);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
@@ -213,7 +217,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         .unwrap_or(&stages2[0]);
     let interview2 = stages2
         .iter()
-        .find(|s| s.name == "Client Interview")
+        .find(|s| s.name == "Interview")
         .unwrap_or(&stages2[0]);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {

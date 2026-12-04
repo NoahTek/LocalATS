@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { ArrowRight, Search, Star, X } from "@lucide/svelte";
-  import type { CandidateBoardCard, StageType } from "../lib/api";
+  import { ArrowRight, Search, SlidersHorizontal, Star, X } from "@lucide/svelte";
+  import { api, type CandidateBoardCard, type StageType } from "../lib/api";
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
 
   let draggingApplicationId = $state<number | null>(null);
   let focusedCandidateId = $state<number | null>(null);
@@ -13,6 +14,90 @@
   let boardFilterOverride = $state<string | null>(null);
   let minRatingFilter = $state<number>(0);
   let hideRejectedStage = $state<boolean>(false);
+
+  // Edit pipeline modal state
+  let showEditPipeline = $state(false);
+  let editStages = $state<EditableStage[]>([]);
+  let saveAsClientDefault = $state(false);
+  let savingPipeline = $state(false);
+  let deleteMigrations = $state<{ stage_id: number; move_to_stage_id: number }[]>([]);
+  let pendingDeleteStage = $state<{
+    stage: EditableStage;
+    index: number;
+    moveToStageId: number;
+  } | null>(null);
+
+  const activeJob = $derived(ats.jobs.find((j) => j.id === ats.selectedJobId) ?? null);
+
+  function openEditPipeline() {
+    if (!activeJob) return;
+    const cardCounts = new Map<number, number>();
+    for (const card of ats.boardCards) {
+      cardCounts.set(card.stage_id, (cardCounts.get(card.stage_id) ?? 0) + 1);
+    }
+    editStages = ats.stages
+      .filter((s) => s.stage_type !== "applied" && s.stage_type !== "hired" && s.stage_type !== "rejected")
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        stage_type: s.stage_type,
+        candidateCount: cardCounts.get(s.id) ?? 0,
+      }));
+    deleteMigrations = [];
+    pendingDeleteStage = null;
+    saveAsClientDefault = false;
+    showEditPipeline = true;
+  }
+
+  function handleRemoveWithCandidates(stage: EditableStage, index: number) {
+    if (!activeJob) return;
+    const appliedStage = ats.stages.find((s) => s.stage_type === "applied");
+    const prevStage = index > 0 ? editStages[index - 1] : null;
+    const defaultTargetId = (prevStage?.id ?? appliedStage?.id ?? ats.stages[0]?.id) || 0;
+    pendingDeleteStage = {
+      stage,
+      index,
+      moveToStageId: defaultTargetId,
+    };
+  }
+
+  function confirmDeleteStage() {
+    if (!pendingDeleteStage) return;
+    const { stage, index, moveToStageId } = pendingDeleteStage;
+    if (stage.id) {
+      deleteMigrations = [
+        ...deleteMigrations,
+        { stage_id: stage.id, move_to_stage_id: moveToStageId },
+      ];
+    }
+    editStages = editStages.filter((_, i) => i !== index);
+    pendingDeleteStage = null;
+  }
+
+  async function savePipelineChanges() {
+    if (!activeJob) return;
+    savingPipeline = true;
+    try {
+      await api.updateJobPipeline(activeJob.id, {
+        stages: editStages.map((s) => ({
+          id: s.id ?? null,
+          name: s.name.trim() || s.stage_type,
+          stage_type: s.stage_type,
+        })),
+        delete_stage_migrations: deleteMigrations,
+        save_as_client_default: saveAsClientDefault,
+      });
+      await ats.selectJob(activeJob.id);
+      if (saveAsClientDefault) {
+        await ats.refreshClients();
+      }
+      showEditPipeline = false;
+    } catch (err) {
+      ats.showNotice("error", `Could not update pipeline: ${String(err)}`);
+    } finally {
+      savingPipeline = false;
+    }
+  }
 
   const effectiveBoardFilter = $derived(
     boardFilterOverride !== null ? boardFilterOverride : ats.searchQuery
@@ -26,7 +111,7 @@
   });
 
   const stageStyles: Record<StageType, { bar: string; dot: string }> = {
-    applied: { bar: "bg-blue", dot: "bg-blue" },
+    applied: { bar: "bg-overlay-0", dot: "bg-overlay-0" },
     screening: { bar: "bg-sky", dot: "bg-sky" },
     interview: { bar: "bg-yellow", dot: "bg-yellow" },
     shortlisted: { bar: "bg-mauve", dot: "bg-mauve" },
@@ -271,6 +356,15 @@
           Reset Filters
         </button>
       {/if}
+
+      <button
+        type="button"
+        onclick={openEditPipeline}
+        class="ml-auto flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-0 bg-base px-2.5 py-1 text-subtext-1 hover:border-surface-1 hover:text-text"
+      >
+        <SlidersHorizontal class="h-3.5 w-3.5" />
+        Edit Pipeline
+      </button>
     </div>
 
     <!-- Active Card Count (right) -->
@@ -436,3 +530,82 @@
     </div>
   {/if}
 </div>
+
+{#if showEditPipeline && activeJob}
+  {@const boardClient = ats.clients.find((c) => c.id === activeJob.client_id)}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <div class="w-full max-w-lg rounded-lg border border-surface-1 bg-base p-5 shadow-xl">
+      <div class="mb-4 flex items-center justify-between">
+        <div>
+          <h3 class="text-sm font-semibold text-text">Edit Pipeline Stages</h3>
+          <p class="text-xs text-subtext-0">{activeJob.title}</p>
+        </div>
+        <button
+          type="button"
+          onclick={() => (showEditPipeline = false)}
+          class="rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-text"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+
+      {#if pendingDeleteStage}
+        <div class="mb-4 rounded-md border border-yellow/40 bg-yellow/10 p-3 text-xs">
+          <p class="font-medium text-text">
+            "{pendingDeleteStage.stage.name}" has {pendingDeleteStage.stage.candidateCount} candidate(s).
+          </p>
+          <p class="mt-1 text-subtext-1">Move them to which stage before deleting?</p>
+          <div class="mt-2.5 flex items-center gap-2">
+            <select
+              bind:value={pendingDeleteStage.moveToStageId}
+              class="flex-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-xs text-text focus:outline-none"
+            >
+              {#each ats.stages.filter((s) => s.id !== pendingDeleteStage?.stage.id) as s}
+                <option value={s.id}>{s.name}</option>
+              {/each}
+            </select>
+            <button
+              type="button"
+              onclick={confirmDeleteStage}
+              class="rounded bg-red px-2.5 py-1 font-medium text-on-accent hover:brightness-110"
+            >
+              Move & Delete
+            </button>
+            <button
+              type="button"
+              onclick={() => (pendingDeleteStage = null)}
+              class="rounded bg-surface-0 px-2.5 py-1 text-subtext-1 hover:bg-surface-1"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      <PipelineStageEditor
+        bind:stages={editStages}
+        bind:saveAsClientDefault={saveAsClientDefault}
+        clientName={boardClient?.name ?? null}
+        onRemoveWithCandidates={handleRemoveWithCandidates}
+      />
+
+      <div class="mt-5 flex justify-end gap-2">
+        <button
+          type="button"
+          onclick={() => (showEditPipeline = false)}
+          class="rounded border border-surface-1 px-3 py-1.5 text-xs text-subtext-1 hover:bg-surface-0"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onclick={savePipelineChanges}
+          disabled={savingPipeline || pendingDeleteStage !== null}
+          class="rounded bg-blue px-4 py-1.5 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
+        >
+          {savingPipeline ? "Saving..." : "Save Pipeline"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

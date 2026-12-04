@@ -163,6 +163,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/jobs", get(list_jobs).post(create_job))
         .route("/jobs/{id}", put(update_job).delete(delete_job))
         .route("/jobs/{id}/board", get(get_job_board))
+        .route("/jobs/{id}/pipeline", put(update_job_pipeline))
         .route("/jobs/{id}/notes", get(list_job_notes).post(add_job_note))
         .route("/job-notes/{id}", patch(update_job_note).delete(delete_job_note))
         .route("/applications", post(submit_candidate_to_job))
@@ -421,6 +422,20 @@ async fn get_job_board(
 ) -> Result<Json<JobBoardData>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || ats::get_job_board(&db, job_id).map_err(ApiError::internal)).await?;
+    Ok(Json(res))
+}
+
+async fn update_job_pipeline(
+    State(state): State<ServerState>,
+    AxumPath(job_id): AxumPath<i64>,
+    Json(req): Json<localats_core::models::UpdateJobPipeline>,
+) -> Result<Json<Vec<localats_core::models::PipelineStage>>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        db.update_job_pipeline(job_id, &req)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
     Ok(Json(res))
 }
 

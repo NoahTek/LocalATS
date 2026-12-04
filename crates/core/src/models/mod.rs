@@ -5,7 +5,10 @@ pub mod candidate;
 
 pub use client::{Client, ClientNote, NewClient, UpdateClient};
 pub use job::{Job, JobNote, NewJob, UpdateJob, EmploymentType, JobStatus};
-pub use pipeline::{PipelineStage, NewPipelineStage, StageType};
+pub use pipeline::{
+    NewPipelineStage, PipelineStage, PipelineStageTemplate, StageDeleteMigration, StageType,
+    UpdateJobPipeline, UpdatePipelineStageInput,
+};
 pub use candidate::{
     CandidateProfile, NewCandidateProfile, UpdateCandidateProfile,
     JobApplication, NewJobApplication,

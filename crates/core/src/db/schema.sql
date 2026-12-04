@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS clients (
     contact_phone TEXT,
     fee_percentage REAL,
     notes TEXT,
+    default_pipeline_stages TEXT,
     status TEXT NOT NULL DEFAULT 'active', -- 'active', 'archived'
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP

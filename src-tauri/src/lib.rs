@@ -25,6 +25,7 @@ pub fn run() {
             commands::update_job,
             commands::delete_job,
             commands::get_job_board,
+            commands::update_job_pipeline,
             commands::move_candidate_stage,
             commands::submit_candidate_to_job,
             commands::list_candidates,

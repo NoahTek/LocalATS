@@ -68,7 +68,17 @@ pub fn delete_job(db: State<'_, Database>, job_id: i64) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_job_board(db: State<'_, Database>, job_id: i64) -> Result<JobBoardData, String> {
-    ats::get_job_board(&db, job_id)
+    ats::get_job_board(&db, job_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_job_pipeline(
+    db: State<'_, Database>,
+    job_id: i64,
+    payload: localats_core::models::UpdateJobPipeline,
+) -> Result<Vec<localats_core::models::PipelineStage>, String> {
+    db.update_job_pipeline(job_id, &payload)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

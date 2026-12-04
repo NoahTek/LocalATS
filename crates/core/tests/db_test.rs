@@ -33,6 +33,8 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
         currency: None, // Defaults to "INR"
         status: None,
         description: Some("Lead distributed systems and Rust microservices".to_string()),
+        pipeline_stages: None,
+        save_as_client_default: None,
     })?;
     assert_eq!(job.currency, "INR");
     assert_eq!(job.client_id, client.id);
@@ -44,7 +46,7 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     assert_eq!(stages[0].position, 0);
     assert_eq!(stages[1].name, "Screening");
     assert_eq!(stages[1].position, 1);
-    assert_eq!(stages[2].name, "Client Interview");
+    assert_eq!(stages[2].name, "Interview");
     assert_eq!(stages[2].position, 2);
 
     // 4. Create candidate in global talent pool
@@ -92,7 +94,7 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     db.move_candidate_stage(application.id, interview_stage.id, 0)?;
 
     let updated_submissions = db.list_submissions_for_candidate(candidate.id)?;
-    assert_eq!(updated_submissions[0].stage_name, Some("Client Interview".to_string()));
+    assert_eq!(updated_submissions[0].stage_name, Some("Interview".to_string()));
 
     // 9. Add resume and test FTS5 search
     db.add_resume(

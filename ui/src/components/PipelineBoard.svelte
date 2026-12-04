@@ -101,6 +101,13 @@
     }
   }
 
+  $effect(() => {
+    if (activeJob && ats.pendingEditPipelineJobId === activeJob.id) {
+      ats.pendingEditPipelineJobId = null;
+      openEditPipeline();
+    }
+  });
+
   const effectiveBoardFilter = $derived(
     boardFilterOverride !== null ? boardFilterOverride : ats.searchQuery
   );
@@ -625,10 +632,30 @@
   <ContextMenu
     x={menu.x}
     y={menu.y}
-    label="Edit Candidate"
-    onEdit={() => {
-      void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
-    }}
+    items={[
+      {
+        label: "Edit Candidate",
+        icon: "edit",
+        onClick: () => {
+          void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
+        },
+      },
+      {
+        label: "Add Note",
+        icon: "note",
+        onClick: () => {
+          void ats.openCandidateTab(menu.candidateId, { focus: true, expand: true, focusNote: true });
+        },
+      },
+      {
+        label: "Delete Candidate",
+        icon: "delete",
+        danger: true,
+        onClick: () => {
+          void ats.deleteCandidate(menu.candidateId);
+        },
+      },
+    ]}
     onClose={() => (candidateContextMenu = null)}
   />
 {/if}

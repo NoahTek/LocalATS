@@ -340,7 +340,7 @@
 
   <!-- Table -->
   <div class="flex-1 overflow-auto rounded-lg border border-surface-0 bg-mantle">
-    <div class="sticky top-0 z-10 grid min-w-[940px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px_140px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
+    <div class="sticky top-0 z-10 grid min-w-[800px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
       <div class="flex items-center">
         <input
           type="checkbox"
@@ -358,10 +358,9 @@
       <div>Source</div>
       <div>Skills & Tags</div>
       <div>Date Added</div>
-      <div class="text-right">Action</div>
     </div>
 
-    <div class="min-w-[940px]">
+    <div class="min-w-[800px]">
       {#if ats.talentPool.length === 0}
         <div class="p-8 text-center text-sm text-overlay-0">
           No candidates match your current search or filter.
@@ -391,7 +390,7 @@
                 candidateId: candidate.id,
               };
             }}
-            class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
+            class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
               checked
                 ? "bg-blue/15"
                 : selected
@@ -496,23 +495,6 @@
 
             <div class="text-xs text-subtext-0">
               {formatDate(candidate.created_at)}
-            </div>
-
-            <div class="flex items-center justify-end gap-1.5">
-              <button
-                type="button"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  ats.submitModal = {
-                    candidateId: candidate.id,
-                    candidateName: fullName(candidate),
-                  };
-                }}
-                class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-green transition hover:bg-surface-1"
-              >
-                <Send class="size-3" />
-                <span>Submit</span>
-              </button>
             </div>
           </div>
         {/each}
@@ -648,13 +630,44 @@
 
 {#if candidateContextMenu}
   {@const menu = candidateContextMenu}
+  {@const targetCandidate = ats.talentPool.find((c) => c.id === menu.candidateId)}
   <ContextMenu
     x={menu.x}
     y={menu.y}
-    label="Edit Candidate"
-    onEdit={() => {
-      void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
-    }}
+    items={[
+      {
+        label: "Edit Candidate",
+        icon: "edit",
+        onClick: () => {
+          void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
+        },
+      },
+      {
+        label: "Submit to Job",
+        icon: "submit",
+        onClick: () => {
+          ats.submitModal = {
+            candidateId: menu.candidateId,
+            candidateName: targetCandidate ? fullName(targetCandidate) : "Candidate",
+          };
+        },
+      },
+      {
+        label: "Add Note",
+        icon: "note",
+        onClick: () => {
+          void ats.openCandidateTab(menu.candidateId, { focus: true, expand: true, focusNote: true });
+        },
+      },
+      {
+        label: "Delete Candidate",
+        icon: "delete",
+        danger: true,
+        onClick: () => {
+          void ats.deleteCandidate(menu.candidateId);
+        },
+      },
+    ]}
     onClose={() => (candidateContextMenu = null)}
   />
 {/if}

@@ -704,17 +704,76 @@
 
 {#if contextMenu}
   {@const menu = contextMenu}
+  {@const targetJob = menu.kind === "job" ? ats.jobs.find((j) => j.id === menu.id) : undefined}
   <ContextMenu
     x={menu.x}
     y={menu.y}
-    label={menu.kind === "client" ? "Edit Client" : "Edit Job"}
-    onEdit={() => {
-      if (menu.kind === "client") {
-        void ats.openClientTab(menu.id, { focus: true, edit: true });
-      } else {
-        void ats.openJobTab(menu.id, { focus: true, edit: true });
-      }
-    }}
+    items={menu.kind === "client"
+      ? [
+          {
+            label: "Edit Client",
+            icon: "edit",
+            onClick: () => {
+              void ats.openClientTab(menu.id, { focus: true, edit: true });
+            },
+          },
+          {
+            label: "Add Note",
+            icon: "note",
+            onClick: () => {
+              void ats.openClientTab(menu.id, { focus: true, expand: true, focusNote: true });
+            },
+          },
+          {
+            label: "Archive Client",
+            icon: "archive",
+            onClick: () => {
+              void ats.archiveClient(menu.id);
+            },
+          },
+          {
+            label: "Delete Client",
+            icon: "delete",
+            danger: true,
+            onClick: () => {
+              void ats.deleteClient(menu.id);
+            },
+          },
+        ]
+      : [
+          {
+            label: "Edit Job",
+            icon: "edit",
+            onClick: () => {
+              void ats.openJobTab(menu.id, { focus: true, edit: true });
+            },
+          },
+          {
+            label: "Edit Pipeline",
+            icon: "pipeline",
+            onClick: () => {
+              if (targetJob) {
+                ats.pendingEditPipelineJobId = targetJob.id;
+                void ats.jumpToBoard(targetJob.client_id, targetJob.id);
+              }
+            },
+          },
+          {
+            label: "Add Note",
+            icon: "note",
+            onClick: () => {
+              void ats.openJobTab(menu.id, { focus: true, expand: true, focusNote: true });
+            },
+          },
+          {
+            label: "Delete Job",
+            icon: "delete",
+            danger: true,
+            onClick: () => {
+              void ats.deleteJob(menu.id);
+            },
+          },
+        ]}
     onClose={() => (contextMenu = null)}
   />
 {/if}

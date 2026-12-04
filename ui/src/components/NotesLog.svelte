@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Pencil, Trash2 } from "@lucide/svelte";
   import { formatDate } from "../lib/format";
+  import { ats } from "../lib/state.svelte";
 
   export interface NoteItem {
     id: number;
@@ -32,6 +33,17 @@
   let savingNote = $state(false);
   let editingNoteId = $state<number | null>(null);
   let editingNoteContent = $state("");
+  let noteTextareaEl: HTMLTextAreaElement | undefined = $state();
+
+  $effect(() => {
+    if (ats.pendingFocusNote && noteTextareaEl) {
+      ats.pendingFocusNote = false;
+      requestAnimationFrame(() => {
+        noteTextareaEl?.focus();
+        noteTextareaEl?.scrollIntoView({ block: "nearest" });
+      });
+    }
+  });
 
   $effect(() => {
     void entityKey;
@@ -81,6 +93,7 @@
 
   <form onsubmit={submitNote} class="mb-3 flex flex-col gap-2">
     <textarea
+      bind:this={noteTextareaEl}
       rows="2"
       bind:value={noteDraft}
       {placeholder}

@@ -1,21 +1,41 @@
 <script lang="ts">
-  import { Pencil } from "@lucide/svelte";
+  import { Archive, Kanban, Pencil, Send, StickyNote, Trash2 } from "@lucide/svelte";
+
+  export type ContextMenuIcon = "edit" | "submit" | "note" | "pipeline" | "archive" | "delete";
+
+  export interface ContextMenuItem {
+    label: string;
+    icon?: ContextMenuIcon;
+    danger?: boolean;
+    onClick: () => void;
+  }
 
   let {
     x,
     y,
+    items,
     label = "Edit",
     onEdit,
     onClose,
   }: {
     x: number;
     y: number;
+    items?: ContextMenuItem[];
     label?: string;
-    onEdit: () => void;
+    onEdit?: () => void;
     onClose: () => void;
   } = $props();
 
+  const resolvedItems = $derived<ContextMenuItem[]>(
+    items && items.length > 0
+      ? items
+      : onEdit
+        ? [{ label, icon: "edit", onClick: onEdit }]
+        : []
+  );
+
   let menuEl: HTMLDivElement | undefined = $state();
+  let confirmingIndex = $state<number | null>(null);
 
   $effect(() => {
     const firstItem = menuEl?.querySelector<HTMLElement>('[role="menuitem"]');
@@ -42,21 +62,21 @@
       return;
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    const items = Array.from(menuEl?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
-    if (items.length === 0) return;
+    const menuItems = Array.from(menuEl?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    if (menuItems.length === 0) return;
     e.preventDefault();
-    const currentIndex = items.indexOf(document.activeElement as HTMLElement);
+    const currentIndex = menuItems.indexOf(document.activeElement as HTMLElement);
     const nextIndex =
       e.key === "ArrowDown"
-        ? (currentIndex + 1) % items.length
-        : (currentIndex - 1 + items.length) % items.length;
-    items[nextIndex]?.focus();
+        ? (currentIndex + 1) % menuItems.length
+        : (currentIndex - 1 + menuItems.length) % menuItems.length;
+    menuItems[nextIndex]?.focus();
   }
 </script>
 
 <div
   bind:this={menuEl}
-  class="fixed z-50 min-w-[130px] rounded-md border border-surface-1 bg-base p-1 shadow-xl focus:outline-none"
+  class="fixed z-50 min-w-[160px] rounded-md border border-surface-1 bg-base p-1 shadow-xl focus:outline-none"
   style="left: {x}px; top: {y}px;"
   onclick={(e) => e.stopPropagation()}
   onkeydown={handleMenuKeydown}
@@ -64,16 +84,41 @@
   role="menu"
   tabindex="-1"
 >
-  <button
-    type="button"
-    onclick={() => {
-      onEdit();
-      onClose();
-    }}
-    class="flex w-full cursor-pointer items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs font-medium text-text hover:bg-surface-0"
-    role="menuitem"
-  >
-    <Pencil class="size-3.5 text-blue" />
-    <span>{label}</span>
-  </button>
+  {#each resolvedItems as item, idx (item.label)}
+    {@const isConfirming = item.danger && confirmingIndex === idx}
+    <button
+      type="button"
+      onclick={() => {
+        if (item.danger && confirmingIndex !== idx) {
+          confirmingIndex = idx;
+          return;
+        }
+        item.onClick();
+        onClose();
+      }}
+      class={`flex w-full cursor-pointer items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs font-medium transition ${
+        isConfirming
+          ? "bg-red text-on-accent font-semibold"
+          : item.danger
+            ? "text-red hover:bg-red/10"
+            : "text-text hover:bg-surface-0"
+      }`}
+      role="menuitem"
+    >
+      {#if item.icon === "submit"}
+        <Send class="size-3.5 text-blue" />
+      {:else if item.icon === "note"}
+        <StickyNote class="size-3.5 text-yellow" />
+      {:else if item.icon === "pipeline"}
+        <Kanban class="size-3.5 text-mauve" />
+      {:else if item.icon === "archive"}
+        <Archive class="size-3.5 text-yellow" />
+      {:else if item.icon === "delete"}
+        <Trash2 class={`size-3.5 ${isConfirming ? "text-on-accent" : "text-red"}`} />
+      {:else}
+        <Pencil class="size-3.5 text-blue" />
+      {/if}
+      <span>{isConfirming ? `Confirm ${item.label}` : item.label}</span>
+    </button>
+  {/each}
 </div>

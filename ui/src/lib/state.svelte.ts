@@ -65,6 +65,8 @@ class AtsStore {
   selectedClientId = $state<number | null>(null);
   selectedJobId = $state<number | null>(null);
   pendingEditTarget = $state<{ kind: "client" | "job" | "candidate"; id: number } | null>(null);
+  pendingFocusNote = $state(false);
+  pendingEditPipelineJobId = $state<number | null>(null);
   selectedCandidateId = $state<number | null>(null);
 
   openTalentIds = $state<number[]>([]);
@@ -223,10 +225,14 @@ class AtsStore {
 
   async openCandidateTab(
     candidateId: number,
-    opts?: { focus?: boolean; expand?: boolean; edit?: boolean }
+    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
   ) {
     if (opts?.edit) {
       this.pendingEditTarget = { kind: "candidate", id: candidateId };
+    }
+    if (opts?.focusNote) {
+      this.inspectorTab = "summary";
+      this.pendingFocusNote = true;
     }
     if (!this.openTalentIds.includes(candidateId)) {
       this.openTalentIds = [...this.openTalentIds, candidateId];
@@ -255,9 +261,13 @@ class AtsStore {
     this.ensureValidInspectorEntity();
   }
 
-  async openJobTab(jobId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean }) {
+  async openJobTab(jobId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }) {
     if (opts?.edit) {
       this.pendingEditTarget = { kind: "job", id: jobId };
+    }
+    if (opts?.focusNote) {
+      this.inspectorTab = "summary";
+      this.pendingFocusNote = true;
     }
     if (!this.openJobIds.includes(jobId)) {
       this.openJobIds = [...this.openJobIds, jobId];
@@ -293,9 +303,13 @@ class AtsStore {
     this.ensureValidInspectorEntity();
   }
 
-  async openClientTab(clientId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean }) {
+  async openClientTab(clientId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }) {
     if (opts?.edit) {
       this.pendingEditTarget = { kind: "client", id: clientId };
+    }
+    if (opts?.focusNote) {
+      this.inspectorTab = "summary";
+      this.pendingFocusNote = true;
     }
     if (!this.openClientIds.includes(clientId)) {
       this.openClientIds = [...this.openClientIds, clientId];
@@ -383,6 +397,27 @@ class AtsStore {
     this.selectedClientId = clientId;
     this.selectedJobId = null;
     await this.refreshJobs();
+  }
+
+  async archiveClient(clientId: number) {
+    const client = this.clients.find((c) => c.id === clientId);
+    if (!client) return;
+    try {
+      await api.updateClient(clientId, {
+        name: client.name,
+        website: client.website,
+        contact_name: client.contact_name,
+        contact_email: client.contact_email,
+        contact_phone: client.contact_phone,
+        fee_percentage: client.fee_percentage,
+        notes: client.notes,
+        status: "archived",
+      });
+      await this.refreshClients();
+      this.showNotice("success", `Archived ${client.name}.`);
+    } catch (e) {
+      this.showNotice("error", `Failed to archive client: ${String(e)}`);
+    }
   }
 
   async refreshJobs() {

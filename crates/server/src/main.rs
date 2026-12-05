@@ -23,7 +23,7 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    cleanup_stale_staging_dirs(Duration::from_secs(24 * 3600));
+    cleanup_stale_staging_dirs(Duration::ZERO);
 
     let db = Database::open_default()?;
     let should_seed = std::env::var("LOCALATS_SEED")

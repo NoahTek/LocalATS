@@ -10,7 +10,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            cleanup_stale_staging_dirs(Duration::from_secs(24 * 3600));
+            cleanup_stale_staging_dirs(Duration::ZERO);
             let db = Database::open_default()?;
             app.manage(db);
             Ok(())

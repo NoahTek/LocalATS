@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Check, Cpu, ExternalLink, Info, Palette, Pencil, Plus, RefreshCw, ScanText, Tag, Trash2, X } from "@lucide/svelte";
+  import { Check, Cpu, ExternalLink, Info, Palette, Pencil, Plus, RefreshCw, ScanText, Search, Tag, Trash2, X } from "@lucide/svelte";
   import { api, isTauri, type UpdateCheckResult } from "../lib/api";
   import { ats } from "../lib/state.svelte";
   import { FONT_SIZE_OPTIONS, themeStore } from "../lib/theme.svelte";
@@ -54,6 +54,7 @@
     }
   }
 
+  let sourceSearch = $state("");
   let newSourceLabel = $state("");
   let editingSourceId = $state<number | null>(null);
   let editingSourceLabel = $state("");
@@ -74,6 +75,46 @@
       editingSourceLabel = "";
     }
   }
+
+  let tagSearch = $state("");
+  let newTagName = $state("");
+  let editingTagId = $state<number | null>(null);
+  let editingTagName = $state("");
+  let confirmDeleteTagId = $state<number | null>(null);
+
+  async function handleAddTag(e: SubmitEvent) {
+    e.preventDefault();
+    if (!newTagName.trim()) return;
+    const created = await ats.createTag(newTagName);
+    if (created) newTagName = "";
+  }
+
+  async function handleSaveTag(tagId: number) {
+    if (!editingTagName.trim()) return;
+    const updated = await ats.updateTag(tagId, editingTagName);
+    if (updated) {
+      editingTagId = null;
+      editingTagName = "";
+    }
+  }
+
+  const filteredSources = $derived(
+    sourceSearch.trim()
+      ? ats.sources.filter(
+          (s) =>
+            s.label.toLowerCase().includes(sourceSearch.trim().toLowerCase()) ||
+            s.key.toLowerCase().includes(sourceSearch.trim().toLowerCase())
+        )
+      : ats.sources
+  );
+
+  const filteredTags = $derived(
+    tagSearch.trim()
+      ? ats.tags.filter((t) =>
+          t.name.toLowerCase().includes(tagSearch.trim().toLowerCase())
+        )
+      : ats.tags
+  );
 
   let selectedOcr = $state("ocria-nano");
   let loadingOcr = $state(true);
@@ -255,25 +296,36 @@
             Manage sourcing channels used when adding, ingesting, or filtering candidates.
           </p>
 
-          <form onsubmit={handleAddSource} class="mt-3 flex items-center gap-2">
-            <input
-              type="text"
-              bind:value={newSourceLabel}
-              placeholder="New source name (e.g. Indeed, Referral)..."
-              class="flex-1 rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!newSourceLabel.trim()}
-              class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
-            >
-              <Plus class="size-3.5" />
-              <span>Add Source</span>
-            </button>
-          </form>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <div class="relative min-w-[140px] flex-1">
+              <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-overlay-0" />
+              <input
+                type="text"
+                bind:value={sourceSearch}
+                placeholder="Filter sources..."
+                class="w-full rounded-md border border-surface-1 bg-base py-1.5 pl-8 pr-3 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+              />
+            </div>
+            <form onsubmit={handleAddSource} class="flex flex-1 items-center gap-2">
+              <input
+                type="text"
+                bind:value={newSourceLabel}
+                placeholder="New source name..."
+                class="min-w-[140px] flex-1 rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!newSourceLabel.trim()}
+                class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
+              >
+                <Plus class="size-3.5" />
+                <span>Add Source</span>
+              </button>
+            </form>
+          </div>
 
-          <div class="mt-3 divide-y divide-surface-0 rounded-md border border-surface-0 bg-base">
-            {#each ats.sources as src (src.id)}
+          <div class="mt-2.5 max-h-60 divide-y divide-surface-0 overflow-y-auto rounded-md border border-surface-0 bg-base">
+            {#each filteredSources as src (src.id)}
               <div class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                 {#if editingSourceId === src.id}
                   <div class="flex flex-1 items-center gap-2">
@@ -345,6 +397,128 @@
                           <Trash2 class="size-3.5" />
                         </button>
                       {/if}
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Skills & Tags Section -->
+    <section class="rounded-lg border border-surface-0 bg-mantle p-4">
+      <div class="flex items-start gap-2.5">
+        <Tag class="mt-0.5 size-4 shrink-0 text-blue" />
+        <div class="flex-1">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold text-text">Skills &amp; Tags</h2>
+            <span class="text-[0.6875rem] text-overlay-0">{ats.tags.length} tags</span>
+          </div>
+          <p class="mt-0.5 text-xs text-subtext-0">
+            Rename or delete tags globally across all candidates.
+          </p>
+
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <div class="relative min-w-[140px] flex-1">
+              <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-overlay-0" />
+              <input
+                type="text"
+                bind:value={tagSearch}
+                placeholder="Filter tags..."
+                class="w-full rounded-md border border-surface-1 bg-base py-1.5 pl-8 pr-3 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+              />
+            </div>
+            <form onsubmit={handleAddTag} class="flex flex-1 items-center gap-2">
+              <input
+                type="text"
+                bind:value={newTagName}
+                placeholder="New tag name..."
+                class="min-w-[140px] flex-1 rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!newTagName.trim()}
+                class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
+              >
+                <Plus class="size-3.5" />
+                <span>Add Tag</span>
+              </button>
+            </form>
+          </div>
+
+          <div class="mt-2.5 max-h-60 divide-y divide-surface-0 overflow-y-auto rounded-md border border-surface-0 bg-base">
+            {#each filteredTags as tag (tag.id)}
+              <div class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                {#if editingTagId === tag.id}
+                  <div class="flex flex-1 items-center gap-2">
+                    <input
+                      type="text"
+                      bind:value={editingTagName}
+                      class="flex-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-xs text-text focus:border-blue focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onclick={() => void handleSaveTag(tag.id)}
+                      class="cursor-pointer rounded bg-green px-2 py-1 text-[0.6875rem] font-semibold text-on-accent"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => (editingTagId = null)}
+                      class="cursor-pointer p-1 text-subtext-0 hover:text-text"
+                    >
+                      <X class="size-3.5" />
+                    </button>
+                  </div>
+                {:else}
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium text-text">{tag.name}</span>
+                    <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] text-subtext-0">
+                      {tag.candidate_count}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onclick={() => {
+                        editingTagId = tag.id;
+                        editingTagName = tag.name;
+                      }}
+                      class="cursor-pointer rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-text"
+                      title="Rename tag"
+                    >
+                      <Pencil class="size-3.5" />
+                    </button>
+                    {#if confirmDeleteTagId === tag.id}
+                      <button
+                        type="button"
+                        onclick={() => {
+                          confirmDeleteTagId = null;
+                          void ats.deleteTag(tag.id);
+                        }}
+                        class="cursor-pointer rounded bg-red px-2 py-0.5 text-[0.6875rem] font-semibold text-on-accent"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => (confirmDeleteTagId = null)}
+                        class="cursor-pointer text-[0.6875rem] text-subtext-0 hover:text-text"
+                      >
+                        Cancel
+                      </button>
+                    {:else}
+                      <button
+                        type="button"
+                        onclick={() => (confirmDeleteTagId = tag.id)}
+                        class="cursor-pointer rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-red"
+                        title="Delete tag"
+                      >
+                        <Trash2 class="size-3.5" />
+                      </button>
                     {/if}
                   </div>
                 {/if}

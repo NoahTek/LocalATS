@@ -6,6 +6,7 @@ import {
   type CandidatePoolEntry,
   type CandidateResume,
   type CandidateSource,
+  type TagRecord,
   type Client,
   type ClientNote,
   type CommitResumeItem,
@@ -64,6 +65,7 @@ class AtsStore {
   boardCards = $state<CandidateBoardCard[]>([]);
   talentPool = $state<CandidatePoolEntry[]>([]);
   sources = $state<CandidateSource[]>([]);
+  tags = $state<TagRecord[]>([]);
 
   selectedClientId = $state<number | null>(null);
   selectedJobId = $state<number | null>(null);
@@ -174,7 +176,7 @@ class AtsStore {
   async init() {
     this.loading = true;
     try {
-      await Promise.all([this.refreshClients(true), this.refreshTalentPool(), this.refreshSources()]);
+      await Promise.all([this.refreshClients(true), this.refreshTalentPool(), this.refreshSources(), this.refreshTags()]);
     } catch (e) {
       this.showNotice("error", `Failed to initialize database: ${String(e)}`, 0);
     } finally {
@@ -514,6 +516,44 @@ class AtsStore {
       this.showNotice("success", "Source deleted (candidates reassigned to Direct).");
     } catch (e) {
       this.showNotice("error", `Failed to delete source: ${String(e)}`);
+    }
+  }
+
+  async refreshTags() {
+    this.tags = await api.listTags();
+  }
+
+  async createTag(name: string) {
+    try {
+      const created = await api.createTag(name);
+      await this.refreshTags();
+      this.showNotice("success", `Added tag "${created.name}".`);
+      return created;
+    } catch (e) {
+      this.showNotice("error", `Failed to add tag: ${String(e)}`);
+      return null;
+    }
+  }
+
+  async updateTag(tagId: number, name: string) {
+    try {
+      const updated = await api.updateTag(tagId, name);
+      await Promise.all([this.refreshTags(), this.refreshTalentPool(), this.refreshBoard()]);
+      this.showNotice("success", `Renamed tag to "${updated.name}".`);
+      return updated;
+    } catch (e) {
+      this.showNotice("error", `Failed to rename tag: ${String(e)}`);
+      return null;
+    }
+  }
+
+  async deleteTag(tagId: number) {
+    try {
+      await api.deleteTag(tagId);
+      await Promise.all([this.refreshTags(), this.refreshTalentPool(), this.refreshBoard()]);
+      this.showNotice("success", "Tag deleted from all candidates.");
+    } catch (e) {
+      this.showNotice("error", `Failed to delete tag: ${String(e)}`);
     }
   }
 

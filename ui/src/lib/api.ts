@@ -197,6 +197,13 @@ export interface CandidateSource {
   created_at: string;
 }
 
+export interface TagRecord {
+  id: number;
+  name: string;
+  candidate_count: number;
+  created_at: string;
+}
+
 export interface NewCandidateProfile {
   first_name: string;
   last_name: string;
@@ -509,6 +516,26 @@ export const api = {
     isTauri
       ? tauriInvoke<void>("delete_source", { sourceId })
       : apiFetch<void>(`/api/sources/${sourceId}`, { method: "DELETE" }),
+
+  listTags: () =>
+    isTauri
+      ? tauriInvoke<TagRecord[]>("list_tags")
+      : apiFetch<TagRecord[]>("/api/tags"),
+
+  createTag: (name: string) =>
+    isTauri
+      ? tauriInvoke<TagRecord>("create_tag", { name })
+      : apiJson<TagRecord>("/api/tags", "POST", { name }),
+
+  updateTag: (tagId: number, name: string) =>
+    isTauri
+      ? tauriInvoke<TagRecord>("update_tag", { tagId, name })
+      : apiJson<TagRecord>(`/api/tags/${tagId}`, "PATCH", { name }),
+
+  deleteTag: (tagId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_tag", { tagId })
+      : apiFetch<void>(`/api/tags/${tagId}`, { method: "DELETE" }),
 
   getCandidateDetails: (candidateId: number) =>
     isTauri

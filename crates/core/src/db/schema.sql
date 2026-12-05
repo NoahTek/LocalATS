@@ -201,3 +201,16 @@ INSERT OR IGNORE INTO candidate_sources (key, label, is_default) VALUES
     ('direct', 'Direct', 1),
     ('bulk_sourcing', 'Bulk Sourcing', 1),
     ('resume_ingestion', 'CV Ingest', 1);
+
+-- 12. Normalized candidate tags
+CREATE TABLE IF NOT EXISTS tags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS candidate_tags (
+    candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (candidate_profile_id, tag_id)
+);

@@ -230,6 +230,38 @@ pub fn delete_source(
 }
 
 #[tauri::command]
+pub fn list_tags(
+    db: State<'_, Database>,
+) -> Result<Vec<localats_core::models::TagRecord>, String> {
+    db.list_tags().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn create_tag(
+    db: State<'_, Database>,
+    name: String,
+) -> Result<localats_core::models::TagRecord, String> {
+    db.create_tag(&name).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn update_tag(
+    db: State<'_, Database>,
+    tag_id: i64,
+    name: String,
+) -> Result<localats_core::models::TagRecord, String> {
+    db.update_tag(tag_id, &name).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn delete_tag(
+    db: State<'_, Database>,
+    tag_id: i64,
+) -> Result<(), String> {
+    db.delete_tag(tag_id).map_err(err_str)
+}
+
+#[tauri::command]
 pub fn get_candidate_details(
     db: State<'_, Database>,
     candidate_id: i64,

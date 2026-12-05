@@ -147,3 +147,11 @@ pub struct CandidateSource {
     pub is_default: bool,
     pub created_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TagRecord {
+    pub id: i64,
+    pub name: String,
+    pub candidate_count: i64,
+    pub created_at: DateTime<Utc>,
+}

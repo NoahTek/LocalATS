@@ -14,5 +14,5 @@ pub use candidate::{
     JobApplication, NewJobApplication,
     CandidateResume, CandidateNote,
     SubmissionDetail, CandidateBoardCard, CandidatePoolEntry,
-    CandidateSource,
+    CandidateSource, TagRecord,
 };

@@ -49,7 +49,7 @@
         {@const active = ats.currentTab === tab.id}
         <button
           type="button"
-          onclick={() => (ats.currentTab = tab.id)}
+          onclick={() => ats.selectTab(tab.id)}
           class={`cursor-pointer rounded-md border p-2 transition ${
             active
               ? "border-blue bg-surface-1 text-rosewater"
@@ -74,7 +74,7 @@
     <div class="mt-auto pt-3">
       <button
         type="button"
-        onclick={() => (ats.currentTab = "settings")}
+        onclick={() => ats.selectTab("settings")}
         class={`cursor-pointer rounded p-1.5 transition ${
           ats.currentTab === "settings"
             ? "bg-surface-1 text-rosewater"
@@ -127,7 +127,7 @@
             {@const active = ats.currentTab === tab.id}
             <button
               type="button"
-              onclick={() => (ats.currentTab = tab.id)}
+              onclick={() => ats.selectTab(tab.id)}
               class={`inline-flex w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition ${
                 active
                   ? "border-blue bg-surface-1 font-semibold text-rosewater"
@@ -154,7 +154,7 @@
     <div class="border-t border-surface-0 p-3">
       <button
         type="button"
-        onclick={() => (ats.currentTab = "settings")}
+        onclick={() => ats.selectTab("settings")}
         class={`inline-flex w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition ${
           ats.currentTab === "settings"
             ? "border-blue bg-surface-1 font-semibold text-rosewater"

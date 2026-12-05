@@ -148,16 +148,18 @@
     <div class="flex flex-1 overflow-hidden">
       <LeftSidebar />
 
-      {#if ats.currentTab === "overview"}
-        <OverviewView />
-      {:else if ats.currentTab === "pipeline"}
-        <PipelineBoard />
-      {:else if ats.currentTab === "talent_pool"}
-        <TalentPoolView />
-      {:else if ats.currentTab === "clients"}
-        <ClientsView />
-      {:else}
-        <SettingsView />
+      {#if !(ats.inspectorMaximized && !ats.inspectorCollapsed)}
+        {#if ats.currentTab === "overview"}
+          <OverviewView />
+        {:else if ats.currentTab === "pipeline"}
+          <PipelineBoard />
+        {:else if ats.currentTab === "talent_pool"}
+          <TalentPoolView />
+        {:else if ats.currentTab === "clients"}
+          <ClientsView />
+        {:else}
+          <SettingsView />
+        {/if}
       {/if}
 
       <InspectorPanel />

@@ -141,8 +141,22 @@ class AtsStore {
     this.sidebarCollapsed = !this.sidebarCollapsed;
   }
 
+  inspectorMaximized = $state(false);
+
   toggleInspector() {
     this.inspectorCollapsed = !this.inspectorCollapsed;
+    if (this.inspectorCollapsed) {
+      this.inspectorMaximized = false;
+    }
+  }
+
+  toggleInspectorMaximized() {
+    this.inspectorMaximized = !this.inspectorMaximized;
+  }
+
+  selectTab(tab: AppTab) {
+    this.currentTab = tab;
+    this.inspectorMaximized = false;
   }
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;

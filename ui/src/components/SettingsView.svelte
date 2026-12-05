@@ -37,7 +37,7 @@
     },
   ];
 
-  const APP_VERSION = "0.1.0";
+  const APP_VERSION = "0.2.0";
   let checkingUpdates = $state(false);
   let updateResult = $state<UpdateCheckResult | null>(null);
   let updateError = $state<string | null>(null);

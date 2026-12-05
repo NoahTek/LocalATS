@@ -690,6 +690,9 @@ class AtsStore {
     try {
       await api.addNote(candidateId, content, jobApplicationId ?? null, pinned);
       await this.refreshCachedCandidate(candidateId);
+      if (this.selectedJobId != null) {
+        await this.selectJob(this.selectedJobId);
+      }
       this.showNotice("success", "Note saved.");
     } catch (e) {
       this.showNotice("error", `Failed to save note: ${String(e)}`);
@@ -706,6 +709,9 @@ class AtsStore {
     try {
       await api.updateNote(noteId, content, jobApplicationId ?? null, pinned);
       await this.refreshCachedCandidate(candidateId);
+      if (this.selectedJobId != null) {
+        await this.selectJob(this.selectedJobId);
+      }
       this.showNotice("success", "Note updated.");
     } catch (e) {
       this.showNotice("error", `Failed to update note: ${String(e)}`);
@@ -716,6 +722,9 @@ class AtsStore {
     try {
       await api.deleteNote(noteId);
       await this.refreshCachedCandidate(candidateId);
+      if (this.selectedJobId != null) {
+        await this.selectJob(this.selectedJobId);
+      }
       this.showNotice("success", "Note deleted.");
     } catch (e) {
       this.showNotice("error", `Failed to delete note: ${String(e)}`);

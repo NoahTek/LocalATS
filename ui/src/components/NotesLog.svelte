@@ -59,6 +59,7 @@
   let editingNoteContent = $state("");
   let editingNoteSubmissionId = $state<number | null>(null);
   let editingNotePinned = $state(false);
+  let confirmDeleteNoteId = $state<number | null>(null);
   let highlightedNoteId = $state<number | null>(null);
   let noteTextareaEl: HTMLTextAreaElement | undefined = $state();
 
@@ -98,6 +99,7 @@
     editingNoteContent = "";
     editingNoteSubmissionId = null;
     editingNotePinned = false;
+    confirmDeleteNoteId = null;
   });
 
   function submissionLabel(appId: number | null | undefined): string | null {
@@ -304,14 +306,34 @@
                 <Pencil class="size-2.5" />
                 <span>Edit</span>
               </button>
-              <button
-                type="button"
-                onclick={() => void onDelete(note.id)}
-                class="inline-flex cursor-pointer items-center gap-1 font-medium text-red hover:underline"
-              >
-                <Trash2 class="size-2.5" />
-                <span>Delete</span>
-              </button>
+              {#if confirmDeleteNoteId === note.id}
+                <button
+                  type="button"
+                  onclick={() => {
+                    confirmDeleteNoteId = null;
+                    void onDelete(note.id);
+                  }}
+                  class="cursor-pointer rounded bg-red px-1.5 py-0.5 text-[0.625rem] font-semibold text-on-accent hover:brightness-110"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (confirmDeleteNoteId = null)}
+                  class="cursor-pointer rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] text-subtext-1 hover:bg-surface-1"
+                >
+                  Cancel
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  onclick={() => (confirmDeleteNoteId = note.id)}
+                  class="inline-flex cursor-pointer items-center gap-1 font-medium text-red hover:underline"
+                >
+                  <Trash2 class="size-2.5" />
+                  <span>Delete</span>
+                </button>
+              {/if}
             </div>
           </div>
         {/if}

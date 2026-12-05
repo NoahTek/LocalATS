@@ -323,11 +323,14 @@ struct StatusBody {
 struct AddNoteBody {
     job_application_id: Option<i64>,
     content: String,
+    pinned: Option<bool>,
 }
 
 #[derive(Deserialize)]
 struct UpdateNoteBody {
     content: String,
+    job_application_id: Option<i64>,
+    pinned: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -606,8 +609,14 @@ async fn add_note(
 ) -> Result<Json<CandidateNote>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || {
-        ats::add_note(&db, candidate_id, body.job_application_id, &body.content)
-            .map_err(ApiError::bad_request)
+        ats::add_note(
+            &db,
+            candidate_id,
+            body.job_application_id,
+            &body.content,
+            body.pinned.unwrap_or(false),
+        )
+        .map_err(ApiError::bad_request)
     })
     .await?;
     Ok(Json(res))
@@ -620,7 +629,14 @@ async fn update_note(
 ) -> Result<Json<CandidateNote>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || {
-        ats::update_note(&db, note_id, &body.content).map_err(ApiError::bad_request)
+        ats::update_note(
+            &db,
+            note_id,
+            &body.content,
+            body.job_application_id,
+            body.pinned.unwrap_or(false),
+        )
+        .map_err(ApiError::bad_request)
     })
     .await?;
     Ok(Json(res))

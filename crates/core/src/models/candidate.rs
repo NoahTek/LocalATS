@@ -93,6 +93,7 @@ pub struct CandidateNote {
     pub candidate_profile_id: i64,
     pub job_application_id: Option<i64>,
     pub content: String,
+    pub pinned: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -128,6 +129,8 @@ pub struct CandidateBoardCard {
     pub stage_position: i32,
     pub applied_at: DateTime<Utc>,
     pub days_in_stage: i64,
+    #[serde(default)]
+    pub notes: Vec<CandidateNote>,
 }
 
 /// Candidate profile enriched for Talent Pool listing & FTS5 search results

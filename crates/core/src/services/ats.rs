@@ -121,9 +121,10 @@ pub fn add_note(
     candidate_id: i64,
     job_application_id: Option<i64>,
     content: &str,
+    pinned: bool,
 ) -> Result<CandidateNote, String> {
     let trimmed = validate_note_content(content)?;
-    db.add_note(candidate_id, job_application_id, trimmed)
+    db.add_note(candidate_id, job_application_id, trimmed, pinned)
         .map_err(err_str)
 }
 
@@ -132,9 +133,12 @@ pub fn update_note(
     db: &Database,
     note_id: i64,
     content: &str,
+    job_application_id: Option<i64>,
+    pinned: bool,
 ) -> Result<CandidateNote, String> {
     let trimmed = validate_note_content(content)?;
-    db.update_note(note_id, trimmed).map_err(err_str)
+    db.update_note(note_id, trimmed, job_application_id, pinned)
+        .map_err(err_str)
 }
 
 /// Validate and append a timestamped note for a client account.

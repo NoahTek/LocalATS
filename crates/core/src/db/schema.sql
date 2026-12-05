@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS candidate_notes (
     candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
     job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
     content TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Pencil, Trash2 } from "@lucide/svelte";
+  import { Pencil, Pin, Trash2 } from "@lucide/svelte";
   import { formatDate } from "../lib/format";
   import { ats } from "../lib/state.svelte";
 
@@ -7,6 +7,13 @@
     id: number;
     content: string;
     created_at: string;
+    job_application_id?: number | null;
+    pinned?: boolean;
+  }
+
+  export interface SubmissionOption {
+    id: number;
+    label: string;
   }
 
   interface Props {
@@ -14,8 +21,20 @@
     placeholder?: string;
     entityKey: string | number | null;
     notes: NoteItem[];
-    onAdd: (content: string) => Promise<void>;
-    onUpdate: (noteId: number, content: string) => Promise<void>;
+    submissions?: SubmissionOption[];
+    defaultSubmissionId?: number | null;
+    enablePinning?: boolean;
+    onAdd: (
+      content: string,
+      jobApplicationId?: number | null,
+      pinned?: boolean,
+    ) => Promise<void>;
+    onUpdate: (
+      noteId: number,
+      content: string,
+      jobApplicationId?: number | null,
+      pinned?: boolean,
+    ) => Promise<void>;
     onDelete: (noteId: number) => Promise<void>;
   }
 
@@ -24,16 +43,41 @@
     placeholder = "Add a timestamped note...",
     entityKey,
     notes,
+    submissions = [],
+    defaultSubmissionId = null,
+    enablePinning = false,
     onAdd,
     onUpdate,
     onDelete,
   }: Props = $props();
 
   let noteDraft = $state("");
+  let noteSubmissionId = $state<number | null>(null);
+  let notePinned = $state(false);
   let savingNote = $state(false);
   let editingNoteId = $state<number | null>(null);
   let editingNoteContent = $state("");
+  let editingNoteSubmissionId = $state<number | null>(null);
+  let editingNotePinned = $state(false);
+  let highlightedNoteId = $state<number | null>(null);
   let noteTextareaEl: HTMLTextAreaElement | undefined = $state();
+
+  $effect(() => {
+    const targetId = ats.pendingScrollToNoteId;
+    if (targetId !== null && notes.some((n) => n.id === targetId)) {
+      ats.pendingScrollToNoteId = null;
+      highlightedNoteId = targetId;
+      requestAnimationFrame(() => {
+        document.getElementById(`note-${targetId}`)?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      });
+      setTimeout(() => {
+        if (highlightedNoteId === targetId) highlightedNoteId = null;
+      }, 1800);
+    }
+  });
 
   $effect(() => {
     if (ats.pendingFocusNote && noteTextareaEl) {
@@ -48,9 +92,18 @@
   $effect(() => {
     void entityKey;
     noteDraft = "";
+    noteSubmissionId = defaultSubmissionId ?? null;
+    notePinned = false;
     editingNoteId = null;
     editingNoteContent = "";
+    editingNoteSubmissionId = null;
+    editingNotePinned = false;
   });
+
+  function submissionLabel(appId: number | null | undefined): string | null {
+    if (appId == null) return null;
+    return submissions.find((s) => s.id === appId)?.label ?? null;
+  }
 
   function formatTimestamp(iso: string): string {
     try {
@@ -71,8 +124,9 @@
     if (!noteDraft.trim()) return;
     savingNote = true;
     try {
-      await onAdd(noteDraft);
+      await onAdd(noteDraft, noteSubmissionId, notePinned);
       noteDraft = "";
+      notePinned = false;
     } finally {
       savingNote = false;
     }
@@ -80,9 +134,20 @@
 
   async function saveNoteEdit(noteId: number) {
     if (!editingNoteContent.trim()) return;
-    await onUpdate(noteId, editingNoteContent);
+    await onUpdate(noteId, editingNoteContent, editingNoteSubmissionId, editingNotePinned);
     editingNoteId = null;
     editingNoteContent = "";
+    editingNoteSubmissionId = null;
+    editingNotePinned = false;
+  }
+
+  async function togglePin(note: NoteItem) {
+    await onUpdate(
+      note.id,
+      note.content,
+      note.job_application_id ?? null,
+      !note.pinned,
+    );
   }
 </script>
 
@@ -99,54 +164,140 @@
       {placeholder}
       class="w-full rounded-md border border-surface-1 bg-base p-2 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
     ></textarea>
-    <button
-      type="submit"
-      disabled={savingNote || !noteDraft.trim()}
-      class="self-end cursor-pointer rounded-md bg-blue px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
-    >
-      {savingNote ? "Saving..." : "Add Note"}
-    </button>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        {#if submissions.length > 0}
+          <select
+            bind:value={noteSubmissionId}
+            aria-label="Tag note with submission"
+            class="max-w-52 rounded border border-surface-1 bg-base px-2 py-1 text-[0.6875rem] text-subtext-1 focus:border-blue focus:outline-none"
+          >
+            <option value={null}>General note</option>
+            {#each submissions as sub (sub.id)}
+              <option value={sub.id}>{sub.label}</option>
+            {/each}
+          </select>
+        {/if}
+        {#if enablePinning}
+          <button
+            type="button"
+            onclick={() => (notePinned = !notePinned)}
+            title={notePinned ? "Unpin new note" : "Pin new note"}
+            class={`inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
+              notePinned
+                ? "border-amber/50 bg-amber/15 font-semibold text-amber"
+                : "border-surface-1 bg-base text-overlay-0 hover:text-subtext-1"
+            }`}
+          >
+            <Pin class="size-3" />
+            <span>{notePinned ? "Pinned" : "Pin"}</span>
+          </button>
+        {/if}
+      </div>
+      <button
+        type="submit"
+        disabled={savingNote || !noteDraft.trim()}
+        class="ml-auto cursor-pointer rounded-md bg-blue px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
+      >
+        {savingNote ? "Saving..." : "Add Note"}
+      </button>
+    </div>
   </form>
 
   <div class="space-y-2">
     {#each notes as note (note.id)}
-      <div class="rounded-md border border-surface-0 bg-base p-2.5 text-xs">
+      {@const tagLabel = submissionLabel(note.job_application_id)}
+      <div
+        id={`note-${note.id}`}
+        class={`rounded-md border bg-base p-2.5 text-xs transition-shadow ${
+          highlightedNoteId === note.id
+            ? "border-blue ring-2 ring-blue/50"
+            : note.pinned
+              ? "border-amber/40 bg-amber/5"
+              : "border-surface-0"
+        }`}
+      >
         {#if editingNoteId === note.id}
           <textarea
             rows="2"
             bind:value={editingNoteContent}
             class="w-full rounded border border-surface-1 bg-mantle p-1.5 text-xs text-text focus:border-blue focus:outline-none"
           ></textarea>
-          <div class="mt-1.5 flex justify-end gap-1.5">
-            <button
-              type="button"
-              onclick={() => {
-                editingNoteId = null;
-                editingNoteContent = "";
-              }}
-              class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] text-subtext-1 hover:bg-surface-1"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={!editingNoteContent.trim()}
-              onclick={() => void saveNoteEdit(note.id)}
-              class="cursor-pointer rounded bg-green px-2.5 py-0.5 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
-            >
-              Save
-            </button>
+          <div class="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+            {#if submissions.length > 0}
+              <select
+                bind:value={editingNoteSubmissionId}
+                aria-label="Edit note submission tag"
+                class="max-w-52 rounded border border-surface-1 bg-mantle px-2 py-0.5 text-[0.6875rem] text-subtext-1 focus:border-blue focus:outline-none"
+              >
+                <option value={null}>General note</option>
+                {#each submissions as sub (sub.id)}
+                  <option value={sub.id}>{sub.label}</option>
+                {/each}
+              </select>
+            {/if}
+            <div class="ml-auto flex gap-1.5">
+              <button
+                type="button"
+                onclick={() => {
+                  editingNoteId = null;
+                  editingNoteContent = "";
+                  editingNoteSubmissionId = null;
+                  editingNotePinned = false;
+                }}
+                class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] text-subtext-1 hover:bg-surface-1"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!editingNoteContent.trim()}
+                onclick={() => void saveNoteEdit(note.id)}
+                class="cursor-pointer rounded bg-green px-2.5 py-0.5 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
+              >
+                Save
+              </button>
+            </div>
           </div>
         {:else}
+          {#if note.pinned || tagLabel}
+            <div class="mb-1.5 flex flex-wrap items-center gap-1.5">
+              {#if note.pinned}
+                <span class="inline-flex items-center gap-1 rounded bg-amber/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-amber">
+                  <Pin class="size-2.5" />
+                  <span>Pinned</span>
+                </span>
+              {/if}
+              {#if tagLabel}
+                <span class="inline-flex items-center rounded bg-blue/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-blue">
+                  {tagLabel}
+                </span>
+              {/if}
+            </div>
+          {/if}
           <p class="whitespace-pre-wrap text-subtext-1">{note.content}</p>
           <div class="mt-1.5 flex items-center justify-between text-[0.625rem] text-overlay-0">
             <span>{formatTimestamp(note.created_at)}</span>
             <div class="flex items-center gap-2">
+              {#if enablePinning}
+                <button
+                  type="button"
+                  onclick={() => void togglePin(note)}
+                  class={`inline-flex cursor-pointer items-center gap-1 font-medium hover:underline ${
+                    note.pinned ? "text-amber" : "text-overlay-0 hover:text-subtext-1"
+                  }`}
+                >
+                  <Pin class="size-2.5" />
+                  <span>{note.pinned ? "Unpin" : "Pin"}</span>
+                </button>
+              {/if}
               <button
                 type="button"
                 onclick={() => {
                   editingNoteId = note.id;
                   editingNoteContent = note.content;
+                  editingNoteSubmissionId = note.job_application_id ?? null;
+                  editingNotePinned = Boolean(note.pinned);
                 }}
                 class="inline-flex cursor-pointer items-center gap-1 font-medium text-blue hover:underline"
               >

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowRight, Search, SlidersHorizontal, Star, X } from "@lucide/svelte";
+  import { ArrowRight, ChevronDown, ChevronUp, Pin, Search, SlidersHorizontal, Star, StickyNote, X } from "@lucide/svelte";
   import { api, type CandidateBoardCard, type StageType } from "../lib/api";
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
@@ -7,6 +7,14 @@
   import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
 
   let draggingApplicationId = $state<number | null>(null);
+  let expandedNoteCards = $state<Record<number, boolean>>({});
+
+  function toggleCardNotes(applicationId: number) {
+    expandedNoteCards = {
+      ...expandedNoteCards,
+      [applicationId]: !expandedNoteCards[applicationId],
+    };
+  }
   let focusedCandidateId = $state<number | null>(null);
   let dragOverStageId = $state<number | null>(null);
   let dropInsertIndex = $state<number | null>(null);
@@ -519,7 +527,27 @@
                   {/if}
 
                   <div class="mt-2.5 flex items-center justify-between border-t border-surface-0/70 pt-2 text-[0.6875rem] text-overlay-0">
-                    <span>{card.days_in_stage}d in stage</span>
+                    <div class="flex items-center gap-2">
+                      <span>{card.days_in_stage}d in stage</span>
+                      {#if card.notes && card.notes.length > 0}
+                        <button
+                          type="button"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            toggleCardNotes(card.application_id);
+                          }}
+                          class="inline-flex cursor-pointer items-center gap-1 rounded bg-surface-0/80 px-1.5 py-0.5 text-[0.625rem] font-medium text-subtext-1 transition hover:bg-surface-1"
+                        >
+                          <StickyNote class="size-2.5 text-blue" />
+                          <span>{card.notes.length}</span>
+                          {#if expandedNoteCards[card.application_id]}
+                            <ChevronUp class="size-2.5" />
+                          {:else}
+                            <ChevronDown class="size-2.5" />
+                          {/if}
+                        </button>
+                      {/if}
+                    </div>
                     {#if nextId !== null}
                       <button
                         type="button"
@@ -534,6 +562,40 @@
                       </button>
                     {/if}
                   </div>
+                  {#if expandedNoteCards[card.application_id] && card.notes && card.notes.length > 0}
+                    <div
+                      class="mt-2 space-y-1.5 border-t border-surface-0/70 pt-2"
+                      onclick={(e) => e.stopPropagation()}
+                      onkeydown={(e) => e.stopPropagation()}
+                      role="presentation"
+                    >
+                      {#each card.notes as note (note.id)}
+                        <button
+                          type="button"
+                          onclick={() => {
+                            ats.pendingScrollToNoteId = note.id;
+                            void ats.selectCandidate(card.candidate_profile_id);
+                          }}
+                          class={`block w-full cursor-pointer rounded border px-2 py-1.5 text-left text-[0.6875rem] transition hover:border-blue/50 ${note.pinned ? "border-amber/40 bg-amber/5" : "border-surface-0 bg-mantle/60"}`}
+                        >
+                          <div class="mb-0.5 flex items-center gap-1.5">
+                            {#if note.pinned}
+                              <span class="inline-flex items-center gap-0.5 text-[0.625rem] font-semibold text-amber">
+                                <Pin class="size-2.5" />
+                                <span>Pinned</span>
+                              </span>
+                            {/if}
+                            {#if note.job_application_id === card.application_id}
+                              <span class="rounded bg-blue/12 px-1 py-0.2 text-[0.625rem] font-medium text-blue">
+                                This job
+                              </span>
+                            {/if}
+                          </div>
+                          <p class="line-clamp-3 whitespace-pre-wrap text-subtext-1">{note.content}</p>
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
                 </div>
               {/each}
 

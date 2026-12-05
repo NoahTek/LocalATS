@@ -246,11 +246,13 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         c1.id,
         None,
         "Initial recruiter screening completed. Excellent track record in brand building and GTM.",
+        false,
     );
     let _ = db.add_note(
         c4.id,
         None,
         "Backend architecture interview passed: deep understanding of distributed systems, concurrency, and SQLite WAL.",
+        false,
     );
 
     Ok(())

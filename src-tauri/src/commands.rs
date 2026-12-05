@@ -275,8 +275,15 @@ pub fn add_note(
     candidate_id: i64,
     job_application_id: Option<i64>,
     content: String,
+    pinned: Option<bool>,
 ) -> Result<CandidateNote, String> {
-    ats::add_note(&db, candidate_id, job_application_id, &content)
+    ats::add_note(
+        &db,
+        candidate_id,
+        job_application_id,
+        &content,
+        pinned.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
@@ -284,8 +291,16 @@ pub fn update_note(
     db: State<'_, Database>,
     note_id: i64,
     content: String,
+    job_application_id: Option<i64>,
+    pinned: Option<bool>,
 ) -> Result<CandidateNote, String> {
-    ats::update_note(&db, note_id, &content)
+    ats::update_note(
+        &db,
+        note_id,
+        &content,
+        job_application_id,
+        pinned.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
@@ -472,8 +487,8 @@ mod tests {
         let candidates = db.list_candidate_profiles(None).unwrap();
         let cand_id = candidates[0].id;
 
-        assert!(ats::add_note(&db, cand_id, None, "   ").is_err());
-        let note = ats::add_note(&db, cand_id, None, "  Strong fit  ").unwrap();
+        assert!(ats::add_note(&db, cand_id, None, "   ", false).is_err());
+        let note = ats::add_note(&db, cand_id, None, "  Strong fit  ", false).unwrap();
         assert_eq!(note.content, "Strong fit");
 
         let details = ats::get_candidate_details(&db, cand_id).unwrap().unwrap();
@@ -515,8 +530,8 @@ mod tests {
         assert!(hits.iter().any(|c| c.id == target.id));
 
         // Note edit and delete
-        let note = ats::add_note(&db, target.id, None, "Initial note").unwrap();
-        let edited_note = ats::update_note(&db, note.id, "Edited note").unwrap();
+        let note = ats::add_note(&db, target.id, None, "Initial note", false).unwrap();
+        let edited_note = ats::update_note(&db, note.id, "Edited note", None, false).unwrap();
         assert_eq!(edited_note.content, "Edited note");
         db.delete_note(note.id).unwrap();
         let details = ats::get_candidate_details(&db, target.id).unwrap().unwrap();

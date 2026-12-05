@@ -54,6 +54,7 @@ class AtsStore {
   currentTab = $state<AppTab>("overview");
   inspectorEntity = $state<InspectorEntity>("talent");
   inspectorTab = $state<InspectorTab>("summary");
+  pendingScrollToNoteId = $state<number | null>(null);
   loading = $state(false);
   ingesting = $state(false);
   ingestingMessage = $state<string | null>(null);
@@ -680,9 +681,14 @@ class AtsStore {
     }
   }
 
-  async addQuickNote(candidateId: number, content: string) {
+  async addQuickNote(
+    candidateId: number,
+    content: string,
+    jobApplicationId?: number | null,
+    pinned = false,
+  ) {
     try {
-      await api.addNote(candidateId, content);
+      await api.addNote(candidateId, content, jobApplicationId ?? null, pinned);
       await this.refreshCachedCandidate(candidateId);
       this.showNotice("success", "Note saved.");
     } catch (e) {
@@ -690,9 +696,15 @@ class AtsStore {
     }
   }
 
-  async updateNote(candidateId: number, noteId: number, content: string) {
+  async updateNote(
+    candidateId: number,
+    noteId: number,
+    content: string,
+    jobApplicationId?: number | null,
+    pinned = false,
+  ) {
     try {
-      await api.updateNote(noteId, content);
+      await api.updateNote(noteId, content, jobApplicationId ?? null, pinned);
       await this.refreshCachedCandidate(candidateId);
       this.showNotice("success", "Note updated.");
     } catch (e) {

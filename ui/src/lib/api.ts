@@ -233,6 +233,7 @@ export interface CandidateBoardCard {
   stage_position: number;
   applied_at: string;
   days_in_stage: number;
+  notes: CandidateNote[];
 }
 
 export interface SubmissionDetail {
@@ -254,6 +255,7 @@ export interface CandidateNote {
   candidate_profile_id: number;
   job_application_id: number | null;
   content: string;
+  pinned: boolean;
   created_at: string;
 }
 
@@ -542,22 +544,43 @@ export const api = {
       ? tauriInvoke<CandidateDetails | null>("get_candidate_details", { candidateId })
       : apiFetch<CandidateDetails | null>(`/api/candidates/${candidateId}`),
 
-  addNote: (candidateId: number, content: string, jobApplicationId?: number | null) =>
+  addNote: (
+    candidateId: number,
+    content: string,
+    jobApplicationId?: number | null,
+    pinned = false,
+  ) =>
     isTauri
       ? tauriInvoke<CandidateNote>("add_note", {
           candidateId,
           jobApplicationId: jobApplicationId ?? null,
           content,
+          pinned,
         })
       : apiJson<CandidateNote>(`/api/candidates/${candidateId}/notes`, "POST", {
           job_application_id: jobApplicationId ?? null,
           content,
+          pinned,
         }),
 
-  updateNote: (noteId: number, content: string) =>
+  updateNote: (
+    noteId: number,
+    content: string,
+    jobApplicationId?: number | null,
+    pinned = false,
+  ) =>
     isTauri
-      ? tauriInvoke<CandidateNote>("update_note", { noteId, content })
-      : apiJson<CandidateNote>(`/api/notes/${noteId}`, "PATCH", { content }),
+      ? tauriInvoke<CandidateNote>("update_note", {
+          noteId,
+          content,
+          jobApplicationId: jobApplicationId ?? null,
+          pinned,
+        })
+      : apiJson<CandidateNote>(`/api/notes/${noteId}`, "PATCH", {
+          content,
+          job_application_id: jobApplicationId ?? null,
+          pinned,
+        }),
 
   deleteNote: (noteId: number) =>
     isTauri

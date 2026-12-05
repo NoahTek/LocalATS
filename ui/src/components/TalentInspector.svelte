@@ -644,8 +644,18 @@
           placeholder="Add screening note, salary expectations, notice period..."
           entityKey={profile.id}
           {notes}
-          onAdd={(content) => ats.addQuickNote(profile.id, content)}
-          onUpdate={(noteId, content) => ats.updateNote(profile.id, noteId, content)}
+          submissions={submissions.map((s) => ({
+            id: s.application_id,
+            label: `${s.job_title} — ${s.client_name}`,
+          }))}
+          defaultSubmissionId={ats.currentTab === "pipeline" && ats.selectedJobId != null
+            ? (submissions.find((s) => s.job_id === ats.selectedJobId)?.application_id ?? null)
+            : null}
+          enablePinning={true}
+          onAdd={(content, jobApplicationId, pinned) =>
+            ats.addQuickNote(profile.id, content, jobApplicationId, pinned)}
+          onUpdate={(noteId, content, jobApplicationId, pinned) =>
+            ats.updateNote(profile.id, noteId, content, jobApplicationId, pinned)}
           onDelete={(noteId) => ats.deleteNote(profile.id, noteId)}
         />
       </div>

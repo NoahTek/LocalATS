@@ -81,6 +81,10 @@ impl Database {
             "ALTER TABLE candidate_profiles ADD COLUMN source_id INTEGER REFERENCES candidate_sources(id)",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         // Backfill any existing candidate_profiles.source strings into candidate_sources and link source_id
         let _ = conn.execute(
             r#"
@@ -985,6 +989,28 @@ impl Database {
 
     pub fn delete_job_application(&self, id: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
+        let submission_label: Option<String> = conn
+            .query_row(
+                r#"
+                SELECT j.title || ' — ' || c.name
+                FROM job_applications ja
+                JOIN jobs j ON j.id = ja.job_id
+                JOIN clients c ON c.id = j.client_id
+                WHERE ja.id = ?1
+                "#,
+                params![id],
+                |row| row.get(0),
+            )
+            .ok();
+
+        if let Some(label) = submission_label {
+            let prefix = format!("[Deleted submission: {}]\n", label);
+            conn.execute(
+                "UPDATE candidate_notes SET content = ?1 || content WHERE job_application_id = ?2",
+                params![prefix, id],
+            )?;
+        }
+
         let affected = conn.execute("DELETE FROM job_applications WHERE id = ?1", params![id])?;
         if affected == 0 {
             anyhow::bail!("Job application {} not found", id);
@@ -1772,7 +1798,7 @@ impl Database {
             "#,
         )?;
 
-        let cards = stmt.query_map(params![job_id], |row| {
+        let mut cards = stmt.query_map(params![job_id], |row| {
             Ok(CandidateBoardCard {
                 application_id: row.get(0)?,
                 candidate_profile_id: row.get(1)?,
@@ -1787,8 +1813,55 @@ impl Database {
                 stage_position: row.get(10)?,
                 applied_at: row.get(11)?,
                 days_in_stage: row.get(12)?,
+                notes: Vec::new(),
             })
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
+
+        if !cards.is_empty() {
+            let mut note_stmt = conn.prepare(
+                r#"
+                SELECT n.id, n.candidate_profile_id, n.job_application_id, n.content, n.pinned, n.created_at
+                FROM candidate_notes n
+                WHERE n.candidate_profile_id IN (
+                    SELECT a.candidate_profile_id
+                    FROM job_applications a
+                    WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
+                )
+                AND (
+                    n.pinned = 1
+                    OR n.job_application_id IN (
+                        SELECT a.id
+                        FROM job_applications a
+                        WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
+                    )
+                )
+                ORDER BY n.pinned DESC, n.created_at DESC
+                "#,
+            )?;
+            let all_notes = note_stmt
+                .query_map(params![job_id], |row| {
+                    Ok(CandidateNote {
+                        id: row.get(0)?,
+                        candidate_profile_id: row.get(1)?,
+                        job_application_id: row.get(2)?,
+                        content: row.get(3)?,
+                        pinned: row.get::<_, i64>(4)? != 0,
+                        created_at: row.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            for card in &mut cards {
+                card.notes = all_notes
+                    .iter()
+                    .filter(|n| {
+                        n.candidate_profile_id == card.candidate_profile_id
+                            && (n.pinned || n.job_application_id == Some(card.application_id))
+                    })
+                    .cloned()
+                    .collect();
+            }
+        }
 
         Ok(cards)
     }
@@ -1933,20 +2006,21 @@ impl Database {
         candidate_profile_id: i64,
         job_application_id: Option<i64>,
         content: &str,
+        pinned: bool,
     ) -> Result<CandidateNote> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
-            INSERT INTO candidate_notes (candidate_profile_id, job_application_id, content)
-            VALUES (?1, ?2, ?3)
+            INSERT INTO candidate_notes (candidate_profile_id, job_application_id, content, pinned)
+            VALUES (?1, ?2, ?3, ?4)
             "#,
-            params![candidate_profile_id, job_application_id, content],
+            params![candidate_profile_id, job_application_id, content, pinned as i64],
         )?;
 
         let id = conn.last_insert_rowid();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, candidate_profile_id, job_application_id, content, created_at
+            SELECT id, candidate_profile_id, job_application_id, content, pinned, created_at
             FROM candidate_notes WHERE id = ?1
             "#,
         )?;
@@ -1957,18 +2031,25 @@ impl Database {
                 candidate_profile_id: row.get(1)?,
                 job_application_id: row.get(2)?,
                 content: row.get(3)?,
-                created_at: row.get(4)?,
+                pinned: row.get::<_, i64>(4)? != 0,
+                created_at: row.get(5)?,
             })
         })?;
 
         Ok(note)
     }
 
-    pub fn update_note(&self, note_id: i64, content: &str) -> Result<CandidateNote> {
+    pub fn update_note(
+        &self,
+        note_id: i64,
+        content: &str,
+        job_application_id: Option<i64>,
+        pinned: bool,
+    ) -> Result<CandidateNote> {
         let conn = self.conn.lock().unwrap();
         let affected = conn.execute(
-            "UPDATE candidate_notes SET content = ?1 WHERE id = ?2",
-            params![content, note_id],
+            "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3 WHERE id = ?4",
+            params![content, job_application_id, pinned as i64, note_id],
         )?;
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
@@ -1976,7 +2057,7 @@ impl Database {
 
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, candidate_profile_id, job_application_id, content, created_at
+            SELECT id, candidate_profile_id, job_application_id, content, pinned, created_at
             FROM candidate_notes WHERE id = ?1
             "#,
         )?;
@@ -1986,7 +2067,8 @@ impl Database {
                 candidate_profile_id: row.get(1)?,
                 job_application_id: row.get(2)?,
                 content: row.get(3)?,
-                created_at: row.get(4)?,
+                pinned: row.get::<_, i64>(4)? != 0,
+                created_at: row.get(5)?,
             })
         })?;
         Ok(note)
@@ -2005,10 +2087,10 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, candidate_profile_id, job_application_id, content, created_at
+            SELECT id, candidate_profile_id, job_application_id, content, pinned, created_at
             FROM candidate_notes
             WHERE candidate_profile_id = ?1
-            ORDER BY created_at DESC
+            ORDER BY pinned DESC, created_at DESC
             "#,
         )?;
 
@@ -2018,7 +2100,8 @@ impl Database {
                 candidate_profile_id: row.get(1)?,
                 job_application_id: row.get(2)?,
                 content: row.get(3)?,
-                created_at: row.get(4)?,
+                pinned: row.get::<_, i64>(4)? != 0,
+                created_at: row.get(5)?,
             })
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
 

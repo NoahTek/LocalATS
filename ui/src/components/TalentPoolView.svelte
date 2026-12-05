@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BriefcaseBusiness, Download, FileUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
+  import { BriefcaseBusiness, Download, FileUp, Mail, Pencil, Phone, Search, Send, Trash2, UserPlus, X } from "@lucide/svelte";
   import { isTauri, type CandidateProfile } from "../lib/api";
   import { formatDate, parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
@@ -17,6 +17,21 @@
 
   let selectedIds = $state<Set<number>>(new Set());
   let tagFilter = $state<string | null>(null);
+  let talentSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function handleTalentSearchInput(value: string) {
+    ats.searchQuery = value;
+    if (talentSearchTimer) clearTimeout(talentSearchTimer);
+    talentSearchTimer = setTimeout(() => {
+      void ats.refreshTalentPool();
+    }, 180);
+  }
+
+  function clearTalentSearch() {
+    if (talentSearchTimer) clearTimeout(talentSearchTimer);
+    ats.searchQuery = "";
+    void ats.refreshTalentPool();
+  }
   let lastAnchorId = $state<number | null>(null);
   let focusedCandidateId = $state<number | null>(null);
   let confirmBulkDelete = $state(false);
@@ -357,9 +372,30 @@
     </div>
   </div>
 
-  <!-- Source & Tag Filter Dropdowns + Count -->
+  <!-- Search, Source & Tag Filter Dropdowns + Count -->
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="flex flex-wrap items-center gap-3">
+      <div class="relative flex w-64 items-center">
+        <Search class="pointer-events-none absolute left-2.5 size-3.5 text-overlay-0" />
+        <input
+          type="text"
+          value={ats.searchQuery}
+          placeholder="Search CVs, skills, notes..."
+          oninput={(e) => handleTalentSearchInput((e.currentTarget as HTMLInputElement).value)}
+          class="w-full rounded-md border border-surface-1 bg-mantle py-1 pr-7 pl-8 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+        />
+        {#if ats.searchQuery.trim().length > 0}
+          <button
+            type="button"
+            onclick={clearTalentSearch}
+            class="absolute right-2 cursor-pointer text-overlay-0 hover:text-text"
+            aria-label="Clear talent pool search"
+          >
+            <X class="size-3.5" />
+          </button>
+        {/if}
+      </div>
+
       <label class="flex items-center gap-2 text-xs text-subtext-0">
         <span>Source</span>
         <select

@@ -193,6 +193,75 @@ pub fn delete_candidate_resume(
 }
 
 #[tauri::command]
+pub fn save_text_file(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_sources(
+    db: State<'_, Database>,
+) -> Result<Vec<localats_core::models::CandidateSource>, String> {
+    db.list_candidate_sources().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn create_source(
+    db: State<'_, Database>,
+    label: String,
+) -> Result<localats_core::models::CandidateSource, String> {
+    db.create_candidate_source(&label).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn update_source(
+    db: State<'_, Database>,
+    source_id: i64,
+    label: String,
+) -> Result<localats_core::models::CandidateSource, String> {
+    db.update_candidate_source(source_id, &label).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn delete_source(
+    db: State<'_, Database>,
+    source_id: i64,
+) -> Result<(), String> {
+    db.delete_candidate_source(source_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn list_tags(
+    db: State<'_, Database>,
+) -> Result<Vec<localats_core::models::TagRecord>, String> {
+    db.list_tags().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn create_tag(
+    db: State<'_, Database>,
+    name: String,
+) -> Result<localats_core::models::TagRecord, String> {
+    db.create_tag(&name).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn update_tag(
+    db: State<'_, Database>,
+    tag_id: i64,
+    name: String,
+) -> Result<localats_core::models::TagRecord, String> {
+    db.update_tag(tag_id, &name).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn delete_tag(
+    db: State<'_, Database>,
+    tag_id: i64,
+) -> Result<(), String> {
+    db.delete_tag(tag_id).map_err(err_str)
+}
+
+#[tauri::command]
 pub fn get_candidate_details(
     db: State<'_, Database>,
     candidate_id: i64,

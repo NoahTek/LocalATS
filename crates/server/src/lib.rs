@@ -184,6 +184,10 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/candidates/retag", post(retag_all_candidates_handler))
         .route("/notes/{id}", patch(update_note).delete(delete_note))
         .route("/talent-pool", get(query_talent_pool))
+        .route("/sources", get(list_sources).post(create_source))
+        .route("/sources/{id}", patch(update_source).delete(delete_source))
+        .route("/tags", get(list_tags).post(create_tag))
+        .route("/tags/{id}", patch(update_tag).delete(delete_tag))
         .route("/resumes/{id}", delete(delete_candidate_resume))
         .route(
             "/resumes/ingest",
@@ -654,6 +658,120 @@ async fn delete_candidate_resume(
     let db = state.db.clone();
     run_blocking(move || {
         ats::delete_candidate_resume(&db, resume_id).map_err(ApiError::bad_request)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct SourceLabelPayload {
+    label: String,
+}
+
+async fn list_sources(
+    State(state): State<ServerState>,
+) -> Result<Json<Vec<localats_core::models::CandidateSource>>, ApiError> {
+    let db = state.db.clone();
+    let sources = run_blocking(move || {
+        db.list_candidate_sources()
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(sources))
+}
+
+async fn create_source(
+    State(state): State<ServerState>,
+    Json(payload): Json<SourceLabelPayload>,
+) -> Result<Json<localats_core::models::CandidateSource>, ApiError> {
+    let db = state.db.clone();
+    let source = run_blocking(move || {
+        db.create_candidate_source(&payload.label)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(Json(source))
+}
+
+async fn update_source(
+    State(state): State<ServerState>,
+    AxumPath(source_id): AxumPath<i64>,
+    Json(payload): Json<SourceLabelPayload>,
+) -> Result<Json<localats_core::models::CandidateSource>, ApiError> {
+    let db = state.db.clone();
+    let source = run_blocking(move || {
+        db.update_candidate_source(source_id, &payload.label)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(Json(source))
+}
+
+async fn delete_source(
+    State(state): State<ServerState>,
+    AxumPath(source_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        db.delete_candidate_source(source_id)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct TagNamePayload {
+    name: String,
+}
+
+async fn list_tags(
+    State(state): State<ServerState>,
+) -> Result<Json<Vec<localats_core::models::TagRecord>>, ApiError> {
+    let db = state.db.clone();
+    let tags = run_blocking(move || {
+        db.list_tags()
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(tags))
+}
+
+async fn create_tag(
+    State(state): State<ServerState>,
+    Json(payload): Json<TagNamePayload>,
+) -> Result<Json<localats_core::models::TagRecord>, ApiError> {
+    let db = state.db.clone();
+    let tag = run_blocking(move || {
+        db.create_tag(&payload.name)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(Json(tag))
+}
+
+async fn update_tag(
+    State(state): State<ServerState>,
+    AxumPath(tag_id): AxumPath<i64>,
+    Json(payload): Json<TagNamePayload>,
+) -> Result<Json<localats_core::models::TagRecord>, ApiError> {
+    let db = state.db.clone();
+    let tag = run_blocking(move || {
+        db.update_tag(tag_id, &payload.name)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(Json(tag))
+}
+
+async fn delete_tag(
+    State(state): State<ServerState>,
+    AxumPath(tag_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        db.delete_tag(tag_id)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

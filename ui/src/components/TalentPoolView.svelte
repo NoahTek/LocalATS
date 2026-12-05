@@ -1,19 +1,37 @@
 <script lang="ts">
-  import { BriefcaseBusiness, FileUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
-  import type { CandidateProfile } from "../lib/api";
+  import { BriefcaseBusiness, Download, FileUp, Mail, Pencil, Phone, Search, Send, Trash2, UserPlus, X } from "@lucide/svelte";
+  import { isTauri, type CandidateProfile } from "../lib/api";
   import { formatDate, parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
 
-  const sourceFilters: { value: string | null; label: string }[] = [
-    { value: null, label: "All Sources" },
-    { value: "naukri", label: "Naukri" },
-    { value: "direct", label: "Direct" },
-    { value: "bulk_sourcing", label: "Bulk Sourcing" },
-    { value: "resume_ingestion", label: "CV Ingest" },
-  ];
+  const availableSources = $derived.by(() => {
+    const map = new Map<string, string>(ats.sources.map((s) => [s.key, s.label]));
+    for (const c of ats.talentPool) {
+      if (c.source && !map.has(c.source)) {
+        map.set(c.source, c.source);
+      }
+    }
+    return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
+  });
 
   let selectedIds = $state<Set<number>>(new Set());
+  let tagFilter = $state<string | null>(null);
+  let talentSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function handleTalentSearchInput(value: string) {
+    ats.searchQuery = value;
+    if (talentSearchTimer) clearTimeout(talentSearchTimer);
+    talentSearchTimer = setTimeout(() => {
+      void ats.refreshTalentPool();
+    }, 180);
+  }
+
+  function clearTalentSearch() {
+    if (talentSearchTimer) clearTimeout(talentSearchTimer);
+    ats.searchQuery = "";
+    void ats.refreshTalentPool();
+  }
   let lastAnchorId = $state<number | null>(null);
   let focusedCandidateId = $state<number | null>(null);
   let confirmBulkDelete = $state(false);
@@ -32,7 +50,15 @@
   let editTags = $state("");
   let editTagMode = $state<"append" | "replace">("append");
 
-  const visibleIds = $derived(ats.talentPool.map((c) => c.id));
+  const displayedCandidates = $derived(
+    tagFilter
+      ? ats.talentPool.filter((c) =>
+          parseTags(c.tags).some((t) => t.toLowerCase() === tagFilter!.toLowerCase())
+        )
+      : ats.talentPool
+  );
+
+  const visibleIds = $derived(displayedCandidates.map((c) => c.id));
   const selectionActive = $derived(selectedIds.size > 0);
   const selectedVisibleCount = $derived(
     visibleIds.filter((id) => selectedIds.has(id)).length
@@ -164,6 +190,110 @@
     }
   }
 
+  function csvEscape(value: string | number | null | undefined): string {
+    const str = value === null || value === undefined ? "" : String(value);
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  async function exportSelectedCsv() {
+    const selected = ats.talentPool.filter((c) => selectedIds.has(c.id));
+    if (selected.length === 0) return;
+
+    const headers = [
+      "First Name",
+      "Last Name",
+      "Title",
+      "Company",
+      "Email",
+      "Phone",
+      "LinkedIn",
+      "Source",
+      "Skills & Tags",
+      "Submissions",
+      "Date Added",
+    ];
+    const rows = selected.map((c) =>
+      [
+        c.first_name,
+        c.last_name,
+        c.current_title,
+        c.current_company,
+        c.email,
+        c.phone,
+        c.linkedin_url,
+        c.source,
+        c.tags,
+        c.submission_count,
+        c.created_at,
+      ]
+        .map(csvEscape)
+        .join(",")
+    );
+    const csv = [headers.join(","), ...rows].join("\r\n");
+    const suggestedName = `localats-candidates-${new Date().toISOString().slice(0, 10)}.csv`;
+
+    if (isTauri) {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const { invoke } = await import("@tauri-apps/api/core");
+      const chosenPath = await save({
+        defaultPath: suggestedName,
+        filters: [{ name: "CSV", extensions: ["csv"] }],
+      });
+      if (!chosenPath) return;
+      await invoke("save_text_file", { path: chosenPath, contents: csv });
+      ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
+      return;
+    }
+
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+
+    const picker = (
+      window as unknown as {
+        showSaveFilePicker?: (opts?: {
+          suggestedName?: string;
+          types?: { description?: string; accept: Record<string, string[]> }[];
+        }) => Promise<{
+          createWritable: () => Promise<{
+            write: (data: Blob) => Promise<void>;
+            close: () => Promise<void>;
+          }>;
+        }>;
+      }
+    ).showSaveFilePicker;
+
+    if (picker) {
+      try {
+        const handle = await picker({
+          suggestedName,
+          types: [{ description: "CSV File", accept: { "text/csv": [".csv"] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
+        return;
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") {
+          return;
+        }
+        // Fall through to standard download if picker fails
+      }
+    }
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = suggestedName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
+  }
+
   function sourceBadgeClass(source: string): string {
     switch (source) {
       case "naukri":
@@ -242,26 +372,66 @@
     </div>
   </div>
 
-  <!-- Source Filter Pills + Count -->
+  <!-- Search, Source & Tag Filter Dropdowns + Count -->
   <div class="flex flex-wrap items-center justify-between gap-2">
-    <div class="flex flex-wrap items-center gap-1.5">
-      {#each sourceFilters as item (item.label)}
-        {@const active = ats.sourceFilter === item.value}
-        <button
-          type="button"
-          onclick={() => void ats.setSourceFilter(item.value)}
-          class={`cursor-pointer rounded-md border px-2.5 py-1 text-xs transition ${
-            active
-              ? "border-blue bg-surface-0 font-semibold text-blue"
-              : "border-surface-0 bg-mantle text-subtext-0 hover:text-text"
-          }`}
+    <div class="flex flex-wrap items-center gap-3">
+      <div class="relative flex w-64 items-center">
+        <Search class="pointer-events-none absolute left-2.5 size-3.5 text-overlay-0" />
+        <input
+          type="text"
+          value={ats.searchQuery}
+          placeholder="Search CVs, skills, notes..."
+          oninput={(e) => handleTalentSearchInput((e.currentTarget as HTMLInputElement).value)}
+          class="w-full rounded-md border border-surface-1 bg-mantle py-1 pr-7 pl-8 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+        />
+        {#if ats.searchQuery.trim().length > 0}
+          <button
+            type="button"
+            onclick={clearTalentSearch}
+            class="absolute right-2 cursor-pointer text-overlay-0 hover:text-text"
+            aria-label="Clear talent pool search"
+          >
+            <X class="size-3.5" />
+          </button>
+        {/if}
+      </div>
+
+      <label class="flex items-center gap-2 text-xs text-subtext-0">
+        <span>Source</span>
+        <select
+          value={ats.sourceFilter ?? ""}
+          onchange={(e) => {
+            const val = (e.currentTarget as HTMLSelectElement).value;
+            void ats.setSourceFilter(val || null);
+          }}
+          class="cursor-pointer rounded-md border border-surface-1 bg-mantle px-2.5 py-1 text-xs text-text focus:border-blue focus:outline-none"
         >
-          {item.label}
-        </button>
-      {/each}
+          <option value="">All Sources</option>
+          {#each availableSources as item (item.value)}
+            <option value={item.value}>{item.label}</option>
+          {/each}
+        </select>
+      </label>
+
+      <label class="flex items-center gap-2 text-xs text-subtext-0">
+        <span>Skill / Tag</span>
+        <select
+          value={tagFilter ?? ""}
+          onchange={(e) => {
+            const val = (e.currentTarget as HTMLSelectElement).value;
+            tagFilter = val || null;
+          }}
+          class="cursor-pointer rounded-md border border-surface-1 bg-mantle px-2.5 py-1 text-xs text-text focus:border-blue focus:outline-none"
+        >
+          <option value="">All Tags</option>
+          {#each ats.tags as t (t.id)}
+            <option value={t.name}>{t.name} ({t.candidate_count})</option>
+          {/each}
+        </select>
+      </label>
     </div>
     <span class="text-xs text-overlay-0">
-      Showing {ats.talentPool.length} candidate{ats.talentPool.length === 1 ? "" : "s"}
+      Showing {displayedCandidates.length} candidate{displayedCandidates.length === 1 ? "" : "s"}
       {#if ats.searchQuery.trim()}
         for "{ats.searchQuery.trim()}"
       {/if}
@@ -323,6 +493,16 @@
           <span>Edit Selected</span>
         </button>
 
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onclick={exportSelectedCsv}
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
+        >
+          <Download class="size-3" />
+          <span>Export CSV</span>
+        </button>
+
         {#if confirmBulkDelete}
           <button
             type="button"
@@ -379,12 +559,12 @@
     </div>
 
     <div class="min-w-[800px]">
-      {#if ats.talentPool.length === 0}
+      {#if displayedCandidates.length === 0}
         <div class="p-8 text-center text-sm text-overlay-0">
           No candidates match your current search or filter.
         </div>
       {:else}
-        {#each ats.talentPool as candidate (candidate.id)}
+        {#each displayedCandidates as candidate (candidate.id)}
           {@const selected = focusedCandidateId === candidate.id}
           {@const checked = selectedIds.has(candidate.id)}
           {@const tags = parseTags(candidate.tags, 3)}

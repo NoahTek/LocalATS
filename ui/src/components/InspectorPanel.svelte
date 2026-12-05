@@ -2,6 +2,8 @@
   import {
     BriefcaseBusiness,
     Building2,
+    Maximize2,
+    Minimize2,
     PanelRightClose,
     PanelRightOpen,
     RotateCcw,
@@ -178,19 +180,21 @@
   </aside>
 {:else}
   <aside
-    class={`relative flex h-full shrink-0 flex-col overflow-hidden border-l border-surface-0 bg-mantle ${
-      isResizing ? "select-none" : ""
-    }`}
-    style:width={`${inspectorWidth}px`}
+    class={`relative flex h-full flex-col overflow-hidden border-l border-surface-0 bg-mantle ${
+      ats.inspectorMaximized ? "flex-1" : "shrink-0"
+    } ${isResizing ? "select-none" : ""}`}
+    style:width={ats.inspectorMaximized ? undefined : `${inspectorWidth}px`}
   >
-    <!-- Left-edge resize handle -->
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize inspector"
-      onpointerdown={startResize}
-      class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-blue/40"
-    ></div>
+    {#if !ats.inspectorMaximized}
+      <!-- Left-edge resize handle -->
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize inspector"
+        onpointerdown={startResize}
+        class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-blue/40"
+      ></div>
+    {/if}
 
     <!-- Inspector Bar Header -->
     <div class="flex items-center justify-between border-b border-surface-0 bg-mantle px-3 py-2">
@@ -198,7 +202,7 @@
         Inspector
       </span>
       <div class="flex items-center gap-1">
-        {#if inspectorWidth !== DEFAULT_WIDTH}
+        {#if !ats.inspectorMaximized && inspectorWidth !== DEFAULT_WIDTH}
           <button
             type="button"
             onclick={() => (inspectorWidth = DEFAULT_WIDTH)}
@@ -209,6 +213,19 @@
             <RotateCcw class="size-3.5" />
           </button>
         {/if}
+        <button
+          type="button"
+          onclick={() => ats.toggleInspectorMaximized()}
+          class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue"
+          title={ats.inspectorMaximized ? "Restore inspector size" : "Maximize inspector"}
+          aria-label={ats.inspectorMaximized ? "Restore inspector size" : "Maximize inspector"}
+        >
+          {#if ats.inspectorMaximized}
+            <Minimize2 class="size-3.5" />
+          {:else}
+            <Maximize2 class="size-3.5" />
+          {/if}
+        </button>
         <button
           type="button"
           onclick={() => ats.toggleInspector()}

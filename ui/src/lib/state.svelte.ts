@@ -5,6 +5,8 @@ import {
   type CandidateDetails,
   type CandidatePoolEntry,
   type CandidateResume,
+  type CandidateSource,
+  type TagRecord,
   type Client,
   type ClientNote,
   type CommitResumeItem,
@@ -62,6 +64,8 @@ class AtsStore {
   stages = $state<PipelineStage[]>([]);
   boardCards = $state<CandidateBoardCard[]>([]);
   talentPool = $state<CandidatePoolEntry[]>([]);
+  sources = $state<CandidateSource[]>([]);
+  tags = $state<TagRecord[]>([]);
 
   selectedClientId = $state<number | null>(null);
   selectedJobId = $state<number | null>(null);
@@ -137,8 +141,22 @@ class AtsStore {
     this.sidebarCollapsed = !this.sidebarCollapsed;
   }
 
+  inspectorMaximized = $state(false);
+
   toggleInspector() {
     this.inspectorCollapsed = !this.inspectorCollapsed;
+    if (this.inspectorCollapsed) {
+      this.inspectorMaximized = false;
+    }
+  }
+
+  toggleInspectorMaximized() {
+    this.inspectorMaximized = !this.inspectorMaximized;
+  }
+
+  selectTab(tab: AppTab) {
+    this.currentTab = tab;
+    this.inspectorMaximized = false;
   }
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -172,7 +190,7 @@ class AtsStore {
   async init() {
     this.loading = true;
     try {
-      await Promise.all([this.refreshClients(true), this.refreshTalentPool()]);
+      await Promise.all([this.refreshClients(true), this.refreshTalentPool(), this.refreshSources(), this.refreshTags()]);
     } catch (e) {
       this.showNotice("error", `Failed to initialize database: ${String(e)}`, 0);
     } finally {
@@ -477,6 +495,82 @@ class AtsStore {
     );
   }
 
+  async refreshSources() {
+    this.sources = await api.listSources();
+  }
+
+  async createSource(label: string) {
+    try {
+      const created = await api.createSource(label);
+      await this.refreshSources();
+      this.showNotice("success", `Added source "${created.label}".`);
+      return created;
+    } catch (e) {
+      this.showNotice("error", `Failed to add source: ${String(e)}`);
+      return null;
+    }
+  }
+
+  async updateSource(sourceId: number, label: string) {
+    try {
+      const updated = await api.updateSource(sourceId, label);
+      await Promise.all([this.refreshSources(), this.refreshTalentPool()]);
+      this.showNotice("success", `Updated source to "${updated.label}".`);
+      return updated;
+    } catch (e) {
+      this.showNotice("error", `Failed to update source: ${String(e)}`);
+      return null;
+    }
+  }
+
+  async deleteSource(sourceId: number) {
+    try {
+      await api.deleteSource(sourceId);
+      await Promise.all([this.refreshSources(), this.refreshTalentPool()]);
+      this.showNotice("success", "Source deleted (candidates reassigned to Direct).");
+    } catch (e) {
+      this.showNotice("error", `Failed to delete source: ${String(e)}`);
+    }
+  }
+
+  async refreshTags() {
+    this.tags = await api.listTags();
+  }
+
+  async createTag(name: string) {
+    try {
+      const created = await api.createTag(name);
+      await this.refreshTags();
+      this.showNotice("success", `Added tag "${created.name}".`);
+      return created;
+    } catch (e) {
+      this.showNotice("error", `Failed to add tag: ${String(e)}`);
+      return null;
+    }
+  }
+
+  async updateTag(tagId: number, name: string) {
+    try {
+      const updated = await api.updateTag(tagId, name);
+      await Promise.all([this.refreshTags(), this.refreshTalentPool(), this.refreshBoard()]);
+      this.showNotice("success", `Renamed tag to "${updated.name}".`);
+      return updated;
+    } catch (e) {
+      this.showNotice("error", `Failed to rename tag: ${String(e)}`);
+      return null;
+    }
+  }
+
+  async deleteTag(tagId: number) {
+    try {
+      await api.deleteTag(tagId);
+      await Promise.all([this.refreshTags(), this.refreshTalentPool(), this.refreshBoard()]);
+      this.showNotice("success", "Tag deleted from all candidates.");
+    } catch (e) {
+      this.showNotice("error", `Failed to delete tag: ${String(e)}`);
+    }
+  }
+
   async setSourceFilter(source: string | null) {
     this.sourceFilter = source;
     await this.refreshTalentPool();
@@ -689,6 +783,7 @@ class AtsStore {
         this.refreshBoard(),
         this.refreshTalentPool(),
         this.refreshCachedCandidate(candidateId),
+        this.refreshTags(),
       ]);
       this.showNotice("success", "Candidate profile updated.");
     } catch (e) {
@@ -757,6 +852,7 @@ class AtsStore {
       await Promise.all([
         this.refreshBoard(),
         this.refreshTalentPool(),
+        this.refreshTags(),
         ...candidateIds.map((id) => this.refreshCachedCandidate(id)),
       ]);
       this.showNotice(

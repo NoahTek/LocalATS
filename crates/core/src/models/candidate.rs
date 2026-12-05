@@ -138,3 +138,20 @@ pub struct CandidatePoolEntry {
     pub cv_snippet: Option<String>,
     pub submission_count: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateSource {
+    pub id: i64,
+    pub key: String,
+    pub label: String,
+    pub is_default: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TagRecord {
+    pub id: i64,
+    pub name: String,
+    pub candidate_count: i64,
+    pub created_at: DateTime<Utc>,
+}

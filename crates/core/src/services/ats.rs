@@ -246,6 +246,18 @@ pub fn delete_candidate(db: &Database, candidate_id: i64) -> Result<(), String> 
     Ok(())
 }
 
+/// Delete a job application (undo/remove a candidate's submission).
+pub fn delete_job_application(db: &Database, application_id: i64) -> Result<(), String> {
+    db.delete_job_application(application_id).map_err(err_str)
+}
+
+/// Delete a single candidate resume and clean up its managed file on disk.
+pub fn delete_candidate_resume(db: &Database, resume_id: i64) -> Result<(), String> {
+    let path = db.delete_candidate_resume(resume_id).map_err(err_str)?;
+    resume::delete_stored_resume_files(&[path]);
+    Ok(())
+}
+
 /// Ingest a batch of resume files directly into the database.
 pub fn ingest_resumes(db: &Database, paths: &[String]) -> IngestBatchResult {
     let mut ingested = Vec::new();

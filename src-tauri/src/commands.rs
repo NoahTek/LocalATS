@@ -24,6 +24,11 @@ pub fn list_clients(db: State<'_, Database>) -> Result<Vec<Client>, String> {
 }
 
 #[tauri::command]
+pub fn list_archived_clients(db: State<'_, Database>) -> Result<Vec<Client>, String> {
+    db.list_archived_clients().map_err(err_str)
+}
+
+#[tauri::command]
 pub fn create_client(db: State<'_, Database>, client: NewClient) -> Result<Client, String> {
     db.create_client(&client).map_err(err_str)
 }
@@ -68,7 +73,17 @@ pub fn delete_job(db: State<'_, Database>, job_id: i64) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_job_board(db: State<'_, Database>, job_id: i64) -> Result<JobBoardData, String> {
-    ats::get_job_board(&db, job_id)
+    ats::get_job_board(&db, job_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn update_job_pipeline(
+    db: State<'_, Database>,
+    job_id: i64,
+    payload: localats_core::models::UpdateJobPipeline,
+) -> Result<Vec<localats_core::models::PipelineStage>, String> {
+    db.update_job_pipeline(job_id, &payload)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -159,6 +174,22 @@ pub fn update_application_status(
 ) -> Result<(), String> {
     db.update_application_status(application_id, &status)
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn delete_job_application(
+    db: State<'_, Database>,
+    application_id: i64,
+) -> Result<(), String> {
+    ats::delete_job_application(&db, application_id)
+}
+
+#[tauri::command]
+pub fn delete_candidate_resume(
+    db: State<'_, Database>,
+    resume_id: i64,
+) -> Result<(), String> {
+    ats::delete_candidate_resume(&db, resume_id)
 }
 
 #[tauri::command]
@@ -497,6 +528,8 @@ mod tests {
                 salary_min: None,
                 salary_max: None,
                 currency: None,
+                fee_percentage: None,
+                save_fee_as_client_default: None,
                 status: None,
                 description: None,
             },
@@ -515,6 +548,8 @@ mod tests {
                 salary_min: Some(4000000.0),
                 salary_max: Some(6000000.0),
                 currency: Some("USD".to_string()),
+                fee_percentage: None,
+                save_fee_as_client_default: None,
                 status: Some(JobStatus::Draft),
                 description: Some("Updated role summary".to_string()),
             },

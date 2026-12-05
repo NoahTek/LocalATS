@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { BriefcaseBusiness, FolderUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
+  import { BriefcaseBusiness, FileUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
   import type { CandidateProfile } from "../lib/api";
-  import { parseTags } from "../lib/format";
+  import { formatDate, parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import ContextMenu from "./ContextMenu.svelte";
 
   const sourceFilters: { value: string | null; label: string }[] = [
     { value: null, label: "All Sources" },
@@ -17,6 +18,7 @@
   let focusedCandidateId = $state<number | null>(null);
   let confirmBulkDelete = $state(false);
   let bulkBusy = $state(false);
+  let candidateContextMenu = $state<{ x: number; y: number; candidateId: number } | null>(null);
 
   // Bulk Edit Modal state
   let showBulkEditModal = $state(false);
@@ -224,10 +226,10 @@
         type="button"
         disabled={ats.ingesting}
         onclick={() => void ats.openResumeDialog()}
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface-1 disabled:opacity-50"
       >
-        <FolderUp class="size-3.5" />
-        <span>{ats.ingesting ? "Ingesting..." : "Upload CV (PDF/Word/ZIP)"}</span>
+        <FileUp class="size-3.5" />
+        <span>{ats.ingesting ? "Ingesting..." : "Ingest CVs"}</span>
       </button>
       <button
         type="button"
@@ -296,6 +298,24 @@
         <button
           type="button"
           disabled={bulkBusy}
+          onclick={() => {
+            const ids = Array.from(selectedIds);
+            if (ids.length === 0) return;
+            ats.submitModal = {
+              candidateId: ids[0],
+              candidateIds: ids,
+              candidateName: `${ids.length} selected candidate${ids.length === 1 ? "" : "s"}`,
+            };
+          }}
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+        >
+          <Send class="size-3" />
+          <span>Submit to Job</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
           onclick={openBulkEdit}
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
         >
@@ -337,8 +357,8 @@
   {/if}
 
   <!-- Table -->
-  <div class="flex flex-1 flex-col overflow-x-auto overflow-y-hidden rounded-lg border border-surface-0 bg-mantle">
-    <div class="grid min-w-[820px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
+  <div class="flex-1 overflow-auto rounded-lg border border-surface-0 bg-mantle">
+    <div class="sticky top-0 z-10 grid min-w-[800px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
       <div class="flex items-center">
         <input
           type="checkbox"
@@ -355,10 +375,10 @@
       <div>Contact</div>
       <div>Source</div>
       <div>Skills & Tags</div>
-      <div class="text-right">Action</div>
+      <div>Date Added</div>
     </div>
 
-    <div class="min-w-[820px] flex-1 overflow-y-auto">
+    <div class="min-w-[800px]">
       {#if ats.talentPool.length === 0}
         <div class="p-8 text-center text-sm text-overlay-0">
           No candidates match your current search or filter.
@@ -380,7 +400,15 @@
                 void ats.selectCandidate(candidate.id);
               }
             }}
-            class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_140px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              candidateContextMenu = {
+                x: e.clientX,
+                y: e.clientY,
+                candidateId: candidate.id,
+              };
+            }}
+            class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
               checked
                 ? "bg-blue/15"
                 : selected
@@ -421,7 +449,7 @@
                       await ats.selectCandidate(candidate.id);
                       ats.inspectorTab = "submissions";
                     }}
-                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-surface-0 px-1.5 py-0.5 text-[10px] font-semibold text-blue hover:bg-surface-1"
+                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-semibold text-blue hover:bg-surface-1"
                     title="View job submissions"
                   >
                     <BriefcaseBusiness class="size-2.5" />
@@ -434,7 +462,7 @@
               </div>
               {#if candidate.cv_snippet}
                 <div
-                  class="mt-1 truncate text-[11px] text-subtext-0"
+                  class="mt-1 truncate text-[0.6875rem] text-subtext-0"
                   title="Matched in CV text"
                 >
                   {#each splitSnippet(candidate.cv_snippet) as part}
@@ -463,7 +491,7 @@
 
             <div>
               <span
-                class={`inline-block rounded border px-2 py-0.5 text-[11px] font-semibold ${sourceBadgeClass(
+                class={`inline-block rounded border px-2 py-0.5 text-[0.6875rem] font-semibold ${sourceBadgeClass(
                   candidate.source
                 )}`}
               >
@@ -476,28 +504,15 @@
                 <span class="text-xs text-surface-2">No skills tagged</span>
               {:else}
                 {#each tags as tag}
-                  <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[11px] text-blue">
+                  <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.6875rem] text-blue">
                     {tag}
                   </span>
                 {/each}
               {/if}
             </div>
 
-            <div class="flex items-center justify-end gap-1.5">
-              <button
-                type="button"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  ats.submitModal = {
-                    candidateId: candidate.id,
-                    candidateName: fullName(candidate),
-                  };
-                }}
-                class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-green transition hover:bg-surface-1"
-              >
-                <Send class="size-3" />
-                <span>Submit</span>
-              </button>
+            <div class="text-xs text-subtext-0">
+              {formatDate(candidate.created_at)}
             </div>
           </div>
         {/each}
@@ -524,7 +539,7 @@
       </div>
 
       <form onsubmit={submitBulkEdit} class="space-y-3 p-4 text-xs">
-        <p class="text-[11px] text-subtext-0">
+        <p class="text-[0.6875rem] text-subtext-0">
           Check only the fields you want to update across all selected candidates.
         </p>
 
@@ -589,7 +604,7 @@
           </label>
           {#if applyTags}
             <div class="mt-2 space-y-2">
-              <div class="flex items-center gap-3 text-[11px] text-subtext-0">
+              <div class="flex items-center gap-3 text-[0.6875rem] text-subtext-0">
                 <label class="flex cursor-pointer items-center gap-1">
                   <input type="radio" bind:group={editTagMode} value="append" class="accent-blue" />
                   Append to existing
@@ -629,4 +644,48 @@
       </form>
     </div>
   </div>
+{/if}
+
+{#if candidateContextMenu}
+  {@const menu = candidateContextMenu}
+  {@const targetCandidate = ats.talentPool.find((c) => c.id === menu.candidateId)}
+  <ContextMenu
+    x={menu.x}
+    y={menu.y}
+    items={[
+      {
+        label: "Edit Candidate",
+        icon: "edit",
+        onClick: () => {
+          void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
+        },
+      },
+      {
+        label: "Submit to Job",
+        icon: "submit",
+        onClick: () => {
+          ats.submitModal = {
+            candidateId: menu.candidateId,
+            candidateName: targetCandidate ? fullName(targetCandidate) : "Candidate",
+          };
+        },
+      },
+      {
+        label: "Add Note",
+        icon: "note",
+        onClick: () => {
+          void ats.openCandidateTab(menu.candidateId, { focus: true, expand: true, focusNote: true });
+        },
+      },
+      {
+        label: "Delete Candidate",
+        icon: "delete",
+        danger: true,
+        onClick: () => {
+          void ats.deleteCandidate(menu.candidateId);
+        },
+      },
+    ]}
+    onClose={() => (candidateContextMenu = null)}
+  />
 {/if}

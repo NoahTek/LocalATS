@@ -133,7 +133,7 @@
             onclick={() => {
               ats.inspectorEntity = cat.id;
             }}
-            class={`flex cursor-pointer flex-col items-center gap-0.5 rounded border px-1 py-1 text-[10px] font-semibold transition ${
+            class={`flex cursor-pointer flex-col items-center gap-0.5 rounded border px-1 py-1 text-[0.625rem] font-semibold transition ${
               active
                 ? "border-blue bg-surface-0 text-blue"
                 : "border-transparent text-subtext-0 hover:border-surface-1 hover:bg-base hover:text-text"
@@ -168,7 +168,7 @@
                 : "font-medium text-subtext-0 hover:text-text"
             }`}
           >
-            <span class="block max-h-28 truncate text-[11px] tracking-wider [writing-mode:vertical-rl]">
+            <span class="block max-h-28 truncate text-[0.6875rem] tracking-wider [writing-mode:vertical-rl]">
               {tab.label}
             </span>
           </button>
@@ -194,7 +194,7 @@
 
     <!-- Inspector Bar Header -->
     <div class="flex items-center justify-between border-b border-surface-0 bg-mantle px-3 py-2">
-      <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+      <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
         Inspector
       </span>
       <div class="flex items-center gap-1">
@@ -256,7 +256,7 @@
                 <Building2 class="size-3" />
               {/if}
               <span>{cat.label}</span>
-              <span class="rounded-full bg-mantle px-1.5 text-[10px] font-semibold text-subtext-1">
+              <span class="rounded-full bg-mantle px-1.5 text-[0.625rem] font-semibold text-subtext-1">
                 {cat.count}
               </span>
             </button>
@@ -282,7 +282,7 @@
           {#each ats.openTalentIds as cid (cid)}
             {@const active = ats.selectedCandidateId === cid}
             <div
-              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[11px] transition ${
+              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
                 active
                   ? "border-blue/70 bg-base font-semibold text-rosewater"
                   : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"
@@ -316,7 +316,7 @@
           {#each ats.openJobIds as jid (jid)}
             {@const active = ats.inspectedJobId === jid}
             <div
-              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[11px] transition ${
+              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
                 active
                   ? "border-green/70 bg-base font-semibold text-rosewater"
                   : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"
@@ -350,7 +350,7 @@
           {#each ats.openClientIds as clid (clid)}
             {@const active = ats.inspectedClientId === clid}
             <div
-              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[11px] transition ${
+              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
                 active
                   ? "border-blue/70 bg-base font-semibold text-rosewater"
                   : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"

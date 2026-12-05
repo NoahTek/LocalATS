@@ -23,7 +23,7 @@ import {
   type UpdateJob,
 } from "./api";
 
-export type AppTab = "pipeline" | "talent_pool" | "clients" | "settings";
+export type AppTab = "overview" | "pipeline" | "talent_pool" | "clients" | "settings";
 export type InspectorEntity = "talent" | "job" | "client";
 export type InspectorTab = "summary" | "cv_text" | "submissions";
 
@@ -39,6 +39,7 @@ export interface ReviewModalState {
 
 export interface SubmitModalState {
   candidateId: number;
+  candidateIds?: number[];
   candidateName: string;
 }
 
@@ -48,7 +49,7 @@ export interface NoticeState {
 }
 
 class AtsStore {
-  currentTab = $state<AppTab>("pipeline");
+  currentTab = $state<AppTab>("overview");
   inspectorEntity = $state<InspectorEntity>("talent");
   inspectorTab = $state<InspectorTab>("summary");
   loading = $state(false);
@@ -64,6 +65,9 @@ class AtsStore {
 
   selectedClientId = $state<number | null>(null);
   selectedJobId = $state<number | null>(null);
+  pendingEditTarget = $state<{ kind: "client" | "job" | "candidate"; id: number } | null>(null);
+  pendingFocusNote = $state(false);
+  pendingEditPipelineJobId = $state<number | null>(null);
   selectedCandidateId = $state<number | null>(null);
 
   openTalentIds = $state<number[]>([]);
@@ -222,8 +226,15 @@ class AtsStore {
 
   async openCandidateTab(
     candidateId: number,
-    opts?: { focus?: boolean; expand?: boolean }
+    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
   ) {
+    if (opts?.edit) {
+      this.pendingEditTarget = { kind: "candidate", id: candidateId };
+    }
+    if (opts?.focusNote) {
+      this.inspectorTab = "summary";
+      this.pendingFocusNote = true;
+    }
     if (!this.openTalentIds.includes(candidateId)) {
       this.openTalentIds = [...this.openTalentIds, candidateId];
     }
@@ -251,7 +262,14 @@ class AtsStore {
     this.ensureValidInspectorEntity();
   }
 
-  async openJobTab(jobId: number, opts?: { focus?: boolean; expand?: boolean }) {
+  async openJobTab(jobId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }) {
+    if (opts?.edit) {
+      this.pendingEditTarget = { kind: "job", id: jobId };
+    }
+    if (opts?.focusNote) {
+      this.inspectorTab = "summary";
+      this.pendingFocusNote = true;
+    }
     if (!this.openJobIds.includes(jobId)) {
       this.openJobIds = [...this.openJobIds, jobId];
     }
@@ -286,7 +304,14 @@ class AtsStore {
     this.ensureValidInspectorEntity();
   }
 
-  async openClientTab(clientId: number, opts?: { focus?: boolean; expand?: boolean }) {
+  async openClientTab(clientId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }) {
+    if (opts?.edit) {
+      this.pendingEditTarget = { kind: "client", id: clientId };
+    }
+    if (opts?.focusNote) {
+      this.inspectorTab = "summary";
+      this.pendingFocusNote = true;
+    }
     if (!this.openClientIds.includes(clientId)) {
       this.openClientIds = [...this.openClientIds, clientId];
     }
@@ -373,6 +398,27 @@ class AtsStore {
     this.selectedClientId = clientId;
     this.selectedJobId = null;
     await this.refreshJobs();
+  }
+
+  async archiveClient(clientId: number) {
+    const client = this.clients.find((c) => c.id === clientId);
+    if (!client) return;
+    try {
+      await api.updateClient(clientId, {
+        name: client.name,
+        website: client.website,
+        contact_name: client.contact_name,
+        contact_email: client.contact_email,
+        contact_phone: client.contact_phone,
+        fee_percentage: client.fee_percentage,
+        notes: client.notes,
+        status: "archived",
+      });
+      await this.refreshClients();
+      this.showNotice("success", `Archived ${client.name}.`);
+    } catch (e) {
+      this.showNotice("error", `Failed to archive client: ${String(e)}`);
+    }
   }
 
   async refreshJobs() {
@@ -477,6 +523,66 @@ class AtsStore {
       this.showNotice("success", "Candidate submitted to requisition.");
     } catch (e) {
       this.showNotice("error", `Submission failed: ${String(e)}`);
+    }
+  }
+
+  async submitCandidates(candidateIds: number[], jobId: number) {
+    let submitted = 0;
+    let failed = 0;
+    for (const candidateId of candidateIds) {
+      try {
+        await api.submitCandidateToJob({
+          job_id: jobId,
+          candidate_profile_id: candidateId,
+          stage_position: 0,
+          rating: 4,
+          status: "active",
+        });
+        submitted += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    this.submitModal = null;
+    await Promise.all([
+      this.refreshBoard(),
+      this.refreshTalentPool(),
+      this.refreshCachedJob(jobId),
+    ]);
+    if (failed === 0) {
+      this.showNotice("success", `Submitted ${submitted} candidate${submitted === 1 ? "" : "s"} to requisition.`);
+    } else if (submitted > 0) {
+      this.showNotice("info", `Submitted ${submitted} candidate(s); ${failed} skipped or failed.`);
+    } else {
+      this.showNotice("error", "Failed to submit selected candidates.");
+    }
+  }
+
+  async deleteSubmission(applicationId: number, candidateId: number, jobId: number) {
+    try {
+      await api.deleteJobApplication(applicationId);
+      await Promise.all([
+        this.refreshBoard(),
+        this.refreshTalentPool(),
+        this.refreshCachedCandidate(candidateId),
+        this.refreshCachedJob(jobId),
+      ]);
+      this.showNotice("success", "Submission removed.");
+    } catch (e) {
+      this.showNotice("error", `Failed to remove submission: ${String(e)}`);
+    }
+  }
+
+  async deleteResume(resumeId: number, candidateId: number) {
+    try {
+      await api.deleteCandidateResume(resumeId);
+      await Promise.all([
+        this.refreshTalentPool(),
+        this.refreshCachedCandidate(candidateId),
+      ]);
+      this.showNotice("success", "CV deleted.");
+    } catch (e) {
+      this.showNotice("error", `Failed to delete CV: ${String(e)}`);
     }
   }
 

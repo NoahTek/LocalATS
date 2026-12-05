@@ -9,7 +9,8 @@ use crate::models::{
     CandidateBoardCard, CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume,
     Client, ClientNote, EmploymentType, Job, JobApplication, JobNote, JobStatus,
     NewCandidateProfile, NewClient, NewJob, NewJobApplication, NewPipelineStage, PipelineStage,
-    StageType, SubmissionDetail, UpdateCandidateProfile, UpdateClient, UpdateJob,
+    PipelineStageTemplate, StageType, SubmissionDetail, UpdateCandidateProfile, UpdateClient,
+    UpdateJob, UpdateJobPipeline, UpdatePipelineStageInput,
 };
 use crate::services::resume::normalize_for_search;
 use crate::services::skills::{
@@ -65,6 +66,14 @@ impl Database {
         // Safe migration for existing databases created before parse_method existed
         let _ = conn.execute(
             "ALTER TABLE candidate_resumes ADD COLUMN parse_method TEXT NOT NULL DEFAULT 'digital'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE clients ADD COLUMN default_pipeline_stages TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE jobs ADD COLUMN fee_percentage REAL",
             [],
         );
 
@@ -169,12 +178,15 @@ impl Database {
         let mut stmt = conn.prepare(
             r#"
             SELECT id, name, website, contact_name, contact_email, contact_phone,
-                   fee_percentage, notes, status, created_at, updated_at
+                   fee_percentage, notes, default_pipeline_stages, status, created_at, updated_at
             FROM clients WHERE id = ?1
             "#,
         )?;
 
         let client = stmt.query_row(params![id], |row| {
+            let default_stages_json: Option<String> = row.get(8)?;
+            let default_pipeline_stages = default_stages_json
+                .and_then(|s| serde_json::from_str(&s).ok());
             Ok(Client {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -184,9 +196,10 @@ impl Database {
                 contact_phone: row.get(5)?,
                 fee_percentage: row.get(6)?,
                 notes: row.get(7)?,
-                status: row.get(8)?,
-                created_at: row.get(9)?,
-                updated_at: row.get(10)?,
+                default_pipeline_stages,
+                status: row.get(9)?,
+                created_at: row.get(10)?,
+                updated_at: row.get(11)?,
             })
         }).optional()?;
 
@@ -198,7 +211,7 @@ impl Database {
         let mut stmt = conn.prepare(
             r#"
             SELECT id, name, website, contact_name, contact_email, contact_phone,
-                   fee_percentage, notes, status, created_at, updated_at
+                   fee_percentage, notes, default_pipeline_stages, status, created_at, updated_at
             FROM clients
             WHERE status = 'active'
             ORDER BY name ASC
@@ -206,6 +219,9 @@ impl Database {
         )?;
 
         let clients = stmt.query_map([], |row| {
+            let default_stages_json: Option<String> = row.get(8)?;
+            let default_pipeline_stages = default_stages_json
+                .and_then(|s| serde_json::from_str(&s).ok());
             Ok(Client {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -215,9 +231,45 @@ impl Database {
                 contact_phone: row.get(5)?,
                 fee_percentage: row.get(6)?,
                 notes: row.get(7)?,
-                status: row.get(8)?,
-                created_at: row.get(9)?,
-                updated_at: row.get(10)?,
+                default_pipeline_stages,
+                status: row.get(9)?,
+                created_at: row.get(10)?,
+                updated_at: row.get(11)?,
+            })
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(clients)
+    }
+
+    pub fn list_archived_clients(&self) -> Result<Vec<Client>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, name, website, contact_name, contact_email, contact_phone,
+                   fee_percentage, notes, default_pipeline_stages, status, created_at, updated_at
+            FROM clients
+            WHERE status = 'archived'
+            ORDER BY name ASC
+            "#,
+        )?;
+
+        let clients = stmt.query_map([], |row| {
+            let default_stages_json: Option<String> = row.get(8)?;
+            let default_pipeline_stages = default_stages_json
+                .and_then(|s| serde_json::from_str(&s).ok());
+            Ok(Client {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                website: row.get(2)?,
+                contact_name: row.get(3)?,
+                contact_email: row.get(4)?,
+                contact_phone: row.get(5)?,
+                fee_percentage: row.get(6)?,
+                notes: row.get(7)?,
+                default_pipeline_stages,
+                status: row.get(9)?,
+                created_at: row.get(10)?,
+                updated_at: row.get(11)?,
             })
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
 
@@ -281,10 +333,22 @@ impl Database {
         let status = job.status.clone().unwrap_or_default().to_string();
         let currency = job.currency.clone().unwrap_or_else(|| "INR".to_string());
 
+        let effective_fee: Option<f64> = if job.fee_percentage.is_some() {
+            job.fee_percentage
+        } else {
+            conn.query_row(
+                "SELECT fee_percentage FROM clients WHERE id = ?1",
+                params![job.client_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten()
+        };
+
         conn.execute(
             r#"
-            INSERT INTO jobs (client_id, title, department, location, employment_type, salary_min, salary_max, currency, status, description)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            INSERT INTO jobs (client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             "#,
             params![
                 job.client_id,
@@ -295,31 +359,74 @@ impl Database {
                 job.salary_min,
                 job.salary_max,
                 currency,
+                effective_fee,
                 status,
                 job.description,
             ],
         )?;
 
+        if job.save_fee_as_client_default == Some(true) {
+            conn.execute(
+                "UPDATE clients SET fee_percentage = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![effective_fee, job.client_id],
+            )?;
+        }
+
         let job_id = conn.last_insert_rowid();
 
-        // Automatically provision default stages for the job
-        let default_stages = [
-            ("Applied", 0, "applied"),
-            ("Screening", 1, "screening"),
-            ("Client Interview", 2, "interview"),
-            ("Shortlisted", 3, "shortlisted"),
-            ("Offer", 4, "offer"),
-            ("Hired", 5, "hired"),
-            ("Rejected", 6, "rejected"),
-        ];
+        // Determine middle stages: custom -> company default -> system default
+        let middle_stages: Vec<PipelineStageTemplate> = if let Some(ref custom) = job.pipeline_stages {
+            custom
+                .iter()
+                .filter(|s| !matches!(s.stage_type, StageType::Applied | StageType::Hired | StageType::Rejected))
+                .cloned()
+                .collect()
+        } else {
+            let client_default_json: Option<String> = conn
+                .query_row(
+                    "SELECT default_pipeline_stages FROM clients WHERE id = ?1",
+                    params![job.client_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
 
-        for (name, position, stage_type) in default_stages {
+            if let Some(json) = client_default_json {
+                serde_json::from_str::<Vec<PipelineStageTemplate>>(&json)
+                    .unwrap_or_else(|_| Self::default_middle_stages())
+            } else {
+                Self::default_middle_stages()
+            }
+        };
+
+        // Insert Applied (0), middle stages (1..=N), Hired (N+1), Rejected (N+2)
+        conn.execute(
+            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
+            params![job_id, "Applied", 0i32, "applied"],
+        )?;
+
+        for (idx, stage) in middle_stages.iter().enumerate() {
             conn.execute(
-                r#"
-                INSERT INTO pipeline_stages (job_id, name, position, stage_type)
-                VALUES (?1, ?2, ?3, ?4)
-                "#,
-                params![job_id, name, position, stage_type],
+                "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
+                params![job_id, stage.name, (idx + 1) as i32, stage.stage_type.to_string()],
+            )?;
+        }
+
+        let end_pos = (middle_stages.len() + 1) as i32;
+        conn.execute(
+            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
+            params![job_id, "Hired", end_pos, "hired"],
+        )?;
+        conn.execute(
+            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
+            params![job_id, "Rejected", end_pos + 1, "rejected"],
+        )?;
+
+        if job.save_as_client_default == Some(true) {
+            let json = serde_json::to_string(&middle_stages)?;
+            conn.execute(
+                "UPDATE clients SET default_pipeline_stages = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![json, job.client_id],
             )?;
         }
 
@@ -328,19 +435,40 @@ impl Database {
             .context("Newly created job not found")
     }
 
+    fn default_middle_stages() -> Vec<PipelineStageTemplate> {
+        vec![
+            PipelineStageTemplate {
+                name: "Screening".to_string(),
+                stage_type: StageType::Screening,
+            },
+            PipelineStageTemplate {
+                name: "Interview".to_string(),
+                stage_type: StageType::Interview,
+            },
+            PipelineStageTemplate {
+                name: "Shortlisted".to_string(),
+                stage_type: StageType::Shortlisted,
+            },
+            PipelineStageTemplate {
+                name: "Offer".to_string(),
+                stage_type: StageType::Offer,
+            },
+        ]
+    }
+
     pub fn get_job(&self, id: i64) -> Result<Option<Job>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
             SELECT id, client_id, title, department, location, employment_type,
-                   salary_min, salary_max, currency, status, description, created_at, updated_at
+                   salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at
             FROM jobs WHERE id = ?1
             "#,
         )?;
 
         let job = stmt.query_row(params![id], |row| {
             let emp_str: String = row.get(5)?;
-            let status_str: String = row.get(9)?;
+            let status_str: String = row.get(10)?;
             Ok(Job {
                 id: row.get(0)?,
                 client_id: row.get(1)?,
@@ -351,10 +479,11 @@ impl Database {
                 salary_min: row.get(6)?,
                 salary_max: row.get(7)?,
                 currency: row.get(8)?,
+                fee_percentage: row.get(9)?,
                 status: JobStatus::from(status_str.as_str()),
-                description: row.get(10)?,
-                created_at: row.get(11)?,
-                updated_at: row.get(12)?,
+                description: row.get(11)?,
+                created_at: row.get(12)?,
+                updated_at: row.get(13)?,
             })
         }).optional()?;
 
@@ -369,7 +498,7 @@ impl Database {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT id, client_id, title, department, location, employment_type,
-                       salary_min, salary_max, currency, status, description, created_at, updated_at
+                       salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at
                 FROM jobs
                 WHERE client_id = ?1
                 ORDER BY created_at DESC
@@ -377,7 +506,7 @@ impl Database {
             )?;
             let rows = stmt.query_map(params![cid], |row| {
                 let emp_str: String = row.get(5)?;
-                let status_str: String = row.get(9)?;
+                let status_str: String = row.get(10)?;
                 Ok(Job {
                     id: row.get(0)?,
                     client_id: row.get(1)?,
@@ -388,10 +517,11 @@ impl Database {
                     salary_min: row.get(6)?,
                     salary_max: row.get(7)?,
                     currency: row.get(8)?,
+                    fee_percentage: row.get(9)?,
                     status: JobStatus::from(status_str.as_str()),
-                    description: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
+                    description: row.get(11)?,
+                    created_at: row.get(12)?,
+                    updated_at: row.get(13)?,
                 })
             })?;
             for j in rows {
@@ -401,14 +531,14 @@ impl Database {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT id, client_id, title, department, location, employment_type,
-                       salary_min, salary_max, currency, status, description, created_at, updated_at
+                       salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at
                 FROM jobs
                 ORDER BY created_at DESC
                 "#,
             )?;
             let rows = stmt.query_map([], |row| {
                 let emp_str: String = row.get(5)?;
-                let status_str: String = row.get(9)?;
+                let status_str: String = row.get(10)?;
                 Ok(Job {
                     id: row.get(0)?,
                     client_id: row.get(1)?,
@@ -419,10 +549,11 @@ impl Database {
                     salary_min: row.get(6)?,
                     salary_max: row.get(7)?,
                     currency: row.get(8)?,
+                    fee_percentage: row.get(9)?,
                     status: JobStatus::from(status_str.as_str()),
-                    description: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
+                    description: row.get(11)?,
+                    created_at: row.get(12)?,
+                    updated_at: row.get(13)?,
                 })
             })?;
             for j in rows {
@@ -449,10 +580,11 @@ impl Database {
                 salary_min = ?6,
                 salary_max = ?7,
                 currency = COALESCE(?8, currency),
-                status = COALESCE(?9, status),
-                description = ?10,
+                fee_percentage = ?9,
+                status = COALESCE(?10, status),
+                description = ?11,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?11
+            WHERE id = ?12
             "#,
             params![
                 patch.client_id,
@@ -463,6 +595,7 @@ impl Database {
                 patch.salary_min,
                 patch.salary_max,
                 patch.currency,
+                patch.fee_percentage,
                 status,
                 patch.description,
                 id,
@@ -471,6 +604,18 @@ impl Database {
 
         if affected == 0 {
             anyhow::bail!("Job {} not found", id);
+        }
+
+        if patch.save_fee_as_client_default == Some(true) {
+            let cid: i64 = conn.query_row(
+                "SELECT client_id FROM jobs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )?;
+            conn.execute(
+                "UPDATE clients SET fee_percentage = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![patch.fee_percentage, cid],
+            )?;
         }
 
         drop(conn);
@@ -516,6 +661,145 @@ impl Database {
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(stages)
+    }
+
+    pub fn update_job_pipeline(
+        &self,
+        job_id: i64,
+        req: &UpdateJobPipeline,
+    ) -> Result<Vec<PipelineStage>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let client_id: i64 = tx
+            .query_row(
+                "SELECT client_id FROM jobs WHERE id = ?1",
+                params![job_id],
+                |row| row.get(0),
+            )
+            .context("Job not found")?;
+
+        // Load existing stages for this job
+        let existing: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, stage_type FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![job_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+
+        let applied_id = existing
+            .iter()
+            .find(|(_, t)| t == "applied")
+            .map(|(id, _)| *id)
+            .context("Applied stage missing for job")?;
+        let hired_id = existing
+            .iter()
+            .find(|(_, t)| t == "hired")
+            .map(|(id, _)| *id)
+            .context("Hired stage missing for job")?;
+        let rejected_id = existing
+            .iter()
+            .find(|(_, t)| t == "rejected")
+            .map(|(id, _)| *id)
+            .context("Rejected stage missing for job")?;
+
+        let middle_inputs: Vec<&UpdatePipelineStageInput> = req
+            .stages
+            .iter()
+            .filter(|s| {
+                !matches!(
+                    s.stage_type,
+                    StageType::Applied | StageType::Hired | StageType::Rejected
+                )
+            })
+            .collect();
+
+        let kept_ids: std::collections::HashSet<i64> =
+            middle_inputs.iter().filter_map(|s| s.id).collect();
+
+        // Delete removed middle stages, migrating any candidates first
+        for (stage_id, stage_type) in &existing {
+            if stage_type == "applied" || stage_type == "hired" || stage_type == "rejected" {
+                continue;
+            }
+            if !kept_ids.contains(stage_id) {
+                let target_id = req
+                    .delete_stage_migrations
+                    .iter()
+                    .find(|m| m.stage_id == *stage_id)
+                    .and_then(|m| m.move_to_stage_id)
+                    .unwrap_or(applied_id);
+
+                tx.execute(
+                    "UPDATE job_applications SET current_stage_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE current_stage_id = ?2",
+                    params![target_id, stage_id],
+                )?;
+
+                tx.execute(
+                    "DELETE FROM pipeline_stages WHERE id = ?1 AND job_id = ?2",
+                    params![stage_id, job_id],
+                )?;
+            }
+        }
+
+        // Update or insert middle stages
+        tx.execute(
+            "UPDATE pipeline_stages SET position = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+            params![applied_id],
+        )?;
+
+        for (idx, stage) in middle_inputs.iter().enumerate() {
+            let pos = (idx + 1) as i32;
+            let trimmed = stage.name.trim();
+            let name = if trimmed.is_empty() {
+                format!("{:?}", stage.stage_type)
+            } else {
+                trimmed.to_string()
+            };
+            if let Some(id) = stage.id {
+                tx.execute(
+                    "UPDATE pipeline_stages SET name = ?1, stage_type = ?2, position = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4 AND job_id = ?5",
+                    params![name, stage.stage_type.to_string(), pos, id, job_id],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
+                    params![job_id, name, pos, stage.stage_type.to_string()],
+                )?;
+            }
+        }
+
+        let end_pos = (middle_inputs.len() + 1) as i32;
+        tx.execute(
+            "UPDATE pipeline_stages SET position = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+            params![end_pos, hired_id],
+        )?;
+        tx.execute(
+            "UPDATE pipeline_stages SET position = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+            params![end_pos + 1, rejected_id],
+        )?;
+
+        if req.save_as_client_default {
+            let templates: Vec<PipelineStageTemplate> = middle_inputs
+                .iter()
+                .map(|s| PipelineStageTemplate {
+                    name: s.name.trim().to_string(),
+                    stage_type: s.stage_type.clone(),
+                })
+                .collect();
+            let json = serde_json::to_string(&templates)?;
+            tx.execute(
+                "UPDATE clients SET default_pipeline_stages = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![json, client_id],
+            )?;
+        }
+
+        tx.commit()?;
+        drop(conn);
+        self.list_stages_for_job(job_id)
     }
 
     pub fn create_stage(&self, stage: &NewPipelineStage) -> Result<PipelineStage> {
@@ -669,6 +953,29 @@ impl Database {
         }
 
         Ok(resume_paths)
+    }
+
+    pub fn delete_job_application(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM job_applications WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            anyhow::bail!("Job application {} not found", id);
+        }
+        Ok(())
+    }
+
+    pub fn delete_candidate_resume(&self, id: i64) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        let file_path: String = conn
+            .query_row(
+                "SELECT file_path FROM candidate_resumes WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(|_| anyhow::anyhow!("Candidate resume {} not found", id))?;
+
+        conn.execute("DELETE FROM candidate_resumes WHERE id = ?1", params![id])?;
+        Ok(file_path)
     }
 
     pub fn get_candidate_profile(&self, id: i64) -> Result<Option<CandidateProfile>> {
@@ -911,6 +1218,20 @@ impl Database {
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
+        let target_stage_type: String = tx
+            .query_row(
+                "SELECT stage_type FROM pipeline_stages WHERE id = ?1",
+                params![target_stage_id],
+                |row| row.get(0),
+            )
+            .with_context(|| format!("Pipeline stage {} not found", target_stage_id))?;
+
+        let synced_status = match target_stage_type.as_str() {
+            "hired" => "hired",
+            "rejected" => "rejected",
+            _ => "active",
+        };
+
         let mut target_ids: Vec<i64> = {
             let mut stmt = tx.prepare(
                 r#"
@@ -940,10 +1261,11 @@ impl Database {
                     UPDATE job_applications
                     SET current_stage_id = ?1,
                         stage_position = ?2,
+                        status = ?3,
                         updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ?3
+                    WHERE id = ?4
                     "#,
-                    params![target_stage_id, idx as i32, id],
+                    params![target_stage_id, idx as i32, synced_status, id],
                 )?;
             } else {
                 tx.execute(
@@ -1012,19 +1334,74 @@ impl Database {
             "active" | "hired" | "rejected" | "withdrawn" => {}
             _ => anyhow::bail!("Invalid application status: {}", status),
         }
-        let conn = self.conn.lock().unwrap();
-        let affected = conn.execute(
-            r#"
-            UPDATE job_applications
-            SET status = ?1,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?2
-            "#,
-            params![status, application_id],
-        )?;
-        if affected == 0 {
-            anyhow::bail!("Job application {} not found", application_id);
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let (job_id, current_stage_id): (i64, Option<i64>) = tx
+            .query_row(
+                "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1",
+                params![application_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .with_context(|| format!("Job application {} not found", application_id))?;
+
+        let new_stage_id: Option<i64> = match status {
+            "hired" | "rejected" => tx
+                .query_row(
+                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type = ?2 ORDER BY position ASC LIMIT 1",
+                    params![job_id, status],
+                    |row| row.get(0),
+                )
+                .ok(),
+            "active" => {
+                let is_terminal = current_stage_id
+                    .and_then(|sid| {
+                        tx.query_row(
+                            "SELECT stage_type FROM pipeline_stages WHERE id = ?1",
+                            params![sid],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .ok()
+                    })
+                    .is_some_and(|st| st == "hired" || st == "rejected");
+                if is_terminal {
+                    tx.query_row(
+                        "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type NOT IN ('hired', 'rejected') ORDER BY position ASC LIMIT 1",
+                        params![job_id],
+                        |row| row.get(0),
+                    )
+                    .ok()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
+        if let Some(stage_id) = new_stage_id {
+            tx.execute(
+                r#"
+                UPDATE job_applications
+                SET status = ?1,
+                    current_stage_id = ?2,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?3
+                "#,
+                params![status, stage_id, application_id],
+            )?;
+        } else {
+            tx.execute(
+                r#"
+                UPDATE job_applications
+                SET status = ?1,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?2
+                "#,
+                params![status, application_id],
+            )?;
         }
+
+        tx.commit()?;
         Ok(())
     }
 
@@ -1039,7 +1416,7 @@ impl Database {
                    CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
-            WHERE a.job_id = ?1 AND a.status = 'active' AND a.current_stage_id IS NOT NULL
+            WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
             ORDER BY a.stage_position ASC, a.updated_at DESC
             "#,
         )?;

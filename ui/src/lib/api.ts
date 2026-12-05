@@ -65,6 +65,7 @@ export interface Client {
   contact_phone: string | null;
   fee_percentage: number | null;
   notes: string | null;
+  default_pipeline_stages?: PipelineStageTemplate[] | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -94,6 +95,7 @@ export interface Job {
   salary_min: number | null;
   salary_max: number | null;
   currency: string;
+  fee_percentage: number | null;
   status: JobStatus;
   description: string | null;
   created_at: string;
@@ -109,8 +111,12 @@ export interface NewJob {
   salary_min?: number | null;
   salary_max?: number | null;
   currency?: string | null;
+  fee_percentage?: number | null;
+  save_fee_as_client_default?: boolean | null;
   status?: JobStatus | null;
   description?: string | null;
+  pipeline_stages?: PipelineStageTemplate[] | null;
+  save_as_client_default?: boolean | null;
 }
 
 export interface UpdateJob {
@@ -122,8 +128,12 @@ export interface UpdateJob {
   salary_min?: number | null;
   salary_max?: number | null;
   currency?: string | null;
+  fee_percentage?: number | null;
+  save_fee_as_client_default?: boolean | null;
   status?: JobStatus | null;
   description?: string | null;
+  pipeline_stages?: PipelineStageTemplate[] | null;
+  save_as_client_default?: boolean | null;
 }
 
 export interface PipelineStage {
@@ -134,6 +144,28 @@ export interface PipelineStage {
   stage_type: StageType;
   created_at: string;
   updated_at: string;
+}
+
+export interface PipelineStageTemplate {
+  name: string;
+  stage_type: StageType;
+}
+
+export interface UpdatePipelineStageInput {
+  id?: number | null;
+  name: string;
+  stage_type: StageType;
+}
+
+export interface StageDeleteMigration {
+  stage_id: number;
+  move_to_stage_id?: number | null;
+}
+
+export interface UpdateJobPipeline {
+  stages: UpdatePipelineStageInput[];
+  delete_stage_migrations?: StageDeleteMigration[];
+  save_as_client_default?: boolean;
 }
 
 export interface CandidateProfile {
@@ -320,6 +352,11 @@ export const api = {
   listClients: () =>
     isTauri ? tauriInvoke<Client[]>("list_clients") : apiFetch<Client[]>("/api/clients"),
 
+  listArchivedClients: () =>
+    isTauri
+      ? tauriInvoke<Client[]>("list_archived_clients")
+      : apiFetch<Client[]>("/api/clients/archived"),
+
   createClient: (client: NewClient) =>
     isTauri
       ? tauriInvoke<Client>("create_client", { client })
@@ -360,6 +397,11 @@ export const api = {
     isTauri
       ? tauriInvoke<JobBoardData>("get_job_board", { jobId })
       : apiFetch<JobBoardData>(`/api/jobs/${jobId}/board`),
+
+  updateJobPipeline: (jobId: number, payload: UpdateJobPipeline) =>
+    isTauri
+      ? tauriInvoke<PipelineStage[]>("update_job_pipeline", { jobId, payload })
+      : apiJson<PipelineStage[]>(`/api/jobs/${jobId}/pipeline`, "PUT", payload),
 
   moveCandidateStage: (applicationId: number, targetStageId: number, newPosition = 0) =>
     isTauri
@@ -429,6 +471,16 @@ export const api = {
     isTauri
       ? tauriInvoke<void>("update_application_status", { applicationId, status })
       : apiJson<void>(`/api/applications/${applicationId}/status`, "PATCH", { status }),
+
+  deleteJobApplication: (applicationId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_job_application", { applicationId })
+      : apiFetch<void>(`/api/applications/${applicationId}`, { method: "DELETE" }),
+
+  deleteCandidateResume: (resumeId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_candidate_resume", { resumeId })
+      : apiFetch<void>(`/api/resumes/${resumeId}`, { method: "DELETE" }),
 
   getCandidateDetails: (candidateId: number) =>
     isTauri
@@ -592,4 +644,52 @@ export const api = {
           "POST",
           { ocr_engine: ocrEngine }
         ),
+
+  checkForUpdates: async (currentVersion: string): Promise<UpdateCheckResult> => {
+    const res = await fetch(
+      "https://api.github.com/repos/NoahTek/LocalATS/releases/latest",
+      { headers: { Accept: "application/vnd.github+json" } }
+    );
+    if (res.status === 404) {
+      return {
+        status: "no_releases",
+        currentVersion,
+        latestVersion: null,
+        releaseUrl: "https://github.com/NoahTek/LocalATS/releases",
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub API returned ${res.status}`);
+    }
+    const data = (await res.json()) as {
+      tag_name?: string;
+      html_url?: string;
+    };
+    const latestRaw = (data.tag_name ?? "").replace(/^v/i, "").trim();
+    const currentClean = currentVersion.replace(/^v/i, "").trim();
+    const hasUpdate = latestRaw.length > 0 && compareSemver(latestRaw, currentClean) > 0;
+    return {
+      status: hasUpdate ? "update_available" : "up_to_date",
+      currentVersion: currentClean,
+      latestVersion: latestRaw || null,
+      releaseUrl: data.html_url ?? "https://github.com/NoahTek/LocalATS/releases",
+    };
+  },
 };
+
+export interface UpdateCheckResult {
+  status: "up_to_date" | "update_available" | "no_releases";
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string;
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}

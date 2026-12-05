@@ -36,7 +36,11 @@
     if (!ats.submitModal || !selectedJobId) return;
     submitting = true;
     try {
-      await ats.submitCandidate(ats.submitModal.candidateId, selectedJobId);
+      if (ats.submitModal.candidateIds && ats.submitModal.candidateIds.length > 0) {
+        await ats.submitCandidates(ats.submitModal.candidateIds, selectedJobId);
+      } else {
+        await ats.submitCandidate(ats.submitModal.candidateId, selectedJobId);
+      }
     } finally {
       submitting = false;
     }
@@ -68,7 +72,7 @@
       <div class="space-y-4 p-5">
         <!-- Client Picker -->
         <div>
-          <div class="mb-2 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
+          <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
             1. Select Client Company
           </div>
           <div class="flex flex-wrap gap-2">
@@ -94,7 +98,7 @@
 
         <!-- Job Picker -->
         <div>
-          <div class="mb-2 text-[11px] font-semibold tracking-wider text-subtext-0 uppercase">
+          <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
             2. Select Open Requisition
           </div>
           {#if clientJobs.length === 0}
@@ -114,7 +118,7 @@
                 >
                   <div>
                     <div class="text-xs font-semibold text-rosewater">{job.title}</div>
-                    <div class="text-[11px] text-subtext-0">
+                    <div class="text-[0.6875rem] text-subtext-0">
                       {job.department ?? "General"} • {job.location ?? "Remote"}
                     </div>
                   </div>

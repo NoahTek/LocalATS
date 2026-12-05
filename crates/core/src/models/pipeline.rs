@@ -65,3 +65,31 @@ pub struct NewPipelineStage {
     pub position: i32,
     pub stage_type: StageType,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PipelineStageTemplate {
+    pub name: String,
+    pub stage_type: StageType,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatePipelineStageInput {
+    pub id: Option<i64>,
+    pub name: String,
+    pub stage_type: StageType,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageDeleteMigration {
+    pub stage_id: i64,
+    pub move_to_stage_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateJobPipeline {
+    pub stages: Vec<UpdatePipelineStageInput>,
+    #[serde(default)]
+    pub delete_stage_migrations: Vec<StageDeleteMigration>,
+    #[serde(default)]
+    pub save_as_client_default: bool,
+}

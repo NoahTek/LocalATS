@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::pipeline::PipelineStageTemplate;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Client {
     pub id: i64,
@@ -11,6 +13,8 @@ pub struct Client {
     pub contact_phone: Option<String>,
     pub fee_percentage: Option<f64>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub default_pipeline_stages: Option<Vec<PipelineStageTemplate>>,
     pub status: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

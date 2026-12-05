@@ -1,8 +1,10 @@
 <script lang="ts">
   import { ArrowRight, BriefcaseBusiness, Building2, Plus } from "@lucide/svelte";
-  import type { EmploymentType, JobStatus } from "../lib/api";
+  import { api, type Client, type EmploymentType, type JobStatus } from "../lib/api";
   import { employmentLabel, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import ContextMenu from "./ContextMenu.svelte";
+  import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
 
   interface ClientDraft {
     name: string;
@@ -24,6 +26,8 @@
     salaryMin: string;
     salaryMax: string;
     currency: string;
+    fee: string;
+    saveFeeAsDefault: boolean;
     description: string;
   }
 
@@ -40,6 +44,10 @@
   }
 
   function emptyJobDraft(clientId: number): JobDraft {
+    const client = ats.clients.find((c) => c.id === clientId);
+    const defaultFee = client?.fee_percentage !== null && client?.fee_percentage !== undefined
+      ? String(client.fee_percentage)
+      : "";
     return {
       clientId,
       title: "",
@@ -50,6 +58,8 @@
       salaryMin: "",
       salaryMax: "",
       currency: "INR",
+      fee: defaultFee,
+      saveFeeAsDefault: false,
       description: "",
     };
   }
@@ -91,12 +101,56 @@
       salary_min: parseOptionalNumber(draft.salaryMin),
       salary_max: parseOptionalNumber(draft.salaryMax),
       currency: draft.currency.trim() || "INR",
+      fee_percentage: parseOptionalNumber(draft.fee),
+      save_fee_as_client_default: draft.saveFeeAsDefault,
       description: draft.description.trim() || null,
     };
   }
 
   // Create forms state
   let showClientForm = $state(false);
+  let contextMenu = $state<{
+    x: number;
+    y: number;
+    kind: "client" | "job";
+    id: number;
+  } | null>(null);
+  let showArchived = $state(false);
+  let archivedClients = $state<Client[]>([]);
+  let loadingArchived = $state(false);
+
+  async function toggleArchived() {
+    showArchived = !showArchived;
+    if (showArchived) {
+      loadingArchived = true;
+      try {
+        archivedClients = await api.listArchivedClients();
+      } catch (err) {
+        ats.showNotice("error", `Could not load archived clients: ${String(err)}`);
+      } finally {
+        loadingArchived = false;
+      }
+    }
+  }
+
+  async function handleUnarchive(client: Client) {
+    try {
+      await api.updateClient(client.id, {
+        name: client.name,
+        website: client.website,
+        contact_name: client.contact_name,
+        contact_email: client.contact_email,
+        contact_phone: client.contact_phone,
+        fee_percentage: client.fee_percentage,
+        notes: client.notes,
+        status: "active",
+      });
+      archivedClients = archivedClients.filter((c) => c.id !== client.id);
+      await ats.refreshClients();
+    } catch (err) {
+      ats.showNotice("error", `Could not unarchive client: ${String(err)}`);
+    }
+  }
   let newClient = $state<ClientDraft>(emptyClientDraft());
   let savingClient = $state(false);
 
@@ -135,6 +189,27 @@
     }
   }
 
+  let customizePipeline = $state(false);
+  let customStages = $state<EditableStage[]>([]);
+  let saveAsClientDefault = $state(false);
+
+  function initCustomStages(clientId: number) {
+    const client = ats.clients.find((c) => c.id === clientId);
+    if (client?.default_pipeline_stages && client.default_pipeline_stages.length > 0) {
+      customStages = client.default_pipeline_stages.map((s) => ({
+        name: s.name,
+        stage_type: s.stage_type,
+      }));
+    } else {
+      customStages = [
+        { name: "Screening", stage_type: "screening" },
+        { name: "Interview", stage_type: "interview" },
+        { name: "Shortlisted", stage_type: "shortlisted" },
+        { name: "Offer", stage_type: "offer" },
+      ];
+    }
+  }
+
   async function handleCreateJob(e: SubmitEvent) {
     e.preventDefault();
     const targetClientId = newJob.clientId || ats.selectedClientId || ats.clients[0]?.id;
@@ -144,8 +219,19 @@
       await ats.createJob({
         ...toJobPayload(newJob),
         client_id: targetClientId,
+        ...(customizePipeline
+          ? {
+              pipeline_stages: customStages.map((s) => ({
+                name: s.name.trim() || s.stage_type,
+                stage_type: s.stage_type,
+              })),
+              save_as_client_default: saveAsClientDefault,
+            }
+          : {}),
       });
       newJob = emptyJobDraft(ats.selectedClientId ?? ats.clients[0]?.id ?? 0);
+      customizePipeline = false;
+      saveAsClientDefault = false;
       showJobForm = false;
     } catch (err) {
       ats.showNotice("error", `Could not create requisition: ${String(err)}`);
@@ -168,19 +254,11 @@
       placeholder="Contact name"
       class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
     />
-    <div class="relative flex items-center">
-      <input
-        bind:value={draft.fee}
-        type="number"
-        step="0.5"
-        min="0"
-        max="100"
-        placeholder="Fee"
-        aria-label="Fee %"
-        class="w-full rounded border border-surface-1 bg-mantle py-1.5 pl-2.5 pr-12 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-      />
-      <span class="pointer-events-none absolute right-2.5 text-[11px] text-overlay-0">% fee</span>
-    </div>
+    <input
+      bind:value={draft.website}
+      placeholder="Website"
+      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+    />
   </div>
   <div class="grid grid-cols-2 gap-2">
     <input
@@ -246,6 +324,27 @@
       </select>
     </div>
   </div>
+  <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+    <input
+      type="number"
+      step="0.5"
+      min="0"
+      max="100"
+      bind:value={draft.fee}
+      placeholder="Fee % (optional)"
+      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+    />
+    <label class="flex cursor-pointer items-center gap-2 text-xs text-subtext-1 sm:col-span-2">
+      <input
+        type="checkbox"
+        bind:checked={draft.saveFeeAsDefault}
+        class="h-3.5 w-3.5 rounded border-surface-1 text-blue focus:ring-blue"
+      />
+      <span>
+        Set as default fee for {ats.clients.find((c) => c.id === draft.clientId)?.name ?? "this company"}
+      </span>
+    </label>
+  </div>
   <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
     <input
       bind:value={draft.department}
@@ -303,23 +402,66 @@
           <Building2 class="size-4 text-blue" />
           <span>Clients ({ats.clients.length})</span>
         </h2>
-        <p class="text-[11px] text-overlay-0">Agency client accounts</p>
+        <p class="text-[0.6875rem] text-overlay-0">Agency client accounts</p>
       </div>
-      <button
-        type="button"
-        onclick={toggleCreateClient}
-        class={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
-          showClientForm
-            ? "border border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
-            : "bg-blue text-on-accent hover:brightness-110"
-        }`}
-      >
-        {#if !showClientForm}
-          <Plus class="size-3.5" />
-        {/if}
-        <span>{showClientForm ? "Cancel" : "Client"}</span>
-      </button>
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          onclick={toggleArchived}
+          class={`cursor-pointer rounded-md border px-2 py-1 text-[0.6875rem] font-medium transition ${
+            showArchived
+              ? "border-yellow/60 bg-yellow/10 text-yellow"
+              : "border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
+          }`}
+        >
+          {showArchived ? "Active" : "Archived"}
+        </button>
+        <button
+          type="button"
+          onclick={toggleCreateClient}
+          class={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+            showClientForm
+              ? "border border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
+              : "bg-blue text-on-accent hover:brightness-110"
+          }`}
+        >
+          {#if !showClientForm}
+            <Plus class="size-3.5" />
+          {/if}
+          <span>{showClientForm ? "Cancel" : "Client"}</span>
+        </button>
+      </div>
     </div>
+
+    {#if showArchived}
+      <div class="flex-1 space-y-2 overflow-y-auto p-3">
+        {#if loadingArchived}
+          <p class="p-4 text-center text-xs text-overlay-0">Loading archived clients...</p>
+        {:else if archivedClients.length === 0}
+          <div class="rounded-lg border border-dashed border-surface-0 p-6 text-center text-xs text-overlay-0">
+            No archived clients.
+          </div>
+        {:else}
+          {#each archivedClients as client (client.id)}
+            <div class="flex items-center justify-between gap-2 rounded-md border border-surface-0 bg-base px-3 py-2 text-xs">
+              <div class="min-w-0">
+                <div class="truncate font-semibold text-text">{client.name}</div>
+                {#if client.contact_name}
+                  <div class="truncate text-[0.6875rem] text-overlay-0">{client.contact_name}</div>
+                {/if}
+              </div>
+              <button
+                type="button"
+                onclick={() => handleUnarchive(client)}
+                class="shrink-0 cursor-pointer rounded border border-surface-1 px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 hover:border-green hover:text-green"
+              >
+                Unarchive
+              </button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
 
     {#if showClientForm}
       <form
@@ -364,6 +506,10 @@
               void ats.openClientTab(client.id, { focus: true });
             }
           }}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            contextMenu = { x: e.clientX, y: e.clientY, kind: "client", id: client.id };
+          }}
           class={`mb-1.5 flex w-full cursor-pointer flex-col gap-1 rounded-md border p-3 text-left transition ${
             active
               ? "border-blue bg-blue/10"
@@ -372,11 +518,6 @@
         >
           <div class="flex items-center justify-between gap-2">
             <span class="min-w-0 truncate text-sm font-semibold text-text">{client.name}</span>
-            {#if client.fee_percentage !== null}
-              <span class="shrink-0 rounded bg-surface-1 px-1.5 py-0.5 text-[10px] font-semibold text-green">
-                {client.fee_percentage}% fee
-              </span>
-            {/if}
           </div>
           {#if client.contact_name || client.contact_email || client.contact_phone}
             <div class="truncate text-xs text-subtext-0">
@@ -386,7 +527,7 @@
             </div>
           {/if}
           {#if client.notes}
-            <p class="line-clamp-2 text-[11px] text-overlay-0">{client.notes}</p>
+            <p class="line-clamp-2 text-[0.6875rem] text-overlay-0">{client.notes}</p>
           {/if}
         </div>
       {/each}
@@ -403,7 +544,7 @@
             {selectedClient ? `${selectedClient.name} — Requisitions` : "All Requisitions"} ({ats.jobs.length})
           </span>
         </h2>
-        <p class="text-[11px] text-overlay-0">
+        <p class="text-[0.6875rem] text-overlay-0">
           Each requisition auto-provisions default Kanban stages (Applied → Hired)
         </p>
       </div>
@@ -433,9 +574,38 @@
         class="flex flex-col gap-2.5 border-b border-surface-0 bg-base/70 p-4 text-xs"
       >
         {@render jobFormFields(newJob)}
+
+        <div class="rounded border border-surface-0 bg-mantle/60 p-2.5">
+          <label class="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-text">
+            <span>Customize pipeline stages</span>
+            <input
+              type="checkbox"
+              checked={customizePipeline}
+              onchange={(e) => {
+                const checked = (e.currentTarget as HTMLInputElement).checked;
+                customizePipeline = checked;
+                if (checked) {
+                  const cid = newJob.clientId || ats.selectedClientId || ats.clients[0]?.id || 0;
+                  initCustomStages(cid);
+                }
+              }}
+              class="h-3.5 w-3.5 rounded border-surface-1 text-blue focus:ring-blue"
+            />
+          </label>
+          {#if customizePipeline}
+            {@const targetClient = ats.clients.find((c) => c.id === (newJob.clientId || ats.selectedClientId || ats.clients[0]?.id))}
+            <div class="mt-2.5">
+              <PipelineStageEditor
+                bind:stages={customStages}
+                bind:saveAsClientDefault={saveAsClientDefault}
+                clientName={targetClient?.name ?? null}
+              />
+            </div>
+          {/if}
+        </div>
         <div class="flex items-center justify-between gap-2">
           {#if salaryRangeInvalid}
-            <span class="text-[11px] text-red">Min salary cannot exceed Max salary.</span>
+            <span class="text-[0.6875rem] text-red">Min salary cannot exceed Max salary.</span>
           {:else}
             <span></span>
           {/if}
@@ -475,12 +645,16 @@
                 ? "border-blue bg-blue/10"
                 : "border-surface-0 bg-base hover:border-surface-1"
             }`}
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              contextMenu = { x: e.clientX, y: e.clientY, kind: "job", id: job.id };
+            }}
           >
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-sm font-bold text-rosewater">{job.title}</h3>
                 <span
-                  class={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${jobStatusBadgeClass(
+                  class={`rounded px-2 py-0.5 text-[0.625rem] font-semibold uppercase ${jobStatusBadgeClass(
                     job.status
                   )}`}
                 >
@@ -497,6 +671,11 @@
                 <span class="font-semibold text-green">
                   • {formatSalary(job.salary_min, job.salary_max, job.currency)}
                 </span>
+                {#if job.fee_percentage !== null && job.fee_percentage !== undefined}
+                  <span class="rounded bg-surface-1 px-1.5 py-0.5 text-[0.625rem] font-semibold text-green">
+                    {job.fee_percentage}% fee
+                  </span>
+                {/if}
               </div>
               {#if job.description}
                 <p class="mt-1.5 text-xs text-overlay-0">{job.description}</p>
@@ -522,3 +701,79 @@
     </div>
   </section>
 </div>
+
+{#if contextMenu}
+  {@const menu = contextMenu}
+  {@const targetJob = menu.kind === "job" ? ats.jobs.find((j) => j.id === menu.id) : undefined}
+  <ContextMenu
+    x={menu.x}
+    y={menu.y}
+    items={menu.kind === "client"
+      ? [
+          {
+            label: "Edit Client",
+            icon: "edit",
+            onClick: () => {
+              void ats.openClientTab(menu.id, { focus: true, edit: true });
+            },
+          },
+          {
+            label: "Add Note",
+            icon: "note",
+            onClick: () => {
+              void ats.openClientTab(menu.id, { focus: true, expand: true, focusNote: true });
+            },
+          },
+          {
+            label: "Archive Client",
+            icon: "archive",
+            onClick: () => {
+              void ats.archiveClient(menu.id);
+            },
+          },
+          {
+            label: "Delete Client",
+            icon: "delete",
+            danger: true,
+            onClick: () => {
+              void ats.deleteClient(menu.id);
+            },
+          },
+        ]
+      : [
+          {
+            label: "Edit Job",
+            icon: "edit",
+            onClick: () => {
+              void ats.openJobTab(menu.id, { focus: true, edit: true });
+            },
+          },
+          {
+            label: "Edit Pipeline",
+            icon: "pipeline",
+            onClick: () => {
+              if (targetJob) {
+                ats.pendingEditPipelineJobId = targetJob.id;
+                void ats.jumpToBoard(targetJob.client_id, targetJob.id);
+              }
+            },
+          },
+          {
+            label: "Add Note",
+            icon: "note",
+            onClick: () => {
+              void ats.openJobTab(menu.id, { focus: true, expand: true, focusNote: true });
+            },
+          },
+          {
+            label: "Delete Job",
+            icon: "delete",
+            danger: true,
+            onClick: () => {
+              void ats.deleteJob(menu.id);
+            },
+          },
+        ]}
+    onClose={() => (contextMenu = null)}
+  />
+{/if}

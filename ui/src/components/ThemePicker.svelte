@@ -85,7 +85,7 @@
       {/if}
     </span>
     {#if placement === "sidebar"}
-      <span class="shrink-0 text-[10px] text-overlay-0 capitalize">
+      <span class="shrink-0 text-[0.625rem] text-overlay-0 capitalize">
         {themeStore.resolvedMode}
       </span>
     {/if}
@@ -100,11 +100,11 @@
       <!-- Mode Selector -->
       <div class="mb-3">
         <div class="mb-1.5 flex items-center justify-between">
-          <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Appearance
           </span>
           {#if themeStore.mode === "system"}
-            <span class="text-[10px] text-subtext-0 capitalize">
+            <span class="text-[0.625rem] text-subtext-0 capitalize">
               Using {themeStore.resolvedMode}
             </span>
           {/if}
@@ -115,7 +115,7 @@
             <button
               type="button"
               onclick={() => themeStore.setMode(opt.id)}
-              class={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+              class={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-[0.6875rem] font-medium transition ${
                 active
                   ? "bg-surface-1 font-semibold text-rosewater"
                   : "text-subtext-0 hover:text-text"
@@ -136,7 +136,7 @@
 
       <!-- Preset Themes -->
       <div class="mb-3">
-        <div class="mb-1.5 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+        <div class="mb-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
           Theme
         </div>
         <div class="space-y-1">
@@ -176,12 +176,12 @@
                       {preset.name}
                     </span>
                     {#if preset.isDefault}
-                      <span class="rounded bg-surface-1 px-1 py-0.25 text-[9px] font-medium text-subtext-0">
+                      <span class="rounded bg-surface-1 px-1 py-0.25 text-[0.5625rem] font-medium text-subtext-0">
                         Default
                       </span>
                     {/if}
                   </div>
-                  <div class="truncate text-[10px] text-overlay-0">{preset.tagline}</div>
+                  <div class="truncate text-[0.625rem] text-overlay-0">{preset.tagline}</div>
                 </div>
               </div>
               {#if active}
@@ -195,14 +195,14 @@
       <!-- Accent Override -->
       <div class="border-t border-surface-0 pt-2.5">
         <div class="mb-2 flex items-center justify-between">
-          <span class="text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Accent Color
           </span>
           {#if themeStore.accentOverride !== null}
             <button
               type="button"
               onclick={() => themeStore.setAccent(null)}
-              class="inline-flex cursor-pointer items-center gap-1 text-[10px] font-medium text-blue hover:underline"
+              class="inline-flex cursor-pointer items-center gap-1 text-[0.625rem] font-medium text-blue hover:underline"
             >
               <RotateCcw class="size-2.5" />
               <span>Reset</span>
@@ -249,7 +249,7 @@
           {/each}
 
           <label
-            class="relative flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-surface-1 bg-base text-[10px] font-bold text-subtext-0 transition hover:border-blue hover:text-text"
+            class="relative flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-surface-1 bg-base text-[0.625rem] font-bold text-subtext-0 transition hover:border-blue hover:text-text"
             title="Pick custom accent color"
           >
             <input

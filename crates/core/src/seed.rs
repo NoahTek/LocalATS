@@ -55,10 +55,14 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         salary_min: Some(1800000.0),
         salary_max: Some(2400000.0),
         currency: Some("INR".to_string()),
+        fee_percentage: None,
+        save_fee_as_client_default: None,
         status: None,
         description: Some(
             "Brand marketing and trade campaigns across retail FMCG channels.".to_string(),
         ),
+        pipeline_stages: None,
+        save_as_client_default: None,
     })?;
 
     let job2 = db.create_job(&NewJob {
@@ -70,8 +74,12 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         salary_min: Some(4000000.0),
         salary_max: Some(5500000.0),
         currency: Some("INR".to_string()),
+        fee_percentage: None,
+        save_fee_as_client_default: None,
         status: None,
         description: Some("High-throughput distributed systems in Rust and Go.".to_string()),
+        pipeline_stages: None,
+        save_as_client_default: None,
     })?;
 
     let c1 = db.create_candidate_profile(&NewCandidateProfile {
@@ -176,7 +184,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         .unwrap_or(&stages1[0]);
     let interview1 = stages1
         .iter()
-        .find(|s| s.name == "Client Interview")
+        .find(|s| s.name == "Interview")
         .unwrap_or(&stages1[0]);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
@@ -213,7 +221,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         .unwrap_or(&stages2[0]);
     let interview2 = stages2
         .iter()
-        .find(|s| s.name == "Client Interview")
+        .find(|s| s.name == "Interview")
         .unwrap_or(&stages2[0]);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {

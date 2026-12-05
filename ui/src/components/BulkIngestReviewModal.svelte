@@ -161,7 +161,7 @@
       <!-- Batch Options -->
       <div class="grid grid-cols-1 gap-3 border-b border-surface-0 bg-base/50 px-5 py-3 text-xs md:grid-cols-3">
         <label class="flex flex-col gap-1">
-          <span class="text-[11px] font-semibold text-subtext-0">Source Channel</span>
+          <span class="text-[0.6875rem] font-semibold text-subtext-0">Source Channel</span>
           <select
             bind:value={source}
             class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
@@ -175,7 +175,7 @@
         </label>
 
         <label class="flex flex-col gap-1">
-          <span class="text-[11px] font-semibold text-subtext-0">Optional: Filter Client</span>
+          <span class="text-[0.6875rem] font-semibold text-subtext-0">Optional: Filter Client</span>
           <select
             value={selectedClientId}
             onchange={(e) => {
@@ -193,7 +193,7 @@
         </label>
 
         <label class="flex flex-col gap-1">
-          <span class="text-[11px] font-semibold text-subtext-0">Optional: Auto-Submit to Job</span>
+          <span class="text-[0.6875rem] font-semibold text-subtext-0">Optional: Auto-Submit to Job</span>
           <select
             bind:value={selectedJobId}
             class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
@@ -210,7 +210,7 @@
       </div>
 
       <!-- Summary Counts -->
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-surface-0 px-5 py-2 text-[11px]">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-surface-0 px-5 py-2 text-[0.6875rem]">
         <div class="flex flex-wrap items-center gap-3">
           <span class="font-semibold text-green">{readyCount} Ready</span>
           <span class="font-semibold text-yellow">{dupCount} Duplicate email</span>
@@ -253,7 +253,7 @@
                 <div class="truncate font-medium text-text" title={item.file_name}>
                   {item.file_name}
                 </div>
-                <div class="mt-0.5 flex items-center gap-1.5 text-[10px] text-overlay-0">
+                <div class="mt-0.5 flex items-center gap-1.5 text-[0.625rem] text-overlay-0">
                   <span>{item.raw_text_len} chars</span>
                   {#if item.raw_text_len > 0}
                     <span>•</span>
@@ -309,23 +309,23 @@
 
               <div class="flex flex-col items-end gap-1">
                 {#if item.status === "ready"}
-                  <span class="rounded bg-green/15 px-1.5 py-0.5 text-[10px] font-semibold text-green">
+                  <span class="rounded bg-green/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-green">
                     Ready
                   </span>
                 {:else if item.status === "duplicate"}
-                  <span class="rounded bg-yellow/15 px-1.5 py-0.5 text-[10px] font-semibold text-yellow">
+                  <span class="rounded bg-yellow/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-yellow">
                     Duplicate
                   </span>
-                  <label class="flex cursor-pointer items-center gap-1 text-[10px] text-subtext-0">
+                  <label class="flex cursor-pointer items-center gap-1 text-[0.625rem] text-subtext-0">
                     <input type="checkbox" bind:checked={item.update_if_duplicate} />
                     Update
                   </label>
                 {:else if item.status === "missing_email"}
-                  <span class="rounded bg-peach/15 px-1.5 py-0.5 text-[10px] font-semibold text-peach">
+                  <span class="rounded bg-peach/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-peach">
                     No email
                   </span>
                 {:else}
-                  <span class="rounded bg-red/15 px-1.5 py-0.5 text-[10px] font-semibold text-red">
+                  <span class="rounded bg-red/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-red">
                     Error
                   </span>
                 {/if}
@@ -347,7 +347,7 @@
 
       <!-- Footer -->
       <div class="flex items-center justify-between border-t border-surface-0 bg-base px-5 py-3">
-        <span class="text-[11px] text-overlay-0">
+        <span class="text-[0.6875rem] text-overlay-0">
           Tip: You can disable this review step in Talent Pool ("Skip review") for instant batch drops.
         </span>
         <div class="flex items-center gap-2.5">
@@ -379,7 +379,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-surface-0 px-4 py-3">
         <div class="min-w-0">
           <h3 class="truncate text-sm font-bold text-text">{viewingItem.file_name}</h3>
-          <p class="text-[11px] text-subtext-0">
+          <p class="text-[0.6875rem] text-subtext-0">
             {viewingItem.first_name} {viewingItem.last_name} • {viewingItem.email || "No email"} • {viewingItem.phone || "No phone"} • Parsed with: <span class="font-semibold text-text">{formatMethod(viewingItem.parse_method)}</span>
           </p>
         </div>

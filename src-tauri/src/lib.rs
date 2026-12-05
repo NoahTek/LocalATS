@@ -17,6 +17,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_clients,
+            commands::list_archived_clients,
             commands::create_client,
             commands::update_client,
             commands::delete_client,
@@ -25,6 +26,7 @@ pub fn run() {
             commands::update_job,
             commands::delete_job,
             commands::get_job_board,
+            commands::update_job_pipeline,
             commands::move_candidate_stage,
             commands::submit_candidate_to_job,
             commands::list_candidates,
@@ -35,6 +37,8 @@ pub fn run() {
             commands::delete_candidate,
             commands::update_application_rating,
             commands::update_application_status,
+            commands::delete_job_application,
+            commands::delete_candidate_resume,
             commands::get_candidate_details,
             commands::add_note,
             commands::update_note,

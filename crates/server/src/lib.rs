@@ -5,7 +5,7 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, Reques
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use localats_core::db::Database;
 use localats_core::models::{
@@ -157,15 +157,18 @@ pub fn build_router(state: ServerState) -> Router {
     let api_routes = Router::new()
         .route("/health", get(health))
         .route("/clients", get(list_clients).post(create_client))
+        .route("/clients/archived", get(list_archived_clients))
         .route("/clients/{id}", put(update_client).delete(delete_client))
         .route("/clients/{id}/notes", get(list_client_notes).post(add_client_note))
         .route("/client-notes/{id}", patch(update_client_note).delete(delete_client_note))
         .route("/jobs", get(list_jobs).post(create_job))
         .route("/jobs/{id}", put(update_job).delete(delete_job))
         .route("/jobs/{id}/board", get(get_job_board))
+        .route("/jobs/{id}/pipeline", put(update_job_pipeline))
         .route("/jobs/{id}/notes", get(list_job_notes).post(add_job_note))
         .route("/job-notes/{id}", patch(update_job_note).delete(delete_job_note))
         .route("/applications", post(submit_candidate_to_job))
+        .route("/applications/{id}", delete(delete_job_application))
         .route("/applications/{id}/move", post(move_candidate_stage))
         .route("/applications/{id}/rating", patch(update_application_rating))
         .route("/applications/{id}/status", patch(update_application_status))
@@ -181,6 +184,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/candidates/retag", post(retag_all_candidates_handler))
         .route("/notes/{id}", patch(update_note).delete(delete_note))
         .route("/talent-pool", get(query_talent_pool))
+        .route("/resumes/{id}", delete(delete_candidate_resume))
         .route(
             "/resumes/ingest",
             post(ingest_resumes_multipart).layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES)),
@@ -335,6 +339,12 @@ async fn list_clients(State(state): State<ServerState>) -> Result<Json<Vec<Clien
     Ok(Json(res))
 }
 
+async fn list_archived_clients(State(state): State<ServerState>) -> Result<Json<Vec<Client>>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || db.list_archived_clients().map_err(|e| ApiError::internal(e.to_string()))).await?;
+    Ok(Json(res))
+}
+
 async fn create_client(
     State(state): State<ServerState>,
     Json(client): Json<NewClient>,
@@ -421,6 +431,20 @@ async fn get_job_board(
 ) -> Result<Json<JobBoardData>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || ats::get_job_board(&db, job_id).map_err(ApiError::internal)).await?;
+    Ok(Json(res))
+}
+
+async fn update_job_pipeline(
+    State(state): State<ServerState>,
+    AxumPath(job_id): AxumPath<i64>,
+    Json(req): Json<localats_core::models::UpdateJobPipeline>,
+) -> Result<Json<Vec<localats_core::models::PipelineStage>>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        db.update_job_pipeline(job_id, &req)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
     Ok(Json(res))
 }
 
@@ -606,6 +630,30 @@ async fn delete_note(
     run_blocking(move || {
         db.delete_note(note_id)
             .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_job_application(
+    State(state): State<ServerState>,
+    AxumPath(application_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        ats::delete_job_application(&db, application_id).map_err(ApiError::bad_request)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_candidate_resume(
+    State(state): State<ServerState>,
+    AxumPath(resume_id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        ats::delete_candidate_resume(&db, resume_id).map_err(ApiError::bad_request)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

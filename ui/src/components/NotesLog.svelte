@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Pencil, Trash2 } from "@lucide/svelte";
   import { formatDate } from "../lib/format";
+  import { ats } from "../lib/state.svelte";
 
   export interface NoteItem {
     id: number;
@@ -32,6 +33,17 @@
   let savingNote = $state(false);
   let editingNoteId = $state<number | null>(null);
   let editingNoteContent = $state("");
+  let noteTextareaEl: HTMLTextAreaElement | undefined = $state();
+
+  $effect(() => {
+    if (ats.pendingFocusNote && noteTextareaEl) {
+      ats.pendingFocusNote = false;
+      requestAnimationFrame(() => {
+        noteTextareaEl?.focus();
+        noteTextareaEl?.scrollIntoView({ block: "nearest" });
+      });
+    }
+  });
 
   $effect(() => {
     void entityKey;
@@ -75,12 +87,13 @@
 </script>
 
 <div>
-  <div class="mb-1.5 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+  <div class="mb-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
     {title} ({notes.length})
   </div>
 
   <form onsubmit={submitNote} class="mb-3 flex flex-col gap-2">
     <textarea
+      bind:this={noteTextareaEl}
       rows="2"
       bind:value={noteDraft}
       {placeholder}
@@ -111,7 +124,7 @@
                 editingNoteId = null;
                 editingNoteContent = "";
               }}
-              class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[11px] text-subtext-1 hover:bg-surface-1"
+              class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] text-subtext-1 hover:bg-surface-1"
             >
               Cancel
             </button>
@@ -119,14 +132,14 @@
               type="button"
               disabled={!editingNoteContent.trim()}
               onclick={() => void saveNoteEdit(note.id)}
-              class="cursor-pointer rounded bg-green px-2.5 py-0.5 text-[11px] font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
+              class="cursor-pointer rounded bg-green px-2.5 py-0.5 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
             >
               Save
             </button>
           </div>
         {:else}
           <p class="whitespace-pre-wrap text-subtext-1">{note.content}</p>
-          <div class="mt-1.5 flex items-center justify-between text-[10px] text-overlay-0">
+          <div class="mt-1.5 flex items-center justify-between text-[0.625rem] text-overlay-0">
             <span>{formatTimestamp(note.created_at)}</span>
             <div class="flex items-center gap-2">
               <button

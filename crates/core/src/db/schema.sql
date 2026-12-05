@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS clients (
     contact_phone TEXT,
     fee_percentage REAL,
     notes TEXT,
+    default_pipeline_stages TEXT,
     status TEXT NOT NULL DEFAULT 'active', -- 'active', 'archived'
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     salary_min REAL,
     salary_max REAL,
     currency TEXT NOT NULL DEFAULT 'INR',              -- Defaults to INR
+    fee_percentage REAL,
     status TEXT NOT NULL DEFAULT 'open',               -- 'open', 'closed', 'draft'
     description TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

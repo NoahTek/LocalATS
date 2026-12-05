@@ -4,10 +4,11 @@
     BriefcaseBusiness,
     Building2,
     Pencil,
+    SlidersHorizontal,
     Trash2,
     X,
   } from "@lucide/svelte";
-  import type { EmploymentType, JobStatus } from "../lib/api";
+  import { api, type EmploymentType, type JobStatus, type StageType } from "../lib/api";
   import {
     employmentLabel,
     formatDate,
@@ -16,10 +17,105 @@
   } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
+  import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
+
+  const STAGE_BORDER: Record<StageType, string> = {
+    applied: "border-overlay-0/60",
+    screening: "border-sky/60",
+    interview: "border-yellow/60",
+    shortlisted: "border-mauve/60",
+    offer: "border-peach/60",
+    hired: "border-green/60",
+    rejected: "border-red/60",
+  };
 
   let editing = $state(false);
   let saving = $state(false);
   let confirmDelete = $state(false);
+
+  let showEditPipeline = $state(false);
+  let editStages = $state<EditableStage[]>([]);
+  let saveAsClientDefault = $state(false);
+  let savingPipeline = $state(false);
+  let deleteMigrations = $state<{ stage_id: number; move_to_stage_id: number }[]>([]);
+  let pendingDeleteStage = $state<{
+    stage: EditableStage;
+    index: number;
+    moveToStageId: number;
+  } | null>(null);
+
+  function openEditPipeline() {
+    if (!board) return;
+    const cardCounts = new Map<number, number>();
+    for (const card of board.cards) {
+      cardCounts.set(card.stage_id, (cardCounts.get(card.stage_id) ?? 0) + 1);
+    }
+    editStages = board.stages
+      .filter((s) => s.stage_type !== "applied" && s.stage_type !== "hired" && s.stage_type !== "rejected")
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        stage_type: s.stage_type,
+        candidateCount: cardCounts.get(s.id) ?? 0,
+      }));
+    deleteMigrations = [];
+    pendingDeleteStage = null;
+    saveAsClientDefault = false;
+    showEditPipeline = true;
+  }
+
+  function handleRemoveWithCandidates(stage: EditableStage, index: number) {
+    if (!board) return;
+    const appliedStage = board.stages.find((s) => s.stage_type === "applied");
+    const prevStage = index > 0 ? editStages[index - 1] : null;
+    const defaultTargetId = (prevStage?.id ?? appliedStage?.id ?? board.stages[0]?.id) || 0;
+    pendingDeleteStage = {
+      stage,
+      index,
+      moveToStageId: defaultTargetId,
+    };
+  }
+
+  function confirmDeleteStage() {
+    if (!pendingDeleteStage) return;
+    const { stage, index, moveToStageId } = pendingDeleteStage;
+    if (stage.id) {
+      deleteMigrations = [
+        ...deleteMigrations,
+        { stage_id: stage.id, move_to_stage_id: moveToStageId },
+      ];
+    }
+    editStages = editStages.filter((_, i) => i !== index);
+    pendingDeleteStage = null;
+  }
+
+  async function savePipelineChanges() {
+    if (!job) return;
+    savingPipeline = true;
+    try {
+      await api.updateJobPipeline(job.id, {
+        stages: editStages.map((s) => ({
+          id: s.id ?? null,
+          name: s.name.trim() || s.stage_type,
+          stage_type: s.stage_type,
+        })),
+        delete_stage_migrations: deleteMigrations,
+        save_as_client_default: saveAsClientDefault,
+      });
+      await ats.openJobTab(job.id);
+      if (ats.selectedJobId === job.id) {
+        await ats.selectJob(job.id);
+      }
+      if (saveAsClientDefault) {
+        await ats.refreshClients();
+      }
+      showEditPipeline = false;
+    } catch (err) {
+      ats.showNotice("error", `Could not update pipeline: ${String(err)}`);
+    } finally {
+      savingPipeline = false;
+    }
+  }
 
   let editClientId = $state(0);
   let editTitle = $state("");
@@ -30,6 +126,8 @@
   let editSalaryMin = $state("");
   let editSalaryMax = $state("");
   let editCurrency = $state("INR");
+  let editFee = $state("");
+  let saveFeeAsDefault = $state(false);
   let editDescription = $state("");
 
   const job = $derived(ats.inspectedJob);
@@ -56,9 +154,22 @@
     editSalaryMin = job.salary_min !== null ? String(job.salary_min) : "";
     editSalaryMax = job.salary_max !== null ? String(job.salary_max) : "";
     editCurrency = job.currency || "INR";
+    editFee = job.fee_percentage !== null && job.fee_percentage !== undefined ? String(job.fee_percentage) : "";
+    saveFeeAsDefault = false;
     editDescription = job.description ?? "";
     editing = true;
   }
+
+  $effect(() => {
+    if (
+      job &&
+      ats.pendingEditTarget?.kind === "job" &&
+      ats.pendingEditTarget.id === job.id
+    ) {
+      ats.pendingEditTarget = null;
+      startEdit();
+    }
+  });
 
   function parseOptionalNumber(raw: string): number | null {
     const trimmed = raw.trim();
@@ -82,6 +193,8 @@
         salary_min: parseOptionalNumber(editSalaryMin),
         salary_max: parseOptionalNumber(editSalaryMax),
         currency: editCurrency.trim() || "INR",
+        fee_percentage: String(editFee ?? "").trim() ? Number(editFee) : null,
+        save_fee_as_client_default: saveFeeAsDefault,
         description: editDescription.trim() || null,
       });
       editing = false;
@@ -109,7 +222,7 @@
         <div class="flex flex-wrap items-center gap-1.5">
           <h2 class="truncate text-base font-bold text-rosewater">{job.title}</h2>
           <span
-            class={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${jobStatusBadgeClass(
+            class={`rounded px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase ${jobStatusBadgeClass(
               job.status
             )}`}
           >
@@ -132,7 +245,7 @@
         <button
           type="button"
           onclick={() => (editing ? (editing = false) : startEdit())}
-          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[11px] font-medium text-subtext-1 hover:border-blue hover:text-blue"
+          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 hover:border-blue hover:text-blue"
         >
           {#if editing}
             <X class="size-3" />
@@ -147,7 +260,7 @@
           <button
             type="button"
             onclick={() => void ats.deleteJob(job.id)}
-            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[11px] font-bold text-on-accent hover:brightness-110"
+            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110"
           >
             Confirm?
           </button>
@@ -183,7 +296,7 @@
           onsubmit={saveEdit}
           class="flex flex-col gap-2 rounded-lg border border-blue/40 bg-base p-3 text-xs"
         >
-          <div class="text-[11px] font-semibold tracking-wider text-blue uppercase">
+          <div class="text-[0.6875rem] font-semibold tracking-wider text-blue uppercase">
             Edit Requisition
           </div>
           <select
@@ -249,6 +362,25 @@
             placeholder="Currency (e.g. INR, USD)"
             class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
           />
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <input
+              type="number"
+              step="0.5"
+              min="0"
+              max="100"
+              bind:value={editFee}
+              placeholder="Fee % (optional)"
+              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+            />
+            <label class="flex cursor-pointer items-center gap-2 text-xs text-subtext-1 sm:col-span-2">
+              <input
+                type="checkbox"
+                bind:checked={saveFeeAsDefault}
+                class="h-3.5 w-3.5 rounded border-surface-1 text-blue focus:ring-blue"
+              />
+              <span>Set as default fee for {ats.clients.find((c) => c.id === job.client_id)?.name ?? "this company"}</span>
+            </label>
+          </div>
           <textarea
             rows="3"
             bind:value={editDescription}
@@ -259,14 +391,14 @@
             <button
               type="button"
               onclick={() => (editing = false)}
-              class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[11px] font-medium text-text hover:bg-surface-1"
+              class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[0.6875rem] font-medium text-text hover:bg-surface-1"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving || !editTitle.trim()}
-              class="cursor-pointer rounded bg-green px-3 py-1 text-[11px] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
+              class="cursor-pointer rounded bg-green px-3 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
             >
               {saving ? "Saving..." : "Save Job"}
             </button>
@@ -275,7 +407,7 @@
       {:else}
         <!-- Role Details -->
         <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
-          <div class="mb-2 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Requisition Details
           </div>
           <dl class="space-y-1.5">
@@ -297,6 +429,12 @@
                 {formatSalary(job.salary_min, job.salary_max, job.currency)}
               </dd>
             </div>
+            {#if job.fee_percentage !== null && job.fee_percentage !== undefined}
+              <div class="flex items-center justify-between gap-2">
+                <dt class="text-overlay-0">Placement Fee</dt>
+                <dd class="font-semibold text-green">{job.fee_percentage}%</dd>
+              </div>
+            {/if}
             <div class="flex items-center justify-between gap-2">
               <dt class="text-overlay-0">Created</dt>
               <dd class="text-subtext-0">{formatDate(job.created_at)}</dd>
@@ -308,7 +446,7 @@
       <!-- Description -->
       {#if job.description}
         <div class="rounded-lg border border-surface-0 bg-base p-3">
-          <div class="mb-1 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
+          <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Description
           </div>
           <p class="whitespace-pre-wrap text-xs leading-relaxed text-subtext-1">
@@ -320,14 +458,24 @@
       <!-- Pipeline Snapshot -->
       {#if board}
         <div>
-          <div class="mb-1.5 text-[11px] font-semibold tracking-wider text-overlay-0 uppercase">
-            Active Pipeline ({board.cards.length})
+          <div class="mb-1.5 flex items-center justify-between">
+            <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+              Active Pipeline ({board.cards.length})
+            </span>
+            <button
+              type="button"
+              onclick={openEditPipeline}
+              class="flex cursor-pointer items-center gap-1 rounded border border-surface-0 bg-base px-2 py-0.5 text-[0.6875rem] text-subtext-1 hover:border-surface-1 hover:text-text"
+            >
+              <SlidersHorizontal class="h-3 w-3" />
+              Edit
+            </button>
           </div>
           {#if board.stages.length > 0}
             <div class="mb-2.5 flex flex-wrap gap-1.5">
               {#each board.stages as stage (stage.id)}
                 {@const count = board.cards.filter((c) => c.stage_id === stage.id).length}
-                <span class="rounded border border-surface-0 bg-base px-2 py-0.5 text-[11px] text-subtext-1">
+                <span class="rounded border {STAGE_BORDER[stage.stage_type] ?? 'border-surface-0'} bg-base px-2 py-0.5 text-[0.6875rem] text-subtext-1">
                   {stage.name}: <strong class="text-blue">{count}</strong>
                 </span>
               {/each}
@@ -347,11 +495,11 @@
                 >
                   <div class="min-w-0">
                     <div class="truncate font-semibold text-rosewater">{card.full_name}</div>
-                    <div class="truncate text-[11px] text-overlay-0">
+                    <div class="truncate text-[0.6875rem] text-overlay-0">
                       {card.current_title ?? card.current_company ?? "Candidate"}
                     </div>
                   </div>
-                  <span class="shrink-0 rounded bg-surface-0 px-2 py-0.5 text-[10px] font-semibold text-blue">
+                  <span class="shrink-0 rounded bg-surface-0 px-2 py-0.5 text-[0.625rem] font-semibold text-blue">
                     {stageName}
                   </span>
                 </button>
@@ -371,6 +519,85 @@
         onUpdate={(noteId, content) => ats.updateJobNote(job.id, noteId, content)}
         onDelete={(noteId) => ats.deleteJobNote(job.id, noteId)}
       />
+    </div>
+  </div>
+{/if}
+
+{#if showEditPipeline && job && board}
+  {@const boardClient = ats.clients.find((c) => c.id === job.client_id)}
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <div class="w-full max-w-lg rounded-lg border border-surface-1 bg-base p-5 shadow-xl">
+      <div class="mb-4 flex items-center justify-between">
+        <div>
+          <h3 class="text-sm font-semibold text-text">Edit Pipeline Stages</h3>
+          <p class="text-xs text-subtext-0">{job.title}</p>
+        </div>
+        <button
+          type="button"
+          onclick={() => (showEditPipeline = false)}
+          class="rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-text"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+
+      {#if pendingDeleteStage}
+        <div class="mb-4 rounded-md border border-yellow/40 bg-yellow/10 p-3 text-xs">
+          <p class="font-medium text-text">
+            "{pendingDeleteStage.stage.name}" has {pendingDeleteStage.stage.candidateCount} candidate(s).
+          </p>
+          <p class="mt-1 text-subtext-1">Move them to which stage before deleting?</p>
+          <div class="mt-2.5 flex items-center gap-2">
+            <select
+              bind:value={pendingDeleteStage.moveToStageId}
+              class="flex-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-xs text-text focus:outline-none"
+            >
+              {#each board.stages.filter((s) => s.id !== pendingDeleteStage?.stage.id) as s}
+                <option value={s.id}>{s.name}</option>
+              {/each}
+            </select>
+            <button
+              type="button"
+              onclick={confirmDeleteStage}
+              class="rounded bg-red px-2.5 py-1 font-medium text-on-accent hover:brightness-110"
+            >
+              Move & Delete
+            </button>
+            <button
+              type="button"
+              onclick={() => (pendingDeleteStage = null)}
+              class="rounded bg-surface-0 px-2.5 py-1 text-subtext-1 hover:bg-surface-1"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      <PipelineStageEditor
+        bind:stages={editStages}
+        bind:saveAsClientDefault={saveAsClientDefault}
+        clientName={boardClient?.name ?? null}
+        onRemoveWithCandidates={handleRemoveWithCandidates}
+      />
+
+      <div class="mt-5 flex justify-end gap-2">
+        <button
+          type="button"
+          onclick={() => (showEditPipeline = false)}
+          class="rounded border border-surface-1 px-3 py-1.5 text-xs text-subtext-1 hover:bg-surface-0"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onclick={savePipelineChanges}
+          disabled={savingPipeline || pendingDeleteStage !== null}
+          class="rounded bg-blue px-4 py-1.5 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
+        >
+          {savingPipeline ? "Saving..." : "Save Pipeline"}
+        </button>
+      </div>
     </div>
   </div>
 {/if}

@@ -5,13 +5,15 @@
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
 
-  const sourceFilters: { value: string | null; label: string }[] = [
-    { value: null, label: "All Sources" },
-    { value: "naukri", label: "Naukri" },
-    { value: "direct", label: "Direct" },
-    { value: "bulk_sourcing", label: "Bulk Sourcing" },
-    { value: "resume_ingestion", label: "CV Ingest" },
-  ];
+  const availableSources = $derived.by(() => {
+    const map = new Map<string, string>(ats.sources.map((s) => [s.key, s.label]));
+    for (const c of ats.talentPool) {
+      if (c.source && !map.has(c.source)) {
+        map.set(c.source, c.source);
+      }
+    }
+    return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
+  });
 
   let selectedIds = $state<Set<number>>(new Set());
   let lastAnchorId = $state<number | null>(null);
@@ -346,23 +348,25 @@
     </div>
   </div>
 
-  <!-- Source Filter Pills + Count -->
+  <!-- Source Filter Dropdown + Count -->
   <div class="flex flex-wrap items-center justify-between gap-2">
-    <div class="flex flex-wrap items-center gap-1.5">
-      {#each sourceFilters as item (item.label)}
-        {@const active = ats.sourceFilter === item.value}
-        <button
-          type="button"
-          onclick={() => void ats.setSourceFilter(item.value)}
-          class={`cursor-pointer rounded-md border px-2.5 py-1 text-xs transition ${
-            active
-              ? "border-blue bg-surface-0 font-semibold text-blue"
-              : "border-surface-0 bg-mantle text-subtext-0 hover:text-text"
-          }`}
+    <div class="flex items-center gap-2">
+      <label class="flex items-center gap-2 text-xs text-subtext-0">
+        <span>Source</span>
+        <select
+          value={ats.sourceFilter ?? ""}
+          onchange={(e) => {
+            const val = (e.currentTarget as HTMLSelectElement).value;
+            void ats.setSourceFilter(val || null);
+          }}
+          class="cursor-pointer rounded-md border border-surface-1 bg-mantle px-2.5 py-1 text-xs text-text focus:border-blue focus:outline-none"
         >
-          {item.label}
-        </button>
-      {/each}
+          <option value="">All Sources</option>
+          {#each availableSources as item (item.value)}
+            <option value={item.value}>{item.label}</option>
+          {/each}
+        </select>
+      </label>
     </div>
     <span class="text-xs text-overlay-0">
       Showing {ats.talentPool.length} candidate{ats.talentPool.length === 1 ? "" : "s"}

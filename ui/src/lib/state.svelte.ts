@@ -5,6 +5,7 @@ import {
   type CandidateDetails,
   type CandidatePoolEntry,
   type CandidateResume,
+  type CandidateSource,
   type Client,
   type ClientNote,
   type CommitResumeItem,
@@ -62,6 +63,7 @@ class AtsStore {
   stages = $state<PipelineStage[]>([]);
   boardCards = $state<CandidateBoardCard[]>([]);
   talentPool = $state<CandidatePoolEntry[]>([]);
+  sources = $state<CandidateSource[]>([]);
 
   selectedClientId = $state<number | null>(null);
   selectedJobId = $state<number | null>(null);
@@ -172,7 +174,7 @@ class AtsStore {
   async init() {
     this.loading = true;
     try {
-      await Promise.all([this.refreshClients(true), this.refreshTalentPool()]);
+      await Promise.all([this.refreshClients(true), this.refreshTalentPool(), this.refreshSources()]);
     } catch (e) {
       this.showNotice("error", `Failed to initialize database: ${String(e)}`, 0);
     } finally {
@@ -475,6 +477,44 @@ class AtsStore {
       this.sourceFilter,
       200
     );
+  }
+
+  async refreshSources() {
+    this.sources = await api.listSources();
+  }
+
+  async createSource(label: string) {
+    try {
+      const created = await api.createSource(label);
+      await this.refreshSources();
+      this.showNotice("success", `Added source "${created.label}".`);
+      return created;
+    } catch (e) {
+      this.showNotice("error", `Failed to add source: ${String(e)}`);
+      return null;
+    }
+  }
+
+  async updateSource(sourceId: number, label: string) {
+    try {
+      const updated = await api.updateSource(sourceId, label);
+      await Promise.all([this.refreshSources(), this.refreshTalentPool()]);
+      this.showNotice("success", `Updated source to "${updated.label}".`);
+      return updated;
+    } catch (e) {
+      this.showNotice("error", `Failed to update source: ${String(e)}`);
+      return null;
+    }
+  }
+
+  async deleteSource(sourceId: number) {
+    try {
+      await api.deleteSource(sourceId);
+      await Promise.all([this.refreshSources(), this.refreshTalentPool()]);
+      this.showNotice("success", "Source deleted (candidates reassigned to Direct).");
+    } catch (e) {
+      this.showNotice("error", `Failed to delete source: ${String(e)}`);
+    }
   }
 
   async setSourceFilter(source: string | null) {

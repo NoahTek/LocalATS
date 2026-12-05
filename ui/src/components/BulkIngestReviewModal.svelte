@@ -4,6 +4,7 @@
   import { ats, type EditablePreviewItem } from "../lib/state.svelte";
 
   let source = $state("bulk_sourcing");
+  let customSource = $state("");
   let selectedClientId = $state<string>("all");
   let selectedJobId = $state<string>("");
   let clientJobs = $state<Job[]>([]);
@@ -123,7 +124,17 @@
     committing = true;
     try {
       const targetJob = selectedJobId ? Number(selectedJobId) : null;
-      await ats.commitReviewedIngest(toCommit, source, targetJob);
+      let resolvedSource = source;
+      if (source === "__custom__") {
+        const trimmed = customSource.trim();
+        if (trimmed) {
+          const created = await ats.createSource(trimmed);
+          resolvedSource = created ? created.key : trimmed;
+        } else {
+          resolvedSource = "bulk_sourcing";
+        }
+      }
+      await ats.commitReviewedIngest(toCommit, resolvedSource, targetJob);
     } finally {
       committing = false;
     }
@@ -166,12 +177,19 @@
             bind:value={source}
             class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
           >
-            <option value="bulk_sourcing">Bulk Sourcing</option>
-            <option value="naukri">Naukri</option>
-            <option value="linkedin">LinkedIn</option>
-            <option value="direct">Direct</option>
-            <option value="resume_ingestion">CV Ingest</option>
+            {#each ats.sources as s (s.id)}
+              <option value={s.key}>{s.label}</option>
+            {/each}
+            <option value="__custom__">Custom...</option>
           </select>
+          {#if source === "__custom__"}
+            <input
+              type="text"
+              bind:value={customSource}
+              placeholder="e.g. indeed, referral..."
+              class="mt-1 rounded border border-surface-1 bg-base px-2.5 py-1 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+            />
+          {/if}
         </label>
 
         <label class="flex flex-col gap-1">

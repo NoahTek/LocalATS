@@ -7,6 +7,7 @@ use crate::get_app_data_dir;
 
 use crate::models::{
     CandidateBoardCard, CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume,
+    CandidateSource,
     Client, ClientNote, EmploymentType, Job, JobApplication, JobNote, JobStatus,
     NewCandidateProfile, NewClient, NewJob, NewJobApplication, NewPipelineStage, PipelineStage,
     PipelineStageTemplate, StageType, SubmissionDetail, UpdateCandidateProfile, UpdateClient,
@@ -74,6 +75,30 @@ impl Database {
         );
         let _ = conn.execute(
             "ALTER TABLE jobs ADD COLUMN fee_percentage REAL",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN source_id INTEGER REFERENCES candidate_sources(id)",
+            [],
+        );
+        // Backfill any existing candidate_profiles.source strings into candidate_sources and link source_id
+        let _ = conn.execute(
+            r#"
+            INSERT OR IGNORE INTO candidate_sources (key, label, is_default)
+            SELECT DISTINCT source, source, 0
+            FROM candidate_profiles
+            WHERE source IS NOT NULL AND TRIM(source) != ''
+            "#,
+            [],
+        );
+        let _ = conn.execute(
+            r#"
+            UPDATE candidate_profiles
+            SET source_id = (
+                SELECT id FROM candidate_sources WHERE candidate_sources.key = candidate_profiles.source
+            )
+            WHERE source_id IS NULL
+            "#,
             [],
         );
 
@@ -976,6 +1001,147 @@ impl Database {
 
         conn.execute("DELETE FROM candidate_resumes WHERE id = ?1", params![id])?;
         Ok(file_path)
+    }
+
+    pub fn list_candidate_sources(&self) -> Result<Vec<CandidateSource>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, key, label, is_default, created_at FROM candidate_sources ORDER BY is_default DESC, label ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(CandidateSource {
+                id: row.get(0)?,
+                key: row.get(1)?,
+                label: row.get(2)?,
+                is_default: row.get::<_, i64>(3)? != 0,
+                created_at: row.get(4)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    pub fn create_candidate_source(&self, label: &str) -> Result<CandidateSource> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Source label cannot be empty");
+        }
+        let key: String = trimmed
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+            .split('_')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("_");
+        if key.is_empty() {
+            anyhow::bail!("Source label must contain alphanumeric characters");
+        }
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO candidate_sources (key, label, is_default) VALUES (?1, ?2, 0)",
+            params![key, trimmed],
+        )?;
+        let id = conn.last_insert_rowid();
+        let source = conn.query_row(
+            "SELECT id, key, label, is_default, created_at FROM candidate_sources WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(CandidateSource {
+                    id: row.get(0)?,
+                    key: row.get(1)?,
+                    label: row.get(2)?,
+                    is_default: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
+                })
+            },
+        )?;
+        Ok(source)
+    }
+
+    pub fn update_candidate_source(&self, id: i64, label: &str) -> Result<CandidateSource> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Source label cannot be empty");
+        }
+        let new_key: String = trimmed
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+            .split('_')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("_");
+        if new_key.is_empty() {
+            anyhow::bail!("Source label must contain alphanumeric characters");
+        }
+
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let old_key: String = tx
+            .query_row(
+                "SELECT key FROM candidate_sources WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .with_context(|| format!("Candidate source {} not found", id))?;
+
+        tx.execute(
+            "UPDATE candidate_sources SET key = ?1, label = ?2 WHERE id = ?3",
+            params![new_key, trimmed, id],
+        )?;
+        if old_key != new_key {
+            tx.execute(
+                "UPDATE candidate_profiles SET source = ?1 WHERE source_id = ?2 OR source = ?3",
+                params![new_key, id, old_key],
+            )?;
+        }
+        let updated = tx.query_row(
+            "SELECT id, key, label, is_default, created_at FROM candidate_sources WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(CandidateSource {
+                    id: row.get(0)?,
+                    key: row.get(1)?,
+                    label: row.get(2)?,
+                    is_default: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
+                })
+            },
+        )?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn delete_candidate_source(&self, id: i64) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let key: String = tx
+            .query_row(
+                "SELECT key FROM candidate_sources WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .with_context(|| format!("Candidate source {} not found", id))?;
+        if key == "direct" {
+            anyhow::bail!("The default 'Direct' source cannot be deleted");
+        }
+        let direct_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM candidate_sources WHERE key = 'direct'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        tx.execute(
+            "UPDATE candidate_profiles SET source_id = ?1, source = 'direct' WHERE source_id = ?2 OR source = ?3",
+            params![direct_id, id, key],
+        )?;
+        tx.execute("DELETE FROM candidate_sources WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn get_candidate_profile(&self, id: i64) -> Result<Option<CandidateProfile>> {

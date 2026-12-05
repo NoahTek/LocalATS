@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Check, Cpu, ExternalLink, Info, Palette, RefreshCw, ScanText } from "@lucide/svelte";
+  import { Check, Cpu, ExternalLink, Info, Palette, Pencil, Plus, RefreshCw, ScanText, Tag, Trash2, X } from "@lucide/svelte";
   import { api, isTauri, type UpdateCheckResult } from "../lib/api";
   import { ats } from "../lib/state.svelte";
   import { FONT_SIZE_OPTIONS, themeStore } from "../lib/theme.svelte";
@@ -51,6 +51,27 @@
       updateError = e instanceof Error ? e.message : String(e);
     } finally {
       checkingUpdates = false;
+    }
+  }
+
+  let newSourceLabel = $state("");
+  let editingSourceId = $state<number | null>(null);
+  let editingSourceLabel = $state("");
+  let confirmDeleteSourceId = $state<number | null>(null);
+
+  async function handleAddSource(e: SubmitEvent) {
+    e.preventDefault();
+    if (!newSourceLabel.trim()) return;
+    const created = await ats.createSource(newSourceLabel);
+    if (created) newSourceLabel = "";
+  }
+
+  async function handleSaveSource(sourceId: number) {
+    if (!editingSourceLabel.trim()) return;
+    const updated = await ats.updateSource(sourceId, editingSourceLabel);
+    if (updated) {
+      editingSourceId = null;
+      editingSourceLabel = "";
     }
   }
 
@@ -218,6 +239,116 @@
                   <Check class="mt-0.5 size-4 shrink-0 text-blue" />
                 {/if}
               </button>
+            {/each}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Candidate Sources Section -->
+    <section class="rounded-lg border border-surface-0 bg-mantle p-4">
+      <div class="flex items-start gap-2.5">
+        <Tag class="mt-0.5 size-4 shrink-0 text-blue" />
+        <div class="flex-1">
+          <h2 class="text-sm font-semibold text-text">Candidate Sources</h2>
+          <p class="mt-0.5 text-xs text-subtext-0">
+            Manage sourcing channels used when adding, ingesting, or filtering candidates.
+          </p>
+
+          <form onsubmit={handleAddSource} class="mt-3 flex items-center gap-2">
+            <input
+              type="text"
+              bind:value={newSourceLabel}
+              placeholder="New source name (e.g. Indeed, Referral)..."
+              class="flex-1 rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!newSourceLabel.trim()}
+              class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
+            >
+              <Plus class="size-3.5" />
+              <span>Add Source</span>
+            </button>
+          </form>
+
+          <div class="mt-3 divide-y divide-surface-0 rounded-md border border-surface-0 bg-base">
+            {#each ats.sources as src (src.id)}
+              <div class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                {#if editingSourceId === src.id}
+                  <div class="flex flex-1 items-center gap-2">
+                    <input
+                      type="text"
+                      bind:value={editingSourceLabel}
+                      class="flex-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-xs text-text focus:border-blue focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onclick={() => void handleSaveSource(src.id)}
+                      class="cursor-pointer rounded bg-green px-2 py-1 text-[0.6875rem] font-semibold text-on-accent"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => (editingSourceId = null)}
+                      class="cursor-pointer p-1 text-subtext-0 hover:text-text"
+                    >
+                      <X class="size-3.5" />
+                    </button>
+                  </div>
+                {:else}
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium text-text">{src.label}</span>
+                    <span class="rounded bg-surface-0 px-1.5 py-0.5 font-mono text-[0.625rem] text-overlay-0">
+                      {src.key}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onclick={() => {
+                        editingSourceId = src.id;
+                        editingSourceLabel = src.label;
+                      }}
+                      class="cursor-pointer rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-text"
+                      title="Rename source"
+                    >
+                      <Pencil class="size-3.5" />
+                    </button>
+                    {#if src.key !== "direct"}
+                      {#if confirmDeleteSourceId === src.id}
+                        <button
+                          type="button"
+                          onclick={() => {
+                            confirmDeleteSourceId = null;
+                            void ats.deleteSource(src.id);
+                          }}
+                          class="cursor-pointer rounded bg-red px-2 py-0.5 text-[0.6875rem] font-semibold text-on-accent"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => (confirmDeleteSourceId = null)}
+                          class="cursor-pointer text-[0.6875rem] text-subtext-0 hover:text-text"
+                        >
+                          Cancel
+                        </button>
+                      {:else}
+                        <button
+                          type="button"
+                          onclick={() => (confirmDeleteSourceId = src.id)}
+                          class="cursor-pointer rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-red"
+                          title="Delete source"
+                        >
+                          <Trash2 class="size-3.5" />
+                        </button>
+                      {/if}
+                    {/if}
+                  </div>
+                {/if}
+              </div>
             {/each}
           </div>
         </div>

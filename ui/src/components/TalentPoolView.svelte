@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { BriefcaseBusiness, FileUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
-  import type { CandidateProfile } from "../lib/api";
+  import { BriefcaseBusiness, Download, FileUp, Mail, Pencil, Phone, Send, Trash2, UserPlus, X } from "@lucide/svelte";
+  import { isTauri, type CandidateProfile } from "../lib/api";
   import { formatDate, parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
@@ -164,6 +164,110 @@
     }
   }
 
+  function csvEscape(value: string | number | null | undefined): string {
+    const str = value === null || value === undefined ? "" : String(value);
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  async function exportSelectedCsv() {
+    const selected = ats.talentPool.filter((c) => selectedIds.has(c.id));
+    if (selected.length === 0) return;
+
+    const headers = [
+      "First Name",
+      "Last Name",
+      "Title",
+      "Company",
+      "Email",
+      "Phone",
+      "LinkedIn",
+      "Source",
+      "Skills & Tags",
+      "Submissions",
+      "Date Added",
+    ];
+    const rows = selected.map((c) =>
+      [
+        c.first_name,
+        c.last_name,
+        c.current_title,
+        c.current_company,
+        c.email,
+        c.phone,
+        c.linkedin_url,
+        c.source,
+        c.tags,
+        c.submission_count,
+        c.created_at,
+      ]
+        .map(csvEscape)
+        .join(",")
+    );
+    const csv = [headers.join(","), ...rows].join("\r\n");
+    const suggestedName = `localats-candidates-${new Date().toISOString().slice(0, 10)}.csv`;
+
+    if (isTauri) {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const { invoke } = await import("@tauri-apps/api/core");
+      const chosenPath = await save({
+        defaultPath: suggestedName,
+        filters: [{ name: "CSV", extensions: ["csv"] }],
+      });
+      if (!chosenPath) return;
+      await invoke("save_text_file", { path: chosenPath, contents: csv });
+      ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
+      return;
+    }
+
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+
+    const picker = (
+      window as unknown as {
+        showSaveFilePicker?: (opts?: {
+          suggestedName?: string;
+          types?: { description?: string; accept: Record<string, string[]> }[];
+        }) => Promise<{
+          createWritable: () => Promise<{
+            write: (data: Blob) => Promise<void>;
+            close: () => Promise<void>;
+          }>;
+        }>;
+      }
+    ).showSaveFilePicker;
+
+    if (picker) {
+      try {
+        const handle = await picker({
+          suggestedName,
+          types: [{ description: "CSV File", accept: { "text/csv": [".csv"] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
+        return;
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") {
+          return;
+        }
+        // Fall through to standard download if picker fails
+      }
+    }
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = suggestedName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
+  }
+
   function sourceBadgeClass(source: string): string {
     switch (source) {
       case "naukri":
@@ -321,6 +425,16 @@
         >
           <Pencil class="size-3" />
           <span>Edit Selected</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={bulkBusy}
+          onclick={exportSelectedCsv}
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
+        >
+          <Download class="size-3" />
+          <span>Export CSV</span>
         </button>
 
         {#if confirmBulkDelete}

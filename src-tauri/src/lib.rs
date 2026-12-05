@@ -39,6 +39,7 @@ pub fn run() {
             commands::update_application_status,
             commands::delete_job_application,
             commands::delete_candidate_resume,
+            commands::save_text_file,
             commands::get_candidate_details,
             commands::add_note,
             commands::update_note,

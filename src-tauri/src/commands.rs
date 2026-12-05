@@ -193,6 +193,11 @@ pub fn delete_candidate_resume(
 }
 
 #[tauri::command]
+pub fn save_text_file(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn get_candidate_details(
     db: State<'_, Database>,
     candidate_id: i64,

@@ -769,6 +769,7 @@ class AtsStore {
         this.refreshBoard(),
         this.refreshTalentPool(),
         this.refreshCachedCandidate(candidateId),
+        this.refreshTags(),
       ]);
       this.showNotice("success", "Candidate profile updated.");
     } catch (e) {
@@ -837,6 +838,7 @@ class AtsStore {
       await Promise.all([
         this.refreshBoard(),
         this.refreshTalentPool(),
+        this.refreshTags(),
         ...candidateIds.map((id) => this.refreshCachedCandidate(id)),
       ]);
       this.showNotice(

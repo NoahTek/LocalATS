@@ -7,7 +7,7 @@ import type {
 } from "./api";
 
 export type AppTab = "overview" | "pipeline" | "calendar" | "talent_pool" | "clients" | "settings";
-export type InspectorEntity = "talent" | "job" | "client";
+export type InspectorEntity = "talent" | "job" | "client" | "event";
 export type InspectorTab = "summary" | "cv_text" | "submissions";
 
 export interface EditablePreviewItem extends ResumePreviewItem {

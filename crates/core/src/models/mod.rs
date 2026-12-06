@@ -5,7 +5,7 @@ pub mod pipeline;
 pub mod candidate;
 
 pub use calendar::{
-    CalendarEventFilter, CalendarEventItem, CalendarEventStatus, CalendarEventType,
+    CalendarEventFilter, CalendarEventItem, CalendarEventStatus, CalendarEventType, EventNote,
     NewCalendarEvent, UpdateCalendarEvent,
 };
 

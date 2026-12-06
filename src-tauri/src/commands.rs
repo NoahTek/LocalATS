@@ -3,9 +3,9 @@ use std::path::Path;
 use localats_core::db::Database;
 use localats_core::models::{
     CalendarEventFilter, CalendarEventItem, CandidateNote, CandidatePoolEntry, CandidateProfile,
-    Client, ClientNote, Job, JobApplication, JobNote, NewCalendarEvent, NewCandidateProfile,
-    NewClient, NewJob, NewJobApplication, UpdateCalendarEvent, UpdateCandidateProfile,
-    UpdateClient, UpdateJob,
+    Client, ClientNote, EventNote, Job, JobApplication, JobNote, NewCalendarEvent,
+    NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCalendarEvent,
+    UpdateCandidateProfile, UpdateClient, UpdateJob,
 };
 use localats_core::services::ats::{
     self, CandidateDetails, IngestBatchResult, JobBoardData, OverviewData,
@@ -530,6 +530,43 @@ pub async fn update_calendar_event(
 #[tauri::command]
 pub async fn delete_calendar_event(db: State<'_, Database>, event_id: i64) -> Result<(), String> {
     run_db(db, move |db| db.delete_calendar_event(event_id).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn list_event_notes(
+    db: State<'_, Database>,
+    event_id: i64,
+) -> Result<Vec<EventNote>, String> {
+    run_db(db, move |db| db.list_event_notes(event_id).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn add_event_note(
+    db: State<'_, Database>,
+    event_id: i64,
+    content: String,
+) -> Result<EventNote, String> {
+    run_db(db, move |db| {
+        db.add_event_note(event_id, &content).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_event_note(
+    db: State<'_, Database>,
+    note_id: i64,
+    content: String,
+) -> Result<EventNote, String> {
+    run_db(db, move |db| {
+        db.update_event_note(note_id, &content).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_event_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
+    run_db(db, move |db| db.delete_event_note(note_id).map_err(err_str)).await
 }
 
 #[cfg(test)]

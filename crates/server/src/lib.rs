@@ -10,9 +10,9 @@ use axum::{Json, Router};
 use localats_core::db::Database;
 use localats_core::models::{
     CalendarEventFilter, CalendarEventItem, CandidateNote, CandidatePoolEntry, CandidateProfile,
-    Client, ClientNote, Job, JobApplication, JobNote, NewCalendarEvent, NewCandidateProfile,
-    NewClient, NewJob, NewJobApplication, UpdateCalendarEvent, UpdateCandidateProfile,
-    UpdateClient, UpdateJob,
+    Client, ClientNote, EventNote, Job, JobApplication, JobNote, NewCalendarEvent,
+    NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCalendarEvent,
+    UpdateCandidateProfile, UpdateClient, UpdateJob,
 };
 use localats_core::services::ats::{
     self, CandidateDetails, IngestBatchResult, JobBoardData, OverviewData,
@@ -215,6 +215,14 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/calendar-events/{id}",
             patch(update_calendar_event_handler).delete(delete_calendar_event_handler),
+        )
+        .route(
+            "/calendar-events/{id}/notes",
+            get(list_event_notes_handler).post(add_event_note_handler),
+        )
+        .route(
+            "/event-notes/{id}",
+            patch(update_event_note_handler).delete(delete_event_note_handler),
         )
         .layer(middleware::from_fn_with_state(state.clone(), security_guard));
 
@@ -1234,6 +1242,65 @@ async fn delete_calendar_event_handler(
     let db = state.db.clone();
     run_blocking(move || {
         db.delete_calendar_event(id)
+            .map_err(|e| ApiError::not_found(e.to_string()))
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct EventNoteBody {
+    content: String,
+}
+
+async fn list_event_notes_handler(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Json<Vec<EventNote>>, ApiError> {
+    let db = state.db.clone();
+    let notes = run_blocking(move || {
+        db.list_event_notes(id)
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(notes))
+}
+
+async fn add_event_note_handler(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<EventNoteBody>,
+) -> Result<Json<EventNote>, ApiError> {
+    let db = state.db.clone();
+    let note = run_blocking(move || {
+        db.add_event_note(id, &body.content)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(Json(note))
+}
+
+async fn update_event_note_handler(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<EventNoteBody>,
+) -> Result<Json<EventNote>, ApiError> {
+    let db = state.db.clone();
+    let note = run_blocking(move || {
+        db.update_event_note(id, &body.content)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(Json(note))
+}
+
+async fn delete_event_note_handler(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        db.delete_event_note(id)
             .map_err(|e| ApiError::not_found(e.to_string()))
     })
     .await?;

@@ -22,7 +22,7 @@
   let startsLocal = $state("");
   let endsLocal = $state("");
   let location = $state("");
-  let notes = $state("");
+  let description = $state("");
   let candidateId = $state<string>("");
   let clientId = $state<string>("");
   let jobId = $state<string>("");
@@ -85,7 +85,7 @@
           : toLocalDateTimeInput(ev.ends_at)
         : "";
       location = ev.location ?? "";
-      notes = ev.notes ?? "";
+      description = ev.description ?? "";
       candidateId = ev.candidate_profile_id != null ? String(ev.candidate_profile_id) : "";
       clientId = ev.client_id != null ? String(ev.client_id) : "";
       jobId = ev.job_id != null ? String(ev.job_id) : "";
@@ -109,7 +109,7 @@
       endsLocal = allDay ? "" : toLocalDateTimeInput(baseEnd.toISOString());
       title = m.candidateName ? `Interview: ${m.candidateName}` : "";
       location = "";
-      notes = "";
+      description = "";
       candidateId = m.candidateProfileId != null ? String(m.candidateProfileId) : "";
       clientId = m.clientId != null ? String(m.clientId) : "";
       jobId = m.jobId != null ? String(m.jobId) : "";
@@ -215,7 +215,7 @@
         ends_at: endsIso,
         all_day: allDay,
         location: location.trim() || null,
-        notes: notes.trim() || null,
+        description: description.trim() || null,
         candidate_profile_id: candidateId ? Number(candidateId) : null,
         job_id: jobId ? Number(jobId) : null,
         client_id: clientId ? Number(clientId) : null,
@@ -459,14 +459,14 @@
         </div>
 
         <div>
-          <label for="cal-notes" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
-            Notes
+          <label for="cal-description" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Description
           </label>
           <textarea
-            id="cal-notes"
-            bind:value={notes}
+            id="cal-description"
+            bind:value={description}
             rows="3"
-            placeholder="Interviewers, prep topics, or follow-up context..."
+            placeholder="Agenda, prep topics, or meeting context..."
             class="w-full resize-none rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs text-text outline-none focus:border-blue"
           ></textarea>
         </div>

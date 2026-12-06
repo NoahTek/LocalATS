@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, types::Value, Row};
 
 use crate::models::{
-    CalendarEventFilter, CalendarEventItem, CalendarEventStatus, CalendarEventType,
+    CalendarEventFilter, CalendarEventItem, CalendarEventStatus, CalendarEventType, EventNote,
     NewCalendarEvent, UpdateCalendarEvent,
 };
 
@@ -18,7 +18,7 @@ SELECT
     e.ends_at,
     e.all_day,
     e.location,
-    e.notes,
+    e.description,
     e.candidate_profile_id,
     CASE
         WHEN cp.id IS NOT NULL THEN TRIM(cp.first_name || ' ' || cp.last_name)
@@ -49,7 +49,7 @@ fn map_calendar_event_row(row: &Row<'_>) -> rusqlite::Result<CalendarEventItem> 
         ends_at: row.get(5)?,
         all_day: row.get::<_, i64>(6)? != 0,
         location: row.get(7)?,
-        notes: row.get(8)?,
+        description: row.get(8)?,
         candidate_profile_id: row.get(9)?,
         candidate_name: row.get(10)?,
         job_id: row.get(11)?,
@@ -146,7 +146,7 @@ impl Database {
         }
 
         let location = clean_opt_text(input.location.clone());
-        let notes = clean_opt_text(input.notes.clone());
+        let description = clean_opt_text(input.description.clone());
 
         let id = {
             let conn = self.write_conn();
@@ -154,7 +154,7 @@ impl Database {
                 r#"
                 INSERT INTO calendar_events (
                     title, event_type, status, starts_at, ends_at, all_day,
-                    location, notes, candidate_profile_id, job_id, job_application_id, client_id
+                    location, description, candidate_profile_id, job_id, job_application_id, client_id
                 )
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                 "#,
@@ -166,7 +166,7 @@ impl Database {
                     input.ends_at,
                     input.all_day as i64,
                     location,
-                    notes,
+                    description,
                     input.candidate_profile_id,
                     input.job_id,
                     input.job_application_id,
@@ -213,9 +213,9 @@ impl Database {
             Some(v) => clean_opt_text(v.clone()),
             None => existing.location,
         };
-        let notes = match &patch.notes {
+        let description = match &patch.description {
             Some(v) => clean_opt_text(v.clone()),
-            None => existing.notes,
+            None => existing.description,
         };
         let candidate_profile_id = match patch.candidate_profile_id {
             Some(v) => v,
@@ -246,7 +246,7 @@ impl Database {
                     ends_at = ?5,
                     all_day = ?6,
                     location = ?7,
-                    notes = ?8,
+                    description = ?8,
                     candidate_profile_id = ?9,
                     job_id = ?10,
                     job_application_id = ?11,
@@ -262,7 +262,7 @@ impl Database {
                     ends_at,
                     all_day as i64,
                     location,
-                    notes,
+                    description,
                     candidate_profile_id,
                     job_id,
                     job_application_id,
@@ -283,6 +283,89 @@ impl Database {
         let affected = conn.execute("DELETE FROM calendar_events WHERE id = ?1", params![id])?;
         if affected == 0 {
             anyhow::bail!("Calendar event {} not found", id);
+        }
+        Ok(())
+    }
+
+    pub fn list_event_notes(&self, calendar_event_id: i64) -> Result<Vec<EventNote>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, calendar_event_id, content, created_at FROM event_notes WHERE calendar_event_id = ?1 ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![calendar_event_id], |row| {
+            Ok(EventNote {
+                id: row.get(0)?,
+                calendar_event_id: row.get(1)?,
+                content: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn add_event_note(&self, calendar_event_id: i64, content: &str) -> Result<EventNote> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Note content cannot be empty");
+        }
+        let conn = self.write_conn();
+        conn.execute(
+            "INSERT INTO event_notes (calendar_event_id, content) VALUES (?1, ?2)",
+            params![calendar_event_id, trimmed],
+        )?;
+        let id = conn.last_insert_rowid();
+        let note = conn.query_row(
+            "SELECT id, calendar_event_id, content, created_at FROM event_notes WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(EventNote {
+                    id: row.get(0)?,
+                    calendar_event_id: row.get(1)?,
+                    content: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            },
+        )?;
+        Ok(note)
+    }
+
+    pub fn update_event_note(&self, note_id: i64, content: &str) -> Result<EventNote> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Note content cannot be empty");
+        }
+        let conn = self.write_conn();
+        let affected = conn.execute(
+            "UPDATE event_notes SET content = ?1 WHERE id = ?2",
+            params![trimmed, note_id],
+        )?;
+        if affected == 0 {
+            anyhow::bail!("Event note {} not found", note_id);
+        }
+        let note = conn.query_row(
+            "SELECT id, calendar_event_id, content, created_at FROM event_notes WHERE id = ?1",
+            params![note_id],
+            |row| {
+                Ok(EventNote {
+                    id: row.get(0)?,
+                    calendar_event_id: row.get(1)?,
+                    content: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            },
+        )?;
+        Ok(note)
+    }
+
+    pub fn delete_event_note(&self, note_id: i64) -> Result<()> {
+        let conn = self.write_conn();
+        let affected = conn.execute("DELETE FROM event_notes WHERE id = ?1", params![note_id])?;
+        if affected == 0 {
+            anyhow::bail!("Event note {} not found", note_id);
         }
         Ok(())
     }
@@ -308,7 +391,7 @@ mod tests {
                 ends_at: Some(now + Duration::hours(3)),
                 all_day: false,
                 location: Some("https://meet.example.com/abc".to_string()),
-                notes: Some("Focus on Rust + SQLite".to_string()),
+                description: Some("Focus on Rust + SQLite".to_string()),
                 candidate_profile_id: None,
                 job_id: None,
                 job_application_id: None,

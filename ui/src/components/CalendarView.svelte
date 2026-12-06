@@ -23,6 +23,7 @@
   } from "../lib/api";
   import { downloadCalendarEventIcs } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
+  import ContextMenu, { type ContextMenuItem } from "./ContextMenu.svelte";
   import Select from "./Select.svelte";
 
   type ViewMode = "week" | "month" | "agenda";
@@ -62,6 +63,75 @@
   let loading = $state(false);
   let loadError = $state<string | null>(null);
   let selectedEventId = $state<number | null>(null);
+  let draggedEventId = $state<number | null>(null);
+  let dropTargetKey = $state<string | null>(null);
+  let contextMenu = $state<{ x: number; y: number; event: CalendarEventItem } | null>(null);
+
+  function linkedSummary(ev: CalendarEventItem): string {
+    return [ev.candidate_name, ev.job_title, ev.client_name].filter(Boolean).join(" · ");
+  }
+
+  function openEventContextMenu(e: MouseEvent, ev: CalendarEventItem) {
+    e.preventDefault();
+    e.stopPropagation();
+    contextMenu = { x: e.clientX, y: e.clientY, event: ev };
+  }
+
+  async function toggleEventStatus(ev: CalendarEventItem) {
+    const nextStatus = ev.status === "completed" ? "scheduled" : "completed";
+    try {
+      const updated = await api.updateCalendarEvent(ev.id, { status: nextStatus });
+      ats.eventCache = { ...ats.eventCache, [updated.id]: updated };
+      ats.bumpCalendarRefresh();
+    } catch (err) {
+      ats.showNotice("error", `Failed to update event: ${String(err)}`);
+    }
+  }
+
+  async function deleteEventFromMenu(ev: CalendarEventItem) {
+    try {
+      await api.deleteCalendarEvent(ev.id);
+      if (ats.inspectedEventId === ev.id) ats.closeEventTab(ev.id);
+      ats.showNotice("success", "Event deleted.");
+      ats.bumpCalendarRefresh();
+    } catch (err) {
+      ats.showNotice("error", `Failed to delete event: ${String(err)}`);
+    }
+  }
+
+  const contextMenuItems = $derived.by((): ContextMenuItem[] => {
+    const ev = contextMenu?.event;
+    if (!ev) return [];
+    const items: ContextMenuItem[] = [
+      {
+        label: "Inspect",
+        icon: "note",
+        onClick: () => ats.openEventTab(ev, { focus: true }),
+      },
+      {
+        label: ev.status === "completed" ? "Reopen" : "Mark Done",
+        icon: "pipeline",
+        onClick: () => void toggleEventStatus(ev),
+      },
+      {
+        label: "Edit",
+        icon: "edit",
+        onClick: () => ats.openCalendarEventModal({ event: ev }),
+      },
+      {
+        label: "Export .ics",
+        icon: "submit",
+        onClick: () => downloadCalendarEventIcs(ev),
+      },
+      {
+        label: "Delete",
+        icon: "delete",
+        danger: true,
+        onClick: () => void deleteEventFromMenu(ev),
+      },
+    ];
+    return items;
+  });
 
   const filteredFilterJobs = $derived.by(() => {
     if (clientFilter === "all") return allJobs;
@@ -286,6 +356,50 @@
     }
   }
 
+  async function rescheduleEventTo(targetDay: Date, targetHour?: number) {
+    const id = draggedEventId;
+    draggedEventId = null;
+    dropTargetKey = null;
+    if (id === null) return;
+    const ev = events.find((e) => e.id === id);
+    if (!ev) return;
+
+    const oldStart = new Date(ev.starts_at);
+    const newStart = new Date(
+      targetDay.getFullYear(),
+      targetDay.getMonth(),
+      targetDay.getDate(),
+      targetHour !== undefined ? targetHour : oldStart.getHours(),
+      targetHour !== undefined ? (ev.all_day ? 0 : oldStart.getMinutes()) : oldStart.getMinutes(),
+      0,
+      0
+    );
+
+    if (newStart.getTime() === oldStart.getTime() && !(targetHour !== undefined && ev.all_day)) {
+      return;
+    }
+
+    const durationMs = ev.ends_at
+      ? Math.max(0, new Date(ev.ends_at).getTime() - oldStart.getTime())
+      : 45 * 60 * 1000;
+    const nextAllDay = targetHour !== undefined ? false : ev.all_day;
+    const newEnd = ev.ends_at || nextAllDay !== ev.all_day
+      ? new Date(newStart.getTime() + durationMs).toISOString()
+      : null;
+
+    try {
+      await api.updateCalendarEvent(ev.id, {
+        starts_at: newStart.toISOString(),
+        ends_at: nextAllDay ? ev.ends_at : newEnd,
+        all_day: nextAllDay,
+      });
+      ats.showNotice("success", "Event rescheduled.");
+      ats.bumpCalendarRefresh();
+    } catch (err) {
+      ats.showNotice("error", `Failed to reschedule event: ${String(err)}`);
+    }
+  }
+
   const today = new Date();
 </script>
 
@@ -463,14 +577,34 @@
                 {#each dayEvents as ev (ev.id)}
                   <button
                     type="button"
-                    onclick={() => (selectedEventId = ev.id)}
-                    class={`w-full cursor-pointer truncate rounded border px-1.5 py-0.5 text-left text-[0.6875rem] font-medium transition ${
+                    onclick={(e) => e.stopPropagation()}
+                    ondblclick={() => ats.openEventTab(ev, { focus: true })}
+                    oncontextmenu={(e) => openEventContextMenu(e, ev)}
+                    class={`w-full cursor-pointer rounded border px-1.5 py-0.5 text-left text-[0.6875rem] font-medium transition ${
                       typeBadgeClass[ev.event_type]
                     } ${ev.status === "completed" ? "line-through opacity-60" : ""} ${
-                      selectedEventId === ev.id ? "ring-1 ring-blue" : ""
+                      ats.inspectedEventId === ev.id ? "ring-1 ring-blue" : ""
                     }`}
                   >
-                    {ev.title}
+                    <div class="truncate">{ev.title}</div>
+                    {#if ev.candidate_name}
+                      <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                        <UserRound class="size-2.5 shrink-0" />
+                        <span class="truncate">{ev.candidate_name}</span>
+                      </div>
+                    {/if}
+                    {#if ev.job_title}
+                      <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                        <BriefcaseBusiness class="size-2.5 shrink-0" />
+                        <span class="truncate">{ev.job_title}</span>
+                      </div>
+                    {/if}
+                    {#if ev.client_name}
+                      <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                        <Building2 class="size-2.5 shrink-0" />
+                        <span class="truncate">{ev.client_name}</span>
+                      </div>
+                    {/if}
                   </button>
                 {/each}
               </div>
@@ -487,29 +621,77 @@
                 {@const slotEvents = (eventsByDay.get(dateKey(day)) ?? []).filter(
                   (e) => !e.all_day && new Date(e.starts_at).getHours() === hour
                 )}
+                {@const slotKey = `${dateKey(day)}-${hour}`}
                 <div
                   role="button"
                   tabindex="0"
                   onclick={() => openNewAt(day, hour)}
                   onkeydown={(e) => e.key === "Enter" && openNewAt(day, hour)}
-                  class="min-h-[44px] cursor-pointer border-r border-surface-0/70 p-1 transition last:border-r-0 hover:bg-surface-0/40"
+                  ondragover={(e) => {
+                    if (draggedEventId !== null) {
+                      e.preventDefault();
+                      dropTargetKey = slotKey;
+                    }
+                  }}
+                  ondragleave={() => {
+                    if (dropTargetKey === slotKey) dropTargetKey = null;
+                  }}
+                  ondrop={(e) => {
+                    e.preventDefault();
+                    void rescheduleEventTo(day, hour);
+                  }}
+                  class={`min-h-[44px] cursor-pointer border-r border-surface-0/70 p-1 transition last:border-r-0 hover:bg-surface-0/40 ${
+                    dropTargetKey === slotKey ? "bg-blue/15 ring-1 ring-inset ring-blue" : ""
+                  }`}
                 >
                   <div class="flex flex-col gap-1">
                     {#each slotEvents as ev (ev.id)}
                       <button
                         type="button"
-                        onclick={(e) => {
+                        draggable="true"
+                        ondragstart={(e) => {
                           e.stopPropagation();
-                          selectedEventId = ev.id;
+                          draggedEventId = ev.id;
+                          e.dataTransfer?.setData("text/plain", String(ev.id));
                         }}
-                        class={`w-full cursor-pointer truncate rounded border px-1.5 py-0.5 text-left text-[0.6875rem] transition ${
+                        ondragend={() => {
+                          draggedEventId = null;
+                          dropTargetKey = null;
+                        }}
+                        onclick={(e) => e.stopPropagation()}
+                        ondblclick={(e) => {
+                          e.stopPropagation();
+                          ats.openEventTab(ev, { focus: true });
+                        }}
+                        oncontextmenu={(e) => openEventContextMenu(e, ev)}
+                        class={`w-full cursor-grab rounded border px-1.5 py-0.5 text-left text-[0.6875rem] transition active:cursor-grabbing ${
                           typeBadgeClass[ev.event_type]
                         } ${ev.status === "completed" ? "line-through opacity-60" : ""} ${
-                          selectedEventId === ev.id ? "ring-1 ring-blue" : ""
-                        }`}
+                          ats.inspectedEventId === ev.id ? "ring-1 ring-blue" : ""
+                        } ${draggedEventId === ev.id ? "opacity-40" : ""}`}
                       >
-                        <span class="font-semibold">{formatTime(ev.starts_at)}</span>
-                        <span class="ml-1">{ev.title}</span>
+                        <div class="truncate">
+                          <span class="font-semibold">{formatTime(ev.starts_at)}</span>
+                          <span class="ml-1">{ev.title}</span>
+                        </div>
+                        {#if ev.candidate_name}
+                          <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                            <UserRound class="size-2.5 shrink-0" />
+                            <span class="truncate">{ev.candidate_name}</span>
+                          </div>
+                        {/if}
+                        {#if ev.job_title}
+                          <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                            <BriefcaseBusiness class="size-2.5 shrink-0" />
+                            <span class="truncate">{ev.job_title}</span>
+                          </div>
+                        {/if}
+                        {#if ev.client_name}
+                          <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                            <Building2 class="size-2.5 shrink-0" />
+                            <span class="truncate">{ev.client_name}</span>
+                          </div>
+                        {/if}
                       </button>
                     {/each}
                   </div>
@@ -534,14 +716,28 @@
               {@const inMonth = day.getMonth() === anchorDate.getMonth()}
               {@const isToday = isSameDay(day, today)}
               {@const dayEvents = eventsByDay.get(dateKey(day)) ?? []}
+              {@const cellKey = `month-${dateKey(day)}`}
               <div
                 role="button"
                 tabindex="0"
                 onclick={() => openNewAt(day, 10)}
                 onkeydown={(e) => e.key === "Enter" && openNewAt(day, 10)}
+                ondragover={(e) => {
+                  if (draggedEventId !== null) {
+                    e.preventDefault();
+                    dropTargetKey = cellKey;
+                  }
+                }}
+                ondragleave={() => {
+                  if (dropTargetKey === cellKey) dropTargetKey = null;
+                }}
+                ondrop={(e) => {
+                  e.preventDefault();
+                  void rescheduleEventTo(day);
+                }}
                 class={`min-h-[104px] cursor-pointer border-r border-b border-surface-0 p-1.5 transition hover:bg-surface-0/35 ${
                   inMonth ? "bg-mantle" : "bg-crust/40 opacity-60"
-                }`}
+                } ${dropTargetKey === cellKey ? "bg-blue/15 ring-1 ring-inset ring-blue" : ""}`}
               >
                 <div class="mb-1 flex items-center justify-between">
                   <span
@@ -556,18 +752,50 @@
                   {#each dayEvents.slice(0, 3) as ev (ev.id)}
                     <button
                       type="button"
-                      onclick={(e) => {
+                      draggable="true"
+                      ondragstart={(e) => {
                         e.stopPropagation();
-                        selectedEventId = ev.id;
+                        draggedEventId = ev.id;
+                        e.dataTransfer?.setData("text/plain", String(ev.id));
                       }}
-                      class={`w-full cursor-pointer truncate rounded border px-1.5 py-0.5 text-left text-[0.6875rem] transition ${
+                      ondragend={() => {
+                        draggedEventId = null;
+                        dropTargetKey = null;
+                      }}
+                      onclick={(e) => e.stopPropagation()}
+                      ondblclick={(e) => {
+                        e.stopPropagation();
+                        ats.openEventTab(ev, { focus: true });
+                      }}
+                      oncontextmenu={(e) => openEventContextMenu(e, ev)}
+                      class={`w-full cursor-grab rounded border px-1.5 py-0.5 text-left text-[0.6875rem] transition active:cursor-grabbing ${
                         typeBadgeClass[ev.event_type]
                       } ${ev.status === "completed" ? "line-through opacity-60" : ""} ${
-                        selectedEventId === ev.id ? "ring-1 ring-blue" : ""
-                      }`}
+                        ats.inspectedEventId === ev.id ? "ring-1 ring-blue" : ""
+                      } ${draggedEventId === ev.id ? "opacity-40" : ""}`}
                     >
-                      {ev.all_day ? "" : `${formatTime(ev.starts_at)} `}
-                      {ev.title}
+                      <div class="truncate">
+                        {ev.all_day ? "" : `${formatTime(ev.starts_at)} `}
+                        {ev.title}
+                      </div>
+                      {#if ev.candidate_name}
+                        <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                          <UserRound class="size-2.5 shrink-0" />
+                          <span class="truncate">{ev.candidate_name}</span>
+                        </div>
+                      {/if}
+                      {#if ev.job_title}
+                        <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                          <BriefcaseBusiness class="size-2.5 shrink-0" />
+                          <span class="truncate">{ev.job_title}</span>
+                        </div>
+                      {/if}
+                      {#if ev.client_name}
+                        <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
+                          <Building2 class="size-2.5 shrink-0" />
+                          <span class="truncate">{ev.client_name}</span>
+                        </div>
+                      {/if}
                     </button>
                   {/each}
                   {#if dayEvents.length > 3}
@@ -613,9 +841,10 @@
                   {#each group.items as ev (ev.id)}
                     <button
                       type="button"
-                      onclick={() => (selectedEventId = ev.id)}
+                      ondblclick={() => ats.openEventTab(ev, { focus: true })}
+                      oncontextmenu={(e) => openEventContextMenu(e, ev)}
                       class={`flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-surface-0/40 ${
-                        selectedEventId === ev.id ? "bg-surface-0/70" : ""
+                        ats.inspectedEventId === ev.id ? "bg-surface-0/70" : ""
                       }`}
                     >
                       <div class="flex min-w-0 items-center gap-3">
@@ -651,147 +880,14 @@
         {/if}
       {/if}
     </div>
-
-    <!-- Selected Event Detail Pane -->
-    <aside class="flex w-80 shrink-0 flex-col border-l border-surface-0 bg-mantle p-4">
-      {#if selectedEvent}
-        <div class="flex items-center justify-between gap-2">
-          <span class={`rounded border px-2 py-0.5 text-[0.625rem] font-semibold ${typeBadgeClass[selectedEvent.event_type]}`}>
-            {typeLabel[selectedEvent.event_type]}
-          </span>
-          <span class="rounded bg-surface-0 px-2 py-0.5 text-[0.625rem] capitalize text-subtext-0">
-            {selectedEvent.status}
-          </span>
-        </div>
-
-        <h2 class="mt-3 text-sm font-semibold text-text">{selectedEvent.title}</h2>
-
-        <div class="mt-2 flex items-start gap-2 text-xs text-subtext-0">
-          <Clock class="mt-0.5 size-3.5 shrink-0 text-overlay-0" />
-          <span>{formatFullDateTime(selectedEvent)}</span>
-        </div>
-
-        {#if selectedEvent.location}
-          <div class="mt-2 flex items-start gap-2 text-xs text-subtext-0">
-            <MapPin class="mt-0.5 size-3.5 shrink-0 text-overlay-0" />
-            {#if selectedEvent.location.startsWith("http")}
-              <a
-                href={selectedEvent.location}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="break-all text-blue hover:underline"
-              >
-                {selectedEvent.location}
-              </a>
-            {:else}
-              <span class="break-words">{selectedEvent.location}</span>
-            {/if}
-          </div>
-        {/if}
-
-        <!-- Linked ATS Entities -->
-        {#if selectedEvent.candidate_profile_id || selectedEvent.job_id || selectedEvent.client_id}
-          <div class="mt-4 space-y-1.5 border-t border-surface-0 pt-3">
-            <div class="text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
-              Linked Records
-            </div>
-            {#if selectedEvent.candidate_profile_id}
-              <button
-                type="button"
-                onclick={() => void ats.openCandidateTab(selectedEvent.candidate_profile_id!, { focus: true })}
-                class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
-              >
-                <UserRound class="size-3.5 shrink-0 text-blue" />
-                <span class="truncate">{selectedEvent.candidate_name ?? `Candidate #${selectedEvent.candidate_profile_id}`}</span>
-              </button>
-            {/if}
-            {#if selectedEvent.job_id}
-              <button
-                type="button"
-                onclick={() => void ats.openJobTab(selectedEvent.job_id!, { focus: true })}
-                class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
-              >
-                <BriefcaseBusiness class="size-3.5 shrink-0 text-mauve" />
-                <span class="truncate">{selectedEvent.job_title ?? `Job #${selectedEvent.job_id}`}</span>
-              </button>
-            {/if}
-            {#if selectedEvent.client_id}
-              <button
-                type="button"
-                onclick={() => void ats.openClientTab(selectedEvent.client_id!, { focus: true })}
-                class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
-              >
-                <Building2 class="size-3.5 shrink-0 text-peach" />
-                <span class="truncate">{selectedEvent.client_name ?? `Client #${selectedEvent.client_id}`}</span>
-              </button>
-            {/if}
-          </div>
-        {/if}
-
-        {#if selectedEvent.notes}
-          <div class="mt-4 border-t border-surface-0 pt-3">
-            <div class="mb-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
-              Notes
-            </div>
-            <p class="whitespace-pre-wrap text-xs text-subtext-0">{selectedEvent.notes}</p>
-          </div>
-        {/if}
-
-        <div class="mt-auto space-y-2 border-t border-surface-0 pt-4">
-          <div class="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onclick={() => void toggleStatus(selectedEvent)}
-              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-green hover:text-green"
-            >
-              {#if selectedEvent.status === "completed"}
-                <RotateCcw class="size-3.5" />
-                <span>Reopen</span>
-              {:else}
-                <CheckCircle2 class="size-3.5" />
-                <span>Mark Done</span>
-              {/if}
-            </button>
-
-            <button
-              type="button"
-              onclick={() => ats.openCalendarEventModal({ event: selectedEvent })}
-              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
-            >
-              <Pencil class="size-3.5" />
-              <span>Edit</span>
-            </button>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onclick={() => downloadCalendarEventIcs(selectedEvent)}
-              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text"
-            >
-              <Download class="size-3.5" />
-              <span>.ics</span>
-            </button>
-
-            <button
-              type="button"
-              onclick={() => void removeEvent(selectedEvent)}
-              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20"
-            >
-              <Trash2 class="size-3.5" />
-              <span>Delete</span>
-            </button>
-          </div>
-        </div>
-      {:else}
-        <div class="flex flex-1 flex-col items-center justify-center text-center">
-          <CalendarIcon class="mb-2 size-6 text-overlay-0" />
-          <div class="text-xs font-medium text-text">No event selected</div>
-          <p class="mt-1 text-[0.6875rem] text-subtext-0">
-            Select an event to view details, open linked records, or export an .ics invite.
-          </p>
-        </div>
-      {/if}
-    </aside>
   </div>
+
+  {#if contextMenu}
+    <ContextMenu
+      x={contextMenu.x}
+      y={contextMenu.y}
+      items={contextMenuItems}
+      onClose={() => (contextMenu = null)}
+    />
+  {/if}
 </main>

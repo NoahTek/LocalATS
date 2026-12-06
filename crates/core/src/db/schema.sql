@@ -189,13 +189,21 @@ CREATE TABLE IF NOT EXISTS calendar_events (
     ends_at DATETIME,
     all_day INTEGER NOT NULL DEFAULT 0,
     location TEXT,
-    notes TEXT,
+    description TEXT,
     candidate_profile_id INTEGER REFERENCES candidate_profiles(id) ON DELETE CASCADE,
     job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
     job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
     client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 13b. Timestamped calendar event notes
+CREATE TABLE IF NOT EXISTS event_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_calendar_events_starts_at

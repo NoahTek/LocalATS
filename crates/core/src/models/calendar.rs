@@ -82,7 +82,7 @@ pub struct CalendarEventItem {
     pub ends_at: Option<DateTime<Utc>>,
     pub all_day: bool,
     pub location: Option<String>,
-    pub notes: Option<String>,
+    pub description: Option<String>,
     pub candidate_profile_id: Option<i64>,
     pub candidate_name: Option<String>,
     pub job_id: Option<i64>,
@@ -106,7 +106,7 @@ pub struct NewCalendarEvent {
     #[serde(default)]
     pub all_day: bool,
     pub location: Option<String>,
-    pub notes: Option<String>,
+    pub description: Option<String>,
     pub candidate_profile_id: Option<i64>,
     pub job_id: Option<i64>,
     pub job_application_id: Option<i64>,
@@ -133,7 +133,7 @@ pub struct UpdateCalendarEvent {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub location: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub notes: Option<Option<String>>,
+    pub description: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub candidate_profile_id: Option<Option<i64>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -153,4 +153,12 @@ pub struct CalendarEventFilter {
     pub candidate_profile_id: Option<i64>,
     pub job_id: Option<i64>,
     pub client_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EventNote {
+    pub id: i64,
+    pub calendar_event_id: i64,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
 }

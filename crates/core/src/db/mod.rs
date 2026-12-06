@@ -99,6 +99,12 @@ impl Database {
             "ALTER TABLE candidate_resumes ADD COLUMN parse_method TEXT NOT NULL DEFAULT 'digital'",
             [],
         );
+
+        // Safe migration for calendar_events.notes -> description
+        let _ = conn.execute(
+            "ALTER TABLE calendar_events RENAME COLUMN notes TO description",
+            [],
+        );
         let _ = conn.execute(
             "ALTER TABLE clients ADD COLUMN default_pipeline_stages TEXT",
             [],

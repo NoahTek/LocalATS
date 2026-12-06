@@ -80,6 +80,10 @@ pub fn run() {
             commands::create_calendar_event,
             commands::update_calendar_event,
             commands::delete_calendar_event,
+            commands::list_event_notes,
+            commands::add_event_note,
+            commands::update_event_note,
+            commands::delete_event_note,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LocalATS Tauri application");

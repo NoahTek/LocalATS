@@ -805,6 +805,26 @@ export const api = {
       ? tauriInvoke<void>("delete_calendar_event", { eventId })
       : apiFetch<void>(`/api/calendar-events/${eventId}`, { method: "DELETE" }),
 
+  listEventNotes: (eventId: number) =>
+    isTauri
+      ? tauriInvoke<EventNote[]>("list_event_notes", { eventId })
+      : apiFetch<EventNote[]>(`/api/calendar-events/${eventId}/notes`),
+
+  addEventNote: (eventId: number, content: string) =>
+    isTauri
+      ? tauriInvoke<EventNote>("add_event_note", { eventId, content })
+      : apiJson<EventNote>(`/api/calendar-events/${eventId}/notes`, "POST", { content }),
+
+  updateEventNote: (noteId: number, content: string) =>
+    isTauri
+      ? tauriInvoke<EventNote>("update_event_note", { noteId, content })
+      : apiJson<EventNote>(`/api/event-notes/${noteId}`, "PATCH", { content }),
+
+  deleteEventNote: (noteId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_event_note", { noteId })
+      : apiFetch<void>(`/api/event-notes/${noteId}`, { method: "DELETE" }),
+
   checkForUpdates: async (currentVersion: string): Promise<UpdateCheckResult> => {
     const res = await fetch(
       "https://api.github.com/repos/NoahTek/LocalATS/releases/latest",
@@ -856,7 +876,7 @@ export interface CalendarEventItem {
   ends_at: string | null;
   all_day: boolean;
   location: string | null;
-  notes: string | null;
+  description: string | null;
   candidate_profile_id: number | null;
   candidate_name: string | null;
   job_id: number | null;
@@ -876,7 +896,7 @@ export interface NewCalendarEvent {
   ends_at?: string | null;
   all_day?: boolean;
   location?: string | null;
-  notes?: string | null;
+  description?: string | null;
   candidate_profile_id?: number | null;
   job_id?: number | null;
   job_application_id?: number | null;
@@ -891,7 +911,7 @@ export interface UpdateCalendarEvent {
   ends_at?: string | null;
   all_day?: boolean;
   location?: string | null;
-  notes?: string | null;
+  description?: string | null;
   candidate_profile_id?: number | null;
   job_id?: number | null;
   job_application_id?: number | null;
@@ -906,6 +926,13 @@ export interface CalendarEventFilter {
   candidate_profile_id?: number;
   job_id?: number;
   client_id?: number;
+}
+
+export interface EventNote {
+  id: number;
+  calendar_event_id: number;
+  content: string;
+  created_at: string;
 }
 
 function compareSemver(a: string, b: string): number {

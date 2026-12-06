@@ -2,6 +2,7 @@
   import {
     BriefcaseBusiness,
     Building2,
+    Calendar,
     Maximize2,
     Minimize2,
     PanelRightClose,
@@ -12,6 +13,7 @@
   } from "@lucide/svelte";
   import { ats, type InspectorEntity } from "../lib/state.svelte";
   import ClientInspector from "./ClientInspector.svelte";
+  import EventInspector from "./EventInspector.svelte";
   import JobInspector from "./JobInspector.svelte";
   import TalentInspector from "./TalentInspector.svelte";
 
@@ -54,6 +56,9 @@
     if (ats.openClientIds.length > 0) {
       items.push({ id: "client", label: "Client", count: ats.openClientIds.length });
     }
+    if (ats.openEventIds.length > 0) {
+      items.push({ id: "event", label: "Event", count: ats.openEventIds.length });
+    }
     return items;
   });
 
@@ -76,6 +81,10 @@
 
   function clientTabLabel(id: number): string {
     return ats.clients.find((c) => c.id === id)?.name ?? `Client #${id}`;
+  }
+
+  function eventTabLabel(id: number): string {
+    return ats.eventCache[id]?.title ?? `Event #${id}`;
   }
 
   function handleHorizontalWheel(e: WheelEvent) {
@@ -108,6 +117,17 @@
         label: clientTabLabel(id),
         active: ats.inspectedClientId === id,
         open: () => void ats.openClientTab(id, { focus: true }),
+      }));
+    }
+    if (ats.inspectorEntity === "event") {
+      return ats.openEventIds.map((id) => ({
+        id,
+        label: eventTabLabel(id),
+        active: ats.inspectedEventId === id,
+        open: () => {
+          const ev = ats.eventCache[id];
+          if (ev) ats.openEventTab(ev, { focus: true });
+        },
       }));
     }
     return [];
@@ -147,8 +167,10 @@
               <UserRound class="size-3" />
             {:else if cat.id === "job"}
               <BriefcaseBusiness class="size-3" />
-            {:else}
+            {:else if cat.id === "client"}
               <Building2 class="size-3" />
+            {:else}
+              <Calendar class="size-3" />
             {/if}
             <span class="leading-none">{cat.count}</span>
           </button>
@@ -269,8 +291,10 @@
                 <UserRound class="size-3" />
               {:else if cat.id === "job"}
                 <BriefcaseBusiness class="size-3" />
-              {:else}
+              {:else if cat.id === "client"}
                 <Building2 class="size-3" />
+              {:else}
+                <Calendar class="size-3" />
               {/if}
               <span>{cat.label}</span>
               <span class="rounded-full bg-mantle px-1.5 text-[0.625rem] font-semibold text-subtext-1">
@@ -393,6 +417,43 @@
             </div>
           {/each}
         </div>
+      {:else if ats.inspectorEntity === "event" && ats.openEventIds.length > 0}
+        <div
+          onwheel={handleHorizontalWheel}
+          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {#each ats.openEventIds as evid (evid)}
+            {@const active = ats.inspectedEventId === evid}
+            <div
+              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
+                active
+                  ? "border-blue/70 bg-base font-semibold text-rosewater"
+                  : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"
+              }`}
+            >
+              <button
+                type="button"
+                onclick={() => {
+                  const ev = ats.eventCache[evid];
+                  if (ev) ats.openEventTab(ev, { focus: true });
+                }}
+                class="min-w-0 cursor-pointer truncate text-left"
+                title={eventTabLabel(evid)}
+              >
+                {eventTabLabel(evid)}
+              </button>
+              <button
+                type="button"
+                onclick={() => ats.closeEventTab(evid)}
+                class="shrink-0 cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-0 hover:text-red"
+                title="Close tab"
+                aria-label={`Close ${eventTabLabel(evid)}`}
+              >
+                <X class="size-3" />
+              </button>
+            </div>
+          {/each}
+        </div>
       {/if}
 
       <!-- Active Entity Body -->
@@ -400,8 +461,10 @@
         <TalentInspector />
       {:else if ats.inspectorEntity === "job"}
         <JobInspector />
-      {:else}
+      {:else if ats.inspectorEntity === "client"}
         <ClientInspector />
+      {:else}
+        <EventInspector />
       {/if}
     {/if}
   </aside>

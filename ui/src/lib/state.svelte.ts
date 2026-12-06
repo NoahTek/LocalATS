@@ -80,9 +80,11 @@ class AtsStore {
   openTalentIds = $state<number[]>([]);
   openJobIds = $state<number[]>([]);
   openClientIds = $state<number[]>([]);
+  openEventIds = $state<number[]>([]);
 
   inspectedJobId = $state<number | null>(null);
   inspectedClientId = $state<number | null>(null);
+  inspectedEventId = $state<number | null>(null);
 
   candidateDetailsCache = $state<Record<number, CandidateDetails>>({});
   allJobsCache = $state<Record<number, Job>>({});
@@ -90,6 +92,8 @@ class AtsStore {
   jobNotesCache = $state<Record<number, JobNote[]>>({});
   clientJobsCache = $state<Record<number, Job[]>>({});
   clientNotesCache = $state<Record<number, ClientNote[]>>({});
+  eventCache = $state<Record<number, import("./api").CalendarEventItem>>({});
+  eventNotesCache = $state<Record<number, import("./api").EventNote[]>>({});
 
   get selectedDetails(): CandidateDetails | null {
     if (this.selectedCandidateId === null) return null;
@@ -110,11 +114,17 @@ class AtsStore {
     return this.clients.find((c) => c.id === this.inspectedClientId) ?? null;
   }
 
+  get inspectedEvent(): import("./api").CalendarEventItem | null {
+    if (this.inspectedEventId === null) return null;
+    return this.eventCache[this.inspectedEventId] ?? null;
+  }
+
   get hasOpenInspectorTabs(): boolean {
     return (
       this.openTalentIds.length > 0 ||
       this.openJobIds.length > 0 ||
-      this.openClientIds.length > 0
+      this.openClientIds.length > 0 ||
+      this.openEventIds.length > 0
     );
   }
 
@@ -206,6 +216,7 @@ class AtsStore {
       talent: this.openTalentIds.length,
       job: this.openJobIds.length,
       client: this.openClientIds.length,
+      event: this.openEventIds.length,
     };
     if (counts[this.inspectorEntity] > 0) return;
     const fallback = (["talent", "job", "client"] as InspectorEntity[]).find(
@@ -1292,6 +1303,71 @@ class AtsStore {
 
   bumpCalendarRefresh() {
     this.calendarRefreshTick += 1;
+  }
+
+  openEventTab(
+    event: import("./api").CalendarEventItem,
+    opts?: { focus?: boolean }
+  ) {
+    this.eventCache = { ...this.eventCache, [event.id]: event };
+    if (!this.openEventIds.includes(event.id)) {
+      this.openEventIds = [...this.openEventIds, event.id];
+    }
+    this.inspectedEventId = event.id;
+    this.inspectorEntity = "event";
+    if (opts?.focus ?? true) {
+      this.inspectorCollapsed = false;
+    }
+    void this.loadEventNotes(event.id);
+  }
+
+  async loadEventNotes(eventId: number) {
+    try {
+      const notes = await api.listEventNotes(eventId);
+      this.eventNotesCache = { ...this.eventNotesCache, [eventId]: notes };
+    } catch {
+      // ignore
+    }
+  }
+
+  async addEventNote(eventId: number, content: string) {
+    const note = await api.addEventNote(eventId, content);
+    const existing = this.eventNotesCache[eventId] ?? [];
+    this.eventNotesCache = { ...this.eventNotesCache, [eventId]: [note, ...existing] };
+  }
+
+  async updateEventNote(eventId: number, noteId: number, content: string) {
+    const updated = await api.updateEventNote(noteId, content);
+    const existing = this.eventNotesCache[eventId] ?? [];
+    this.eventNotesCache = {
+      ...this.eventNotesCache,
+      [eventId]: existing.map((n) => (n.id === noteId ? updated : n)),
+    };
+  }
+
+  async deleteEventNote(eventId: number, noteId: number) {
+    await api.deleteEventNote(noteId);
+    const existing = this.eventNotesCache[eventId] ?? [];
+    this.eventNotesCache = {
+      ...this.eventNotesCache,
+      [eventId]: existing.filter((n) => n.id !== noteId),
+    };
+  }
+
+  closeEventTab(eventId: number) {
+    const { nextIds, nextActive } = removeTabId(
+      this.openEventIds,
+      eventId,
+      this.inspectedEventId
+    );
+    this.openEventIds = nextIds;
+    this.inspectedEventId = nextActive;
+    if (nextIds.length === 0 && this.inspectorEntity === "event") {
+      if (this.openTalentIds.length > 0) this.inspectorEntity = "talent";
+      else if (this.openJobIds.length > 0) this.inspectorEntity = "job";
+      else if (this.openClientIds.length > 0) this.inspectorEntity = "client";
+      else this.inspectorCollapsed = true;
+    }
   }
 }
 

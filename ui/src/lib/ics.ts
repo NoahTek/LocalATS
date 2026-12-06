@@ -56,7 +56,7 @@ export function buildCalendarEventIcs(event: CalendarEventItem): string {
   if (event.candidate_name) descParts.push(`Candidate: ${event.candidate_name}`);
   if (event.job_title) descParts.push(`Job: ${event.job_title}`);
   if (event.client_name) descParts.push(`Client: ${event.client_name}`);
-  if (event.notes) descParts.push("", event.notes);
+  if (event.description) descParts.push("", event.description);
   if (descParts.length > 0) {
     lines.push(`DESCRIPTION:${escapeIcsText(descParts.join("\n"))}`);
   }

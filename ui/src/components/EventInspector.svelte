@@ -1,0 +1,231 @@
+<script lang="ts">
+  import {
+    BriefcaseBusiness,
+    Building2,
+    Calendar as CalendarIcon,
+    CheckCircle2,
+    Clock,
+    Download,
+    MapPin,
+    Pencil,
+    RotateCcw,
+    Trash2,
+    UserRound,
+  } from "@lucide/svelte";
+  import { api, type CalendarEventItem, type CalendarEventType } from "../lib/api";
+  import { downloadCalendarEventIcs } from "../lib/ics";
+  import { ats } from "../lib/state.svelte";
+  import NotesLog from "./NotesLog.svelte";
+
+  const typeLabel: Record<CalendarEventType, string> = {
+    interview: "Interview",
+    follow_up: "Follow-up",
+    deadline: "Deadline",
+    other: "Other",
+  };
+
+  const typeBadgeClass: Record<CalendarEventType, string> = {
+    interview: "border-yellow/40 bg-yellow/15 text-yellow",
+    follow_up: "border-sky/40 bg-sky/15 text-sky",
+    deadline: "border-peach/40 bg-peach/15 text-peach",
+    other: "border-mauve/40 bg-mauve/15 text-mauve",
+  };
+
+  const ev = $derived(ats.inspectedEvent);
+
+  function formatTime(iso: string): string {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(iso));
+  }
+
+  function formatFullDateTime(item: CalendarEventItem): string {
+    const start = new Date(item.starts_at);
+    const dateStr = new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(start);
+    if (item.all_day) return `${dateStr} • All day`;
+    const startTime = formatTime(item.starts_at);
+    const endTime = item.ends_at ? ` – ${formatTime(item.ends_at)}` : "";
+    return `${dateStr} • ${startTime}${endTime}`;
+  }
+
+  async function toggleStatus(item: CalendarEventItem) {
+    const nextStatus = item.status === "completed" ? "scheduled" : "completed";
+    try {
+      const updated = await api.updateCalendarEvent(item.id, { status: nextStatus });
+      ats.eventCache = { ...ats.eventCache, [updated.id]: updated };
+      ats.bumpCalendarRefresh();
+    } catch (err) {
+      ats.showNotice("error", `Failed to update event: ${String(err)}`);
+    }
+  }
+
+  async function removeEvent(item: CalendarEventItem) {
+    try {
+      await api.deleteCalendarEvent(item.id);
+      ats.closeEventTab(item.id);
+      ats.showNotice("success", "Event deleted.");
+      ats.bumpCalendarRefresh();
+    } catch (err) {
+      ats.showNotice("error", `Failed to delete event: ${String(err)}`);
+    }
+  }
+</script>
+
+{#if !ev}
+  <div class="flex flex-1 flex-col items-center justify-center p-6 text-center">
+    <CalendarIcon class="mb-2 size-6 text-overlay-0" />
+    <div class="text-xs font-medium text-text">No event selected</div>
+    <p class="mt-1 text-[0.6875rem] text-subtext-0">
+      Click an event in Calendar or Overview to inspect it here.
+    </p>
+  </div>
+{:else}
+  <div class="flex flex-1 flex-col overflow-y-auto p-4">
+    <div class="flex items-center justify-between gap-2">
+      <span class={`rounded border px-2 py-0.5 text-[0.625rem] font-semibold ${typeBadgeClass[ev.event_type]}`}>
+        {typeLabel[ev.event_type]}
+      </span>
+      <span class="rounded bg-surface-0 px-2 py-0.5 text-[0.625rem] capitalize text-subtext-0">
+        {ev.status}
+      </span>
+    </div>
+
+    <h2 class="mt-3 text-sm font-semibold text-text">{ev.title}</h2>
+
+    <div class="mt-2 flex items-start gap-2 text-xs text-subtext-0">
+      <Clock class="mt-0.5 size-3.5 shrink-0 text-overlay-0" />
+      <span>{formatFullDateTime(ev)}</span>
+    </div>
+
+    {#if ev.location}
+      <div class="mt-2 flex items-start gap-2 text-xs text-subtext-0">
+        <MapPin class="mt-0.5 size-3.5 shrink-0 text-overlay-0" />
+        {#if ev.location.startsWith("http")}
+          <a
+            href={ev.location}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="break-all text-blue hover:underline"
+          >
+            {ev.location}
+          </a>
+        {:else}
+          <span class="break-words">{ev.location}</span>
+        {/if}
+      </div>
+    {/if}
+
+    {#if ev.candidate_profile_id || ev.job_id || ev.client_id}
+      <div class="mt-4 space-y-1.5 border-t border-surface-0 pt-3">
+        <div class="text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
+          Linked Records
+        </div>
+        {#if ev.candidate_profile_id}
+          <button
+            type="button"
+            onclick={() => void ats.openCandidateTab(ev.candidate_profile_id!, { focus: true })}
+            class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
+          >
+            <UserRound class="size-3.5 shrink-0 text-blue" />
+            <span class="truncate">{ev.candidate_name ?? `Candidate #${ev.candidate_profile_id}`}</span>
+          </button>
+        {/if}
+        {#if ev.job_id}
+          <button
+            type="button"
+            onclick={() => void ats.openJobTab(ev.job_id!, { focus: true })}
+            class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
+          >
+            <BriefcaseBusiness class="size-3.5 shrink-0 text-mauve" />
+            <span class="truncate">{ev.job_title ?? `Job #${ev.job_id}`}</span>
+          </button>
+        {/if}
+        {#if ev.client_id}
+          <button
+            type="button"
+            onclick={() => void ats.openClientTab(ev.client_id!, { focus: true })}
+            class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
+          >
+            <Building2 class="size-3.5 shrink-0 text-peach" />
+            <span class="truncate">{ev.client_name ?? `Client #${ev.client_id}`}</span>
+          </button>
+        {/if}
+      </div>
+    {/if}
+
+    <div class="mt-4 border-t border-surface-0 pt-3">
+      <div class="mb-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
+        Description
+      </div>
+      {#if ev.description}
+        <p class="whitespace-pre-wrap text-xs text-subtext-0">{ev.description}</p>
+      {:else}
+        <p class="text-xs text-overlay-0">No description</p>
+      {/if}
+    </div>
+
+    <div class="mt-4 border-t border-surface-0 pt-3">
+      <NotesLog
+        entityKey={`event-${ev.id}`}
+        notes={ats.eventNotesCache[ev.id] ?? []}
+        placeholder="Add an event note (feedback, outcome, follow-up)..."
+        onAdd={(content) => ats.addEventNote(ev.id, content)}
+        onUpdate={(noteId, content) => ats.updateEventNote(ev.id, noteId, content)}
+        onDelete={(noteId) => ats.deleteEventNote(ev.id, noteId)}
+      />
+    </div>
+
+    <div class="mt-auto space-y-2 border-t border-surface-0 pt-4">
+      <div class="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onclick={() => void toggleStatus(ev)}
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-green hover:text-green"
+        >
+          {#if ev.status === "completed"}
+            <RotateCcw class="size-3.5" />
+            <span>Reopen</span>
+          {:else}
+            <CheckCircle2 class="size-3.5" />
+            <span>Mark Done</span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          onclick={() => ats.openCalendarEventModal({ event: ev })}
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+        >
+          <Pencil class="size-3.5" />
+          <span>Edit</span>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onclick={() => downloadCalendarEventIcs(ev)}
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text"
+        >
+          <Download class="size-3.5" />
+          <span>.ics</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => void removeEvent(ev)}
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20"
+        >
+          <Trash2 class="size-3.5" />
+          <span>Delete</span>
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

@@ -5,6 +5,7 @@
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
+  import Select from "./Select.svelte";
 
   let draggingApplicationId = $state<number | null>(null);
   let expandedNoteCards = $state<Record<number, boolean>>({});
@@ -316,47 +317,39 @@
   <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-surface-0 bg-mantle/80 px-4 py-2 text-xs">
     <!-- Client & Job Pickers -->
     <div class="flex flex-wrap items-center gap-1.5">
-      <select
-        aria-label="Client"
-        class="max-w-44 cursor-pointer rounded-md border border-surface-1 bg-base px-2.5 py-1 text-xs font-semibold text-blue outline-none focus:border-blue"
+      <Select
+        ariaLabel="Client"
+        class="w-44"
+        searchable={ats.clients.length > 6}
         value={ats.selectedClientId === null ? "" : String(ats.selectedClientId)}
-        onchange={(e) => {
-          const val = (e.currentTarget as HTMLSelectElement).value;
-          void ats.selectClient(val === "" ? null : Number(val));
-        }}
-      >
-        <option value="" class="bg-base text-text">All Clients</option>
-        {#each ats.clients as client (client.id)}
-          <option value={String(client.id)} class="bg-base text-text">
-            {client.name}
-          </option>
-        {/each}
-      </select>
+        onchange={(val) => void ats.selectClient(val === "" ? null : Number(val))}
+        options={[
+          { value: "", label: "All Clients" },
+          ...ats.clients.map((client) => ({ value: String(client.id), label: client.name })),
+        ]}
+      />
 
-      <select
-        aria-label="Job"
-        class="max-w-56 cursor-pointer rounded-md border border-surface-1 bg-base px-2.5 py-1 text-xs font-semibold text-green outline-none focus:border-blue disabled:opacity-60"
+      <Select
+        ariaLabel="Job"
+        class="w-56"
+        searchable={ats.jobs.length > 6}
         value={ats.selectedJobId === null ? "" : String(ats.selectedJobId)}
-        disabled={ats.jobs.length === 0}
-        onchange={(e) => {
-          const val = (e.currentTarget as HTMLSelectElement).value;
+        onchange={(val) => {
           if (val) void ats.selectJob(Number(val));
         }}
-      >
-        {#if ats.jobs.length === 0}
-          <option value="" class="bg-base text-overlay-0">No Active Jobs</option>
-        {:else}
-          {#each ats.jobs as job (job.id)}
-            {@const client =
-              ats.selectedClientId === null
-                ? ats.clients.find((c) => c.id === job.client_id)
-                : null}
-            <option value={String(job.id)} class="bg-base text-text">
-              {client ? `${client.name} — ${job.title}` : job.title}
-            </option>
-          {/each}
-        {/if}
-      </select>
+        options={ats.jobs.length === 0
+          ? [{ value: "", label: "No Active Jobs" }]
+          : ats.jobs.map((job) => {
+              const client =
+                ats.selectedClientId === null
+                  ? ats.clients.find((c) => c.id === job.client_id)
+                  : null;
+              return {
+                value: String(job.id),
+                label: client ? `${client.name} — ${job.title}` : job.title,
+              };
+            })}
+      />
     </div>
 
     <!-- Search, Ratings & Hide Rejected (center) -->
@@ -384,15 +377,18 @@
         {/if}
       </div>
 
-      <select
-        bind:value={minRatingFilter}
-        class="cursor-pointer rounded-md border border-surface-1 bg-base px-2.5 py-1 text-xs text-text focus:border-blue focus:outline-none"
-      >
-        <option value={0}>All Ratings</option>
-        <option value={3}>★ 3+ Stars</option>
-        <option value={4}>★ 4+ Stars</option>
-        <option value={5}>★ 5 Stars</option>
-      </select>
+      <Select
+        ariaLabel="Minimum rating filter"
+        class="w-32"
+        value={String(minRatingFilter)}
+        onchange={(v) => (minRatingFilter = Number(v))}
+        options={[
+          { value: "0", label: "All Ratings" },
+          { value: "3", label: "★ 3+ Stars" },
+          { value: "4", label: "★ 4+ Stars" },
+          { value: "5", label: "★ 5 Stars" },
+        ]}
+      />
 
       <label class="flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-0 bg-base px-2.5 py-1 text-subtext-1 hover:border-surface-1">
         <input type="checkbox" bind:checked={hideRejectedStage} />
@@ -672,14 +668,17 @@
           </p>
           <p class="mt-1 text-subtext-1">Move them to which stage before deleting?</p>
           <div class="mt-2.5 flex items-center gap-2">
-            <select
-              bind:value={pendingDeleteStage.moveToStageId}
-              class="flex-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-xs text-text focus:outline-none"
-            >
-              {#each ats.stages.filter((s) => s.id !== pendingDeleteStage?.stage.id) as s}
-                <option value={s.id}>{s.name}</option>
-              {/each}
-            </select>
+            <Select
+              ariaLabel="Move candidates to stage"
+              class="flex-1"
+              value={String(pendingDeleteStage.moveToStageId ?? "")}
+              onchange={(v) => {
+                if (pendingDeleteStage && v) pendingDeleteStage.moveToStageId = Number(v);
+              }}
+              options={ats.stages
+                .filter((s) => s.id !== pendingDeleteStage?.stage.id)
+                .map((s) => ({ value: String(s.id), label: s.name }))}
+            />
             <button
               type="button"
               onclick={confirmDeleteStage}

@@ -3,6 +3,7 @@
   import { isTauri, type CandidateProfile } from "../lib/api";
   import { formatDate, parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import Select from "./Select.svelte";
   import ContextMenu from "./ContextMenu.svelte";
 
   const availableSources = $derived.by(() => {
@@ -397,39 +398,34 @@
         {/if}
       </div>
 
-      <label class="flex items-center gap-2 text-xs text-subtext-0">
+      <div class="flex items-center gap-2 text-xs text-subtext-0">
         <span>Source</span>
-        <select
+        <Select
+          ariaLabel="Filter by source"
+          class="w-36"
           value={ats.sourceFilter ?? ""}
-          onchange={(e) => {
-            const val = (e.currentTarget as HTMLSelectElement).value;
-            void ats.setSourceFilter(val || null);
-          }}
-          class="cursor-pointer rounded-md border border-surface-1 bg-mantle px-2.5 py-1 text-xs text-text focus:border-blue focus:outline-none"
-        >
-          <option value="">All Sources</option>
-          {#each availableSources as item (item.value)}
-            <option value={item.value}>{item.label}</option>
-          {/each}
-        </select>
-      </label>
+          onchange={(v) => void ats.setSourceFilter(v || null)}
+          options={[
+            { value: "", label: "All Sources" },
+            ...availableSources.map((item) => ({ value: item.value, label: item.label })),
+          ]}
+        />
+      </div>
 
-      <label class="flex items-center gap-2 text-xs text-subtext-0">
+      <div class="flex items-center gap-2 text-xs text-subtext-0">
         <span>Skill / Tag</span>
-        <select
+        <Select
+          ariaLabel="Filter by skill or tag"
+          class="w-44"
+          searchable={ats.tags.length > 6}
           value={tagFilter ?? ""}
-          onchange={(e) => {
-            const val = (e.currentTarget as HTMLSelectElement).value;
-            tagFilter = val || null;
-          }}
-          class="cursor-pointer rounded-md border border-surface-1 bg-mantle px-2.5 py-1 text-xs text-text focus:border-blue focus:outline-none"
-        >
-          <option value="">All Tags</option>
-          {#each ats.tags as t (t.id)}
-            <option value={t.name}>{t.name} ({t.candidate_count})</option>
-          {/each}
-        </select>
-      </label>
+          onchange={(v) => (tagFilter = v || null)}
+          options={[
+            { value: "", label: "All Tags" },
+            ...ats.tags.map((t) => ({ value: t.name, label: `${t.name} (${t.candidate_count})` })),
+          ]}
+        />
+      </div>
     </div>
     <span class="text-xs text-overlay-0">
       Showing {displayedCandidates.length} candidate{displayedCandidates.length === 1 ? "" : "s"}
@@ -731,17 +727,20 @@
             <span>Update Source</span>
           </label>
           {#if applySource}
-            <select
-              bind:value={editSource}
-              class="mt-2 w-full rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
-            >
-              <option value="naukri">Naukri</option>
-              <option value="direct">Direct</option>
-              <option value="bulk_sourcing">Bulk Sourcing</option>
-              <option value="resume_ingestion">CV Ingest</option>
-              <option value="linkedin">LinkedIn</option>
-              <option value="referral">Referral</option>
-            </select>
+            <div class="mt-2">
+              <Select
+                ariaLabel="Bulk update source"
+                bind:value={editSource}
+                options={[
+                  { value: "naukri", label: "Naukri" },
+                  { value: "direct", label: "Direct" },
+                  { value: "bulk_sourcing", label: "Bulk Sourcing" },
+                  { value: "resume_ingestion", label: "CV Ingest" },
+                  { value: "linkedin", label: "LinkedIn" },
+                  { value: "referral", label: "Referral" },
+                ]}
+              />
+            </div>
           {/if}
         </div>
 

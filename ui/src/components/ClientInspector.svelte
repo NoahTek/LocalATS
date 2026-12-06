@@ -13,6 +13,7 @@
   import { formatDate, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
+  import Select from "./Select.svelte";
 
   let editing = $state(false);
   let saving = $state(false);
@@ -188,14 +189,14 @@
               placeholder="Website URL"
               class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
             />
-            <select
-              aria-label="Client status"
+            <Select
+              ariaLabel="Client status"
               bind:value={editStatus}
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            >
-              <option value="active">active</option>
-              <option value="archived">archived</option>
-            </select>
+              options={[
+                { value: "active", label: "active" },
+                { value: "archived", label: "archived" },
+              ]}
+            />
           </div>
           <textarea
             rows="2"

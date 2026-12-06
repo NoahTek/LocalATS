@@ -2,6 +2,7 @@
   import { ArrowRight, FileText, FolderUp, Loader2, RotateCw, X } from "@lucide/svelte";
   import { api, type CommitResumeItem, type Job } from "../lib/api";
   import { ats, type EditablePreviewItem } from "../lib/state.svelte";
+  import Select from "./Select.svelte";
 
   let source = $state("bulk_sourcing");
   let customSource = $state("");
@@ -171,17 +172,16 @@
 
       <!-- Batch Options -->
       <div class="grid grid-cols-1 gap-3 border-b border-surface-0 bg-base/50 px-5 py-3 text-xs md:grid-cols-3">
-        <label class="flex flex-col gap-1">
+        <div class="flex flex-col gap-1">
           <span class="text-[0.6875rem] font-semibold text-subtext-0">Source Channel</span>
-          <select
+          <Select
+            ariaLabel="Source Channel"
             bind:value={source}
-            class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
-          >
-            {#each ats.sources as s (s.id)}
-              <option value={s.key}>{s.label}</option>
-            {/each}
-            <option value="__custom__">Custom...</option>
-          </select>
+            options={[
+              ...ats.sources.map((s) => ({ value: s.key, label: s.label })),
+              { value: "__custom__", label: "Custom..." },
+            ]}
+          />
           {#if source === "__custom__"}
             <input
               type="text"
@@ -190,41 +190,44 @@
               class="mt-1 rounded border border-surface-1 bg-base px-2.5 py-1 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
             />
           {/if}
-        </label>
+        </div>
 
-        <label class="flex flex-col gap-1">
+        <div class="flex flex-col gap-1">
           <span class="text-[0.6875rem] font-semibold text-subtext-0">Optional: Filter Client</span>
-          <select
+          <Select
+            ariaLabel="Filter Client"
+            searchable={ats.clients.length > 6}
             value={selectedClientId}
-            onchange={(e) => {
-              selectedClientId = (e.currentTarget as HTMLSelectElement).value;
+            onchange={(val) => {
+              selectedClientId = val;
               selectedJobId = "";
               void loadJobs(selectedClientId);
             }}
-            class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
-          >
-            <option value="all">All Clients</option>
-            {#each ats.clients as client (client.id)}
-              <option value={String(client.id)}>{client.name}</option>
-            {/each}
-          </select>
-        </label>
+            options={[
+              { value: "all", label: "All Clients" },
+              ...ats.clients.map((client) => ({ value: String(client.id), label: client.name })),
+            ]}
+          />
+        </div>
 
-        <label class="flex flex-col gap-1">
+        <div class="flex flex-col gap-1">
           <span class="text-[0.6875rem] font-semibold text-subtext-0">Optional: Auto-Submit to Job</span>
-          <select
+          <Select
+            ariaLabel="Auto-Submit to Job"
+            searchable={clientJobs.length > 6}
             bind:value={selectedJobId}
-            class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
-          >
-            <option value="">Talent Pool only (no job submission)</option>
-            {#each clientJobs as job (job.id)}
-              {@const cl = ats.clients.find((c) => c.id === job.client_id)}
-              <option value={String(job.id)}>
-                {cl ? `${cl.name} — ${job.title}` : job.title}
-              </option>
-            {/each}
-          </select>
-        </label>
+            options={[
+              { value: "", label: "Talent Pool only (no job submission)" },
+              ...clientJobs.map((job) => {
+                const cl = ats.clients.find((c) => c.id === job.client_id);
+                return {
+                  value: String(job.id),
+                  label: cl ? `${cl.name} — ${job.title}` : job.title,
+                };
+              }),
+            ]}
+          />
+        </div>
       </div>
 
       <!-- Summary Counts -->
@@ -402,19 +405,20 @@
           </p>
         </div>
         <div class="flex items-center gap-2">
-          <select
+          <Select
+            ariaLabel="OCR model"
+            class="w-32"
             value={getRowEngine(viewingItem.id)}
-            onchange={(e) => {
-              rowOcrEngine = { ...rowOcrEngine, [viewingItem.id]: e.currentTarget.value };
+            onchange={(val) => {
+              rowOcrEngine = { ...rowOcrEngine, [viewingItem.id]: val };
             }}
-            disabled={reparsingId !== null}
-            class="rounded border border-surface-1 bg-base px-2 py-1 text-xs text-text focus:border-blue focus:outline-none"
-          >
-            <option value="ocria-nano">OCRia-nano</option>
-            <option value="tesseract">Tesseract</option>
-            <option value="indra-ocr">Indra OCR</option>
-            <option value="off">Digital only</option>
-          </select>
+            options={[
+              { value: "ocria-nano", label: "OCRia-nano" },
+              { value: "tesseract", label: "Tesseract" },
+              { value: "indra-ocr", label: "Indra OCR" },
+              { value: "off", label: "Digital only" },
+            ]}
+          />
           <button
             type="button"
             disabled={reparsingId !== null}

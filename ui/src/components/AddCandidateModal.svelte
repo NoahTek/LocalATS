@@ -1,6 +1,7 @@
 <script lang="ts">
   import { UserPlus, X } from "@lucide/svelte";
   import { ats } from "../lib/state.svelte";
+  import Select from "./Select.svelte";
 
   let firstName = $state("");
   let lastName = $state("");
@@ -116,15 +117,16 @@
           placeholder="LinkedIn URL"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
-        <select
+        <Select
           bind:value={source}
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text focus:border-blue focus:outline-none"
-        >
-          <option value="direct">Direct</option>
-          <option value="naukri">Naukri</option>
-          <option value="linkedin">LinkedIn</option>
-          <option value="bulk_sourcing">Bulk Sourcing</option>
-        </select>
+          ariaLabel="Candidate source"
+          options={[
+            { value: "direct", label: "Direct" },
+            { value: "naukri", label: "Naukri" },
+            { value: "linkedin", label: "LinkedIn" },
+            { value: "bulk_sourcing", label: "Bulk Sourcing" },
+          ]}
+        />
         <input
           bind:value={tags}
           placeholder="Skills / tags (comma-separated, e.g. Rust, SQLite, AWS)"

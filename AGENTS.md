@@ -15,3 +15,10 @@
 
 ## Verification
 - Run `cargo test` for Rust changes and `pnpm ui:check` for frontend changes.
+
+## Low Thinking Level Tasks
+Use a **low** thinking level (or lightweight subagent) for routine, deterministic tasks in this repo:
+- Running checks and builds (`cargo test`, `pnpm ui:check`, `pnpm server:build`, `pnpm build`)
+- Git operations (`git status`, `git diff`, `git log`, branch/tag checks)
+- Version bumps (`package.json`, `Cargo.toml`, `src-tauri/tauri.conf.json`) and small config/doc updates
+- Searching/reading files, `testdata/` fixtures, or symbol lookups

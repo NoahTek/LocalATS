@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Pencil, Pin, Trash2 } from "@lucide/svelte";
   import { formatDate } from "../lib/format";
+  import Select from "./Select.svelte";
   import { ats } from "../lib/state.svelte";
 
   export interface NoteItem {
@@ -169,16 +170,16 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
         {#if submissions.length > 0}
-          <select
-            bind:value={noteSubmissionId}
-            aria-label="Tag note with submission"
-            class="max-w-52 rounded border border-surface-1 bg-base px-2 py-1 text-[0.6875rem] text-subtext-1 focus:border-blue focus:outline-none"
-          >
-            <option value={null}>General note</option>
-            {#each submissions as sub (sub.id)}
-              <option value={sub.id}>{sub.label}</option>
-            {/each}
-          </select>
+          <Select
+            value={noteSubmissionId === null ? "" : String(noteSubmissionId)}
+            ariaLabel="Tag note with submission"
+            class="w-52"
+            onchange={(v) => (noteSubmissionId = v ? Number(v) : null)}
+            options={[
+              { value: "", label: "General note" },
+              ...submissions.map((sub) => ({ value: String(sub.id), label: sub.label })),
+            ]}
+          />
         {/if}
         {#if enablePinning}
           <button
@@ -227,16 +228,16 @@
           ></textarea>
           <div class="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
             {#if submissions.length > 0}
-              <select
-                bind:value={editingNoteSubmissionId}
-                aria-label="Edit note submission tag"
-                class="max-w-52 rounded border border-surface-1 bg-mantle px-2 py-0.5 text-[0.6875rem] text-subtext-1 focus:border-blue focus:outline-none"
-              >
-                <option value={null}>General note</option>
-                {#each submissions as sub (sub.id)}
-                  <option value={sub.id}>{sub.label}</option>
-                {/each}
-              </select>
+              <Select
+                value={editingNoteSubmissionId === null ? "" : String(editingNoteSubmissionId)}
+                ariaLabel="Edit note submission tag"
+                class="w-52"
+                onchange={(v) => (editingNoteSubmissionId = v ? Number(v) : null)}
+                options={[
+                  { value: "", label: "General note" },
+                  ...submissions.map((sub) => ({ value: String(sub.id), label: sub.label })),
+                ]}
+              />
             {/if}
             <div class="ml-auto flex gap-1.5">
               <button

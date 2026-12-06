@@ -1,0 +1,165 @@
+<script lang="ts">
+  import { Check, ChevronDown, Search } from "@lucide/svelte";
+
+  export interface SelectOption {
+    value: string;
+    label: string;
+  }
+
+  interface Props {
+    id?: string;
+    value?: string;
+    options: SelectOption[];
+    placeholder?: string;
+    searchable?: boolean;
+    ariaLabel?: string;
+    class?: string;
+    onchange?: (value: string) => void;
+  }
+
+  let {
+    id,
+    value = $bindable(""),
+    options,
+    placeholder = "Select...",
+    searchable = false,
+    ariaLabel,
+    class: extraClass = "",
+    onchange,
+  }: Props = $props();
+
+  let open = $state(false);
+  let searchQuery = $state("");
+  let activeIndex = $state(0);
+  let containerEl: HTMLDivElement | null = null;
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+
+  const selectedOption = $derived(options.find((o) => o.value === value) ?? null);
+
+  const filteredOptions = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) => o.label.toLowerCase().includes(q));
+  });
+
+  function toggleOpen() {
+    open = !open;
+    if (open) {
+      searchQuery = "";
+      const idx = options.findIndex((o) => o.value === value);
+      activeIndex = idx >= 0 ? idx : 0;
+    }
+  }
+
+  function pickOption(opt: SelectOption) {
+    value = opt.value;
+    open = false;
+    searchQuery = "";
+    onchange?.(opt.value);
+  }
+
+  $effect(() => {
+    if (open && searchable && searchInputEl) {
+      searchInputEl.focus();
+    }
+  });
+
+  $effect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (containerEl && !containerEl.contains(e.target as Node)) {
+        open = false;
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        open = false;
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (filteredOptions.length > 0) {
+          activeIndex = (activeIndex + 1) % filteredOptions.length;
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (filteredOptions.length > 0) {
+          activeIndex = (activeIndex - 1 + filteredOptions.length) % filteredOptions.length;
+        }
+      } else if (e.key === "Enter" && open) {
+        e.preventDefault();
+        const opt = filteredOptions[activeIndex];
+        if (opt) pickOption(opt);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  });
+</script>
+
+<div bind:this={containerEl} class={`relative ${extraClass}`}>
+  <button
+    {id}
+    type="button"
+    onclick={toggleOpen}
+    aria-label={ariaLabel}
+    aria-expanded={open}
+    class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition outline-none ${
+      open ? "border-blue" : "border-surface-1 hover:border-surface-2"
+    }`}
+  >
+    <span class={`truncate ${selectedOption ? "text-text" : "text-overlay-0"}`}>
+      {selectedOption ? selectedOption.label : placeholder}
+    </span>
+    <ChevronDown class={`size-3.5 shrink-0 text-subtext-0 transition ${open ? "rotate-180" : ""}`} />
+  </button>
+
+  {#if open}
+    <div class="absolute top-full left-0 z-50 mt-1 min-w-full overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl">
+      {#if searchable}
+        <div class="flex items-center gap-1.5 border-b border-surface-0 px-2.5 py-1.5">
+          <Search class="size-3 shrink-0 text-overlay-0" />
+          <input
+            bind:this={searchInputEl}
+            type="text"
+            bind:value={searchQuery}
+            placeholder="Filter..."
+            class="w-full bg-transparent text-xs text-text outline-none placeholder:text-overlay-0"
+          />
+        </div>
+      {/if}
+
+      <div class="max-h-52 overflow-y-auto p-1">
+        {#if filteredOptions.length === 0}
+          <div class="px-2.5 py-2 text-center text-[0.6875rem] text-overlay-0">
+            No matches
+          </div>
+        {:else}
+          {#each filteredOptions as opt, idx (opt.value)}
+            {@const isSelected = opt.value === value}
+            {@const isActive = idx === activeIndex}
+            <button
+              type="button"
+              onclick={() => pickOption(opt)}
+              onmouseenter={() => (activeIndex = idx)}
+              class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition ${
+                isSelected
+                  ? "bg-blue font-semibold text-on-accent"
+                  : isActive
+                    ? "bg-surface-0 text-text"
+                    : "text-subtext-0 hover:bg-surface-0 hover:text-text"
+              }`}
+            >
+              <span class="truncate">{opt.label}</span>
+              {#if isSelected}
+                <Check class="size-3 shrink-0" />
+              {/if}
+            </button>
+          {/each}
+        {/if}
+      </div>
+    </div>
+  {/if}
+</div>

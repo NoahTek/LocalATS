@@ -1,5 +1,6 @@
 <script lang="ts">
   import { GripVertical } from "@lucide/svelte";
+  import Select from "./Select.svelte";
   import type { StageType } from "../lib/api";
 
   export interface EditableStage {
@@ -128,15 +129,12 @@
         role="listitem"
       >
         <GripVertical class="size-3.5 shrink-0 cursor-grab text-muted-foreground active:cursor-grabbing" />
-        <select
+        <Select
           bind:value={stage.stage_type}
-          class="rounded border border-transparent bg-surface-0/60 px-2 py-1 text-xs text-foreground focus:border-primary focus:outline-none"
-          aria-label="Stage type"
-        >
-          {#each MIDDLE_TYPES as t}
-            <option value={t.value}>{t.label}</option>
-          {/each}
-        </select>
+          ariaLabel="Stage type"
+          class="w-32"
+          options={MIDDLE_TYPES}
+        />
 
         <input
           type="text"
@@ -169,15 +167,12 @@
   <!-- Add stage controls -->
   <div class="flex items-center">
     <div class="inline-flex items-center overflow-hidden rounded border {STAGE_BORDER[newStageType] ?? 'border-border'} bg-background focus-within:ring-1 {STAGE_RING[newStageType] ?? 'focus-within:ring-primary'}">
-      <select
+      <Select
         bind:value={newStageType}
-        class="bg-transparent px-2.5 py-1 text-xs text-foreground focus:outline-none"
-        aria-label="New stage type"
-      >
-        {#each MIDDLE_TYPES as t}
-          <option value={t.value}>{t.label}</option>
-        {/each}
-      </select>
+        ariaLabel="New stage type"
+        class="w-32"
+        options={MIDDLE_TYPES}
+      />
       <button
         type="button"
         onclick={() => addStage(newStageType)}

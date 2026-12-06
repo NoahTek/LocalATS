@@ -26,6 +26,7 @@
   import { formatDate, formatSize, parseTags } from "../lib/format";
   import { ats, type InspectorTab } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
+  import Select from "./Select.svelte";
 
   let copiedCv = $state(false);
   let selectedResumeIndex = $state(0);
@@ -494,17 +495,18 @@
                 placeholder="LinkedIn URL"
                 class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
               />
-              <select
+              <Select
+                ariaLabel="Candidate source"
                 bind:value={editSource}
-                class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-              >
-                <option value="direct">direct</option>
-                <option value="naukri">naukri</option>
-                <option value="linkedin">linkedin</option>
-                <option value="bulk_sourcing">bulk_sourcing</option>
-                <option value="resume_ingestion">resume_ingestion</option>
-                <option value="referral">referral</option>
-              </select>
+                options={[
+                  { value: "direct", label: "direct" },
+                  { value: "naukri", label: "naukri" },
+                  { value: "linkedin", label: "linkedin" },
+                  { value: "bulk_sourcing", label: "bulk_sourcing" },
+                  { value: "resume_ingestion", label: "resume_ingestion" },
+                  { value: "referral", label: "referral" },
+                ]}
+              />
             </div>
             <textarea
               rows="2"
@@ -685,14 +687,13 @@
         <div class="flex flex-col gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             {#if resumes.length > 1}
-              <select
-                bind:value={selectedResumeIndex}
-                class="max-w-48 rounded border border-surface-1 bg-base px-2 py-1 text-xs text-text"
-              >
-                {#each resumes as r, i (r.id)}
-                  <option value={i}>{r.file_name}</option>
-                {/each}
-              </select>
+              <Select
+                ariaLabel="Select resume"
+                class="w-48"
+                value={String(selectedResumeIndex)}
+                onchange={(v) => (selectedResumeIndex = Number(v))}
+                options={resumes.map((r, i) => ({ value: String(i), label: r.file_name }))}
+              />
             {:else}
               <span class="truncate text-xs font-medium text-subtext-1">
                 {activeResume.file_name}
@@ -704,25 +705,25 @@
                 Parsed: {formatParseMethod(activeResume.parse_method)}
               </span>
 
-              <div class="inline-flex items-center overflow-hidden rounded border border-surface-1 bg-base">
-                <select
+              <div class="inline-flex items-center gap-1">
+                <Select
+                  ariaLabel="OCR model for re-parse"
+                  class="w-28"
                   bind:value={reparseEngine}
-                  disabled={reparsingCv}
-                  aria-label="OCR model for re-parse"
-                  class="bg-transparent px-1.5 py-1 text-[0.6875rem] text-text focus:outline-none"
-                >
-                  <option value="ocria-nano">OCRia-nano</option>
-                  <option value="tesseract">Tesseract</option>
-                  <option value="indra-ocr">Indra OCR</option>
-                  <option value="off">Digital only</option>
-                </select>
+                  options={[
+                    { value: "ocria-nano", label: "OCRia-nano" },
+                    { value: "tesseract", label: "Tesseract" },
+                    { value: "indra-ocr", label: "Indra OCR" },
+                    { value: "off", label: "Digital only" },
+                  ]}
+                />
                 <button
                   type="button"
                   disabled={reparsingCv}
                   onclick={() => void reparseActiveCv()}
                   title={reparsingCv ? "Re-parsing..." : "Re-parse CV with selected model"}
                   aria-label="Re-parse CV"
-                  class="inline-flex cursor-pointer items-center justify-center border-l border-surface-1 bg-surface-0 p-1.5 text-text hover:bg-surface-1 disabled:opacity-50"
+                  class="inline-flex cursor-pointer items-center justify-center rounded border border-surface-1 bg-surface-0 p-1.5 text-text hover:bg-surface-1 disabled:opacity-50"
                 >
                   {#if reparsingCv}
                     <Loader2 class="size-3.5 animate-spin text-blue" />
@@ -920,21 +921,18 @@
                   {/each}
                 </div>
 
-                <select
+                <Select
+                  ariaLabel="Application status"
+                  class="w-28"
                   value={sub.status}
-                  onchange={(e) =>
-                    void ats.updateApplicationStatus(
-                      sub.application_id,
-                      (e.currentTarget as HTMLSelectElement).value
-                    )
-                  }
-                  class="cursor-pointer rounded border border-surface-1 bg-mantle px-1.5 py-0.5 text-[0.6875rem] font-medium text-text focus:border-blue focus:outline-none"
-                >
-                  <option value="active">Active</option>
-                  <option value="hired">Hired</option>
-                  <option value="rejected">Rejected</option>
-                  <option value="withdrawn">Withdrawn</option>
-                </select>
+                  onchange={(v) => void ats.updateApplicationStatus(sub.application_id, v)}
+                  options={[
+                    { value: "active", label: "Active" },
+                    { value: "hired", label: "Hired" },
+                    { value: "rejected", label: "Rejected" },
+                    { value: "withdrawn", label: "Withdrawn" },
+                  ]}
+                />
               </div>
 
               <div class="mt-2 flex items-center justify-between border-t border-surface-0 pt-2 text-[0.6875rem] text-overlay-0">

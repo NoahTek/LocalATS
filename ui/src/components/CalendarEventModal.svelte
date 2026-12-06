@@ -6,8 +6,11 @@
     type CalendarEventType,
     type CandidatePoolEntry,
     type Job,
+    type SubmissionDetail,
   } from "../lib/api";
   import { ats } from "../lib/state.svelte";
+  import DateTimePicker from "./DateTimePicker.svelte";
+  import Select from "./Select.svelte";
 
   const modal = $derived(ats.calendarModal);
   const editingEvent = $derived(modal?.event ?? null);
@@ -26,6 +29,7 @@
 
   let allJobs = $state<Job[]>([]);
   let candidates = $state<CandidatePoolEntry[]>([]);
+  let candidateSubmissions = $state<SubmissionDetail[]>([]);
   let saving = $state(false);
   let deleting = $state(false);
   let errorMsg = $state<string | null>(null);
@@ -112,10 +116,54 @@
     }
   });
 
+  $effect(() => {
+    if (!candidateId) {
+      candidateSubmissions = [];
+      return;
+    }
+    const cid = Number(candidateId);
+    let cancelled = false;
+    void api
+      .getCandidateDetails(cid)
+      .then((details) => {
+        if (!cancelled) {
+          candidateSubmissions = details?.submissions ?? [];
+        }
+      })
+      .catch(() => {
+        if (!cancelled) candidateSubmissions = [];
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  const submittedJobIds = $derived(new Set(candidateSubmissions.map((s) => s.job_id)));
+  const submittedClientIds = $derived(new Set(candidateSubmissions.map((s) => s.client_id)));
+
+  const availableClients = $derived.by(() => {
+    if (eventType === "interview" && candidateId && candidateSubmissions.length > 0) {
+      return ats.clients.filter((c) => submittedClientIds.has(c.id));
+    }
+    return ats.clients;
+  });
+
   const filteredJobs = $derived.by(() => {
-    if (!clientId) return allJobs;
-    const cid = Number(clientId);
-    return allJobs.filter((j) => j.client_id === cid);
+    let list = allJobs;
+    if (eventType === "interview" && candidateId && candidateSubmissions.length > 0) {
+      list = list.filter((j) => submittedJobIds.has(j.id));
+    }
+    if (clientId) {
+      const cid = Number(clientId);
+      list = list.filter((j) => j.client_id === cid);
+    }
+    return list;
+  });
+
+  const isStartInPast = $derived.by(() => {
+    if (!startsLocal || status !== "scheduled") return false;
+    const iso = localInputToIso(startsLocal, allDay);
+    return new Date(iso).getTime() < Date.now();
   });
 
   function handleAllDayChange(next: boolean) {
@@ -257,31 +305,31 @@
             <label for="cal-type" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
               Type
             </label>
-            <select
+            <Select
               id="cal-type"
               bind:value={eventType}
-              class="w-full rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs text-text outline-none focus:border-blue"
-            >
-              <option value="interview">Interview</option>
-              <option value="follow_up">Follow-up</option>
-              <option value="deadline">Deadline</option>
-              <option value="other">Other</option>
-            </select>
+              options={[
+                { value: "interview", label: "Interview" },
+                { value: "follow_up", label: "Follow-up" },
+                { value: "deadline", label: "Deadline" },
+                { value: "other", label: "Other" },
+              ]}
+            />
           </div>
 
           <div>
             <label for="cal-status" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
               Status
             </label>
-            <select
+            <Select
               id="cal-status"
               bind:value={status}
-              class="w-full rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs text-text outline-none focus:border-blue"
-            >
-              <option value="scheduled">Scheduled</option>
-              <option value="completed">Completed</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
+              options={[
+                { value: "scheduled", label: "Scheduled" },
+                { value: "completed", label: "Completed" },
+                { value: "cancelled", label: "Cancelled" },
+              ]}
+            />
           </div>
         </div>
 
@@ -303,12 +351,11 @@
             <label for="cal-start" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
               {allDay ? "Date *" : "Starts *"}
             </label>
-            <input
+            <DateTimePicker
               id="cal-start"
-              type={allDay ? "date" : "datetime-local"}
               bind:value={startsLocal}
-              class="w-full rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs text-text outline-none focus:border-blue"
-              required
+              {allDay}
+              placeholder={allDay ? "Select date" : "Select start"}
             />
           </div>
 
@@ -317,15 +364,23 @@
               <label for="cal-end" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
                 Ends
               </label>
-              <input
+              <DateTimePicker
                 id="cal-end"
-                type="datetime-local"
                 bind:value={endsLocal}
-                class="w-full rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs text-text outline-none focus:border-blue"
+                {allDay}
+                allowClear={true}
+                align="right"
+                placeholder="Optional end time"
               />
             </div>
           {/if}
         </div>
+
+        {#if isStartInPast}
+          <div class="text-[0.6875rem] text-yellow">
+            This time is in the past — you can still save it to log an earlier event.
+          </div>
+        {/if}
 
         <div>
           <label for="cal-location" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
@@ -345,51 +400,61 @@
             <label for="cal-candidate" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
               Candidate
             </label>
-            <select
+            <Select
               id="cal-candidate"
               bind:value={candidateId}
-              class="w-full rounded-md border border-surface-1 bg-base px-2 py-1.5 text-xs text-text outline-none focus:border-blue"
-            >
-              <option value="">None</option>
-              {#each candidates as c (c.id)}
-                <option value={String(c.id)}>
-                  {`${c.first_name} ${c.last_name}`.trim() || c.email || `#${c.id}`}
-                </option>
-              {/each}
-            </select>
+              searchable={true}
+              options={[
+                { value: "", label: "None" },
+                ...candidates.map((c) => ({
+                  value: String(c.id),
+                  label: `${c.first_name} ${c.last_name}`.trim() || c.email || `#${c.id}`,
+                })),
+              ]}
+            />
           </div>
 
           <div>
             <label for="cal-client" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
               Client
             </label>
-            <select
+            <Select
               id="cal-client"
               bind:value={clientId}
-              class="w-full rounded-md border border-surface-1 bg-base px-2 py-1.5 text-xs text-text outline-none focus:border-blue"
-            >
-              <option value="">None</option>
-              {#each ats.clients as cl (cl.id)}
-                <option value={String(cl.id)}>{cl.name}</option>
-              {/each}
-            </select>
+              searchable={availableClients.length > 6}
+              options={[
+                { value: "", label: "None" },
+                ...availableClients.map((cl) => ({
+                  value: String(cl.id),
+                  label:
+                    eventType !== "interview" && submittedClientIds.has(cl.id)
+                      ? `${cl.name} (Submitted)`
+                      : cl.name,
+                })),
+              ]}
+            />
           </div>
 
           <div>
             <label for="cal-job" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
               Job
             </label>
-            <select
+            <Select
               id="cal-job"
               value={jobId}
-              onchange={(e) => handleJobChange((e.currentTarget as HTMLSelectElement).value)}
-              class="w-full rounded-md border border-surface-1 bg-base px-2 py-1.5 text-xs text-text outline-none focus:border-blue"
-            >
-              <option value="">None</option>
-              {#each filteredJobs as j (j.id)}
-                <option value={String(j.id)}>{j.title}</option>
-              {/each}
-            </select>
+              searchable={filteredJobs.length > 6}
+              onchange={handleJobChange}
+              options={[
+                { value: "", label: "None" },
+                ...filteredJobs.map((j) => ({
+                  value: String(j.id),
+                  label:
+                    eventType !== "interview" && submittedJobIds.has(j.id)
+                      ? `${j.title} (Submitted)`
+                      : j.title,
+                })),
+              ]}
+            />
           </div>
         </div>
 

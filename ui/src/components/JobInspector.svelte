@@ -18,6 +18,7 @@
   import { ats } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
   import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
+  import Select from "./Select.svelte";
 
   const STAGE_BORDER: Record<StageType, string> = {
     applied: "border-overlay-0/60",
@@ -299,15 +300,12 @@
           <div class="text-[0.6875rem] font-semibold tracking-wider text-blue uppercase">
             Edit Requisition
           </div>
-          <select
-            aria-label="Client"
-            bind:value={editClientId}
-            class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-          >
-            {#each ats.clients as client (client.id)}
-              <option value={client.id}>{client.name}</option>
-            {/each}
-          </select>
+          <Select
+            ariaLabel="Client"
+            value={String(editClientId)}
+            onchange={(v) => (editClientId = Number(v))}
+            options={ats.clients.map((c) => ({ value: String(c.id), label: c.name }))}
+          />
           <input
             required
             bind:value={editTitle}
@@ -325,25 +323,25 @@
               placeholder="Location"
               class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
             />
-            <select
-              aria-label="Employment type"
+            <Select
+              ariaLabel="Employment type"
               bind:value={editEmploymentType}
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            >
-              <option value="full_time">Full-time</option>
-              <option value="contract">Contract</option>
-              <option value="part_time">Part-time</option>
-              <option value="internship">Internship</option>
-            </select>
-            <select
-              aria-label="Status"
+              options={[
+                { value: "full_time", label: "Full-time" },
+                { value: "contract", label: "Contract" },
+                { value: "part_time", label: "Part-time" },
+                { value: "internship", label: "Internship" },
+              ]}
+            />
+            <Select
+              ariaLabel="Status"
               bind:value={editStatus}
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            >
-              <option value="open">Open</option>
-              <option value="draft">Draft</option>
-              <option value="closed">Closed</option>
-            </select>
+              options={[
+                { value: "open", label: "Open" },
+                { value: "draft", label: "Draft" },
+                { value: "closed", label: "Closed" },
+              ]}
+            />
             <input
               type="number"
               bind:value={editSalaryMin}
@@ -548,14 +546,17 @@
           </p>
           <p class="mt-1 text-subtext-1">Move them to which stage before deleting?</p>
           <div class="mt-2.5 flex items-center gap-2">
-            <select
-              bind:value={pendingDeleteStage.moveToStageId}
-              class="flex-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-xs text-text focus:outline-none"
-            >
-              {#each board.stages.filter((s) => s.id !== pendingDeleteStage?.stage.id) as s}
-                <option value={s.id}>{s.name}</option>
-              {/each}
-            </select>
+            <Select
+              ariaLabel="Move candidates to stage"
+              class="flex-1"
+              value={String(pendingDeleteStage.moveToStageId ?? "")}
+              onchange={(v) => {
+                if (pendingDeleteStage && v) pendingDeleteStage.moveToStageId = Number(v);
+              }}
+              options={board.stages
+                .filter((s) => s.id !== pendingDeleteStage?.stage.id)
+                .map((s) => ({ value: String(s.id), label: s.name }))}
+            />
             <button
               type="button"
               onclick={confirmDeleteStage}

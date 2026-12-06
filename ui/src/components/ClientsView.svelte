@@ -3,6 +3,7 @@
   import { api, type Client, type EmploymentType, type JobStatus } from "../lib/api";
   import { employmentLabel, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import Select from "./Select.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
 
@@ -287,15 +288,12 @@
 
 {#snippet jobFormFields(draft: JobDraft)}
   <div class="grid grid-cols-1 gap-2 sm:grid-cols-4">
-    <select
-      aria-label="Client"
-      bind:value={draft.clientId}
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
-    >
-      {#each ats.clients as client (client.id)}
-        <option value={client.id}>{client.name}</option>
-      {/each}
-    </select>
+    <Select
+      ariaLabel="Client"
+      value={String(draft.clientId)}
+      onchange={(v) => (draft.clientId = Number(v))}
+      options={ats.clients.map((c) => ({ value: String(c.id), label: c.name }))}
+    />
     <input
       required
       bind:value={draft.title}
@@ -303,25 +301,25 @@
       class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none sm:col-span-2"
     />
     <div class="grid grid-cols-2 gap-2">
-      <select
-        aria-label="Employment type"
+      <Select
+        ariaLabel="Employment type"
         bind:value={draft.employmentType}
-        class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-      >
-        <option value="full_time">Full-time</option>
-        <option value="contract">Contract</option>
-        <option value="part_time">Part-time</option>
-        <option value="internship">Internship</option>
-      </select>
-      <select
-        aria-label="Status"
+        options={[
+          { value: "full_time", label: "Full-time" },
+          { value: "contract", label: "Contract" },
+          { value: "part_time", label: "Part-time" },
+          { value: "internship", label: "Internship" },
+        ]}
+      />
+      <Select
+        ariaLabel="Status"
         bind:value={draft.status}
-        class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-      >
-        <option value="open">Open</option>
-        <option value="draft">Draft</option>
-        <option value="closed">Closed</option>
-      </select>
+        options={[
+          { value: "open", label: "Open" },
+          { value: "draft", label: "Draft" },
+          { value: "closed", label: "Closed" },
+        ]}
+      />
     </div>
   </div>
   <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">

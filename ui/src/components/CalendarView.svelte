@@ -1,0 +1,774 @@
+<script lang="ts">
+  import {
+    BriefcaseBusiness,
+    Building2,
+    Calendar as CalendarIcon,
+    CheckCircle2,
+    ChevronLeft,
+    ChevronRight,
+    Clock,
+    Download,
+    MapPin,
+    Pencil,
+    Plus,
+    RotateCcw,
+    Trash2,
+    UserRound,
+  } from "@lucide/svelte";
+  import {
+    api,
+    type CalendarEventItem,
+    type CalendarEventType,
+    type Job,
+  } from "../lib/api";
+  import { downloadCalendarEventIcs } from "../lib/ics";
+  import { ats } from "../lib/state.svelte";
+
+  type ViewMode = "week" | "month" | "agenda";
+
+  const HOURS = Array.from({ length: 12 }, (_, i) => i + 8); // 08:00 - 19:00
+
+  const typeLabel: Record<CalendarEventType, string> = {
+    interview: "Interview",
+    follow_up: "Follow-up",
+    deadline: "Deadline",
+    other: "Other",
+  };
+
+  const typeBadgeClass: Record<CalendarEventType, string> = {
+    interview: "border-yellow/40 bg-yellow/15 text-yellow",
+    follow_up: "border-sky/40 bg-sky/15 text-sky",
+    deadline: "border-peach/40 bg-peach/15 text-peach",
+    other: "border-mauve/40 bg-mauve/15 text-mauve",
+  };
+
+  const typeDotClass: Record<CalendarEventType, string> = {
+    interview: "bg-yellow",
+    follow_up: "bg-sky",
+    deadline: "bg-peach",
+    other: "bg-mauve",
+  };
+
+  let viewMode = $state<ViewMode>("week");
+  let anchorDate = $state(new Date());
+  let typeFilter = $state<CalendarEventType | "all">("all");
+  let clientFilter = $state<string>("all");
+  let jobFilter = $state<string>("all");
+  let hideCompleted = $state(false);
+
+  let events = $state<CalendarEventItem[]>([]);
+  let allJobs = $state<Job[]>([]);
+  let loading = $state(false);
+  let loadError = $state<string | null>(null);
+  let selectedEventId = $state<number | null>(null);
+
+  function startOfDay(d: Date): Date {
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+  }
+
+  function addDays(d: Date, days: number): Date {
+    const copy = new Date(d);
+    copy.setDate(copy.getDate() + days);
+    return copy;
+  }
+
+  function startOfWeekMonday(d: Date): Date {
+    const day = d.getDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    return startOfDay(addDays(d, diff));
+  }
+
+  function dateKey(d: Date): string {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function isSameDay(a: Date, b: Date): boolean {
+    return (
+      a.getFullYear() === b.getFullYear() &&
+      a.getMonth() === b.getMonth() &&
+      a.getDate() === b.getDate()
+    );
+  }
+
+  const rangeBounds = $derived.by(() => {
+    if (viewMode === "week") {
+      const start = startOfWeekMonday(anchorDate);
+      const end = addDays(start, 7);
+      return { start, end };
+    }
+    if (viewMode === "month") {
+      const firstOfMonth = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1);
+      const gridStart = startOfWeekMonday(firstOfMonth);
+      const gridEnd = addDays(gridStart, 42);
+      return { start: gridStart, end: gridEnd };
+    }
+    // agenda: 30 days from start of anchor day
+    const start = startOfDay(anchorDate);
+    const end = addDays(start, 30);
+    return { start, end };
+  });
+
+  const periodTitle = $derived.by(() => {
+    if (viewMode === "week") {
+      const start = rangeBounds.start;
+      const end = addDays(start, 6);
+      const fmtShort = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+      const fmtFull = new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+      return `${fmtShort.format(start)} – ${fmtFull.format(end)}`;
+    }
+    if (viewMode === "month") {
+      return new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(
+        anchorDate
+      );
+    }
+    return `Next 30 Days from ${new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+    }).format(rangeBounds.start)}`;
+  });
+
+  const weekDays = $derived.by(() => {
+    const start = startOfWeekMonday(anchorDate);
+    return Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  });
+
+  const monthDays = $derived.by(() => {
+    const firstOfMonth = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1);
+    const gridStart = startOfWeekMonday(firstOfMonth);
+    return Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
+  });
+
+  async function loadEvents() {
+    loading = true;
+    loadError = null;
+    try {
+      const res = await api.listCalendarEvents({
+        start: rangeBounds.start.toISOString(),
+        end: rangeBounds.end.toISOString(),
+        event_type: typeFilter === "all" ? undefined : typeFilter,
+        client_id: clientFilter === "all" ? undefined : Number(clientFilter),
+        job_id: jobFilter === "all" ? undefined : Number(jobFilter),
+      });
+      events = res;
+      if (selectedEventId !== null && !res.some((e) => e.id === selectedEventId)) {
+        selectedEventId = res[0]?.id ?? null;
+      }
+    } catch (err) {
+      loadError = String(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    void api.listJobs(null).then((jobs) => {
+      allJobs = jobs;
+    }).catch(() => {
+      allJobs = ats.jobs;
+    });
+  });
+
+  $effect(() => {
+    // Track reactive dependencies
+    void ats.calendarRefreshTick;
+    void rangeBounds.start;
+    void rangeBounds.end;
+    void typeFilter;
+    void clientFilter;
+    void jobFilter;
+    void loadEvents();
+  });
+
+  const visibleEvents = $derived.by(() =>
+    hideCompleted ? events.filter((e) => e.status !== "completed" && e.status !== "cancelled") : events
+  );
+
+  const selectedEvent = $derived(
+    visibleEvents.find((e) => e.id === selectedEventId) ??
+      events.find((e) => e.id === selectedEventId) ??
+      null
+  );
+
+  const eventsByDay = $derived.by(() => {
+    const map = new Map<string, CalendarEventItem[]>();
+    for (const ev of visibleEvents) {
+      const key = dateKey(new Date(ev.starts_at));
+      const list = map.get(key) ?? [];
+      list.push(ev);
+      map.set(key, list);
+    }
+    return map;
+  });
+
+  const agendaGroups = $derived.by(() => {
+    const groups: { key: string; date: Date; items: CalendarEventItem[] }[] = [];
+    const seen = new Map<string, number>();
+    for (const ev of visibleEvents) {
+      const d = new Date(ev.starts_at);
+      const key = dateKey(d);
+      const idx = seen.get(key);
+      if (idx === undefined) {
+        seen.set(key, groups.length);
+        groups.push({ key, date: startOfDay(d), items: [ev] });
+      } else {
+        groups[idx].items.push(ev);
+      }
+    }
+    return groups;
+  });
+
+  function shiftPeriod(delta: number) {
+    if (viewMode === "week") {
+      anchorDate = addDays(anchorDate, delta * 7);
+    } else if (viewMode === "month") {
+      anchorDate = new Date(anchorDate.getFullYear(), anchorDate.getMonth() + delta, 1);
+    } else {
+      anchorDate = addDays(anchorDate, delta * 14);
+    }
+  }
+
+  function formatTime(iso: string): string {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(iso));
+  }
+
+  function formatFullDateTime(ev: CalendarEventItem): string {
+    const start = new Date(ev.starts_at);
+    const dateStr = new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(start);
+    if (ev.all_day) return `${dateStr} • All day`;
+    const startTime = formatTime(ev.starts_at);
+    const endTime = ev.ends_at ? ` – ${formatTime(ev.ends_at)}` : "";
+    return `${dateStr} • ${startTime}${endTime}`;
+  }
+
+  function openNewAt(day: Date, hour = 10) {
+    const d = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0, 0, 0);
+    ats.openCalendarEventModal({ defaultStartsAt: d.toISOString() });
+  }
+
+  async function toggleStatus(ev: CalendarEventItem) {
+    const nextStatus = ev.status === "completed" ? "scheduled" : "completed";
+    try {
+      await api.updateCalendarEvent(ev.id, { status: nextStatus });
+      ats.bumpCalendarRefresh();
+    } catch (err) {
+      ats.showNotice("error", `Failed to update event: ${String(err)}`);
+    }
+  }
+
+  async function removeEvent(ev: CalendarEventItem) {
+    try {
+      await api.deleteCalendarEvent(ev.id);
+      if (selectedEventId === ev.id) selectedEventId = null;
+      ats.showNotice("success", "Event deleted.");
+      ats.bumpCalendarRefresh();
+    } catch (err) {
+      ats.showNotice("error", `Failed to delete event: ${String(err)}`);
+    }
+  }
+
+  const today = new Date();
+</script>
+
+<main class="flex min-w-0 flex-1 flex-col overflow-hidden bg-base">
+  <!-- Header Bar -->
+  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-surface-0 bg-mantle px-5 py-3">
+    <div class="flex items-center gap-2">
+      <div class="flex items-center rounded-md border border-surface-1 bg-base p-0.5">
+        <button
+          type="button"
+          onclick={() => shiftPeriod(-1)}
+          class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-text"
+          aria-label="Previous period"
+        >
+          <ChevronLeft class="size-4" />
+        </button>
+        <button
+          type="button"
+          onclick={() => (anchorDate = new Date())}
+          class="cursor-pointer rounded px-2.5 py-1 text-xs font-medium text-text transition hover:bg-surface-0"
+        >
+          Today
+        </button>
+        <button
+          type="button"
+          onclick={() => shiftPeriod(1)}
+          class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-text"
+          aria-label="Next period"
+        >
+          <ChevronRight class="size-4" />
+        </button>
+      </div>
+      <h1 class="ml-1 text-sm font-semibold text-text">{periodTitle}</h1>
+    </div>
+
+    <div class="flex items-center gap-2.5">
+      <div class="flex items-center rounded-md border border-surface-1 bg-base p-0.5 text-xs">
+        {#each ["week", "month", "agenda"] as mode (mode)}
+          <button
+            type="button"
+            onclick={() => (viewMode = mode as ViewMode)}
+            class={`cursor-pointer rounded px-2.5 py-1 capitalize transition ${
+              viewMode === mode
+                ? "bg-surface-1 font-semibold text-rosewater"
+                : "text-subtext-0 hover:text-text"
+            }`}
+          >
+            {mode}
+          </button>
+        {/each}
+      </div>
+
+      <button
+        type="button"
+        onclick={() => ats.openCalendarEventModal()}
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110"
+      >
+        <Plus class="size-3.5" />
+        <span>New Event</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Filter Bar -->
+  <div class="flex flex-wrap items-center gap-2.5 border-b border-surface-0 bg-mantle/60 px-5 py-2 text-xs">
+    <select
+      bind:value={typeFilter}
+      class="rounded-md border border-surface-1 bg-base px-2.5 py-1 text-xs text-text outline-none focus:border-blue"
+      aria-label="Filter by event type"
+    >
+      <option value="all">All Types</option>
+      <option value="interview">Interviews</option>
+      <option value="follow_up">Follow-ups</option>
+      <option value="deadline">Deadlines</option>
+      <option value="other">Other</option>
+    </select>
+
+    <select
+      bind:value={clientFilter}
+      class="rounded-md border border-surface-1 bg-base px-2.5 py-1 text-xs text-text outline-none focus:border-blue"
+      aria-label="Filter by client"
+    >
+      <option value="all">All Clients</option>
+      {#each ats.clients as cl (cl.id)}
+        <option value={String(cl.id)}>{cl.name}</option>
+      {/each}
+    </select>
+
+    <select
+      bind:value={jobFilter}
+      class="rounded-md border border-surface-1 bg-base px-2.5 py-1 text-xs text-text outline-none focus:border-blue"
+      aria-label="Filter by job"
+    >
+      <option value="all">All Jobs</option>
+      {#each allJobs as j (j.id)}
+        <option value={String(j.id)}>{j.title}</option>
+      {/each}
+    </select>
+
+    <label class="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-subtext-0">
+      <input type="checkbox" bind:checked={hideCompleted} class="size-3.5 accent-blue" />
+      <span>Hide completed</span>
+    </label>
+  </div>
+
+  {#if loadError}
+    <div class="m-4 rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
+      Failed to load calendar events: {loadError}
+    </div>
+  {/if}
+
+  <!-- Body: Calendar Grid + Selected Event Detail Pane -->
+  <div class="flex min-h-0 flex-1 overflow-hidden">
+    <div class="min-w-0 flex-1 overflow-auto p-4">
+      {#if loading && events.length === 0}
+        <div class="flex h-full items-center justify-center text-xs text-subtext-0">
+          Loading calendar...
+        </div>
+      {:else if viewMode === "week"}
+        <!-- Week View -->
+        <div class="min-w-[700px] overflow-hidden rounded-lg border border-surface-0 bg-mantle">
+          <!-- Day Headers -->
+          <div class="grid grid-cols-[60px_repeat(7,minmax(0,1fr))] border-b border-surface-0 bg-crust/50">
+            <div class="border-r border-surface-0 p-2 text-[0.625rem] font-semibold text-overlay-0">
+              TIME
+            </div>
+            {#each weekDays as day (day.toISOString())}
+              {@const isToday = isSameDay(day, today)}
+              <button
+                type="button"
+                onclick={() => openNewAt(day, 10)}
+                class="flex cursor-pointer flex-col items-center border-r border-surface-0 px-2 py-2 text-center transition last:border-r-0 hover:bg-surface-0/50"
+                title="Click to schedule event on this day"
+              >
+                <span class="text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
+                  {new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day)}
+                </span>
+                <span
+                  class={`mt-0.5 flex size-6 items-center justify-center rounded-full text-xs font-semibold ${
+                    isToday ? "bg-blue text-on-accent" : "text-text"
+                  }`}
+                >
+                  {day.getDate()}
+                </span>
+              </button>
+            {/each}
+          </div>
+
+          <!-- All-day / Deadline Strip -->
+          <div class="grid grid-cols-[60px_repeat(7,minmax(0,1fr))] border-b border-surface-0 bg-base/40">
+            <div class="border-r border-surface-0 px-1.5 py-2 text-[0.625rem] text-overlay-0">
+              All day
+            </div>
+            {#each weekDays as day (day.toISOString())}
+              {@const dayEvents = (eventsByDay.get(dateKey(day)) ?? []).filter(
+                (e) => e.all_day || new Date(e.starts_at).getHours() < 8 || new Date(e.starts_at).getHours() > 19
+              )}
+              <div class="flex min-h-[32px] flex-col gap-1 border-r border-surface-0 p-1 last:border-r-0">
+                {#each dayEvents as ev (ev.id)}
+                  <button
+                    type="button"
+                    onclick={() => (selectedEventId = ev.id)}
+                    class={`w-full cursor-pointer truncate rounded border px-1.5 py-0.5 text-left text-[0.6875rem] font-medium transition ${
+                      typeBadgeClass[ev.event_type]
+                    } ${ev.status === "completed" ? "line-through opacity-60" : ""} ${
+                      selectedEventId === ev.id ? "ring-1 ring-blue" : ""
+                    }`}
+                  >
+                    {ev.title}
+                  </button>
+                {/each}
+              </div>
+            {/each}
+          </div>
+
+          <!-- Hourly Rows (08:00 - 19:00) -->
+          {#each HOURS as hour (hour)}
+            <div class="grid grid-cols-[60px_repeat(7,minmax(0,1fr))] border-b border-surface-0/70 last:border-b-0">
+              <div class="border-r border-surface-0 px-2 py-2 text-right text-[0.625rem] text-overlay-0">
+                {String(hour).padStart(2, "0")}:00
+              </div>
+              {#each weekDays as day (day.toISOString())}
+                {@const slotEvents = (eventsByDay.get(dateKey(day)) ?? []).filter(
+                  (e) => !e.all_day && new Date(e.starts_at).getHours() === hour
+                )}
+                <div
+                  role="button"
+                  tabindex="0"
+                  onclick={() => openNewAt(day, hour)}
+                  onkeydown={(e) => e.key === "Enter" && openNewAt(day, hour)}
+                  class="min-h-[44px] cursor-pointer border-r border-surface-0/70 p-1 transition last:border-r-0 hover:bg-surface-0/40"
+                >
+                  <div class="flex flex-col gap-1">
+                    {#each slotEvents as ev (ev.id)}
+                      <button
+                        type="button"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          selectedEventId = ev.id;
+                        }}
+                        class={`w-full cursor-pointer truncate rounded border px-1.5 py-0.5 text-left text-[0.6875rem] transition ${
+                          typeBadgeClass[ev.event_type]
+                        } ${ev.status === "completed" ? "line-through opacity-60" : ""} ${
+                          selectedEventId === ev.id ? "ring-1 ring-blue" : ""
+                        }`}
+                      >
+                        <span class="font-semibold">{formatTime(ev.starts_at)}</span>
+                        <span class="ml-1">{ev.title}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/each}
+        </div>
+      {:else if viewMode === "month"}
+        <!-- Month View -->
+        <div class="overflow-hidden rounded-lg border border-surface-0 bg-mantle">
+          <div class="grid grid-cols-7 border-b border-surface-0 bg-crust/50">
+            {#each ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as wd (wd)}
+              <div class="border-r border-surface-0 px-2 py-2 text-center text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase last:border-r-0">
+                {wd}
+              </div>
+            {/each}
+          </div>
+
+          <div class="grid grid-cols-7">
+            {#each monthDays as day (day.toISOString())}
+              {@const inMonth = day.getMonth() === anchorDate.getMonth()}
+              {@const isToday = isSameDay(day, today)}
+              {@const dayEvents = eventsByDay.get(dateKey(day)) ?? []}
+              <div
+                role="button"
+                tabindex="0"
+                onclick={() => openNewAt(day, 10)}
+                onkeydown={(e) => e.key === "Enter" && openNewAt(day, 10)}
+                class={`min-h-[104px] cursor-pointer border-r border-b border-surface-0 p-1.5 transition hover:bg-surface-0/35 ${
+                  inMonth ? "bg-mantle" : "bg-crust/40 opacity-60"
+                }`}
+              >
+                <div class="mb-1 flex items-center justify-between">
+                  <span
+                    class={`flex size-5 items-center justify-center rounded-full text-[0.6875rem] font-semibold ${
+                      isToday ? "bg-blue text-on-accent" : "text-subtext-0"
+                    }`}
+                  >
+                    {day.getDate()}
+                  </span>
+                </div>
+                <div class="flex flex-col gap-1">
+                  {#each dayEvents.slice(0, 3) as ev (ev.id)}
+                    <button
+                      type="button"
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        selectedEventId = ev.id;
+                      }}
+                      class={`w-full cursor-pointer truncate rounded border px-1.5 py-0.5 text-left text-[0.6875rem] transition ${
+                        typeBadgeClass[ev.event_type]
+                      } ${ev.status === "completed" ? "line-through opacity-60" : ""} ${
+                        selectedEventId === ev.id ? "ring-1 ring-blue" : ""
+                      }`}
+                    >
+                      {ev.all_day ? "" : `${formatTime(ev.starts_at)} `}
+                      {ev.title}
+                    </button>
+                  {/each}
+                  {#if dayEvents.length > 3}
+                    <div class="px-1 text-[0.625rem] text-overlay-0">
+                      +{dayEvents.length - 3} more
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {:else}
+        <!-- Agenda View -->
+        {#if agendaGroups.length === 0}
+          <div class="flex h-64 flex-col items-center justify-center rounded-lg border border-dashed border-surface-1 bg-mantle/50 text-center">
+            <CalendarIcon class="mb-2 size-7 text-overlay-0" />
+            <div class="text-xs font-medium text-text">No upcoming events in this range</div>
+            <div class="mt-1 text-[0.6875rem] text-subtext-0">
+              Schedule an interview, follow-up reminder, or offer deadline.
+            </div>
+            <button
+              type="button"
+              onclick={() => ats.openCalendarEventModal()}
+              class="mt-3 inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent"
+            >
+              <Plus class="size-3.5" />
+              <span>Schedule Event</span>
+            </button>
+          </div>
+        {:else}
+          <div class="space-y-4">
+            {#each agendaGroups as group (group.key)}
+              <div class="rounded-lg border border-surface-0 bg-mantle">
+                <div class="border-b border-surface-0 bg-crust/40 px-4 py-2 text-xs font-semibold text-text">
+                  {new Intl.DateTimeFormat(undefined, {
+                    weekday: "long",
+                    month: "short",
+                    day: "numeric",
+                  }).format(group.date)}
+                </div>
+                <div class="divide-y divide-surface-0">
+                  {#each group.items as ev (ev.id)}
+                    <button
+                      type="button"
+                      onclick={() => (selectedEventId = ev.id)}
+                      class={`flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-surface-0/40 ${
+                        selectedEventId === ev.id ? "bg-surface-0/70" : ""
+                      }`}
+                    >
+                      <div class="flex min-w-0 items-center gap-3">
+                        <span class={`size-2 shrink-0 rounded-full ${typeDotClass[ev.event_type]}`}></span>
+                        <div class="min-w-0">
+                          <div
+                            class={`truncate text-xs font-semibold text-text ${
+                              ev.status === "completed" ? "line-through opacity-60" : ""
+                            }`}
+                          >
+                            {ev.title}
+                          </div>
+                          <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[0.6875rem] text-subtext-0">
+                            <span>{ev.all_day ? "All day" : formatTime(ev.starts_at)}</span>
+                            {#if ev.candidate_name}
+                              <span>• {ev.candidate_name}</span>
+                            {/if}
+                            {#if ev.job_title}
+                              <span>• {ev.job_title}</span>
+                            {/if}
+                          </div>
+                        </div>
+                      </div>
+                      <span class={`shrink-0 rounded border px-2 py-0.5 text-[0.625rem] font-medium ${typeBadgeClass[ev.event_type]}`}>
+                        {typeLabel[ev.event_type]}
+                      </span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    </div>
+
+    <!-- Selected Event Detail Pane -->
+    <aside class="flex w-80 shrink-0 flex-col border-l border-surface-0 bg-mantle p-4">
+      {#if selectedEvent}
+        <div class="flex items-center justify-between gap-2">
+          <span class={`rounded border px-2 py-0.5 text-[0.625rem] font-semibold ${typeBadgeClass[selectedEvent.event_type]}`}>
+            {typeLabel[selectedEvent.event_type]}
+          </span>
+          <span class="rounded bg-surface-0 px-2 py-0.5 text-[0.625rem] capitalize text-subtext-0">
+            {selectedEvent.status}
+          </span>
+        </div>
+
+        <h2 class="mt-3 text-sm font-semibold text-text">{selectedEvent.title}</h2>
+
+        <div class="mt-2 flex items-start gap-2 text-xs text-subtext-0">
+          <Clock class="mt-0.5 size-3.5 shrink-0 text-overlay-0" />
+          <span>{formatFullDateTime(selectedEvent)}</span>
+        </div>
+
+        {#if selectedEvent.location}
+          <div class="mt-2 flex items-start gap-2 text-xs text-subtext-0">
+            <MapPin class="mt-0.5 size-3.5 shrink-0 text-overlay-0" />
+            {#if selectedEvent.location.startsWith("http")}
+              <a
+                href={selectedEvent.location}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="break-all text-blue hover:underline"
+              >
+                {selectedEvent.location}
+              </a>
+            {:else}
+              <span class="break-words">{selectedEvent.location}</span>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- Linked ATS Entities -->
+        {#if selectedEvent.candidate_profile_id || selectedEvent.job_id || selectedEvent.client_id}
+          <div class="mt-4 space-y-1.5 border-t border-surface-0 pt-3">
+            <div class="text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
+              Linked Records
+            </div>
+            {#if selectedEvent.candidate_profile_id}
+              <button
+                type="button"
+                onclick={() => void ats.openCandidateTab(selectedEvent.candidate_profile_id!, { focus: true })}
+                class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
+              >
+                <UserRound class="size-3.5 shrink-0 text-blue" />
+                <span class="truncate">{selectedEvent.candidate_name ?? `Candidate #${selectedEvent.candidate_profile_id}`}</span>
+              </button>
+            {/if}
+            {#if selectedEvent.job_id}
+              <button
+                type="button"
+                onclick={() => void ats.openJobTab(selectedEvent.job_id!, { focus: true })}
+                class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
+              >
+                <BriefcaseBusiness class="size-3.5 shrink-0 text-mauve" />
+                <span class="truncate">{selectedEvent.job_title ?? `Job #${selectedEvent.job_id}`}</span>
+              </button>
+            {/if}
+            {#if selectedEvent.client_id}
+              <button
+                type="button"
+                onclick={() => void ats.openClientTab(selectedEvent.client_id!, { focus: true })}
+                class="flex w-full cursor-pointer items-center gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-text transition hover:border-blue"
+              >
+                <Building2 class="size-3.5 shrink-0 text-peach" />
+                <span class="truncate">{selectedEvent.client_name ?? `Client #${selectedEvent.client_id}`}</span>
+              </button>
+            {/if}
+          </div>
+        {/if}
+
+        {#if selectedEvent.notes}
+          <div class="mt-4 border-t border-surface-0 pt-3">
+            <div class="mb-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
+              Notes
+            </div>
+            <p class="whitespace-pre-wrap text-xs text-subtext-0">{selectedEvent.notes}</p>
+          </div>
+        {/if}
+
+        <div class="mt-auto space-y-2 border-t border-surface-0 pt-4">
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onclick={() => void toggleStatus(selectedEvent)}
+              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-green hover:text-green"
+            >
+              {#if selectedEvent.status === "completed"}
+                <RotateCcw class="size-3.5" />
+                <span>Reopen</span>
+              {:else}
+                <CheckCircle2 class="size-3.5" />
+                <span>Mark Done</span>
+              {/if}
+            </button>
+
+            <button
+              type="button"
+              onclick={() => ats.openCalendarEventModal({ event: selectedEvent })}
+              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+            >
+              <Pencil class="size-3.5" />
+              <span>Edit</span>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onclick={() => downloadCalendarEventIcs(selectedEvent)}
+              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text"
+            >
+              <Download class="size-3.5" />
+              <span>.ics</span>
+            </button>
+
+            <button
+              type="button"
+              onclick={() => void removeEvent(selectedEvent)}
+              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20"
+            >
+              <Trash2 class="size-3.5" />
+              <span>Delete</span>
+            </button>
+          </div>
+        </div>
+      {:else}
+        <div class="flex flex-1 flex-col items-center justify-center text-center">
+          <CalendarIcon class="mb-2 size-6 text-overlay-0" />
+          <div class="text-xs font-medium text-text">No event selected</div>
+          <p class="mt-1 text-[0.6875rem] text-subtext-0">
+            Select an event to view details, open linked records, or export an .ics invite.
+          </p>
+        </div>
+      {/if}
+    </aside>
+  </div>
+</main>

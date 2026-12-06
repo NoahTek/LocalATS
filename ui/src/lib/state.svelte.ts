@@ -30,6 +30,7 @@ import {
   toAutoCommitItems,
   toEditablePreviewItems,
   type AppTab,
+  type CalendarModalState,
   type EditablePreviewItem,
   type InspectorEntity,
   type InspectorTab,
@@ -40,6 +41,7 @@ import {
 
 export type {
   AppTab,
+  CalendarModalState,
   EditablePreviewItem,
   InspectorEntity,
   InspectorTab,
@@ -1275,6 +1277,21 @@ class AtsStore {
     } catch (e) {
       this.showNotice("error", `Failed to open resume: ${String(e)}`);
     }
+  }
+
+  calendarModal = $state<CalendarModalState | null>(null);
+  calendarRefreshTick = $state(0);
+
+  openCalendarEventModal(initial: CalendarModalState = {}) {
+    this.calendarModal = initial;
+  }
+
+  closeCalendarEventModal() {
+    this.calendarModal = null;
+  }
+
+  bumpCalendarRefresh() {
+    this.calendarRefreshTick += 1;
   }
 }
 

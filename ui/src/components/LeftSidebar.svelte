@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Building2,
+    Calendar,
     FileUp,
     Kanban,
     LayoutDashboard,
@@ -14,6 +15,7 @@
   const tabs: { id: AppTab; label: string }[] = [
     { id: "overview", label: "Overview" },
     { id: "pipeline", label: "Pipeline" },
+    { id: "calendar", label: "Calendar" },
     { id: "talent_pool", label: "Talent Pool" },
     { id: "clients", label: "Clients & Jobs" },
   ];
@@ -62,6 +64,8 @@
             <LayoutDashboard class="size-4" />
           {:else if tab.id === "pipeline"}
             <Kanban class="size-4" />
+          {:else if tab.id === "calendar"}
+            <Calendar class="size-4" />
           {:else if tab.id === "talent_pool"}
             <Users class="size-4" />
           {:else}
@@ -138,6 +142,8 @@
                 <LayoutDashboard class="size-3.5 shrink-0" />
               {:else if tab.id === "pipeline"}
                 <Kanban class="size-3.5 shrink-0" />
+              {:else if tab.id === "calendar"}
+                <Calendar class="size-3.5 shrink-0" />
               {:else if tab.id === "talent_pool"}
                 <Users class="size-3.5 shrink-0" />
               {:else}

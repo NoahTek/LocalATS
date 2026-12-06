@@ -2,6 +2,7 @@
   import {
     ArrowRight,
     BriefcaseBusiness,
+    Calendar,
     Check,
     ChevronDown,
     ChevronUp,
@@ -379,6 +380,22 @@
             <Trash2 class="size-3.5" />
           </button>
         {/if}
+        <button
+          type="button"
+          onclick={() =>
+            ats.openCalendarEventModal({
+              candidateProfileId: profile.id,
+              candidateName: fullName(),
+              jobId: ats.selectedJobId,
+              clientId: ats.selectedClientId,
+            })
+          }
+          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+          title="Schedule interview or follow-up"
+        >
+          <Calendar class="size-3" />
+          <span>Schedule</span>
+        </button>
         <button
           type="button"
           onclick={() => {

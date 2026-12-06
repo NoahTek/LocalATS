@@ -1,6 +1,12 @@
-import type { CommitResumeItem, PreviewIngestResult, ResumePreviewItem } from "./api";
+import type {
+  CalendarEventItem,
+  CalendarEventType,
+  CommitResumeItem,
+  PreviewIngestResult,
+  ResumePreviewItem,
+} from "./api";
 
-export type AppTab = "overview" | "pipeline" | "talent_pool" | "clients" | "settings";
+export type AppTab = "overview" | "pipeline" | "calendar" | "talent_pool" | "clients" | "settings";
 export type InspectorEntity = "talent" | "job" | "client";
 export type InspectorTab = "summary" | "cv_text" | "submissions";
 
@@ -18,6 +24,16 @@ export interface SubmitModalState {
   candidateId: number;
   candidateIds?: number[];
   candidateName: string;
+}
+
+export interface CalendarModalState {
+  event?: CalendarEventItem;
+  defaultStartsAt?: string;
+  defaultEventType?: CalendarEventType;
+  candidateProfileId?: number | null;
+  candidateName?: string | null;
+  jobId?: number | null;
+  clientId?: number | null;
 }
 
 export interface NoticeState {

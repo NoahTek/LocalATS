@@ -3,6 +3,8 @@
   import { FileUp, Loader2, X } from "@lucide/svelte";
   import AddCandidateModal from "./components/AddCandidateModal.svelte";
   import BulkIngestReviewModal from "./components/BulkIngestReviewModal.svelte";
+  import CalendarEventModal from "./components/CalendarEventModal.svelte";
+  import CalendarView from "./components/CalendarView.svelte";
   import ClientsView from "./components/ClientsView.svelte";
   import Header from "./components/Header.svelte";
   import InspectorPanel from "./components/InspectorPanel.svelte";
@@ -119,6 +121,8 @@
           <OverviewView />
         {:else if ats.currentTab === "pipeline"}
           <PipelineBoard />
+        {:else if ats.currentTab === "calendar"}
+          <CalendarView />
         {:else if ats.currentTab === "talent_pool"}
           <TalentPoolView />
         {:else if ats.currentTab === "clients"}
@@ -147,6 +151,7 @@
   <SubmitModal />
   <AddCandidateModal />
   <BulkIngestReviewModal />
+  <CalendarEventModal />
 
   {#if ats.ingesting}
     <div

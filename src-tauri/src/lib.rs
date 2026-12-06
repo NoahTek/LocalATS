@@ -76,6 +76,10 @@ pub fn run() {
             commands::open_resume_external,
             commands::get_ocr_engine,
             commands::set_ocr_engine,
+            commands::list_calendar_events,
+            commands::create_calendar_event,
+            commands::update_calendar_event,
+            commands::delete_calendar_event,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LocalATS Tauri application");

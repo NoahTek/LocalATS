@@ -178,3 +178,29 @@ CREATE TABLE IF NOT EXISTS candidate_tags (
     tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
     PRIMARY KEY (candidate_profile_id, tag_id)
 );
+
+-- 13. Calendar events (interviews, follow-ups, deadlines)
+CREATE TABLE IF NOT EXISTS calendar_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    event_type TEXT NOT NULL DEFAULT 'interview', -- 'interview', 'follow_up', 'deadline', 'other'
+    status TEXT NOT NULL DEFAULT 'scheduled',     -- 'scheduled', 'completed', 'cancelled'
+    starts_at DATETIME NOT NULL,
+    ends_at DATETIME,
+    all_day INTEGER NOT NULL DEFAULT 0,
+    location TEXT,
+    notes TEXT,
+    candidate_profile_id INTEGER REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+    job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+    job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
+    client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_calendar_events_starts_at
+    ON calendar_events(starts_at);
+CREATE INDEX IF NOT EXISTS idx_calendar_events_candidate
+    ON calendar_events(candidate_profile_id);
+CREATE INDEX IF NOT EXISTS idx_calendar_events_job
+    ON calendar_events(job_id);

@@ -770,6 +770,41 @@ export const api = {
           { ocr_engine: ocrEngine }
         ),
 
+  listCalendarEvents: (filter?: CalendarEventFilter) => {
+    if (isTauri) {
+      return tauriInvoke<CalendarEventItem[]>("list_calendar_events", {
+        filter: filter ?? null,
+      });
+    }
+    const params = new URLSearchParams();
+    if (filter?.start) params.set("start", filter.start);
+    if (filter?.end) params.set("end", filter.end);
+    if (filter?.event_type) params.set("event_type", filter.event_type);
+    if (filter?.status) params.set("status", filter.status);
+    if (filter?.candidate_profile_id != null) {
+      params.set("candidate_profile_id", String(filter.candidate_profile_id));
+    }
+    if (filter?.job_id != null) params.set("job_id", String(filter.job_id));
+    if (filter?.client_id != null) params.set("client_id", String(filter.client_id));
+    const qs = params.toString();
+    return apiFetch<CalendarEventItem[]>(`/api/calendar-events${qs ? `?${qs}` : ""}`);
+  },
+
+  createCalendarEvent: (event: NewCalendarEvent) =>
+    isTauri
+      ? tauriInvoke<CalendarEventItem>("create_calendar_event", { event })
+      : apiJson<CalendarEventItem>("/api/calendar-events", "POST", event),
+
+  updateCalendarEvent: (eventId: number, patch: UpdateCalendarEvent) =>
+    isTauri
+      ? tauriInvoke<CalendarEventItem>("update_calendar_event", { eventId, patch })
+      : apiJson<CalendarEventItem>(`/api/calendar-events/${eventId}`, "PATCH", patch),
+
+  deleteCalendarEvent: (eventId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_calendar_event", { eventId })
+      : apiFetch<void>(`/api/calendar-events/${eventId}`, { method: "DELETE" }),
+
   checkForUpdates: async (currentVersion: string): Promise<UpdateCheckResult> => {
     const res = await fetch(
       "https://api.github.com/repos/NoahTek/LocalATS/releases/latest",
@@ -807,6 +842,70 @@ export interface UpdateCheckResult {
   currentVersion: string;
   latestVersion: string | null;
   releaseUrl: string;
+}
+
+export type CalendarEventType = "interview" | "follow_up" | "deadline" | "other";
+export type CalendarEventStatus = "scheduled" | "completed" | "cancelled";
+
+export interface CalendarEventItem {
+  id: number;
+  title: string;
+  event_type: CalendarEventType;
+  status: CalendarEventStatus;
+  starts_at: string;
+  ends_at: string | null;
+  all_day: boolean;
+  location: string | null;
+  notes: string | null;
+  candidate_profile_id: number | null;
+  candidate_name: string | null;
+  job_id: number | null;
+  job_title: string | null;
+  job_application_id: number | null;
+  client_id: number | null;
+  client_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NewCalendarEvent {
+  title: string;
+  event_type?: CalendarEventType;
+  status?: CalendarEventStatus;
+  starts_at: string;
+  ends_at?: string | null;
+  all_day?: boolean;
+  location?: string | null;
+  notes?: string | null;
+  candidate_profile_id?: number | null;
+  job_id?: number | null;
+  job_application_id?: number | null;
+  client_id?: number | null;
+}
+
+export interface UpdateCalendarEvent {
+  title?: string;
+  event_type?: CalendarEventType;
+  status?: CalendarEventStatus;
+  starts_at?: string;
+  ends_at?: string | null;
+  all_day?: boolean;
+  location?: string | null;
+  notes?: string | null;
+  candidate_profile_id?: number | null;
+  job_id?: number | null;
+  job_application_id?: number | null;
+  client_id?: number | null;
+}
+
+export interface CalendarEventFilter {
+  start?: string;
+  end?: string;
+  event_type?: CalendarEventType;
+  status?: CalendarEventStatus;
+  candidate_profile_id?: number;
+  job_id?: number;
+  client_id?: number;
 }
 
 function compareSemver(a: string, b: string): number {

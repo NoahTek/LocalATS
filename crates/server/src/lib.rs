@@ -9,8 +9,9 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use localats_core::db::Database;
 use localats_core::models::{
-    CandidateNote, CandidatePoolEntry, CandidateProfile, Client, ClientNote, Job, JobApplication,
-    JobNote, NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCandidateProfile,
+    CalendarEventFilter, CalendarEventItem, CandidateNote, CandidatePoolEntry, CandidateProfile,
+    Client, ClientNote, Job, JobApplication, JobNote, NewCalendarEvent, NewCandidateProfile,
+    NewClient, NewJob, NewJobApplication, UpdateCalendarEvent, UpdateCandidateProfile,
     UpdateClient, UpdateJob,
 };
 use localats_core::services::ats::{
@@ -207,6 +208,14 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/resumes/{id}/file", get(serve_resume_file))
         .route("/settings/ocr", get(get_ocr_engine).put(set_ocr_engine))
+        .route(
+            "/calendar-events",
+            get(list_calendar_events_handler).post(create_calendar_event_handler),
+        )
+        .route(
+            "/calendar-events/{id}",
+            patch(update_calendar_event_handler).delete(delete_calendar_event_handler),
+        )
         .layer(middleware::from_fn_with_state(state.clone(), security_guard));
 
     Router::new()
@@ -1176,4 +1185,57 @@ async fn retag_all_candidates_handler(
     })
     .await?;
     Ok(Json(serde_json::json!({ "updated": updated })))
+}
+
+async fn list_calendar_events_handler(
+    State(state): State<ServerState>,
+    Query(filter): Query<CalendarEventFilter>,
+) -> Result<Json<Vec<CalendarEventItem>>, ApiError> {
+    let db = state.db.clone();
+    let events = run_blocking(move || {
+        db.list_calendar_events(&filter)
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(events))
+}
+
+async fn create_calendar_event_handler(
+    State(state): State<ServerState>,
+    Json(body): Json<NewCalendarEvent>,
+) -> Result<Json<CalendarEventItem>, ApiError> {
+    let db = state.db.clone();
+    let event = run_blocking(move || {
+        db.create_calendar_event(&body)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(Json(event))
+}
+
+async fn update_calendar_event_handler(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<UpdateCalendarEvent>,
+) -> Result<Json<CalendarEventItem>, ApiError> {
+    let db = state.db.clone();
+    let event = run_blocking(move || {
+        db.update_calendar_event(id, &body)
+            .map_err(|e| ApiError::bad_request(e.to_string()))
+    })
+    .await?;
+    Ok(Json(event))
+}
+
+async fn delete_calendar_event_handler(
+    State(state): State<ServerState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<StatusCode, ApiError> {
+    let db = state.db.clone();
+    run_blocking(move || {
+        db.delete_calendar_event(id)
+            .map_err(|e| ApiError::not_found(e.to_string()))
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

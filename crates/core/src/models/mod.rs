@@ -1,7 +1,13 @@
+pub mod calendar;
 pub mod client;
 pub mod job;
 pub mod pipeline;
 pub mod candidate;
+
+pub use calendar::{
+    CalendarEventFilter, CalendarEventItem, CalendarEventStatus, CalendarEventType,
+    NewCalendarEvent, UpdateCalendarEvent,
+};
 
 pub use client::{Client, ClientNote, NewClient, UpdateClient};
 pub use job::{Job, JobNote, NewJob, UpdateJob, EmploymentType, JobStatus};

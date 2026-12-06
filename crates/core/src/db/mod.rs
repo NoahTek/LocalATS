@@ -1,3 +1,4 @@
+mod calendar;
 mod candidates;
 mod clients;
 mod jobs;

@@ -130,47 +130,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS candidate_search_fts USING fts5(
     tokenize = 'porter unicode61'
 );
 
--- Triggers to synchronize FTS index with candidate profiles and resumes
-CREATE TRIGGER IF NOT EXISTS trg_candidate_profiles_insert AFTER INSERT ON candidate_profiles
-BEGIN
-    INSERT INTO candidate_search_fts (candidate_profile_id, full_name, email, current_title, tags, resume_text)
-    VALUES (
-        new.id,
-        new.first_name || ' ' || new.last_name,
-        coalesce(new.email, ''),
-        coalesce(new.current_title, ''),
-        coalesce(new.tags, ''),
-        ''
-    );
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_candidate_profiles_update AFTER UPDATE ON candidate_profiles
-BEGIN
-    UPDATE candidate_search_fts
-    SET full_name = new.first_name || ' ' || new.last_name,
-        email = coalesce(new.email, ''),
-        current_title = coalesce(new.current_title, ''),
-        tags = coalesce(new.tags, '')
-    WHERE candidate_profile_id = new.id;
-END;
-
+-- Trigger to synchronize FTS index on candidate profile deletion
 CREATE TRIGGER IF NOT EXISTS trg_candidate_profiles_delete AFTER DELETE ON candidate_profiles
 BEGIN
     DELETE FROM candidate_search_fts WHERE candidate_profile_id = old.id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_candidate_resumes_insert AFTER INSERT ON candidate_resumes
-BEGIN
-    UPDATE candidate_search_fts
-    SET resume_text = coalesce(new.raw_text, '')
-    WHERE candidate_profile_id = new.candidate_profile_id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_candidate_resumes_update AFTER UPDATE ON candidate_resumes
-BEGIN
-    UPDATE candidate_search_fts
-    SET resume_text = coalesce(new.raw_text, '')
-    WHERE candidate_profile_id = new.candidate_profile_id;
 END;
 
 -- 9. Application settings key-value store

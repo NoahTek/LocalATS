@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Serialize;
@@ -5,7 +6,8 @@ use serde::Serialize;
 use crate::db::Database;
 use crate::models::{
     CandidateBoardCard, CandidateNote, CandidateProfile, CandidateResume, Client, ClientNote, Job,
-    JobNote, PipelineStage, SubmissionDetail, UpdateCandidateProfile, UpdateClient, UpdateJob,
+    JobNote, JobStatus, PipelineStage, SubmissionDetail, UpdateCandidateProfile, UpdateClient,
+    UpdateJob,
 };
 use crate::services::resume;
 
@@ -17,6 +19,12 @@ fn err_str(err: anyhow::Error) -> String {
 pub struct JobBoardData {
     pub stages: Vec<PipelineStage>,
     pub cards: Vec<CandidateBoardCard>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OverviewData {
+    pub jobs: Vec<Job>,
+    pub boards: HashMap<i64, JobBoardData>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -78,6 +86,16 @@ pub fn get_job_board(db: &Database, job_id: i64) -> Result<JobBoardData, String>
     let stages = db.list_stages_for_job(job_id).map_err(err_str)?;
     let cards = db.list_board_cards_for_job(job_id).map_err(err_str)?;
     Ok(JobBoardData { stages, cards })
+}
+
+/// Fetch all jobs and board data for up to 24 open jobs in a single call.
+pub fn get_overview_data(db: &Database) -> Result<OverviewData, String> {
+    let jobs = db.list_jobs(None).map_err(err_str)?;
+    let mut boards = HashMap::new();
+    for job in jobs.iter().filter(|j| j.status == JobStatus::Open).take(24) {
+        boards.insert(job.id, get_job_board(db, job.id)?);
+    }
+    Ok(OverviewData { jobs, boards })
 }
 
 /// Fetch a candidate's profile, submissions, notes, and attached resumes.

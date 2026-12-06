@@ -14,7 +14,7 @@ use localats_core::models::{
     UpdateClient, UpdateJob,
 };
 use localats_core::services::ats::{
-    self, CandidateDetails, IngestBatchResult, JobBoardData,
+    self, CandidateDetails, IngestBatchResult, JobBoardData, OverviewData,
 };
 use localats_core::services::resume::{
     self, resolve_ocr_engine, CommitIngestResult, CommitResumeItem, OcrEngine, PreviewIngestResult,
@@ -156,6 +156,7 @@ async fn security_guard(
 pub fn build_router(state: ServerState) -> Router {
     let api_routes = Router::new()
         .route("/health", get(health))
+        .route("/overview", get(get_overview_data))
         .route("/clients", get(list_clients).post(create_client))
         .route("/clients/archived", get(list_archived_clients))
         .route("/clients/{id}", put(update_client).delete(delete_client))
@@ -218,6 +219,12 @@ async fn health() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
+async fn get_overview_data(State(state): State<ServerState>) -> Result<Json<OverviewData>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || ats::get_overview_data(&db).map_err(ApiError::internal)).await?;
+    Ok(Json(res))
+}
+
 #[derive(Deserialize)]
 struct SetOcrEngineBody {
     engine: String,
@@ -233,14 +240,23 @@ struct ReparseStagedBody {
 async fn reparse_staged_resume_handler(
     State(state): State<ServerState>,
     Json(body): Json<ReparseStagedBody>,
-) -> impl IntoResponse {
+) -> Result<Json<resume::ResumePreviewItem>, ApiError> {
     let db = state.db.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        resume::reparse_staged_resume(&db, &body.staged_path, &body.file_name, &body.ocr_engine)
+    let res = run_blocking(move || {
+        if !resume::is_in_staging_dir(Path::new(&body.staged_path)) {
+            return Err(ApiError::bad_request(
+                "Invalid or expired staged file reference",
+            ));
+        }
+        Ok(resume::reparse_staged_resume(
+            &db,
+            &body.staged_path,
+            &body.file_name,
+            &body.ocr_engine,
+        ))
     })
-    .await
-    .expect("reparse task panicked");
-    Json(res)
+    .await?;
+    Ok(Json(res))
 }
 
 #[derive(Deserialize)]

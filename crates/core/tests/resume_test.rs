@@ -347,11 +347,28 @@ fn test_skill_aliases_and_retag_all_candidates() {
         .get_candidate_profile(profile.id)
         .expect("get profile")
         .expect("profile exists");
+    assert_eq!(refreshed.current_title.as_deref(), Some("Accountant"));
     let tags = refreshed.tags.unwrap_or_default();
     assert!(tags.contains("TallyPrime"), "tags were: {tags}");
     assert!(tags.contains("Accounting"), "tags were: {tags}");
     assert!(tags.contains("Excel"), "tags were: {tags}");
     assert!(!tags.contains("stale noisy tag"), "tags were: {tags}");
+
+    let all_tags = db.list_tags().expect("list tags");
+    assert!(all_tags.iter().any(|t| t.name == "TallyPrime" && t.candidate_count >= 1));
+
+    // Deleting the resume should also remove its raw_text from FTS5 search
+    let resumes = db
+        .list_resumes_for_candidate(profile.id)
+        .expect("list resumes");
+    assert_eq!(resumes.len(), 1);
+    let hits_before = db.search_candidates_fts("Tally", 10).expect("fts before");
+    assert!(hits_before.iter().any(|c| c.id == profile.id));
+
+    db.delete_candidate_resume(resumes[0].id)
+        .expect("delete resume");
+    let hits_after = db.search_candidates_fts("Tally", 10).expect("fts after");
+    assert!(!hits_after.iter().any(|c| c.id == profile.id));
 
     let refreshed_manual = db
         .get_candidate_profile(manual_only.id)
@@ -361,4 +378,36 @@ fn test_skill_aliases_and_retag_all_candidates() {
 
     assert!(db.delete_skill_alias("tally prime").expect("delete alias"));
     assert!(db.list_skill_aliases().expect("list aliases").is_empty());
+}
+
+#[test]
+fn test_zip_entry_exceeding_max_size_is_rejected() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let zip_path = tmp.path().join("oversized.zip");
+
+    let file = std::fs::File::create(&zip_path).expect("create zip");
+    let mut zw = zip::ZipWriter::new(file);
+    zw.start_file(
+        "huge_resume.doc",
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+    )
+    .expect("start_file");
+    // 26 MB of zeros compresses to ~26 KB on disk, exceeding the 25 MB limit
+    let chunk = vec![0u8; 1024 * 1024];
+    for _ in 0..26 {
+        zw.write_all(&chunk).expect("write_all");
+    }
+    zw.finish().expect("finish zip");
+
+    let preview = preview_resume_files(&db, &[zip_path.to_string_lossy().to_string()]);
+    assert!(preview.items.is_empty());
+    assert!(
+        preview.errors.iter().any(|e| e.contains("exceeds 25 MB limit")),
+        "expected 25 MB limit error, got: {:?}",
+        preview.errors
+    );
 }

@@ -19,36 +19,34 @@ import {
   type NewJob,
   type PipelineStage,
   type PreviewIngestResult,
-  type ResumePreviewItem,
   type UpdateCandidateProfile,
   type UpdateClient,
   type UpdateJob,
 } from "./api";
+import {
+  isSingleIngestableName,
+  isSupportedResumeName,
+  removeTabId,
+  toAutoCommitItems,
+  toEditablePreviewItems,
+  type AppTab,
+  type EditablePreviewItem,
+  type InspectorEntity,
+  type InspectorTab,
+  type NoticeState,
+  type ReviewModalState,
+  type SubmitModalState,
+} from "./store-types";
 
-export type AppTab = "overview" | "pipeline" | "talent_pool" | "clients" | "settings";
-export type InspectorEntity = "talent" | "job" | "client";
-export type InspectorTab = "summary" | "cv_text" | "submissions";
-
-export interface EditablePreviewItem extends ResumePreviewItem {
-  selected: boolean;
-  update_if_duplicate: boolean;
-}
-
-export interface ReviewModalState {
-  items: EditablePreviewItem[];
-  errors: string[];
-}
-
-export interface SubmitModalState {
-  candidateId: number;
-  candidateIds?: number[];
-  candidateName: string;
-}
-
-export interface NoticeState {
-  kind: "info" | "success" | "error";
-  message: string;
-}
+export type {
+  AppTab,
+  EditablePreviewItem,
+  InspectorEntity,
+  InspectorTab,
+  NoticeState,
+  ReviewModalState,
+  SubmitModalState,
+};
 
 class AtsStore {
   currentTab = $state<AppTab>("overview");
@@ -214,23 +212,6 @@ class AtsStore {
     }
   }
 
-  private removeTabId(
-    ids: number[],
-    targetId: number,
-    activeId: number | null
-  ): { nextIds: number[]; nextActive: number | null } {
-    const idx = ids.indexOf(targetId);
-    if (idx === -1) {
-      return { nextIds: ids, nextActive: activeId };
-    }
-    const nextIds = ids.filter((id) => id !== targetId);
-    let nextActive = activeId;
-    if (activeId === targetId) {
-      nextActive = nextIds[idx] ?? nextIds[idx - 1] ?? null;
-    }
-    return { nextIds, nextActive };
-  }
-
   private applyInspectorOpen(
     entity: InspectorEntity,
     opts?: { focus?: boolean; expand?: boolean }
@@ -269,7 +250,7 @@ class AtsStore {
   }
 
   closeCandidateTab(candidateId: number) {
-    const { nextIds, nextActive } = this.removeTabId(
+    const { nextIds, nextActive } = removeTabId(
       this.openTalentIds,
       candidateId,
       this.selectedCandidateId
@@ -309,7 +290,7 @@ class AtsStore {
   }
 
   closeJobTab(jobId: number) {
-    const { nextIds, nextActive } = this.removeTabId(
+    const { nextIds, nextActive } = removeTabId(
       this.openJobIds,
       jobId,
       this.inspectedJobId
@@ -345,7 +326,7 @@ class AtsStore {
   }
 
   closeClientTab(clientId: number) {
-    const { nextIds, nextActive } = this.removeTabId(
+    const { nextIds, nextActive } = removeTabId(
       this.openClientIds,
       clientId,
       this.inspectedClientId
@@ -1063,48 +1044,11 @@ class AtsStore {
     return updated;
   }
 
-  private isSupportedResumeName(name: string): boolean {
-    const lower = name.toLowerCase();
-    return (
-      lower.endsWith(".pdf") ||
-      lower.endsWith(".docx") ||
-      lower.endsWith(".doc") ||
-      lower.endsWith(".zip")
-    );
-  }
-
-  private isSingleIngestableName(name: string): boolean {
-    const lower = name.toLowerCase();
-    return lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".doc");
-  }
-
   private async handlePreviewResult(preview: PreviewIngestResult) {
-    const editableItems: EditablePreviewItem[] = preview.items.map((item) => ({
-      ...item,
-      email: item.email ?? "",
-      phone: item.phone ?? "",
-      current_title: item.current_title ?? "",
-      selected: item.status === "ready" || item.status === "missing_email",
-      update_if_duplicate: false,
-    }));
+    const editableItems = toEditablePreviewItems(preview);
 
     if (this.skipReviewOnMultiIngest) {
-      const autoCommit: CommitResumeItem[] = editableItems
-        .filter((i) => i.selected && i.status !== "error")
-        .map((i) => ({
-          staged_path: i.staged_path,
-          file_name: i.file_name,
-          first_name: i.first_name.trim() || "Candidate",
-          last_name: i.last_name.trim(),
-          email: i.email?.trim() || null,
-          phone: i.phone?.trim() || null,
-          linkedin_url: i.linkedin_url?.trim() || null,
-          current_title: i.current_title?.trim() || null,
-          current_company: i.current_company?.trim() || null,
-          tags: i.tags.trim() || null,
-          update_if_duplicate: false,
-          raw_text: i.raw_text || null,
-        }));
+      const autoCommit = toAutoCommitItems(editableItems);
       await this.commitReviewedIngest(autoCommit, "bulk_sourcing", null);
       return;
     }
@@ -1144,7 +1088,7 @@ class AtsStore {
   }
 
   async handleResumeFiles(paths: string[]) {
-    const supported = paths.filter((p) => this.isSupportedResumeName(p));
+    const supported = paths.filter((p) => isSupportedResumeName(p));
     if (supported.length === 0) {
       this.showNotice("info", "No supported resume files selected (PDF, DOCX, DOC, or ZIP).");
       return;
@@ -1172,7 +1116,7 @@ class AtsStore {
   }
 
   async handleResumeFileObjects(files: File[]) {
-    const supported = files.filter((f) => this.isSupportedResumeName(f.name));
+    const supported = files.filter((f) => isSupportedResumeName(f.name));
     if (supported.length === 0) {
       this.showNotice("info", "No supported resume files selected (PDF, DOCX, DOC, or ZIP).");
       return;
@@ -1238,7 +1182,7 @@ class AtsStore {
   }
 
   async ingestResumes(paths: string[]): Promise<IngestBatchResult | null> {
-    const resumePaths = paths.filter((p) => this.isSingleIngestableName(p));
+    const resumePaths = paths.filter((p) => isSingleIngestableName(p));
     if (resumePaths.length === 0) {
       this.showNotice("info", "No supported resume files selected.");
       return null;
@@ -1259,7 +1203,7 @@ class AtsStore {
   }
 
   async ingestResumeFiles(files: File[]): Promise<IngestBatchResult | null> {
-    const resumeFiles = files.filter((f) => this.isSingleIngestableName(f.name));
+    const resumeFiles = files.filter((f) => isSingleIngestableName(f.name));
     if (resumeFiles.length === 0) {
       this.showNotice("info", "No supported resume files selected.");
       return null;

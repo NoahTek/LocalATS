@@ -14,6 +14,7 @@
   import TalentPoolView from "./components/TalentPoolView.svelte";
   import { isTauri } from "./lib/api";
   import { ats } from "./lib/state.svelte";
+  import { isSupportedResumeName } from "./lib/store-types";
 
   let fileDropActive = $state(false);
   let browserFileInput = $state<HTMLInputElement | null>(null);
@@ -22,11 +23,6 @@
     ats.registerFileInput(browserFileInput);
   });
 
-  function isSupportedResume(name: string): boolean {
-    const l = name.toLowerCase();
-    return l.endsWith(".pdf") || l.endsWith(".docx") || l.endsWith(".doc") || l.endsWith(".zip");
-  }
-
   function hasDroppedFiles(e: DragEvent): boolean {
     const types = e.dataTransfer?.types;
     return Boolean(types && Array.from(types).includes("Files"));
@@ -34,36 +30,6 @@
 
   onMount(() => {
     void ats.init();
-
-    if (isTauri) {
-      let unlisten: (() => void) | null = null;
-      void import("@tauri-apps/api/webview")
-        .then(({ getCurrentWebview }) =>
-          getCurrentWebview().onDragDropEvent((event) => {
-            if (event.payload.type === "enter" || event.payload.type === "over") {
-              fileDropActive = true;
-            } else if (event.payload.type === "leave") {
-              fileDropActive = false;
-            } else if (event.payload.type === "drop") {
-              fileDropActive = false;
-              const supported = event.payload.paths.filter(isSupportedResume);
-              if (supported.length > 0) {
-                void ats.handleResumeFiles(supported);
-              }
-            }
-          })
-        )
-        .then((fn) => {
-          unlisten = fn;
-        })
-        .catch(() => {
-          // Ignore outside Tauri runtime
-        });
-
-      return () => {
-        if (unlisten) unlisten();
-      };
-    }
 
     let dragDepth = 0;
 
@@ -94,7 +60,7 @@
       dragDepth = 0;
       fileDropActive = false;
       const dropped = Array.from(e.dataTransfer?.files ?? []).filter((f) =>
-        isSupportedResume(f.name)
+        isSupportedResumeName(f.name)
       );
       if (dropped.length > 0) {
         void ats.handleResumeFileObjects(dropped);

@@ -12,6 +12,12 @@ pub fn run() {
         .setup(|app| {
             cleanup_stale_staging_dirs(Duration::ZERO);
             let db = Database::open_default()?;
+            let should_seed = std::env::var("LOCALATS_SEED")
+                .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+                .unwrap_or(true);
+            if should_seed {
+                localats_core::seed::seed_sample_data_if_empty(&db)?;
+            }
             app.manage(db);
             Ok(())
         })
@@ -26,6 +32,7 @@ pub fn run() {
             commands::update_job,
             commands::delete_job,
             commands::get_job_board,
+            commands::get_overview_data,
             commands::update_job_pipeline,
             commands::move_candidate_stage,
             commands::submit_candidate_to_job,
@@ -35,6 +42,7 @@ pub fn run() {
             commands::create_candidate,
             commands::update_candidate,
             commands::delete_candidate,
+            commands::retag_all_candidates,
             commands::update_application_rating,
             commands::update_application_status,
             commands::delete_job_application,

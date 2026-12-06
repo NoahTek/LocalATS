@@ -403,6 +403,27 @@ async fn test_multipart_zip_preview_commit_path_guard_and_file_download() {
     assert_eq!(bad_res.created, 0);
     assert_eq!(bad_res.errors.len(), 1);
 
+    // 2b. Path traversal guard on /api/resumes/reparse
+    let bad_reparse = serde_json::json!({
+        "staged_path": "/etc/passwd",
+        "file_name": "passwd.pdf",
+        "ocr_engine": "off"
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/resumes/reparse")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(bad_reparse.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
     // 3. Commit valid staged item
     let item = &preview.items[0];
     let good_commit = serde_json::json!({
@@ -468,4 +489,49 @@ async fn test_multipart_zip_preview_commit_path_guard_and_file_download() {
         .to_str()
         .unwrap();
     assert!(disp.starts_with("attachment;"));
+}
+
+#[tokio::test]
+async fn test_overview_and_retag_endpoints() {
+    let db = Database::open_in_memory().expect("in-memory db");
+    localats_core::seed::seed_sample_data_if_empty(&db).expect("seed");
+
+    let overview_app = localats_server::build_router(ServerState {
+        db,
+        auth_token: None,
+        loopback_only: true,
+    });
+
+    let res = overview_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/overview")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let overview: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(overview["jobs"].as_array().unwrap().len(), 2);
+    assert!(!overview["boards"].as_object().unwrap().is_empty());
+
+    let res = overview_app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/candidates/retag")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let retag: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(retag["updated"].is_number());
 }

@@ -134,21 +134,9 @@
     loadingBoards = true;
     loadError = null;
     try {
-      const jobs = await api.listJobs(null);
-      allJobs = jobs;
-
-      const open = jobs.filter((j) => j.status === "open").slice(0, 24);
-      const entries = await Promise.all(
-        open.map(async (job) => {
-          const board = await api.getJobBoard(job.id);
-          return [job.id, board] as const;
-        })
-      );
-      const nextBoards: Record<number, JobBoardData> = {};
-      for (const [id, board] of entries) {
-        nextBoards[id] = board;
-      }
-      boardsByJobId = nextBoards;
+      const overview = await api.getOverviewData();
+      allJobs = overview.jobs;
+      boardsByJobId = overview.boards;
     } catch (e) {
       loadError = e instanceof Error ? e.message : String(e);
     } finally {

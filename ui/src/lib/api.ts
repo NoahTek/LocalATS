@@ -6,8 +6,40 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   return invoke<T>(cmd, args);
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+const AUTH_TOKEN_STORAGE_KEY = "localats.authToken";
+
+function getStoredAuthToken(): string | null {
+  if (typeof localStorage === "undefined") return null;
+  const val = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)?.trim();
+  return val ? val : null;
+}
+
+function setStoredAuthToken(token: string | null) {
+  if (typeof localStorage === "undefined") return;
+  if (token && token.trim()) {
+    localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token.trim());
+  } else {
+    localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  }
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit, allowAuthPrompt = true): Promise<T> {
+  const headers = new Headers(init?.headers);
+  const token = getStoredAuthToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(path, { ...init, headers });
+  if (res.status === 401 && allowAuthPrompt && typeof window !== "undefined") {
+    const entered = window.prompt("LocalATS requires an access token (LOCALATS_TOKEN):");
+    if (entered && entered.trim()) {
+      setStoredAuthToken(entered);
+      return apiFetch<T>(path, init, false);
+    }
+    setStoredAuthToken(null);
+  }
+
   if (!res.ok) {
     const text = await res.text();
     let msg = text || `Request failed (${res.status})`;
@@ -298,6 +330,11 @@ export interface JobBoardData {
   cards: CandidateBoardCard[];
 }
 
+export interface OverviewData {
+  jobs: Job[];
+  boards: Record<number, JobBoardData>;
+}
+
 export interface CandidateDetails {
   profile: CandidateProfile;
   submissions: SubmissionDetail[];
@@ -415,6 +452,11 @@ export const api = {
       ? tauriInvoke<JobBoardData>("get_job_board", { jobId })
       : apiFetch<JobBoardData>(`/api/jobs/${jobId}/board`),
 
+  getOverviewData: () =>
+    isTauri
+      ? tauriInvoke<OverviewData>("get_overview_data")
+      : apiFetch<OverviewData>("/api/overview"),
+
   updateJobPipeline: (jobId: number, payload: UpdateJobPipeline) =>
     isTauri
       ? tauriInvoke<PipelineStage[]>("update_job_pipeline", { jobId, payload })
@@ -478,6 +520,11 @@ export const api = {
     isTauri
       ? tauriInvoke<void>("delete_candidate", { candidateId })
       : apiFetch<void>(`/api/candidates/${candidateId}`, { method: "DELETE" }),
+
+  retagAllCandidates: () =>
+    isTauri
+      ? tauriInvoke<number>("retag_all_candidates")
+      : apiJson<{ updated: number }>("/api/candidates/retag", "POST").then((r) => r.updated),
 
   updateApplicationRating: (applicationId: number, rating: number | null) =>
     isTauri

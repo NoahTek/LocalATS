@@ -188,3 +188,61 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_file_backed_wal_concurrent_reads_and_writes() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db_path = tmp.path().join("wal_concurrency.db");
+    let db = Database::open(&db_path)?;
+
+    let seed_client = db.create_client(&NewClient {
+        name: "Initial WAL Client".to_string(),
+        website: None,
+        contact_name: None,
+        contact_email: None,
+        contact_phone: None,
+        fee_percentage: None,
+        notes: None,
+    })?;
+    assert_eq!(db.get_client(seed_client.id)?.map(|c| c.name), Some("Initial WAL Client".to_string()));
+
+    let writer_db = db.clone();
+    let reader_db = db.clone();
+
+    let writer_handle = std::thread::spawn(move || -> anyhow::Result<()> {
+        for i in 0..10 {
+            writer_db.create_candidate_profile(&NewCandidateProfile {
+                first_name: format!("Cand{i}"),
+                last_name: "Wal".to_string(),
+                email: Some(format!("cand{i}@wal.example.com")),
+                phone: None,
+                linkedin_url: None,
+                current_company: None,
+                current_title: Some("Rust Engineer".to_string()),
+                source: Some("direct".to_string()),
+                tags: Some("Rust, SQLite".to_string()),
+                notes: None,
+            })?;
+        }
+        Ok(())
+    });
+
+    let reader_handle = std::thread::spawn(move || -> anyhow::Result<()> {
+        for _ in 0..20 {
+            let clients = reader_db.list_clients()?;
+            assert!(!clients.is_empty());
+            let _ = reader_db.query_talent_pool("Rust", None, 50)?;
+        }
+        Ok(())
+    });
+
+    writer_handle.join().expect("writer thread panicked")?;
+    reader_handle.join().expect("reader thread panicked")?;
+
+    let all_candidates = db.list_candidate_profiles(None)?;
+    assert_eq!(all_candidates.len(), 10);
+    let hits = db.search_candidates_fts("Rust", 20)?;
+    assert_eq!(hits.len(), 10);
+
+    Ok(())
+}

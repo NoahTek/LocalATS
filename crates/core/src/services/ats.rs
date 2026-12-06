@@ -47,23 +47,9 @@ pub struct IngestBatchResult {
     pub errors: Vec<String>,
 }
 
-/// Normalize and strip punctuation from a user query before passing it to SQLite FTS5.
+/// Build a safe SQLite FTS5 boolean query from user input.
 pub fn sanitize_fts_query(query: &str) -> String {
-    let normalized = resume::normalize_for_search(query);
-    normalized
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '_' {
-                c
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    Database::build_fts_query(query).unwrap_or_default()
 }
 
 /// Search candidates using FTS5, falling back to listing all candidates when the sanitized query is empty.

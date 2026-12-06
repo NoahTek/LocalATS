@@ -501,10 +501,16 @@ mod tests {
 
     #[test]
     fn test_sanitize_fts_query_handles_special_chars() {
-        assert_eq!(ats::sanitize_fts_query("  rust, c++ (aws)-2025! "), "rust cplusplus aws 2025");
-        assert_eq!(ats::sanitize_fts_query("C# .NET Node.js"), "csharp dotnet Node Nodejs");
+        assert_eq!(
+            ats::sanitize_fts_query("  rust, c++ (aws)-2025! "),
+            "rust* cplusplus* AND (aws*) AND 2025*"
+        );
+        assert_eq!(
+            ats::sanitize_fts_query("C# .NET Node.js"),
+            "csharp* dotnet* Node* Nodejs*"
+        );
         assert_eq!(ats::sanitize_fts_query("---   ..."), "");
-        assert_eq!(ats::sanitize_fts_query("bulk_sourcing"), "bulk_sourcing");
+        assert_eq!(ats::sanitize_fts_query("bulk_sourcing"), "bulk_sourcing*");
     }
 
     #[test]

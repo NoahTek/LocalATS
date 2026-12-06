@@ -375,12 +375,13 @@
   <!-- Search, Source & Tag Filter Dropdowns + Count -->
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="flex flex-wrap items-center gap-3">
-      <div class="relative flex w-64 items-center">
+      <div class="relative flex w-72 items-center">
         <Search class="pointer-events-none absolute left-2.5 size-3.5 text-overlay-0" />
         <input
           type="text"
           value={ats.searchQuery}
-          placeholder="Search CVs, skills, notes..."
+          placeholder='Search CVs, skills... (AND, OR, NOT, "phrase")'
+          title='Supports boolean search: AND, OR, NOT, -term, "exact phrase", and ( )'
           oninput={(e) => handleTalentSearchInput((e.currentTarget as HTMLInputElement).value)}
           class="w-full rounded-md border border-surface-1 bg-mantle py-1 pr-7 pl-8 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />

@@ -16,6 +16,41 @@
     };
   }
   let focusedCandidateId = $state<number | null>(null);
+
+  $effect(() => {
+    const targetId = ats.pendingFocusCandidateId;
+    if (
+      targetId !== null &&
+      ats.boardCards.some((c) => c.candidate_profile_id === targetId)
+    ) {
+      ats.pendingFocusCandidateId = null;
+      focusedCandidateId = targetId;
+      requestAnimationFrame(() => {
+        document.getElementById(`board-card-${targetId}`)?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+          inline: "center",
+        });
+      });
+    }
+  });
+
+  $effect(() => {
+    const targetStageId = ats.pendingFocusStageId;
+    if (
+      targetStageId !== null &&
+      visibleStages.some((s) => s.id === targetStageId)
+    ) {
+      ats.pendingFocusStageId = null;
+      requestAnimationFrame(() => {
+        document.getElementById(`board-stage-${targetStageId}`)?.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+          inline: "center",
+        });
+      });
+    }
+  });
   let dragOverStageId = $state<number | null>(null);
   let dropInsertIndex = $state<number | null>(null);
 
@@ -408,6 +443,7 @@
         {@const isDropTarget = dragOverStageId === stage.id}
 
         <section
+          id={`board-stage-${stage.id}`}
           aria-label={stage.name}
           ondragover={(e) => handleColumnDragOver(e, stage.id, stageCards.length)}
           ondragleave={(e) => {
@@ -467,6 +503,7 @@
                 {/if}
 
                 <div
+                  id={`board-card-${card.candidate_profile_id}`}
                   role="button"
                   tabindex="0"
                   draggable="true"

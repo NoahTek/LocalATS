@@ -53,6 +53,8 @@ class AtsStore {
   inspectorEntity = $state<InspectorEntity>("talent");
   inspectorTab = $state<InspectorTab>("summary");
   pendingScrollToNoteId = $state<number | null>(null);
+  pendingFocusCandidateId = $state<number | null>(null);
+  pendingFocusStageId = $state<number | null>(null);
   loading = $state(false);
   ingesting = $state(false);
   ingestingMessage = $state<string | null>(null);
@@ -445,9 +447,11 @@ class AtsStore {
     await this.refreshBoard();
   }
 
-  async jumpToBoard(clientId: number, jobId: number) {
+  async jumpToBoard(clientId: number, jobId: number, candidateId?: number, stageId?: number) {
     this.selectedClientId = clientId;
     this.selectedJobId = jobId;
+    this.pendingFocusCandidateId = candidateId ?? null;
+    this.pendingFocusStageId = stageId ?? null;
     await this.refreshJobs();
     this.currentTab = "pipeline";
   }

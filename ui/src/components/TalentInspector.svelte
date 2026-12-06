@@ -952,7 +952,7 @@
                   {/if}
                   <button
                     type="button"
-                    onclick={() => void ats.jumpToBoard(sub.client_id, sub.job_id)}
+                    onclick={() => void ats.jumpToBoard(sub.client_id, sub.job_id, profile.id)}
                     class="inline-flex cursor-pointer items-center gap-1 font-semibold text-green hover:underline"
                   >
                     <span>View on Board</span>

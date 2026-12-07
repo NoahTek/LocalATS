@@ -1,0 +1,36 @@
+import { expect, test } from "@playwright/test";
+
+test("Calendar: switch views, schedule event, and add event note", async ({ page }) => {
+  await page.goto("/");
+
+  // Navigate to Calendar
+  await page.getByRole("button", { name: "Calendar", exact: true }).click();
+  await expect(page.getByRole("button", { name: "New Event" })).toBeVisible();
+
+  // Switch between Month, Agenda, and Week views
+  await page.getByRole("button", { name: "month", exact: true }).click();
+  await expect(page.getByText("Mon", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "agenda", exact: true }).click();
+  await page.getByRole("button", { name: "week", exact: true }).click();
+
+  // Create a new event
+  await page.getByRole("button", { name: "New Event" }).click();
+  const dialog = page.getByRole("dialog", { name: "Schedule calendar event" });
+  await expect(dialog).toBeVisible();
+
+  await dialog.locator("#cal-title").fill("E2E System Design Interview");
+  await dialog.getByRole("button", { name: "Schedule" }).click();
+
+  // Event should appear on the calendar
+  const eventBtn = page.getByRole("button", { name: /E2E System Design Interview/ }).first();
+  await expect(eventBtn).toBeVisible();
+
+  // Double-click to open EventInspector and add a note
+  await eventBtn.dblclick();
+  const noteInput = page.getByPlaceholder("Add an event note (feedback, outcome, follow-up)...");
+  await expect(noteInput).toBeVisible();
+  await noteInput.fill("E2E event note: candidate confirmed slot.");
+  await page.getByRole("button", { name: "Add Note" }).click();
+
+  await expect(page.getByText("E2E event note: candidate confirmed slot.")).toBeVisible();
+});

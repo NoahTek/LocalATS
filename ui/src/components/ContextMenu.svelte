@@ -1,7 +1,26 @@
 <script lang="ts">
-  import { Archive, Kanban, Pencil, Send, StickyNote, Trash2 } from "@lucide/svelte";
+  import {
+    Archive,
+    CheckCircle2,
+    Download,
+    Kanban,
+    Pencil,
+    RotateCcw,
+    Send,
+    StickyNote,
+    Trash2,
+  } from "@lucide/svelte";
 
-  export type ContextMenuIcon = "edit" | "submit" | "note" | "pipeline" | "archive" | "delete";
+  export type ContextMenuIcon =
+    | "edit"
+    | "submit"
+    | "note"
+    | "pipeline"
+    | "archive"
+    | "delete"
+    | "done"
+    | "reopen"
+    | "download";
 
   export interface ContextMenuItem {
     label: string;
@@ -113,6 +132,12 @@
         <Kanban class="size-3.5 text-mauve" />
       {:else if item.icon === "archive"}
         <Archive class="size-3.5 text-yellow" />
+      {:else if item.icon === "done"}
+        <CheckCircle2 class="size-3.5 text-green" />
+      {:else if item.icon === "reopen"}
+        <RotateCcw class="size-3.5 text-blue" />
+      {:else if item.icon === "download"}
+        <Download class="size-3.5 text-subtext-0" />
       {:else if item.icon === "delete"}
         <Trash2 class={`size-3.5 ${isConfirming ? "text-on-accent" : "text-red"}`} />
       {:else}

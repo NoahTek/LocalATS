@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { CalendarEventItem } from "../src/lib/api.ts";
+import { buildCalendarEventIcs } from "../src/lib/ics.ts";
+
+function makeEvent(overrides: Partial<CalendarEventItem> = {}): CalendarEventItem {
+  return {
+    id: 42,
+    title: "Technical Interview",
+    event_type: "interview",
+    starts_at: "2026-12-10T10:00:00.000Z",
+    ends_at: "2026-12-10T11:00:00.000Z",
+    all_day: false,
+    location: "Google Meet",
+    description: "System design round",
+    candidate_profile_id: 1,
+    job_id: 2,
+    client_id: 3,
+    status: "scheduled",
+    candidate_name: "Ada Lovelace",
+    job_title: "Staff Rust Engineer",
+    client_name: "Acme Corp",
+    created_at: "2026-12-01T00:00:00.000Z",
+    updated_at: "2026-12-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+test("buildCalendarEventIcs formats timed event with explicit and default end times", () => {
+  const explicit = buildCalendarEventIcs(makeEvent());
+  assert.match(explicit, /^BEGIN:VCALENDAR\r\n/);
+  assert.match(explicit, /\r\nUID:localats-event-42@localats\.local\r\n/);
+  assert.match(explicit, /\r\nDTSTART:20261210T100000Z\r\n/);
+  assert.match(explicit, /\r\nDTEND:20261210T110000Z\r\n/);
+  assert.match(explicit, /\r\nSUMMARY:Technical Interview\r\n/);
+  assert.match(explicit, /\r\nLOCATION:Google Meet\r\n/);
+  assert.match(explicit, /\r\nEND:VEVENT\r\nEND:VCALENDAR$/);
+
+  const defaultEnd = buildCalendarEventIcs(makeEvent({ ends_at: null }));
+  assert.match(defaultEnd, /\r\nDTEND:20261210T104500Z\r\n/);
+});
+
+test("buildCalendarEventIcs formats all-day events with VALUE=DATE and exclusive end date", () => {
+  const ics = buildCalendarEventIcs(
+    makeEvent({
+      all_day: true,
+      starts_at: "2026-12-10T00:00:00.000Z",
+      ends_at: null,
+      location: null,
+      description: null,
+      candidate_name: null,
+      job_title: null,
+      client_name: null,
+    })
+  );
+  assert.match(ics, /\r\nDTSTART;VALUE=DATE:20261210\r\n/);
+  assert.match(ics, /\r\nDTEND;VALUE=DATE:20261211\r\n/);
+  assert.doesNotMatch(ics, /LOCATION:/);
+  assert.doesNotMatch(ics, /DESCRIPTION:/);
+});
+
+test("buildCalendarEventIcs escapes special ICS characters and newlines", () => {
+  const ics = buildCalendarEventIcs(
+    makeEvent({
+      title: "Sync; Q4, Prep\\Review",
+      location: "Room A, Floor 2; HQ",
+      description: "Line 1\nLine 2; comma, slash\\",
+    })
+  );
+  assert.match(ics, /\r\nSUMMARY:Sync\\; Q4\\, Prep\\\\Review\r\n/);
+  assert.match(ics, /\r\nLOCATION:Room A\\, Floor 2\\; HQ\r\n/);
+  assert.match(
+    ics,
+    /\r\nDESCRIPTION:Candidate: Ada Lovelace\\nJob: Staff Rust Engineer\\nClient: Acme Corp\\n\\nLine 1\\nLine 2\\; comma\\, slash\\\\\r\n/
+  );
+});

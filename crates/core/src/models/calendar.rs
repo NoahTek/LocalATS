@@ -1,19 +1,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CalendarEventType {
+    #[default]
     Interview,
     FollowUp,
     Deadline,
     Other,
-}
-
-impl Default for CalendarEventType {
-    fn default() -> Self {
-        Self::Interview
-    }
 }
 
 impl CalendarEventType {
@@ -38,18 +33,13 @@ impl From<&str> for CalendarEventType {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CalendarEventStatus {
+    #[default]
     Scheduled,
     Completed,
     Cancelled,
-}
-
-impl Default for CalendarEventStatus {
-    fn default() -> Self {
-        Self::Scheduled
-    }
 }
 
 impl CalendarEventStatus {

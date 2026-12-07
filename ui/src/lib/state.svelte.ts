@@ -1,6 +1,6 @@
 import {
   api,
-  isTauri,
+  type CalendarEventItem,
   type CandidateBoardCard,
   type CandidateDetails,
   type CandidatePoolEntry,
@@ -10,6 +10,7 @@ import {
   type Client,
   type ClientNote,
   type CommitResumeItem,
+  type EventNote,
   type IngestBatchResult,
   type Job,
   type JobBoardData,
@@ -18,17 +19,11 @@ import {
   type NewClient,
   type NewJob,
   type PipelineStage,
-  type PreviewIngestResult,
   type UpdateCandidateProfile,
   type UpdateClient,
   type UpdateJob,
 } from "./api";
 import {
-  isSingleIngestableName,
-  isSupportedResumeName,
-  removeTabId,
-  toAutoCommitItems,
-  toEditablePreviewItems,
   type AppTab,
   type CalendarModalState,
   type EditablePreviewItem,
@@ -38,6 +33,9 @@ import {
   type ReviewModalState,
   type SubmitModalState,
 } from "./store-types";
+import * as bulkStore from "./store/bulk";
+import * as ingestStore from "./store/ingest";
+import * as tabStore from "./store/tabs";
 
 export type {
   AppTab,
@@ -92,8 +90,8 @@ class AtsStore {
   jobNotesCache = $state<Record<number, JobNote[]>>({});
   clientJobsCache = $state<Record<number, Job[]>>({});
   clientNotesCache = $state<Record<number, ClientNote[]>>({});
-  eventCache = $state<Record<number, import("./api").CalendarEventItem>>({});
-  eventNotesCache = $state<Record<number, import("./api").EventNote[]>>({});
+  eventCache = $state<Record<number, CalendarEventItem>>({});
+  eventNotesCache = $state<Record<number, EventNote[]>>({});
 
   get selectedDetails(): CandidateDetails | null {
     if (this.selectedCandidateId === null) return null;
@@ -114,7 +112,7 @@ class AtsStore {
     return this.clients.find((c) => c.id === this.inspectedClientId) ?? null;
   }
 
-  get inspectedEvent(): import("./api").CalendarEventItem | null {
+  get inspectedEvent(): CalendarEventItem | null {
     if (this.inspectedEventId === null) return null;
     return this.eventCache[this.inspectedEventId] ?? null;
   }
@@ -173,7 +171,7 @@ class AtsStore {
   }
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
-  private fileInputEl: HTMLInputElement | null = null;
+  fileInputEl: HTMLInputElement | null = null;
 
   registerFileInput(el: HTMLInputElement | null) {
     this.fileInputEl = el;
@@ -211,31 +209,35 @@ class AtsStore {
     }
   }
 
-  private ensureValidInspectorEntity() {
-    const counts: Record<InspectorEntity, number> = {
-      talent: this.openTalentIds.length,
-      job: this.openJobIds.length,
-      client: this.openClientIds.length,
-      event: this.openEventIds.length,
-    };
-    if (counts[this.inspectorEntity] > 0) return;
-    const fallback = (["talent", "job", "client"] as InspectorEntity[]).find(
-      (k) => counts[k] > 0
-    );
-    if (fallback) {
-      this.inspectorEntity = fallback;
-    }
-  }
-
-  private applyInspectorOpen(
-    entity: InspectorEntity,
-    opts?: { focus?: boolean; expand?: boolean }
-  ) {
-    if (opts?.focus ?? true) {
-      this.inspectorEntity = entity;
-    }
-    if (opts?.expand ?? true) {
-      this.inspectorCollapsed = false;
+  async runAction<T>(
+    errorPrefix: string,
+    fn: () => Promise<T>,
+    opts: { successMessage?: string | ((result: T) => string); rethrow: true }
+  ): Promise<T>;
+  async runAction<T>(
+    errorPrefix: string,
+    fn: () => Promise<T>,
+    opts?: { successMessage?: string | ((result: T) => string); rethrow?: false }
+  ): Promise<T | null>;
+  async runAction<T>(
+    errorPrefix: string,
+    fn: () => Promise<T>,
+    opts?: { successMessage?: string | ((result: T) => string); rethrow?: boolean }
+  ): Promise<T | null> {
+    try {
+      const result = await fn();
+      if (opts?.successMessage) {
+        const msg =
+          typeof opts.successMessage === "function"
+            ? opts.successMessage(result)
+            : opts.successMessage;
+        this.showNotice("success", msg);
+      }
+      return result;
+    } catch (e) {
+      this.showNotice("error", `${errorPrefix}: ${String(e)}`);
+      if (opts?.rethrow) throw e;
+      return null;
     }
   }
 
@@ -243,138 +245,40 @@ class AtsStore {
     candidateId: number,
     opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
   ) {
-    if (opts?.edit) {
-      this.pendingEditTarget = { kind: "candidate", id: candidateId };
-    }
-    if (opts?.focusNote) {
-      this.inspectorTab = "summary";
-      this.pendingFocusNote = true;
-    }
-    if (!this.openTalentIds.includes(candidateId)) {
-      this.openTalentIds = [...this.openTalentIds, candidateId];
-    }
-    this.selectedCandidateId = candidateId;
-    this.applyInspectorOpen("talent", opts);
-    const details = await api.getCandidateDetails(candidateId);
-    if (details) {
-      this.candidateDetailsCache = {
-        ...this.candidateDetailsCache,
-        [candidateId]: details,
-      };
-    }
+    return tabStore.openCandidateTab(this, candidateId, opts);
   }
 
   closeCandidateTab(candidateId: number) {
-    const { nextIds, nextActive } = removeTabId(
-      this.openTalentIds,
-      candidateId,
-      this.selectedCandidateId
-    );
-    this.openTalentIds = nextIds;
-    this.selectedCandidateId = nextActive;
-    const { [candidateId]: _, ...rest } = this.candidateDetailsCache;
-    this.candidateDetailsCache = rest;
-    this.ensureValidInspectorEntity();
+    tabStore.closeCandidateTab(this, candidateId);
   }
 
-  async openJobTab(jobId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }) {
-    if (opts?.edit) {
-      this.pendingEditTarget = { kind: "job", id: jobId };
-    }
-    if (opts?.focusNote) {
-      this.inspectorTab = "summary";
-      this.pendingFocusNote = true;
-    }
-    if (!this.openJobIds.includes(jobId)) {
-      this.openJobIds = [...this.openJobIds, jobId];
-    }
-    this.inspectedJobId = jobId;
-    this.applyInspectorOpen("job", opts);
-    if (!(jobId in this.allJobsCache)) {
-      const all = await api.listJobs(null);
-      const nextCache = { ...this.allJobsCache };
-      for (const j of all) nextCache[j.id] = j;
-      this.allJobsCache = nextCache;
-    }
-    const [board, notes] = await Promise.all([
-      api.getJobBoard(jobId),
-      api.listJobNotes(jobId),
-    ]);
-    this.jobBoardsCache = { ...this.jobBoardsCache, [jobId]: board };
-    this.jobNotesCache = { ...this.jobNotesCache, [jobId]: notes };
+  async openJobTab(
+    jobId: number,
+    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+  ) {
+    return tabStore.openJobTab(this, jobId, opts);
   }
 
   closeJobTab(jobId: number) {
-    const { nextIds, nextActive } = removeTabId(
-      this.openJobIds,
-      jobId,
-      this.inspectedJobId
-    );
-    this.openJobIds = nextIds;
-    this.inspectedJobId = nextActive;
-    const { [jobId]: _b, ...restBoards } = this.jobBoardsCache;
-    const { [jobId]: _n, ...restNotes } = this.jobNotesCache;
-    this.jobBoardsCache = restBoards;
-    this.jobNotesCache = restNotes;
-    this.ensureValidInspectorEntity();
+    tabStore.closeJobTab(this, jobId);
   }
 
-  async openClientTab(clientId: number, opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }) {
-    if (opts?.edit) {
-      this.pendingEditTarget = { kind: "client", id: clientId };
-    }
-    if (opts?.focusNote) {
-      this.inspectorTab = "summary";
-      this.pendingFocusNote = true;
-    }
-    if (!this.openClientIds.includes(clientId)) {
-      this.openClientIds = [...this.openClientIds, clientId];
-    }
-    this.inspectedClientId = clientId;
-    this.applyInspectorOpen("client", opts);
-    const [jobs, notes] = await Promise.all([
-      api.listJobs(clientId),
-      api.listClientNotes(clientId),
-    ]);
-    this.clientJobsCache = { ...this.clientJobsCache, [clientId]: jobs };
-    this.clientNotesCache = { ...this.clientNotesCache, [clientId]: notes };
+  async openClientTab(
+    clientId: number,
+    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+  ) {
+    return tabStore.openClientTab(this, clientId, opts);
   }
 
   closeClientTab(clientId: number) {
-    const { nextIds, nextActive } = removeTabId(
-      this.openClientIds,
-      clientId,
-      this.inspectedClientId
-    );
-    this.openClientIds = nextIds;
-    this.inspectedClientId = nextActive;
-    const { [clientId]: _j, ...restJobs } = this.clientJobsCache;
-    const { [clientId]: _n, ...restNotes } = this.clientNotesCache;
-    this.clientJobsCache = restJobs;
-    this.clientNotesCache = restNotes;
-    this.ensureValidInspectorEntity();
+    tabStore.closeClientTab(this, clientId);
   }
 
   closeAllTabs(entity: InspectorEntity) {
-    if (entity === "talent") {
-      this.openTalentIds = [];
-      this.selectedCandidateId = null;
-      this.candidateDetailsCache = {};
-    } else if (entity === "job") {
-      this.openJobIds = [];
-      this.inspectedJobId = null;
-      this.jobBoardsCache = {};
-      this.jobNotesCache = {};
-    } else {
-      this.openClientIds = [];
-      this.inspectedClientId = null;
-      this.clientJobsCache = {};
-      this.clientNotesCache = {};
-    }
-    this.ensureValidInspectorEntity();
+    tabStore.closeAllTabs(this, entity);
   }
 
-  private async refreshCachedCandidate(candidateId: number) {
+  async refreshCachedCandidate(candidateId: number) {
     if (!this.openTalentIds.includes(candidateId) && this.selectedCandidateId !== candidateId) {
       return;
     }
@@ -418,22 +322,23 @@ class AtsStore {
   async archiveClient(clientId: number) {
     const client = this.clients.find((c) => c.id === clientId);
     if (!client) return;
-    try {
-      await api.updateClient(clientId, {
-        name: client.name,
-        website: client.website,
-        contact_name: client.contact_name,
-        contact_email: client.contact_email,
-        contact_phone: client.contact_phone,
-        fee_percentage: client.fee_percentage,
-        notes: client.notes,
-        status: "archived",
-      });
-      await this.refreshClients();
-      this.showNotice("success", `Archived ${client.name}.`);
-    } catch (e) {
-      this.showNotice("error", `Failed to archive client: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to archive client",
+      async () => {
+        await api.updateClient(clientId, {
+          name: client.name,
+          website: client.website,
+          contact_name: client.contact_name,
+          contact_email: client.contact_email,
+          contact_phone: client.contact_phone,
+          fee_percentage: client.fee_percentage,
+          notes: client.notes,
+          status: "archived",
+        });
+        await this.refreshClients();
+      },
+      { successMessage: `Archived ${client.name}.` }
+    );
   }
 
   async refreshJobs() {
@@ -499,37 +404,38 @@ class AtsStore {
   }
 
   async createSource(label: string) {
-    try {
-      const created = await api.createSource(label);
-      await this.refreshSources();
-      this.showNotice("success", `Added source "${created.label}".`);
-      return created;
-    } catch (e) {
-      this.showNotice("error", `Failed to add source: ${String(e)}`);
-      return null;
-    }
+    return this.runAction(
+      "Failed to add source",
+      async () => {
+        const created = await api.createSource(label);
+        await this.refreshSources();
+        return created;
+      },
+      { successMessage: (c) => `Added source "${c.label}".` }
+    );
   }
 
   async updateSource(sourceId: number, label: string) {
-    try {
-      const updated = await api.updateSource(sourceId, label);
-      await Promise.all([this.refreshSources(), this.refreshTalentPool()]);
-      this.showNotice("success", `Updated source to "${updated.label}".`);
-      return updated;
-    } catch (e) {
-      this.showNotice("error", `Failed to update source: ${String(e)}`);
-      return null;
-    }
+    return this.runAction(
+      "Failed to update source",
+      async () => {
+        const updated = await api.updateSource(sourceId, label);
+        await Promise.all([this.refreshSources(), this.refreshTalentPool()]);
+        return updated;
+      },
+      { successMessage: (u) => `Updated source to "${u.label}".` }
+    );
   }
 
   async deleteSource(sourceId: number) {
-    try {
-      await api.deleteSource(sourceId);
-      await Promise.all([this.refreshSources(), this.refreshTalentPool()]);
-      this.showNotice("success", "Source deleted (candidates reassigned to Direct).");
-    } catch (e) {
-      this.showNotice("error", `Failed to delete source: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to delete source",
+      async () => {
+        await api.deleteSource(sourceId);
+        await Promise.all([this.refreshSources(), this.refreshTalentPool()]);
+      },
+      { successMessage: "Source deleted (candidates reassigned to Direct)." }
+    );
   }
 
   async refreshTags() {
@@ -537,37 +443,38 @@ class AtsStore {
   }
 
   async createTag(name: string) {
-    try {
-      const created = await api.createTag(name);
-      await this.refreshTags();
-      this.showNotice("success", `Added tag "${created.name}".`);
-      return created;
-    } catch (e) {
-      this.showNotice("error", `Failed to add tag: ${String(e)}`);
-      return null;
-    }
+    return this.runAction(
+      "Failed to add tag",
+      async () => {
+        const created = await api.createTag(name);
+        await this.refreshTags();
+        return created;
+      },
+      { successMessage: (c) => `Added tag "${c.name}".` }
+    );
   }
 
   async updateTag(tagId: number, name: string) {
-    try {
-      const updated = await api.updateTag(tagId, name);
-      await Promise.all([this.refreshTags(), this.refreshTalentPool(), this.refreshBoard()]);
-      this.showNotice("success", `Renamed tag to "${updated.name}".`);
-      return updated;
-    } catch (e) {
-      this.showNotice("error", `Failed to rename tag: ${String(e)}`);
-      return null;
-    }
+    return this.runAction(
+      "Failed to rename tag",
+      async () => {
+        const updated = await api.updateTag(tagId, name);
+        await Promise.all([this.refreshTags(), this.refreshTalentPool(), this.refreshBoard()]);
+        return updated;
+      },
+      { successMessage: (u) => `Renamed tag to "${u.name}".` }
+    );
   }
 
   async deleteTag(tagId: number) {
-    try {
-      await api.deleteTag(tagId);
-      await Promise.all([this.refreshTags(), this.refreshTalentPool(), this.refreshBoard()]);
-      this.showNotice("success", "Tag deleted from all candidates.");
-    } catch (e) {
-      this.showNotice("error", `Failed to delete tag: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to delete tag",
+      async () => {
+        await api.deleteTag(tagId);
+        await Promise.all([this.refreshTags(), this.refreshTalentPool(), this.refreshBoard()]);
+      },
+      { successMessage: "Tag deleted from all candidates." }
+    );
   }
 
   async setSourceFilter(source: string | null) {
@@ -583,7 +490,7 @@ class AtsStore {
   }
 
   async moveCardToStage(applicationId: number, targetStageId: number, position = 0) {
-    try {
+    await this.runAction("Failed to move candidate", async () => {
       await api.moveCandidateStage(applicationId, targetStageId, position);
       await this.refreshBoard();
       if (this.selectedCandidateId !== null) {
@@ -592,31 +499,30 @@ class AtsStore {
       if (this.inspectedJobId !== null && this.inspectedJobId !== this.selectedJobId) {
         await this.refreshCachedJob(this.inspectedJobId);
       }
-    } catch (e) {
-      this.showNotice("error", `Failed to move candidate: ${String(e)}`);
-    }
+    });
   }
 
   async submitCandidate(candidateId: number, jobId: number) {
-    try {
-      await api.submitCandidateToJob({
-        job_id: jobId,
-        candidate_profile_id: candidateId,
-        stage_position: 0,
-        rating: 4,
-        status: "active",
-      });
-      this.submitModal = null;
-      await Promise.all([
-        this.refreshBoard(),
-        this.refreshTalentPool(),
-        this.refreshCachedCandidate(candidateId),
-        this.refreshCachedJob(jobId),
-      ]);
-      this.showNotice("success", "Candidate submitted to requisition.");
-    } catch (e) {
-      this.showNotice("error", `Submission failed: ${String(e)}`);
-    }
+    await this.runAction(
+      "Submission failed",
+      async () => {
+        await api.submitCandidateToJob({
+          job_id: jobId,
+          candidate_profile_id: candidateId,
+          stage_position: 0,
+          rating: 4,
+          status: "active",
+        });
+        this.submitModal = null;
+        await Promise.all([
+          this.refreshBoard(),
+          this.refreshTalentPool(),
+          this.refreshCachedCandidate(candidateId),
+          this.refreshCachedJob(jobId),
+        ]);
+      },
+      { successMessage: "Candidate submitted to requisition." }
+    );
   }
 
   async submitCandidates(candidateIds: number[], jobId: number) {
@@ -652,30 +558,36 @@ class AtsStore {
   }
 
   async deleteSubmission(applicationId: number, candidateId: number, jobId: number) {
-    try {
-      await api.deleteJobApplication(applicationId);
-      await Promise.all([
-        this.refreshBoard(),
-        this.refreshTalentPool(),
-        this.refreshCachedCandidate(candidateId),
-        this.refreshCachedJob(jobId),
-      ]);
-      this.showNotice("success", "Submission removed.");
-    } catch (e) {
-      this.showNotice("error", `Failed to remove submission: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to remove submission",
+      async () => {
+        await api.deleteJobApplication(applicationId);
+        await Promise.all([
+          this.refreshBoard(),
+          this.refreshTalentPool(),
+          this.refreshCachedCandidate(candidateId),
+          this.refreshCachedJob(jobId),
+        ]);
+      },
+      { successMessage: "Submission removed." }
+    );
   }
 
   async deleteResume(resumeId: number, candidateId: number) {
-    try {
-      await api.deleteCandidateResume(resumeId);
-      await Promise.all([
-        this.refreshTalentPool(),
-        this.refreshCachedCandidate(candidateId),
-      ]);
-      this.showNotice("success", "CV deleted.");
-    } catch (e) {
-      this.showNotice("error", `Failed to delete CV: ${String(e)}`);
+    await this.runAction(
+      "Failed to delete CV",
+      async () => {
+        await api.deleteCandidateResume(resumeId);
+        await Promise.all([this.refreshTalentPool(), this.refreshCachedCandidate(candidateId)]);
+      },
+      { successMessage: "CV deleted." }
+    );
+  }
+
+  private async refreshAfterCandidateNote(candidateId: number) {
+    await this.refreshCachedCandidate(candidateId);
+    if (this.selectedJobId != null) {
+      await this.selectJob(this.selectedJobId);
     }
   }
 
@@ -685,16 +597,14 @@ class AtsStore {
     jobApplicationId?: number | null,
     pinned = false,
   ) {
-    try {
-      await api.addNote(candidateId, content, jobApplicationId ?? null, pinned);
-      await this.refreshCachedCandidate(candidateId);
-      if (this.selectedJobId != null) {
-        await this.selectJob(this.selectedJobId);
-      }
-      this.showNotice("success", "Note saved.");
-    } catch (e) {
-      this.showNotice("error", `Failed to save note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to save note",
+      async () => {
+        await api.addNote(candidateId, content, jobApplicationId ?? null, pinned);
+        await this.refreshAfterCandidateNote(candidateId);
+      },
+      { successMessage: "Note saved." }
+    );
   }
 
   async updateNote(
@@ -704,122 +614,119 @@ class AtsStore {
     jobApplicationId?: number | null,
     pinned = false,
   ) {
-    try {
-      await api.updateNote(noteId, content, jobApplicationId ?? null, pinned);
-      await this.refreshCachedCandidate(candidateId);
-      if (this.selectedJobId != null) {
-        await this.selectJob(this.selectedJobId);
-      }
-      this.showNotice("success", "Note updated.");
-    } catch (e) {
-      this.showNotice("error", `Failed to update note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to update note",
+      async () => {
+        await api.updateNote(noteId, content, jobApplicationId ?? null, pinned);
+        await this.refreshAfterCandidateNote(candidateId);
+      },
+      { successMessage: "Note updated." }
+    );
   }
 
   async deleteNote(candidateId: number, noteId: number) {
-    try {
-      await api.deleteNote(noteId);
-      await this.refreshCachedCandidate(candidateId);
-      if (this.selectedJobId != null) {
-        await this.selectJob(this.selectedJobId);
-      }
-      this.showNotice("success", "Note deleted.");
-    } catch (e) {
-      this.showNotice("error", `Failed to delete note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to delete note",
+      async () => {
+        await api.deleteNote(noteId);
+        await this.refreshAfterCandidateNote(candidateId);
+      },
+      { successMessage: "Note deleted." }
+    );
   }
 
   async addClientNote(clientId: number, content: string) {
-    try {
-      await api.addClientNote(clientId, content);
-      const notes = await api.listClientNotes(clientId);
-      this.clientNotesCache = { ...this.clientNotesCache, [clientId]: notes };
-      this.showNotice("success", "Client note saved.");
-    } catch (e) {
-      this.showNotice("error", `Failed to save client note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to save client note",
+      async () => {
+        await api.addClientNote(clientId, content);
+        this.clientNotesCache = { ...this.clientNotesCache, [clientId]: await api.listClientNotes(clientId) };
+      },
+      { successMessage: "Client note saved." }
+    );
   }
 
   async updateClientNote(clientId: number, noteId: number, content: string) {
-    try {
-      await api.updateClientNote(noteId, content);
-      const notes = await api.listClientNotes(clientId);
-      this.clientNotesCache = { ...this.clientNotesCache, [clientId]: notes };
-      this.showNotice("success", "Client note updated.");
-    } catch (e) {
-      this.showNotice("error", `Failed to update client note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to update client note",
+      async () => {
+        await api.updateClientNote(noteId, content);
+        this.clientNotesCache = { ...this.clientNotesCache, [clientId]: await api.listClientNotes(clientId) };
+      },
+      { successMessage: "Client note updated." }
+    );
   }
 
   async deleteClientNote(clientId: number, noteId: number) {
-    try {
-      await api.deleteClientNote(noteId);
-      const notes = await api.listClientNotes(clientId);
-      this.clientNotesCache = { ...this.clientNotesCache, [clientId]: notes };
-      this.showNotice("success", "Client note deleted.");
-    } catch (e) {
-      this.showNotice("error", `Failed to delete client note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to delete client note",
+      async () => {
+        await api.deleteClientNote(noteId);
+        this.clientNotesCache = { ...this.clientNotesCache, [clientId]: await api.listClientNotes(clientId) };
+      },
+      { successMessage: "Client note deleted." }
+    );
   }
 
   async addJobNote(jobId: number, content: string) {
-    try {
-      await api.addJobNote(jobId, content);
-      const notes = await api.listJobNotes(jobId);
-      this.jobNotesCache = { ...this.jobNotesCache, [jobId]: notes };
-      this.showNotice("success", "Job note saved.");
-    } catch (e) {
-      this.showNotice("error", `Failed to save job note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to save job note",
+      async () => {
+        await api.addJobNote(jobId, content);
+        this.jobNotesCache = { ...this.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+      },
+      { successMessage: "Job note saved." }
+    );
   }
 
   async updateJobNote(jobId: number, noteId: number, content: string) {
-    try {
-      await api.updateJobNote(noteId, content);
-      const notes = await api.listJobNotes(jobId);
-      this.jobNotesCache = { ...this.jobNotesCache, [jobId]: notes };
-      this.showNotice("success", "Job note updated.");
-    } catch (e) {
-      this.showNotice("error", `Failed to update job note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to update job note",
+      async () => {
+        await api.updateJobNote(noteId, content);
+        this.jobNotesCache = { ...this.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+      },
+      { successMessage: "Job note updated." }
+    );
   }
 
   async deleteJobNote(jobId: number, noteId: number) {
-    try {
-      await api.deleteJobNote(noteId);
-      const notes = await api.listJobNotes(jobId);
-      this.jobNotesCache = { ...this.jobNotesCache, [jobId]: notes };
-      this.showNotice("success", "Job note deleted.");
-    } catch (e) {
-      this.showNotice("error", `Failed to delete job note: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to delete job note",
+      async () => {
+        await api.deleteJobNote(noteId);
+        this.jobNotesCache = { ...this.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+      },
+      { successMessage: "Job note deleted." }
+    );
   }
 
   async updateCandidate(candidateId: number, payload: UpdateCandidateProfile) {
-    try {
-      await api.updateCandidate(candidateId, payload);
-      await Promise.all([
-        this.refreshBoard(),
-        this.refreshTalentPool(),
-        this.refreshCachedCandidate(candidateId),
-        this.refreshTags(),
-      ]);
-      this.showNotice("success", "Candidate profile updated.");
-    } catch (e) {
-      this.showNotice("error", `Failed to update candidate: ${String(e)}`);
-      throw e;
-    }
+    await this.runAction(
+      "Failed to update candidate",
+      async () => {
+        await api.updateCandidate(candidateId, payload);
+        await Promise.all([
+          this.refreshBoard(),
+          this.refreshTalentPool(),
+          this.refreshCachedCandidate(candidateId),
+          this.refreshTags(),
+        ]);
+      },
+      { successMessage: "Candidate profile updated.", rethrow: true }
+    );
   }
 
   async deleteCandidate(candidateId: number) {
-    try {
-      await api.deleteCandidate(candidateId);
-      this.closeCandidateTab(candidateId);
-      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
-      this.showNotice("success", "Candidate deleted.");
-    } catch (e) {
-      this.showNotice("error", `Failed to delete candidate: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to delete candidate",
+      async () => {
+        await api.deleteCandidate(candidateId);
+        this.closeCandidateTab(candidateId);
+        await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
+      },
+      { successMessage: "Candidate deleted." }
+    );
   }
 
   async bulkUpdateCandidates(
@@ -832,102 +739,35 @@ class AtsStore {
       tagMode?: "append" | "replace";
     }
   ) {
-    if (candidateIds.length === 0) return;
-    const byId = new Map(this.talentPool.map((c) => [c.id, c]));
-    let updatedCount = 0;
-    try {
-      for (const id of candidateIds) {
-        const existing = byId.get(id);
-        if (!existing) continue;
-        let nextTags = existing.tags;
-        if (patch.tags !== undefined) {
-          if (patch.tagMode === "append" && existing.tags) {
-            const merged = new Set(
-              [...existing.tags.split(","), ...(patch.tags ?? "").split(",")]
-                .map((t) => t.trim())
-                .filter(Boolean)
-            );
-            nextTags = merged.size > 0 ? Array.from(merged).join(", ") : null;
-          } else {
-            nextTags = patch.tags;
-          }
-        }
-        await api.updateCandidate(id, {
-          first_name: existing.first_name,
-          last_name: existing.last_name,
-          email: existing.email,
-          phone: existing.phone,
-          linkedin_url: existing.linkedin_url,
-          current_company:
-            patch.current_company !== undefined ? patch.current_company : existing.current_company,
-          current_title:
-            patch.current_title !== undefined ? patch.current_title : existing.current_title,
-          source: patch.source !== undefined ? patch.source : existing.source,
-          tags: nextTags,
-          notes: existing.notes,
-        });
-        updatedCount += 1;
-      }
-      await Promise.all([
-        this.refreshBoard(),
-        this.refreshTalentPool(),
-        this.refreshTags(),
-        ...candidateIds.map((id) => this.refreshCachedCandidate(id)),
-      ]);
-      this.showNotice(
-        "success",
-        `Updated ${updatedCount} candidate${updatedCount === 1 ? "" : "s"}.`
-      );
-    } catch (e) {
-      this.showNotice("error", `Bulk update failed after ${updatedCount} candidate(s): ${String(e)}`);
-      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
-      throw e;
-    }
+    return bulkStore.bulkUpdateCandidates(this, candidateIds, patch);
   }
 
   async bulkDeleteCandidates(candidateIds: number[]) {
-    if (candidateIds.length === 0) return;
-    let deletedCount = 0;
-    try {
-      for (const id of candidateIds) {
-        await api.deleteCandidate(id);
-        this.closeCandidateTab(id);
-        deletedCount += 1;
-      }
-      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
-      this.showNotice(
-        "success",
-        `Deleted ${deletedCount} candidate${deletedCount === 1 ? "" : "s"}.`
-      );
-    } catch (e) {
-      this.showNotice("error", `Bulk delete failed after ${deletedCount} candidate(s): ${String(e)}`);
-      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
-    }
+    return bulkStore.bulkDeleteCandidates(this, candidateIds);
   }
 
   async updateApplicationRating(applicationId: number, rating: number | null) {
-    try {
+    await this.runAction("Failed to update rating", async () => {
       await api.updateApplicationRating(applicationId, rating);
       await this.refreshBoard();
       if (this.selectedCandidateId !== null) {
         await this.refreshCachedCandidate(this.selectedCandidateId);
       }
-    } catch (e) {
-      this.showNotice("error", `Failed to update rating: ${String(e)}`);
-    }
+    });
   }
 
   async updateApplicationStatus(applicationId: number, status: string) {
-    try {
-      await api.updateApplicationStatus(applicationId, status);
-      await this.refreshBoard();
-      if (this.selectedCandidateId !== null) {
-        await this.refreshCachedCandidate(this.selectedCandidateId);
-      }
-      this.showNotice("success", `Submission marked as ${status}.`);
-    } catch (e) {
-      this.showNotice("error", `Failed to update status: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to update status",
+      async () => {
+        await api.updateApplicationStatus(applicationId, status);
+        await this.refreshBoard();
+        if (this.selectedCandidateId !== null) {
+          await this.refreshCachedCandidate(this.selectedCandidateId);
+        }
+      },
+      { successMessage: `Submission marked as ${status}.` }
+    );
   }
 
   async createClient(payload: NewClient) {
@@ -940,42 +780,38 @@ class AtsStore {
   }
 
   async updateClient(clientId: number, payload: UpdateClient) {
-    try {
-      const client = await api.updateClient(clientId, payload);
-      await this.refreshClients();
-      if (this.selectedCandidateId !== null) {
-        await this.refreshCachedCandidate(this.selectedCandidateId);
-      }
-      this.showNotice("success", `Client "${client.name}" updated.`);
-      return client;
-    } catch (e) {
-      this.showNotice("error", `Failed to update client: ${String(e)}`);
-      throw e;
-    }
+    return this.runAction(
+      "Failed to update client",
+      async () => {
+        const client = await api.updateClient(clientId, payload);
+        await this.refreshClients();
+        if (this.selectedCandidateId !== null) {
+          await this.refreshCachedCandidate(this.selectedCandidateId);
+        }
+        return client;
+      },
+      { successMessage: (c) => `Client "${c.name}" updated.`, rethrow: true }
+    );
   }
 
   async deleteClient(clientId: number) {
     const targetName = this.clients.find((c) => c.id === clientId)?.name;
-    try {
-      const jobsToClose = this.openJobIds.filter(
-        (jid) => this.allJobsCache[jid]?.client_id === clientId
-      );
-      await api.deleteClient(clientId);
-      this.closeClientTab(clientId);
-      for (const jid of jobsToClose) {
-        this.closeJobTab(jid);
-      }
-      await Promise.all([this.refreshClients(), this.refreshTalentPool()]);
-      if (this.selectedCandidateId !== null) {
-        await this.refreshCachedCandidate(this.selectedCandidateId);
-      }
-      this.showNotice(
-        "success",
-        targetName ? `Client "${targetName}" deleted.` : "Client deleted."
-      );
-    } catch (e) {
-      this.showNotice("error", `Failed to delete client: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to delete client",
+      async () => {
+        const jobsToClose = this.openJobIds.filter(
+          (jid) => this.allJobsCache[jid]?.client_id === clientId
+        );
+        await api.deleteClient(clientId);
+        this.closeClientTab(clientId);
+        for (const jid of jobsToClose) this.closeJobTab(jid);
+        await Promise.all([this.refreshClients(), this.refreshTalentPool()]);
+        if (this.selectedCandidateId !== null) {
+          await this.refreshCachedCandidate(this.selectedCandidateId);
+        }
+      },
+      { successMessage: targetName ? `Client "${targetName}" deleted.` : "Client deleted." }
+    );
   }
 
   async createJob(payload: NewJob) {
@@ -995,51 +831,46 @@ class AtsStore {
   }
 
   async updateJob(jobId: number, payload: UpdateJob) {
-    try {
-      const job = await api.updateJob(jobId, payload);
-      this.allJobsCache = { ...this.allJobsCache, [job.id]: job };
-      await this.refreshJobs();
-      if (this.openClientIds.includes(job.client_id)) {
-        const clientJobs = await api.listJobs(job.client_id);
-        this.clientJobsCache = { ...this.clientJobsCache, [job.client_id]: clientJobs };
-      }
-      if (this.selectedCandidateId !== null) {
-        await this.refreshCachedCandidate(this.selectedCandidateId);
-      }
-      this.showNotice("success", `Requisition "${job.title}" updated.`);
-      return job;
-    } catch (e) {
-      this.showNotice("error", `Failed to update requisition: ${String(e)}`);
-      throw e;
-    }
+    return this.runAction(
+      "Failed to update requisition",
+      async () => {
+        const job = await api.updateJob(jobId, payload);
+        this.allJobsCache = { ...this.allJobsCache, [job.id]: job };
+        await this.refreshJobs();
+        if (this.openClientIds.includes(job.client_id)) {
+          const clientJobs = await api.listJobs(job.client_id);
+          this.clientJobsCache = { ...this.clientJobsCache, [job.client_id]: clientJobs };
+        }
+        if (this.selectedCandidateId !== null) {
+          await this.refreshCachedCandidate(this.selectedCandidateId);
+        }
+        return job;
+      },
+      { successMessage: (j) => `Requisition "${j.title}" updated.`, rethrow: true }
+    );
   }
 
   async deleteJob(jobId: number) {
     const target = this.allJobsCache[jobId] ?? this.jobs.find((j) => j.id === jobId);
     const targetTitle = target?.title;
-    try {
-      await api.deleteJob(jobId);
-      this.closeJobTab(jobId);
-      if (this.selectedJobId === jobId) {
-        this.selectedJobId = null;
-      }
-      const { [jobId]: _, ...restJobs } = this.allJobsCache;
-      this.allJobsCache = restJobs;
-      await Promise.all([this.refreshJobs(), this.refreshTalentPool()]);
-      if (target && this.openClientIds.includes(target.client_id)) {
-        const clientJobs = await api.listJobs(target.client_id);
-        this.clientJobsCache = { ...this.clientJobsCache, [target.client_id]: clientJobs };
-      }
-      if (this.selectedCandidateId !== null) {
-        await this.refreshCachedCandidate(this.selectedCandidateId);
-      }
-      this.showNotice(
-        "success",
-        targetTitle ? `Requisition "${targetTitle}" deleted.` : "Requisition deleted."
-      );
-    } catch (e) {
-      this.showNotice("error", `Failed to delete requisition: ${String(e)}`);
-    }
+    await this.runAction(
+      "Failed to delete requisition",
+      async () => {
+        await api.deleteJob(jobId);
+        this.closeJobTab(jobId);
+        if (this.selectedJobId === jobId) this.selectedJobId = null;
+        this.allJobsCache = tabStore.omitKey(this.allJobsCache, jobId);
+        await Promise.all([this.refreshJobs(), this.refreshTalentPool()]);
+        if (target && this.openClientIds.includes(target.client_id)) {
+          const clientJobs = await api.listJobs(target.client_id);
+          this.clientJobsCache = { ...this.clientJobsCache, [target.client_id]: clientJobs };
+        }
+        if (this.selectedCandidateId !== null) {
+          await this.refreshCachedCandidate(this.selectedCandidateId);
+        }
+      },
+      { successMessage: targetTitle ? `Requisition "${targetTitle}" deleted.` : "Requisition deleted." }
+    );
   }
 
   async createCandidate(payload: NewCandidateProfile) {
@@ -1061,103 +892,12 @@ class AtsStore {
     return updated;
   }
 
-  private async handlePreviewResult(preview: PreviewIngestResult) {
-    const editableItems = toEditablePreviewItems(preview);
-
-    if (this.skipReviewOnMultiIngest) {
-      const autoCommit = toAutoCommitItems(editableItems);
-      await this.commitReviewedIngest(autoCommit, "bulk_sourcing", null);
-      return;
-    }
-
-    if (editableItems.length === 0) {
-      this.showNotice(
-        "error",
-        preview.errors[0] ?? "No resumes could be extracted from selection."
-      );
-      return;
-    }
-
-    this.reviewModal = {
-      items: editableItems,
-      errors: preview.errors,
-    };
-  }
-
-  private async finalizeBatchIngest(res: IngestBatchResult): Promise<IngestBatchResult> {
-    await this.refreshTalentPool();
-    if (res.ingested.length > 0) {
-      await this.selectCandidate(res.ingested[0].profile.id);
-      this.currentTab = "talent_pool";
-    }
-
-    if (res.errors.length > 0 && res.ingested.length === 0) {
-      this.showNotice("error", `Failed to ingest resume: ${res.errors[0]}`);
-    } else if (res.errors.length > 0) {
-      this.showNotice(
-        "info",
-        `Ingested ${res.ingested.length} resume(s) with ${res.errors.length} error(s).`
-      );
-    } else {
-      this.showNotice("success", `Ingested ${res.ingested.length} resume(s) into Talent Pool.`);
-    }
-    return res;
-  }
-
   async handleResumeFiles(paths: string[]) {
-    const supported = paths.filter((p) => isSupportedResumeName(p));
-    if (supported.length === 0) {
-      this.showNotice("info", "No supported resume files selected (PDF, DOCX, DOC, or ZIP).");
-      return;
-    }
-
-    const hasZip = supported.some((p) => p.toLowerCase().endsWith(".zip"));
-    const isSingleNonZip = supported.length === 1 && !hasZip;
-
-    if (isSingleNonZip) {
-      await this.ingestResumes(supported);
-      return;
-    }
-
-    this.ingesting = true;
-    this.ingestingMessage = `Extracting & parsing ${supported.length} item${supported.length === 1 ? "" : "s"}...`;
-    try {
-      const preview = await api.previewIngestResumes(supported);
-      await this.handlePreviewResult(preview);
-    } catch (e) {
-      this.showNotice("error", `Resume preview failed: ${String(e)}`);
-    } finally {
-      this.ingesting = false;
-      this.ingestingMessage = null;
-    }
+    return ingestStore.handleResumeFiles(this, paths);
   }
 
   async handleResumeFileObjects(files: File[]) {
-    const supported = files.filter((f) => isSupportedResumeName(f.name));
-    if (supported.length === 0) {
-      this.showNotice("info", "No supported resume files selected (PDF, DOCX, DOC, or ZIP).");
-      return;
-    }
-
-    const hasZip = supported.some((f) => f.name.toLowerCase().endsWith(".zip"));
-    const isSingleNonZip = supported.length === 1 && !hasZip;
-
-    if (isSingleNonZip) {
-      await this.ingestResumeFiles(supported);
-      return;
-    }
-
-    this.ingesting = true;
-    this.ingestingMessage = `Uploading & parsing ${supported.length} item${supported.length === 1 ? "" : "s"}...`;
-    try {
-      const preview = await api.previewIngestResumeFiles(supported);
-      await this.handlePreviewResult(preview);
-    } catch (e) {
-      this.showNotice("error", `Resume preview failed: ${String(e)}`);
-    } finally {
-      this.ingesting = false;
-      this.ingestingMessage = null;
-    }
+    return ingestStore.handleResumeFileObjects(this, files);
   }
 
   async commitReviewedIngest(
@@ -1165,129 +905,23 @@ class AtsStore {
     source: string | null,
     jobId: number | null
   ) {
-    this.ingesting = true;
-    this.ingestingMessage = `Saving ${items.length} resume${items.length === 1 ? "" : "s"} to Talent Pool...`;
-    try {
-      const res = await api.commitIngestResumes(items, source, jobId);
-      this.reviewModal = null;
-      await Promise.all([this.refreshBoard(), this.refreshTalentPool()]);
-      if (res.ingested.length > 0) {
-        await this.selectCandidate(res.ingested[0].profile.id);
-        this.currentTab = jobId ? "pipeline" : "talent_pool";
-      }
-
-      const summary = [
-        res.created > 0 ? `${res.created} created` : null,
-        res.updated > 0 ? `${res.updated} updated` : null,
-        res.skipped > 0 ? `${res.skipped} duplicate(s) skipped` : null,
-        res.submitted > 0 ? `${res.submitted} submitted` : null,
-        res.errors.length > 0 ? `${res.errors.length} error(s)` : null,
-      ]
-        .filter(Boolean)
-        .join(" • ");
-
-      this.showNotice(
-        res.errors.length > 0 && res.ingested.length === 0 ? "error" : "success",
-        summary || "Batch ingest complete."
-      );
-    } catch (e) {
-      this.showNotice("error", `Batch ingest failed: ${String(e)}`);
-    } finally {
-      this.ingesting = false;
-      this.ingestingMessage = null;
-    }
+    return ingestStore.commitReviewedIngest(this, items, source, jobId);
   }
 
   async ingestResumes(paths: string[]): Promise<IngestBatchResult | null> {
-    const resumePaths = paths.filter((p) => isSingleIngestableName(p));
-    if (resumePaths.length === 0) {
-      this.showNotice("info", "No supported resume files selected.");
-      return null;
-    }
-
-    this.ingesting = true;
-    this.ingestingMessage = `Ingesting ${resumePaths.length} resume${resumePaths.length === 1 ? "" : "s"}...`;
-    try {
-      const res = await api.ingestResumes(resumePaths);
-      return await this.finalizeBatchIngest(res);
-    } catch (e) {
-      this.showNotice("error", `Resume ingestion failed: ${String(e)}`);
-      return null;
-    } finally {
-      this.ingesting = false;
-      this.ingestingMessage = null;
-    }
+    return ingestStore.ingestResumes(this, paths);
   }
 
   async ingestResumeFiles(files: File[]): Promise<IngestBatchResult | null> {
-    const resumeFiles = files.filter((f) => isSingleIngestableName(f.name));
-    if (resumeFiles.length === 0) {
-      this.showNotice("info", "No supported resume files selected.");
-      return null;
-    }
-
-    this.ingesting = true;
-    this.ingestingMessage = `Ingesting ${resumeFiles.length} resume${resumeFiles.length === 1 ? "" : "s"}...`;
-    try {
-      const res = await api.ingestResumeFiles(resumeFiles);
-      return await this.finalizeBatchIngest(res);
-    } catch (e) {
-      this.showNotice("error", `Resume ingestion failed: ${String(e)}`);
-      return null;
-    } finally {
-      this.ingesting = false;
-      this.ingestingMessage = null;
-    }
+    return ingestStore.ingestResumeFiles(this, files);
   }
 
   async openResumeDialog() {
-    try {
-      if (isTauri) {
-        const { open } = await import("@tauri-apps/plugin-dialog");
-        const selected = await open({
-          title: "Select Resumes (PDF, DOCX, DOC, ZIP)",
-          multiple: true,
-          filters: [
-            { name: "Resumes & Archives", extensions: ["pdf", "docx", "doc", "zip"] },
-          ],
-        });
-        if (!selected) return;
-        const paths = Array.isArray(selected) ? selected : [selected];
-        await this.handleResumeFiles(paths);
-        return;
-      }
-
-      if (this.fileInputEl) {
-        this.fileInputEl.value = "";
-        this.fileInputEl.click();
-        return;
-      }
-
-      const input = document.createElement("input");
-      input.type = "file";
-      input.multiple = true;
-      input.accept = ".pdf,.docx,.doc,.zip";
-      input.className = "hidden";
-      input.onchange = () => {
-        const picked = Array.from(input.files ?? []);
-        input.remove();
-        if (picked.length > 0) {
-          void this.handleResumeFileObjects(picked);
-        }
-      };
-      document.body.appendChild(input);
-      input.click();
-    } catch (e) {
-      this.showNotice("error", `Could not open file picker: ${String(e)}`);
-    }
+    return ingestStore.openResumeDialog(this);
   }
 
   async openResumeExternal(resume: Pick<CandidateResume, "id" | "file_path" | "file_name">) {
-    try {
-      await api.openResumeExternal(resume);
-    } catch (e) {
-      this.showNotice("error", `Failed to open resume: ${String(e)}`);
-    }
+    await this.runAction("Failed to open resume", () => api.openResumeExternal(resume));
   }
 
   calendarModal = $state<CalendarModalState | null>(null);
@@ -1306,19 +940,10 @@ class AtsStore {
   }
 
   openEventTab(
-    event: import("./api").CalendarEventItem,
+    event: CalendarEventItem,
     opts?: { focus?: boolean }
   ) {
-    this.eventCache = { ...this.eventCache, [event.id]: event };
-    if (!this.openEventIds.includes(event.id)) {
-      this.openEventIds = [...this.openEventIds, event.id];
-    }
-    this.inspectedEventId = event.id;
-    this.inspectorEntity = "event";
-    if (opts?.focus ?? true) {
-      this.inspectorCollapsed = false;
-    }
-    void this.loadEventNotes(event.id);
+    tabStore.openEventTab(this, event, opts);
   }
 
   async loadEventNotes(eventId: number) {
@@ -1355,19 +980,7 @@ class AtsStore {
   }
 
   closeEventTab(eventId: number) {
-    const { nextIds, nextActive } = removeTabId(
-      this.openEventIds,
-      eventId,
-      this.inspectedEventId
-    );
-    this.openEventIds = nextIds;
-    this.inspectedEventId = nextActive;
-    if (nextIds.length === 0 && this.inspectorEntity === "event") {
-      if (this.openTalentIds.length > 0) this.inspectorEntity = "talent";
-      else if (this.openJobIds.length > 0) this.inspectorEntity = "job";
-      else if (this.openClientIds.length > 0) this.inspectorEntity = "client";
-      else this.inspectorCollapsed = true;
-    }
+    tabStore.closeEventTab(this, eventId);
   }
 }
 

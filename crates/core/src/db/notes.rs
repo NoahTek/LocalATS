@@ -5,6 +5,8 @@ use crate::models::{CandidateNote, ClientNote, JobNote};
 
 use super::Database;
 
+type EntityNoteRow = (i64, i64, String, chrono::DateTime<chrono::Utc>);
+
 impl Database {
     pub fn add_note(
         &self,
@@ -164,7 +166,7 @@ impl Database {
         table: &str,
         fk_col: &str,
         entity_id: i64,
-    ) -> Result<Vec<(i64, i64, String, chrono::DateTime<chrono::Utc>)>> {
+    ) -> Result<Vec<EntityNoteRow>> {
         let conn = self.read_conn();
         let select_sql = format!(
             "SELECT id, {fk_col}, content, created_at FROM {table} WHERE {fk_col} = ?1 ORDER BY created_at DESC, id DESC"

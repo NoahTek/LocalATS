@@ -175,7 +175,8 @@ impl Database {
     }
 
     fn sync_candidate_fts_conn(conn: &Connection, candidate_profile_id: i64) -> Result<()> {
-        let row: Option<(String, String, Option<String>, Option<String>, Option<String>)> = conn
+        type FtsProfileRow = (String, String, Option<String>, Option<String>, Option<String>);
+        let row: Option<FtsProfileRow> = conn
             .query_row(
                 r#"
                 SELECT first_name, last_name, email, current_title, tags
@@ -351,7 +352,8 @@ impl Database {
         let aliases = self.list_skill_aliases()?;
         let mut conn = self.write_conn();
 
-        let rows: Vec<(i64, Option<String>, Option<String>, Option<String>, Option<String>)> = {
+        type RetagCandidateRow = (i64, Option<String>, Option<String>, Option<String>, Option<String>);
+        let rows: Vec<RetagCandidateRow> = {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (

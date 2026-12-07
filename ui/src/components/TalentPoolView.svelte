@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { BriefcaseBusiness, Download, FileUp, Mail, Pencil, Phone, Search, Send, Trash2, UserPlus, X } from "@lucide/svelte";
-  import { isTauri, type CandidateProfile } from "../lib/api";
+  import { BriefcaseBusiness, FileUp, Mail, Phone, Search, UserPlus, X } from "@lucide/svelte";
+  import type { CandidateProfile } from "../lib/api";
+  import { exportCandidatesCsv } from "../lib/csv-export";
   import { formatDate, parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
-  import Select from "./Select.svelte";
   import ContextMenu from "./ContextMenu.svelte";
+  import Select from "./Select.svelte";
+  import TalentBulkActionBar from "./TalentBulkActionBar.svelte";
+  import TalentBulkEditModal from "./TalentBulkEditModal.svelte";
 
   const availableSources = $derived.by(() => {
     const map = new Map<string, string>(ats.sources.map((s) => [s.key, s.label]));
@@ -39,17 +42,7 @@
   let bulkBusy = $state(false);
   let candidateContextMenu = $state<{ x: number; y: number; candidateId: number } | null>(null);
 
-  // Bulk Edit Modal state
   let showBulkEditModal = $state(false);
-  let applySource = $state(false);
-  let editSource = $state("bulk_sourcing");
-  let applyTitle = $state(false);
-  let editTitle = $state("");
-  let applyCompany = $state(false);
-  let editCompany = $state("");
-  let applyTags = $state(false);
-  let editTags = $state("");
-  let editTagMode = $state<"append" | "replace">("append");
 
   const displayedCandidates = $derived(
     tagFilter
@@ -146,41 +139,6 @@
     confirmBulkDelete = false;
   }
 
-  function openBulkEdit() {
-    applySource = false;
-    editSource = "bulk_sourcing";
-    applyTitle = false;
-    editTitle = "";
-    applyCompany = false;
-    editCompany = "";
-    applyTags = false;
-    editTags = "";
-    editTagMode = "append";
-    showBulkEditModal = true;
-  }
-
-  async function submitBulkEdit(e: SubmitEvent) {
-    e.preventDefault();
-    if (!applySource && !applyTitle && !applyCompany && !applyTags) {
-      showBulkEditModal = false;
-      return;
-    }
-    bulkBusy = true;
-    try {
-      await ats.bulkUpdateCandidates(Array.from(selectedIds), {
-        source: applySource ? editSource : undefined,
-        current_title: applyTitle ? (editTitle.trim() || null) : undefined,
-        current_company: applyCompany ? (editCompany.trim() || null) : undefined,
-        tags: applyTags ? (editTags.trim() || null) : undefined,
-        tagMode: editTagMode,
-      });
-      showBulkEditModal = false;
-      clearSelection();
-    } finally {
-      bulkBusy = false;
-    }
-  }
-
   async function executeBulkDelete() {
     bulkBusy = true;
     try {
@@ -191,108 +149,9 @@
     }
   }
 
-  function csvEscape(value: string | number | null | undefined): string {
-    const str = value === null || value === undefined ? "" : String(value);
-    if (/[",\r\n]/.test(str)) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  }
-
   async function exportSelectedCsv() {
     const selected = ats.talentPool.filter((c) => selectedIds.has(c.id));
-    if (selected.length === 0) return;
-
-    const headers = [
-      "First Name",
-      "Last Name",
-      "Title",
-      "Company",
-      "Email",
-      "Phone",
-      "LinkedIn",
-      "Source",
-      "Skills & Tags",
-      "Submissions",
-      "Date Added",
-    ];
-    const rows = selected.map((c) =>
-      [
-        c.first_name,
-        c.last_name,
-        c.current_title,
-        c.current_company,
-        c.email,
-        c.phone,
-        c.linkedin_url,
-        c.source,
-        c.tags,
-        c.submission_count,
-        c.created_at,
-      ]
-        .map(csvEscape)
-        .join(",")
-    );
-    const csv = [headers.join(","), ...rows].join("\r\n");
-    const suggestedName = `localats-candidates-${new Date().toISOString().slice(0, 10)}.csv`;
-
-    if (isTauri) {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      const { invoke } = await import("@tauri-apps/api/core");
-      const chosenPath = await save({
-        defaultPath: suggestedName,
-        filters: [{ name: "CSV", extensions: ["csv"] }],
-      });
-      if (!chosenPath) return;
-      await invoke("save_text_file", { path: chosenPath, contents: csv });
-      ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
-      return;
-    }
-
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-
-    const picker = (
-      window as unknown as {
-        showSaveFilePicker?: (opts?: {
-          suggestedName?: string;
-          types?: { description?: string; accept: Record<string, string[]> }[];
-        }) => Promise<{
-          createWritable: () => Promise<{
-            write: (data: Blob) => Promise<void>;
-            close: () => Promise<void>;
-          }>;
-        }>;
-      }
-    ).showSaveFilePicker;
-
-    if (picker) {
-      try {
-        const handle = await picker({
-          suggestedName,
-          types: [{ description: "CSV File", accept: { "text/csv": [".csv"] } }],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(blob);
-        await writable.close();
-        ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
-        return;
-      } catch (e) {
-        if (e instanceof DOMException && e.name === "AbortError") {
-          return;
-        }
-        // Fall through to standard download if picker fails
-      }
-    }
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = suggestedName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    ats.showNotice("success", `Exported ${selected.length} candidate${selected.length === 1 ? "" : "s"} to CSV.`);
+    await exportCandidatesCsv(selected, (msg) => ats.showNotice("success", msg));
   }
 
   function sourceBadgeClass(source: string): string {
@@ -438,99 +297,29 @@
 
   <!-- Bulk Selection Action Bar -->
   {#if selectedIds.size > 0}
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue/50 bg-blue/10 px-4 py-2">
-      <div class="flex items-center gap-3 text-xs">
-        <span class="font-semibold text-blue">
-          {selectedIds.size} candidate{selectedIds.size === 1 ? "" : "s"} selected
-        </span>
-        {#if !allVisibleSelected && visibleIds.length > 0}
-          <button
-            type="button"
-            onclick={toggleAllVisible}
-            class="cursor-pointer font-medium text-text underline hover:text-blue"
-          >
-            Select all {visibleIds.length}
-          </button>
-        {/if}
-        <button
-          type="button"
-          onclick={clearSelection}
-          class="cursor-pointer text-subtext-0 hover:text-text"
-        >
-          Clear
-        </button>
-      </div>
-
-      <div class="flex items-center gap-2">
-        <button
-          type="button"
-          disabled={bulkBusy}
-          onclick={() => {
-            const ids = Array.from(selectedIds);
-            if (ids.length === 0) return;
-            ats.submitModal = {
-              candidateId: ids[0],
-              candidateIds: ids,
-              candidateName: `${ids.length} selected candidate${ids.length === 1 ? "" : "s"}`,
-            };
-          }}
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
-        >
-          <Send class="size-3" />
-          <span>Submit to Job</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={bulkBusy}
-          onclick={openBulkEdit}
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
-        >
-          <Pencil class="size-3" />
-          <span>Edit Selected</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={bulkBusy}
-          onclick={exportSelectedCsv}
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs font-semibold text-text transition hover:bg-surface-1 disabled:opacity-50"
-        >
-          <Download class="size-3" />
-          <span>Export CSV</span>
-        </button>
-
-        {#if confirmBulkDelete}
-          <button
-            type="button"
-            disabled={bulkBusy}
-            onclick={() => void executeBulkDelete()}
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-red px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
-          >
-            <Trash2 class="size-3" />
-            <span>{bulkBusy ? "Deleting..." : `Confirm Delete (${selectedIds.size})`}</span>
-          </button>
-          <button
-            type="button"
-            disabled={bulkBusy}
-            onclick={() => (confirmBulkDelete = false)}
-            class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1 text-xs text-subtext-0 hover:text-text disabled:opacity-50"
-          >
-            Cancel
-          </button>
-        {:else}
-          <button
-            type="button"
-            disabled={bulkBusy}
-            onclick={() => (confirmBulkDelete = true)}
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-red/40 bg-red/10 px-2.5 py-1 text-xs font-semibold text-red transition hover:bg-red/20 disabled:opacity-50"
-          >
-            <Trash2 class="size-3" />
-            <span>Delete Selected</span>
-          </button>
-        {/if}
-      </div>
-    </div>
+    <TalentBulkActionBar
+      selectedCount={selectedIds.size}
+      visibleCount={visibleIds.length}
+      {allVisibleSelected}
+      {bulkBusy}
+      {confirmBulkDelete}
+      onSelectAll={toggleAllVisible}
+      onClear={clearSelection}
+      onSubmitSelected={() => {
+        const ids = Array.from(selectedIds);
+        if (ids.length === 0) return;
+        ats.submitModal = {
+          candidateId: ids[0],
+          candidateIds: ids,
+          candidateName: `${ids.length} selected candidate${ids.length === 1 ? "" : "s"}`,
+        };
+      }}
+      onOpenBulkEdit={() => (showBulkEditModal = true)}
+      onExportCsv={() => void exportSelectedCsv()}
+      onRequestDelete={() => (confirmBulkDelete = true)}
+      onCancelDelete={() => (confirmBulkDelete = false)}
+      onConfirmDelete={() => void executeBulkDelete()}
+    />
   {/if}
 
   <!-- Table -->
@@ -699,131 +488,16 @@
 </div>
 
 {#if showBulkEditModal}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-crust/75 p-4 backdrop-blur-xs">
-    <div class="w-full max-w-md rounded-xl border border-surface-1 bg-mantle shadow-2xl">
-      <div class="flex items-center justify-between border-b border-surface-0 px-4 py-3">
-        <h2 class="text-sm font-bold text-text">
-          Bulk Edit {selectedIds.size} Candidate{selectedIds.size === 1 ? "" : "s"}
-        </h2>
-        <button
-          type="button"
-          onclick={() => (showBulkEditModal = false)}
-          class="cursor-pointer rounded p-1 text-overlay-0 hover:bg-surface-0 hover:text-text"
-          aria-label="Close bulk edit modal"
-        >
-          <X class="size-4" />
-        </button>
-      </div>
-
-      <form onsubmit={submitBulkEdit} class="space-y-3 p-4 text-xs">
-        <p class="text-[0.6875rem] text-subtext-0">
-          Check only the fields you want to update across all selected candidates.
-        </p>
-
-        <!-- Source -->
-        <div class="rounded-md border border-surface-0 bg-base p-2.5">
-          <label class="flex cursor-pointer items-center gap-2 font-semibold text-text">
-            <input type="checkbox" bind:checked={applySource} class="accent-blue" />
-            <span>Update Source</span>
-          </label>
-          {#if applySource}
-            <div class="mt-2">
-              <Select
-                ariaLabel="Bulk update source"
-                bind:value={editSource}
-                options={[
-                  { value: "naukri", label: "Naukri" },
-                  { value: "direct", label: "Direct" },
-                  { value: "bulk_sourcing", label: "Bulk Sourcing" },
-                  { value: "resume_ingestion", label: "CV Ingest" },
-                  { value: "linkedin", label: "LinkedIn" },
-                  { value: "referral", label: "Referral" },
-                ]}
-              />
-            </div>
-          {/if}
-        </div>
-
-        <!-- Current Title -->
-        <div class="rounded-md border border-surface-0 bg-base p-2.5">
-          <label class="flex cursor-pointer items-center gap-2 font-semibold text-text">
-            <input type="checkbox" bind:checked={applyTitle} class="accent-blue" />
-            <span>Update Current Title</span>
-          </label>
-          {#if applyTitle}
-            <input
-              type="text"
-              bind:value={editTitle}
-              placeholder="e.g. Equity Dealer (leave empty to clear)"
-              class="mt-2 w-full rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
-            />
-          {/if}
-        </div>
-
-        <!-- Current Company -->
-        <div class="rounded-md border border-surface-0 bg-base p-2.5">
-          <label class="flex cursor-pointer items-center gap-2 font-semibold text-text">
-            <input type="checkbox" bind:checked={applyCompany} class="accent-blue" />
-            <span>Update Current Company</span>
-          </label>
-          {#if applyCompany}
-            <input
-              type="text"
-              bind:value={editCompany}
-              placeholder="e.g. Sharekhan (leave empty to clear)"
-              class="mt-2 w-full rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
-            />
-          {/if}
-        </div>
-
-        <!-- Tags -->
-        <div class="rounded-md border border-surface-0 bg-base p-2.5">
-          <label class="flex cursor-pointer items-center gap-2 font-semibold text-text">
-            <input type="checkbox" bind:checked={applyTags} class="accent-blue" />
-            <span>Update Skills & Tags</span>
-          </label>
-          {#if applyTags}
-            <div class="mt-2 space-y-2">
-              <div class="flex items-center gap-3 text-[0.6875rem] text-subtext-0">
-                <label class="flex cursor-pointer items-center gap-1">
-                  <input type="radio" bind:group={editTagMode} value="append" class="accent-blue" />
-                  Append to existing
-                </label>
-                <label class="flex cursor-pointer items-center gap-1">
-                  <input type="radio" bind:group={editTagMode} value="replace" class="accent-blue" />
-                  Replace existing
-                </label>
-              </div>
-              <input
-                type="text"
-                bind:value={editTags}
-                placeholder="Comma-separated, e.g. Equity, NISM, Derivatives"
-                class="w-full rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
-              />
-            </div>
-          {/if}
-        </div>
-
-        <div class="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            disabled={bulkBusy}
-            onclick={() => (showBulkEditModal = false)}
-            class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs text-subtext-0 hover:text-text"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={bulkBusy}
-            class="cursor-pointer rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
-          >
-            {bulkBusy ? "Applying..." : `Apply to ${selectedIds.size}`}
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
+  <TalentBulkEditModal
+    selectedIds={Array.from(selectedIds)}
+    {bulkBusy}
+    onSetBusy={(busy) => (bulkBusy = busy)}
+    onClose={() => (showBulkEditModal = false)}
+    onApplied={() => {
+      showBulkEditModal = false;
+      clearSelection();
+    }}
+  />
 {/if}
 
 {#if candidateContextMenu}

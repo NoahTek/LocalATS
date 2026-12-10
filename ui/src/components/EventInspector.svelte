@@ -186,7 +186,11 @@
         <button
           type="button"
           onclick={() => void toggleStatus(ev)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-green hover:text-green"
+          class={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition ${
+            ev.status === "completed"
+              ? "border border-surface-1 bg-base font-medium text-text hover:border-green hover:text-green"
+              : "bg-green font-bold text-on-accent hover:brightness-110"
+          }`}
         >
           {#if ev.status === "completed"}
             <RotateCcw class="size-3.5" />

@@ -218,74 +218,27 @@
 {:else}
   <!-- Job Header -->
   <div class="border-b border-surface-0 bg-base p-4">
-    <div class="flex items-start justify-between gap-2">
-      <div class="min-w-0">
-        <div class="flex flex-wrap items-center gap-1.5">
-          <h2 class="truncate text-base font-bold text-rosewater">{job.title}</h2>
-          <span
-            class={`rounded px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase ${jobStatusBadgeClass(
-              job.status
-            )}`}
-          >
-            {job.status}
-          </span>
-        </div>
-        {#if parentClient}
-          <button
-            type="button"
-            onclick={() => void ats.openClientTab(parentClient.id, { focus: true })}
-            class="mt-0.5 inline-flex cursor-pointer items-center gap-1 text-xs text-blue hover:underline"
-          >
-            <Building2 class="size-3" />
-            <span>{parentClient.name}</span>
-          </button>
-        {/if}
+    <div class="min-w-0">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <h2 class="truncate text-base font-bold text-rosewater">{job.title}</h2>
+        <span
+          class={`rounded px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase ${jobStatusBadgeClass(
+            job.status
+          )}`}
+        >
+          {job.status}
+        </span>
       </div>
-
-      <div class="flex shrink-0 items-center gap-1.5">
+      {#if parentClient}
         <button
           type="button"
-          onclick={() => (editing ? (editing = false) : startEdit())}
-          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-surface-1 bg-mantle px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 hover:border-blue hover:text-blue"
+          onclick={() => void ats.openClientTab(parentClient.id, { focus: true })}
+          class="mt-0.5 inline-flex cursor-pointer items-center gap-1 text-xs text-blue hover:underline"
         >
-          {#if editing}
-            <X class="size-3" />
-            <span>Cancel</span>
-          {:else}
-            <Pencil class="size-3" />
-            <span>Edit</span>
-          {/if}
+          <Building2 class="size-3" />
+          <span>{parentClient.name}</span>
         </button>
-
-        {#if confirmDelete}
-          <button
-            type="button"
-            onclick={() => void ats.deleteJob(job.id)}
-            class="cursor-pointer rounded-md bg-red px-2 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110"
-          >
-            Confirm?
-          </button>
-        {:else}
-          <button
-            type="button"
-            onclick={() => (confirmDelete = true)}
-            class="cursor-pointer rounded-md border border-surface-1 bg-mantle p-1.5 text-red hover:border-red/60 hover:bg-red/10"
-            title="Delete requisition"
-            aria-label="Delete requisition"
-          >
-            <Trash2 class="size-3.5" />
-          </button>
-        {/if}
-
-        <button
-          type="button"
-          onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
-          class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-2.5 py-1 text-xs font-bold text-on-accent transition hover:brightness-110"
-        >
-          <span>Board</span>
-          <ArrowRight class="size-3" />
-        </button>
-      </div>
+      {/if}
     </div>
   </div>
 
@@ -517,6 +470,58 @@
         onUpdate={(noteId, content) => ats.updateJobNote(job.id, noteId, content)}
         onDelete={(noteId) => ats.deleteJobNote(job.id, noteId)}
       />
+    </div>
+  </div>
+{/if}
+
+{#if job}
+  <!-- Job Footer Actions -->
+  <div class="border-t border-surface-0 bg-base p-3">
+    <div class="grid grid-cols-2 gap-2">
+      <button
+        type="button"
+        onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
+        class="col-span-2 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
+      >
+        <span>Board</span>
+        <ArrowRight class="size-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onclick={() => (editing ? (editing = false) : startEdit())}
+        class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+      >
+        {#if editing}
+          <X class="size-3.5" />
+          <span>Cancel</span>
+        {:else}
+          <Pencil class="size-3.5" />
+          <span>Edit</span>
+        {/if}
+      </button>
+
+      {#if confirmDelete}
+        <button
+          type="button"
+          onclick={() => void ats.deleteJob(job.id)}
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-red px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
+        >
+          <Trash2 class="size-3.5" />
+          <span>Confirm?</span>
+        </button>
+      {:else}
+        <button
+          type="button"
+          onclick={() => (confirmDelete = true)}
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20"
+          title="Delete requisition"
+          aria-label="Delete requisition"
+        >
+          <Trash2 class="size-3.5" />
+          <span>Delete</span>
+        </button>
+      {/if}
     </div>
   </div>
 {/if}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { X } from "@lucide/svelte";
   import { ats } from "../lib/state.svelte";
+  import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
 
   interface Props {
@@ -45,8 +46,11 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center bg-crust/75 p-4 backdrop-blur-xs">
-  <div class="w-full max-w-md rounded-xl border border-surface-1 bg-mantle shadow-2xl">
+<Modal
+  onClose={onClose}
+  ariaLabel={`Bulk Edit ${selectedIds.length} Candidate${selectedIds.length === 1 ? "" : "s"}`}
+  class="max-w-md"
+>
     <div class="flex items-center justify-between border-b border-surface-0 px-4 py-3">
       <h2 class="text-sm font-bold text-text">
         Bulk Edit {selectedIds.length} Candidate{selectedIds.length === 1 ? "" : "s"}
@@ -168,5 +172,4 @@
         </button>
       </div>
     </form>
-  </div>
-</div>
+</Modal>

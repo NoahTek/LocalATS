@@ -4,6 +4,7 @@ import {
   type CandidateBoardCard,
   type CandidateDetails,
   type CandidatePoolEntry,
+  type CandidateProfile,
   type CandidateResume,
   type CandidateSource,
   type TagRecord,
@@ -70,7 +71,6 @@ class AtsStore {
 
   selectedClientId = $state<number | null>(null);
   selectedJobId = $state<number | null>(null);
-  pendingEditTarget = $state<{ kind: "client" | "job" | "candidate"; id: number } | null>(null);
   pendingFocusNote = $state(false);
   pendingEditPipelineJobId = $state<number | null>(null);
   selectedCandidateId = $state<number | null>(null);
@@ -130,10 +130,12 @@ class AtsStore {
   sourceFilter = $state<string | null>(null);
 
   submitModal = $state<SubmitModalState | null>(null);
-  showAddCandidateModal = $state(false);
+  candidateModal = $state<{ candidate?: CandidateProfile } | null>(null);
+  clientModal = $state<{ client?: Client } | null>(null);
+  jobModal = $state<{ job?: Job; defaultClientId?: number } | null>(null);
   reviewModal = $state<ReviewModalState | null>(null);
   skipReviewOnMultiIngest = $state(false);
-  sidebarCollapsed = $state(false);
+  sidebarCollapsed = $state(typeof window !== "undefined" ? window.innerWidth < 1024 : false);
   inspectorCollapsed = $state(true);
   showCollapsedInspectorTabs = $state(
     typeof localStorage !== "undefined"
@@ -150,6 +152,10 @@ class AtsStore {
 
   toggleSidebar() {
     this.sidebarCollapsed = !this.sidebarCollapsed;
+    if (!this.sidebarCollapsed && typeof window !== "undefined" && window.innerWidth < 1024) {
+      this.inspectorCollapsed = true;
+      this.inspectorMaximized = false;
+    }
   }
 
   inspectorMaximized = $state(false);
@@ -158,6 +164,8 @@ class AtsStore {
     this.inspectorCollapsed = !this.inspectorCollapsed;
     if (this.inspectorCollapsed) {
       this.inspectorMaximized = false;
+    } else if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      this.sidebarCollapsed = true;
     }
   }
 
@@ -168,6 +176,9 @@ class AtsStore {
   selectTab(tab: AppTab) {
     this.currentTab = tab;
     this.inspectorMaximized = false;
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      this.sidebarCollapsed = true;
+    }
   }
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -877,7 +888,7 @@ class AtsStore {
     const profile = await api.createCandidate(payload);
     await this.refreshTalentPool();
     await this.selectCandidate(profile.id);
-    this.showAddCandidateModal = false;
+    this.candidateModal = null;
     this.showNotice("success", `Added ${profile.first_name} ${profile.last_name} to Talent Pool.`);
     return profile;
   }
@@ -922,6 +933,48 @@ class AtsStore {
 
   async openResumeExternal(resume: Pick<CandidateResume, "id" | "file_path" | "file_name">) {
     await this.runAction("Failed to open resume", () => api.openResumeExternal(resume));
+  }
+
+  openCandidateModal(candidate?: CandidateProfile) {
+    this.candidateModal = { candidate };
+  }
+
+  async openCandidateEditModal(candidateId: number) {
+    const cached =
+      this.candidateDetailsCache[candidateId]?.profile ??
+      this.talentPool.find((c) => c.id === candidateId);
+    if (cached) {
+      this.openCandidateModal(cached);
+      return;
+    }
+    const details = await api.getCandidateDetails(candidateId);
+    if (details) {
+      this.candidateDetailsCache = {
+        ...this.candidateDetailsCache,
+        [candidateId]: details,
+      };
+      this.openCandidateModal(details.profile);
+    }
+  }
+
+  closeCandidateModal() {
+    this.candidateModal = null;
+  }
+
+  openClientModal(client?: Client) {
+    this.clientModal = { client };
+  }
+
+  closeClientModal() {
+    this.clientModal = null;
+  }
+
+  openJobModal(opts: { job?: Job; defaultClientId?: number } = {}) {
+    this.jobModal = opts;
+  }
+
+  closeJobModal() {
+    this.jobModal = null;
   }
 
   calendarModal = $state<CalendarModalState | null>(null);

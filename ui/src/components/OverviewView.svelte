@@ -230,7 +230,7 @@
       </button>
       <button
         type="button"
-        onclick={() => (ats.showAddCandidateModal = true)}
+        onclick={() => ats.openCandidateModal()}
         class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface-1"
       >
         <UserPlus class="size-3.5" />

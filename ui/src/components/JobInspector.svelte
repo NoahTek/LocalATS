@@ -8,7 +8,7 @@
     Trash2,
     X,
   } from "@lucide/svelte";
-  import { api, type EmploymentType, type JobStatus, type StageType } from "../lib/api";
+  import { api, type StageType } from "../lib/api";
   import {
     employmentLabel,
     formatDate,
@@ -30,8 +30,6 @@
     rejected: "border-red/60",
   };
 
-  let editing = $state(false);
-  let saving = $state(false);
   let confirmDelete = $state(false);
 
   let showEditPipeline = $state(false);
@@ -118,19 +116,6 @@
     }
   }
 
-  let editClientId = $state(0);
-  let editTitle = $state("");
-  let editDepartment = $state("");
-  let editLocation = $state("");
-  let editEmploymentType = $state<EmploymentType>("full_time");
-  let editStatus = $state<JobStatus>("open");
-  let editSalaryMin = $state("");
-  let editSalaryMax = $state("");
-  let editCurrency = $state("INR");
-  let editFee = $state("");
-  let saveFeeAsDefault = $state(false);
-  let editDescription = $state("");
-
   const job = $derived(ats.inspectedJob);
   const parentClient = $derived(
     job ? (ats.clients.find((c) => c.id === job.client_id) ?? null) : null
@@ -140,69 +125,8 @@
 
   $effect(() => {
     void ats.inspectedJobId;
-    editing = false;
     confirmDelete = false;
   });
-
-  function startEdit() {
-    if (!job) return;
-    editClientId = job.client_id;
-    editTitle = job.title;
-    editDepartment = job.department ?? "";
-    editLocation = job.location ?? "";
-    editEmploymentType = job.employment_type;
-    editStatus = job.status;
-    editSalaryMin = job.salary_min !== null ? String(job.salary_min) : "";
-    editSalaryMax = job.salary_max !== null ? String(job.salary_max) : "";
-    editCurrency = job.currency || "INR";
-    editFee = job.fee_percentage !== null && job.fee_percentage !== undefined ? String(job.fee_percentage) : "";
-    saveFeeAsDefault = false;
-    editDescription = job.description ?? "";
-    editing = true;
-  }
-
-  $effect(() => {
-    if (
-      job &&
-      ats.pendingEditTarget?.kind === "job" &&
-      ats.pendingEditTarget.id === job.id
-    ) {
-      ats.pendingEditTarget = null;
-      startEdit();
-    }
-  });
-
-  function parseOptionalNumber(raw: string): number | null {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
-  }
-
-  async function saveEdit(e: SubmitEvent) {
-    e.preventDefault();
-    if (!job || !editTitle.trim()) return;
-    saving = true;
-    try {
-      await ats.updateJob(job.id, {
-        client_id: editClientId || job.client_id,
-        title: editTitle.trim(),
-        department: editDepartment.trim() || null,
-        location: editLocation.trim() || null,
-        employment_type: editEmploymentType,
-        status: editStatus,
-        salary_min: parseOptionalNumber(editSalaryMin),
-        salary_max: parseOptionalNumber(editSalaryMax),
-        currency: editCurrency.trim() || "INR",
-        fee_percentage: String(editFee ?? "").trim() ? Number(editFee) : null,
-        save_fee_as_client_default: saveFeeAsDefault,
-        description: editDescription.trim() || null,
-      });
-      editing = false;
-    } finally {
-      saving = false;
-    }
-  }
 </script>
 
 {#if !job}
@@ -245,117 +169,6 @@
   <!-- Job Body -->
   <div class="flex-1 overflow-y-auto p-4">
     <div class="flex flex-col gap-4">
-      {#if editing}
-        <form
-          onsubmit={saveEdit}
-          class="flex flex-col gap-2 rounded-lg border border-blue/40 bg-base p-3 text-xs"
-        >
-          <div class="text-[0.6875rem] font-semibold tracking-wider text-blue uppercase">
-            Edit Requisition
-          </div>
-          <Select
-            ariaLabel="Client"
-            value={String(editClientId)}
-            onchange={(v) => (editClientId = Number(v))}
-            options={ats.clients.map((c) => ({ value: String(c.id), label: c.name }))}
-          />
-          <input
-            required
-            bind:value={editTitle}
-            placeholder="Job title *"
-            class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-          />
-          <div class="grid grid-cols-2 gap-2">
-            <input
-              bind:value={editDepartment}
-              placeholder="Department"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <input
-              bind:value={editLocation}
-              placeholder="Location"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <Select
-              ariaLabel="Employment type"
-              bind:value={editEmploymentType}
-              options={[
-                { value: "full_time", label: "Full-time" },
-                { value: "contract", label: "Contract" },
-                { value: "part_time", label: "Part-time" },
-                { value: "internship", label: "Internship" },
-              ]}
-            />
-            <Select
-              ariaLabel="Status"
-              bind:value={editStatus}
-              options={[
-                { value: "open", label: "Open" },
-                { value: "draft", label: "Draft" },
-                { value: "closed", label: "Closed" },
-              ]}
-            />
-            <input
-              type="number"
-              bind:value={editSalaryMin}
-              placeholder="Min salary"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <input
-              type="number"
-              bind:value={editSalaryMax}
-              placeholder="Max salary"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-          </div>
-          <input
-            bind:value={editCurrency}
-            placeholder="Currency (e.g. INR, USD)"
-            class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-          />
-          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <input
-              type="number"
-              step="0.5"
-              min="0"
-              max="100"
-              bind:value={editFee}
-              placeholder="Fee % (optional)"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <label class="flex cursor-pointer items-center gap-2 text-xs text-subtext-1 sm:col-span-2">
-              <input
-                type="checkbox"
-                bind:checked={saveFeeAsDefault}
-                class="h-3.5 w-3.5 rounded border-surface-1 text-blue focus:ring-blue"
-              />
-              <span>Set as default fee for {ats.clients.find((c) => c.id === job.client_id)?.name ?? "this company"}</span>
-            </label>
-          </div>
-          <textarea
-            rows="3"
-            bind:value={editDescription}
-            placeholder="Role summary / description..."
-            class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-          ></textarea>
-          <div class="flex justify-end gap-2">
-            <button
-              type="button"
-              onclick={() => (editing = false)}
-              class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[0.6875rem] font-medium text-text hover:bg-surface-1"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving || !editTitle.trim()}
-              class="cursor-pointer rounded bg-green px-3 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
-            >
-              {saving ? "Saving..." : "Save Job"}
-            </button>
-          </div>
-        </form>
-      {:else}
         <!-- Role Details -->
         <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
           <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
@@ -392,7 +205,6 @@
             </div>
           </dl>
         </div>
-      {/if}
 
       <!-- Description -->
       {#if job.description}
@@ -489,16 +301,11 @@
 
       <button
         type="button"
-        onclick={() => (editing ? (editing = false) : startEdit())}
+        onclick={() => ats.openJobModal({ job })}
         class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
       >
-        {#if editing}
-          <X class="size-3.5" />
-          <span>Cancel</span>
-        {:else}
-          <Pencil class="size-3.5" />
-          <span>Edit</span>
-        {/if}
+        <Pencil class="size-3.5" />
+        <span>Edit</span>
       </button>
 
       {#if confirmDelete}

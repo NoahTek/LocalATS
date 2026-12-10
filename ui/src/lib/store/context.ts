@@ -34,7 +34,6 @@ export interface AtsStoreContext {
   inspectedClientId: number | null;
   inspectedEventId: number | null;
 
-  pendingEditTarget: { kind: "client" | "job" | "candidate"; id: number } | null;
   pendingFocusNote: boolean;
 
   openTalentIds: number[];

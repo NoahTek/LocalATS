@@ -1,6 +1,7 @@
 <script lang="ts">
   import { UserPlus, X } from "@lucide/svelte";
   import { ats } from "../lib/state.svelte";
+  import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
 
   let firstName = $state("");
@@ -10,32 +11,31 @@
   let linkedinUrl = $state("");
   let currentTitle = $state("");
   let currentCompany = $state("");
+  let location = $state("");
   let source = $state("direct");
   let tags = $state("");
   let notes = $state("");
   let saving = $state(false);
 
-  function close() {
-    ats.showAddCandidateModal = false;
-  }
+  const editingCandidate = $derived(ats.candidateModal?.candidate ?? null);
 
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
-    if (!firstName.trim()) return;
-    saving = true;
-    try {
-      await ats.createCandidate({
-        first_name: firstName.trim(),
-        last_name: lastName.trim(),
-        email: email.trim() || null,
-        phone: phone.trim() || null,
-        linkedin_url: linkedinUrl.trim() || null,
-        current_title: currentTitle.trim() || null,
-        current_company: currentCompany.trim() || null,
-        source,
-        tags: tags.trim() || null,
-        notes: notes.trim() || null,
-      });
+  $effect(() => {
+    const modal = ats.candidateModal;
+    if (!modal) return;
+    const c = modal.candidate;
+    if (c) {
+      firstName = c.first_name;
+      lastName = c.last_name;
+      email = c.email ?? "";
+      phone = c.phone ?? "";
+      linkedinUrl = c.linkedin_url ?? "";
+      currentTitle = c.current_title ?? "";
+      currentCompany = c.current_company ?? "";
+      location = c.location ?? "";
+      source = c.source || "direct";
+      tags = c.tags ?? "";
+      notes = c.notes ?? "";
+    } else {
       firstName = "";
       lastName = "";
       email = "";
@@ -43,31 +43,78 @@
       linkedinUrl = "";
       currentTitle = "";
       currentCompany = "";
+      location = "";
       source = "direct";
       tags = "";
       notes = "";
+    }
+  });
+
+  function close() {
+    ats.closeCandidateModal();
+  }
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!firstName.trim()) return;
+    saving = true;
+    try {
+      if (editingCandidate) {
+        await ats.updateCandidate(editingCandidate.id, {
+          first_name: firstName.trim(),
+          last_name: lastName.trim(),
+          email: email.trim() || null,
+          phone: phone.trim() || null,
+          linkedin_url: linkedinUrl.trim() || null,
+          current_title: currentTitle.trim() || null,
+          current_company: currentCompany.trim() || null,
+          location: location.trim() || null,
+          highest_education: editingCandidate.highest_education ?? null,
+          educations_json: editingCandidate.educations_json ?? null,
+          total_experience_years: editingCandidate.total_experience_years ?? null,
+          experiences_json: editingCandidate.experiences_json ?? null,
+          additional_links_json: editingCandidate.additional_links_json ?? null,
+          certifications_json: editingCandidate.certifications_json ?? null,
+          languages_json: editingCandidate.languages_json ?? null,
+          source: source.trim() || "direct",
+          tags: tags.trim() || null,
+          notes: notes.trim() || null,
+        });
+        ats.closeCandidateModal();
+      } else {
+        await ats.createCandidate({
+          first_name: firstName.trim(),
+          last_name: lastName.trim(),
+          email: email.trim() || null,
+          phone: phone.trim() || null,
+          linkedin_url: linkedinUrl.trim() || null,
+          current_title: currentTitle.trim() || null,
+          current_company: currentCompany.trim() || null,
+          location: location.trim() || null,
+          source,
+          tags: tags.trim() || null,
+          notes: notes.trim() || null,
+        });
+      }
     } catch (err) {
-      ats.showNotice("error", `Failed to add candidate: ${String(err)}`);
+      ats.showNotice("error", `Failed to ${editingCandidate ? "update" : "add"} candidate: ${String(err)}`);
     } finally {
       saving = false;
     }
   }
 </script>
 
-{#if ats.showAddCandidateModal}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-    role="dialog"
-    aria-modal="true"
+{#if ats.candidateModal}
+  <Modal
+    onClose={close}
+    ariaLabel={editingCandidate ? "Edit Candidate" : "Add Candidate to Talent Pool"}
+    class="max-w-lg"
   >
-    <form
-      onsubmit={submit}
-      class="w-full max-w-lg overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl"
-    >
+    <form onsubmit={submit}>
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
         <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
           <UserPlus class="size-4 text-blue" />
-          <span>Add Candidate to Talent Pool</span>
+          <span>{editingCandidate ? "Edit Candidate" : "Add Candidate to Talent Pool"}</span>
         </h2>
         <button
           type="button"
@@ -128,6 +175,11 @@
           ]}
         />
         <input
+          bind:value={location}
+          placeholder="Location"
+          class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+        />
+        <input
           bind:value={tags}
           placeholder="Skills / tags (comma-separated, e.g. Rust, SQLite, AWS)"
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -157,5 +209,5 @@
         </button>
       </div>
     </form>
-  </div>
+  </Modal>
 {/if}

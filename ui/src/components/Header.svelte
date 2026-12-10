@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BriefcaseBusiness, Building2, Search, UserRound, X } from "@lucide/svelte";
+  import { BriefcaseBusiness, Building2, PanelLeftOpen, PanelRightOpen, Search, UserRound, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { api, type CandidateProfile, type Client, type Job } from "../lib/api";
   import { ats } from "../lib/state.svelte";
@@ -188,17 +188,26 @@
   });
 </script>
 
-<header class="flex items-center justify-between gap-4 border-b border-surface-0 bg-mantle px-3.5 py-2">
-  <!-- Brand -->
-  <div class="flex items-center gap-1.5">
+<header class="flex items-center justify-between gap-2 border-b border-surface-0 bg-mantle px-3 py-2 sm:gap-4 sm:px-3.5">
+  <!-- Brand & Mobile Sidebar Toggle -->
+  <div class="flex shrink-0 items-center gap-1.5">
+    <button
+      type="button"
+      onclick={() => ats.toggleSidebar()}
+      class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue sm:hidden"
+      title="Toggle navigation"
+      aria-label="Toggle navigation"
+    >
+      <PanelLeftOpen class="size-4" />
+    </button>
     <span class="rounded bg-blue px-1.5 py-0.5 text-[0.6875rem] font-bold tracking-wide text-on-accent">
       ATS
     </span>
-    <span class="text-sm font-bold text-text">LocalATS</span>
+    <span class="hidden text-sm font-bold text-text sm:inline">LocalATS</span>
   </div>
 
   <!-- Global Quick-Jump -->
-  <div bind:this={containerEl} class="relative flex w-full max-w-md items-center">
+  <div bind:this={containerEl} class="relative flex min-w-0 flex-1 max-w-md items-center">
     <Search class="pointer-events-none absolute left-2.5 size-3.5 text-overlay-0" />
     <input
       bind:this={inputEl}
@@ -316,4 +325,15 @@
       </div>
     {/if}
   </div>
+
+  <!-- Mobile Inspector Toggle -->
+  <button
+    type="button"
+    onclick={() => ats.toggleInspector()}
+    class="shrink-0 cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue sm:hidden"
+    title="Toggle inspector"
+    aria-label="Toggle inspector"
+  >
+    <PanelRightOpen class="size-4" />
+  </button>
 </header>

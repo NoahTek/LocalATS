@@ -10,6 +10,7 @@
   } from "../lib/api";
   import { ats } from "../lib/state.svelte";
   import DateTimePicker from "./DateTimePicker.svelte";
+  import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
 
   const modal = $derived(ats.calendarModal);
@@ -255,13 +256,11 @@
 </script>
 
 {#if modal}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-crust/75 p-4 backdrop-blur-xs"
-    role="dialog"
-    aria-modal="true"
-    aria-label={editingEvent ? "Edit calendar event" : "Schedule calendar event"}
+  <Modal
+    onClose={() => ats.closeCalendarEventModal()}
+    ariaLabel={editingEvent ? "Edit calendar event" : "Schedule calendar event"}
+    class="max-w-lg"
   >
-    <div class="w-full max-w-lg rounded-xl border border-surface-1 bg-mantle shadow-2xl">
       <div class="flex items-center justify-between border-b border-surface-0 px-5 py-3.5">
         <div class="flex items-center gap-2">
           <Calendar class="size-4 text-blue" />
@@ -504,6 +503,5 @@
           </div>
         </div>
       </form>
-    </div>
-  </div>
+  </Modal>
 {/if}

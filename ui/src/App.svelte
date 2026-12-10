@@ -4,10 +4,12 @@
   import AddCandidateModal from "./components/AddCandidateModal.svelte";
   import BulkIngestReviewModal from "./components/BulkIngestReviewModal.svelte";
   import CalendarEventModal from "./components/CalendarEventModal.svelte";
+  import ClientModal from "./components/ClientModal.svelte";
   import CalendarView from "./components/CalendarView.svelte";
   import ClientsView from "./components/ClientsView.svelte";
   import Header from "./components/Header.svelte";
   import InspectorPanel from "./components/InspectorPanel.svelte";
+  import JobModal from "./components/JobModal.svelte";
   import LeftSidebar from "./components/LeftSidebar.svelte";
   import OverviewView from "./components/OverviewView.svelte";
   import PipelineBoard from "./components/PipelineBoard.svelte";
@@ -69,12 +71,23 @@
       }
     };
 
+    const mediaQuery = window.matchMedia("(max-width: 1023px)");
+    const onBreakpointChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        ats.sidebarCollapsed = true;
+        ats.inspectorCollapsed = true;
+        ats.inspectorMaximized = false;
+      }
+    };
+    mediaQuery.addEventListener("change", onBreakpointChange);
+
     window.addEventListener("dragenter", onDragEnter);
     window.addEventListener("dragover", onDragOver);
     window.addEventListener("dragleave", onDragLeave);
     window.addEventListener("drop", onDrop);
 
     return () => {
+      mediaQuery.removeEventListener("change", onBreakpointChange);
       window.removeEventListener("dragenter", onDragEnter);
       window.removeEventListener("dragover", onDragOver);
       window.removeEventListener("dragleave", onDragLeave);
@@ -113,23 +126,25 @@
       Loading LocalATS workspace...
     </div>
   {:else}
-    <div class="flex flex-1 overflow-hidden">
+    <div class="relative flex flex-1 overflow-hidden">
       <LeftSidebar />
 
       {#if !(ats.inspectorMaximized && !ats.inspectorCollapsed)}
-        {#if ats.currentTab === "overview"}
-          <OverviewView />
-        {:else if ats.currentTab === "pipeline"}
-          <PipelineBoard />
-        {:else if ats.currentTab === "calendar"}
-          <CalendarView />
-        {:else if ats.currentTab === "talent_pool"}
-          <TalentPoolView />
-        {:else if ats.currentTab === "clients"}
-          <ClientsView />
-        {:else}
-          <SettingsView />
-        {/if}
+        <div class="flex min-w-0 flex-1 overflow-hidden">
+          {#if ats.currentTab === "overview"}
+            <OverviewView />
+          {:else if ats.currentTab === "pipeline"}
+            <PipelineBoard />
+          {:else if ats.currentTab === "calendar"}
+            <CalendarView />
+          {:else if ats.currentTab === "talent_pool"}
+            <TalentPoolView />
+          {:else if ats.currentTab === "clients"}
+            <ClientsView />
+          {:else}
+            <SettingsView />
+          {/if}
+        </div>
       {/if}
 
       <InspectorPanel />
@@ -150,6 +165,8 @@
 
   <SubmitModal />
   <AddCandidateModal />
+  <ClientModal />
+  <JobModal />
   <BulkIngestReviewModal />
   <CalendarEventModal />
 

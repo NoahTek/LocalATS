@@ -2,6 +2,7 @@
   import { ArrowRight, FileText, FolderUp, Loader2, RotateCw, X } from "@lucide/svelte";
   import { api, type CommitResumeItem, type Job } from "../lib/api";
   import { ats, type EditablePreviewItem } from "../lib/state.svelte";
+  import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
 
   let source = $state("bulk_sourcing");
@@ -151,12 +152,12 @@
 </script>
 
 {#if modal}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-    role="dialog"
-    aria-modal="true"
+  <Modal
+    onClose={() => (ats.reviewModal = null)}
+    ariaLabel="Bulk CV Ingest Review"
+    class="flex max-h-[90vh] max-w-6xl flex-col"
+    closeOnEscape={!viewingItem}
   >
-    <div class="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl">
       <!-- Header -->
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
         <div>
@@ -425,13 +426,16 @@
           </button>
         </div>
       </div>
-    </div>
-  </div>
+  </Modal>
 {/if}
 
 {#if viewingItem}
-  <div class="fixed inset-0 z-[55] flex items-center justify-center bg-crust/80 p-4 backdrop-blur-xs">
-    <div class="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-surface-1 bg-mantle shadow-2xl">
+  <Modal
+    onClose={() => (viewingItemId = null)}
+    ariaLabel="CV Raw Text Preview"
+    class="flex max-h-[85vh] max-w-3xl flex-col"
+    zClass="z-[55]"
+  >
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-surface-0 px-4 py-3">
         <div class="min-w-0">
           <h3 class="truncate text-sm font-bold text-text">{viewingItem.file_name}</h3>
@@ -482,6 +486,5 @@
       <div class="flex-1 overflow-y-auto p-4">
         <pre class="whitespace-pre-wrap break-words rounded-lg border border-surface-0 bg-base p-4 font-mono text-xs leading-relaxed text-text">{viewingItem.raw_text}</pre>
       </div>
-    </div>
-  </div>
+  </Modal>
 {/if}

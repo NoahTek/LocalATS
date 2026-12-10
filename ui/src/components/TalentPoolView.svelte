@@ -237,7 +237,7 @@
       </button>
       <button
         type="button"
-        onclick={() => (ats.showAddCandidateModal = true)}
+        onclick={() => ats.openCandidateModal()}
         class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110"
       >
         <UserPlus class="size-3.5" />
@@ -555,7 +555,7 @@
         label: "Edit Candidate",
         icon: "edit",
         onClick: () => {
-          void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
+          void ats.openCandidateEditModal(menu.candidateId);
         },
       },
       {

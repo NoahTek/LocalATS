@@ -51,3 +51,8 @@ select {
 input[type="checkbox"] {
   accent-color: var(--color-blue);
 }
+
+:where(button, a, [role="button"], [tabindex]:not([tabindex="-1"]), input[type="checkbox"], input[type="radio"]):focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--color-blue) 75%, transparent);
+  outline-offset: 1px;
+}

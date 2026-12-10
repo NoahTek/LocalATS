@@ -735,7 +735,7 @@
         label: "Edit Candidate",
         icon: "edit",
         onClick: () => {
-          void ats.openCandidateTab(menu.candidateId, { focus: true, edit: true });
+          void ats.openCandidateEditModal(menu.candidateId);
         },
       },
       {

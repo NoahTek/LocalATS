@@ -8,24 +8,12 @@
     Phone,
     Trash2,
     UserRound,
-    X,
   } from "@lucide/svelte";
   import { formatDate, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
-  import Select from "./Select.svelte";
 
-  let editing = $state(false);
-  let saving = $state(false);
   let confirmDelete = $state(false);
-
-  let editName = $state("");
-  let editContactName = $state("");
-  let editContactEmail = $state("");
-  let editContactPhone = $state("");
-  let editWebsite = $state("");
-  let editStatus = $state("active");
-  let editNotes = $state("");
 
   const client = $derived(ats.inspectedClient);
   const clientJobs = $derived(
@@ -35,53 +23,8 @@
 
   $effect(() => {
     void ats.inspectedClientId;
-    editing = false;
     confirmDelete = false;
   });
-
-  function startEdit() {
-    if (!client) return;
-    editName = client.name;
-    editContactName = client.contact_name ?? "";
-    editContactEmail = client.contact_email ?? "";
-    editContactPhone = client.contact_phone ?? "";
-    editWebsite = client.website ?? "";
-    editStatus = client.status || "active";
-    editNotes = client.notes ?? "";
-    editing = true;
-  }
-
-  $effect(() => {
-    if (
-      client &&
-      ats.pendingEditTarget?.kind === "client" &&
-      ats.pendingEditTarget.id === client.id
-    ) {
-      ats.pendingEditTarget = null;
-      startEdit();
-    }
-  });
-
-  async function saveEdit(e: SubmitEvent) {
-    e.preventDefault();
-    if (!client || !editName.trim()) return;
-    saving = true;
-    try {
-      await ats.updateClient(client.id, {
-        name: editName.trim(),
-        contact_name: editContactName.trim() || null,
-        contact_email: editContactEmail.trim() || null,
-        contact_phone: editContactPhone.trim() || null,
-        website: editWebsite.trim() || null,
-        fee_percentage: client.fee_percentage,
-        status: editStatus,
-        notes: editNotes.trim() || null,
-      });
-      editing = false;
-    } finally {
-      saving = false;
-    }
-  }
 </script>
 
 {#if !client}
@@ -116,74 +59,6 @@
   <!-- Client Body -->
   <div class="flex-1 overflow-y-auto p-4">
     <div class="flex flex-col gap-4">
-      {#if editing}
-        <form
-          onsubmit={saveEdit}
-          class="flex flex-col gap-2 rounded-lg border border-blue/40 bg-base p-3 text-xs"
-        >
-          <div class="text-[0.6875rem] font-semibold tracking-wider text-blue uppercase">
-            Edit Client Account
-          </div>
-          <input
-            required
-            bind:value={editName}
-            placeholder="Client company name *"
-            class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-          />
-          <div class="grid grid-cols-2 gap-2">
-            <input
-              bind:value={editContactName}
-              placeholder="Contact name"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <input
-              bind:value={editContactEmail}
-              placeholder="Contact email"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <input
-              bind:value={editContactPhone}
-              placeholder="Phone"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <input
-              bind:value={editWebsite}
-              placeholder="Website URL"
-              class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-            />
-            <Select
-              ariaLabel="Client status"
-              bind:value={editStatus}
-              options={[
-                { value: "active", label: "active" },
-                { value: "archived", label: "archived" },
-              ]}
-            />
-          </div>
-          <textarea
-            rows="2"
-            bind:value={editNotes}
-            placeholder="Account summary..."
-            class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
-          ></textarea>
-          <div class="flex justify-end gap-2">
-            <button
-              type="button"
-              onclick={() => (editing = false)}
-              class="cursor-pointer rounded bg-surface-0 px-2.5 py-1 text-[0.6875rem] font-medium text-text hover:bg-surface-1"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving || !editName.trim()}
-              class="cursor-pointer rounded bg-green px-3 py-1 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-50"
-            >
-              {saving ? "Saving..." : "Save Client"}
-            </button>
-          </div>
-        </form>
-      {:else}
         <!-- Contact & Account Info -->
         <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
           <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
@@ -224,7 +99,6 @@
             </div>
           </dl>
         </div>
-      {/if}
 
       {#if client.notes}
         <div class="rounded-lg border border-surface-0 bg-base p-3">
@@ -299,16 +173,11 @@
     <div class="grid grid-cols-2 gap-2">
       <button
         type="button"
-        onclick={() => (editing ? (editing = false) : startEdit())}
+        onclick={() => ats.openClientModal(client)}
         class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
       >
-        {#if editing}
-          <X class="size-3.5" />
-          <span>Cancel</span>
-        {:else}
-          <Pencil class="size-3.5" />
-          <span>Edit</span>
-        {/if}
+        <Pencil class="size-3.5" />
+        <span>Edit</span>
       </button>
 
       {#if confirmDelete}

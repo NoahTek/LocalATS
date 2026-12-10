@@ -39,12 +39,9 @@ function applyInspectorOpen(
 function prepareInspectorTab(
   ctx: AtsStoreContext,
   entity: "talent" | "job" | "client",
-  id: number,
-  opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+  _id: number,
+  opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
 ) {
-  if (opts?.edit) {
-    ctx.pendingEditTarget = { kind: entity === "talent" ? "candidate" : entity, id };
-  }
   if (opts?.focusNote) {
     ctx.inspectorTab = "summary";
     ctx.pendingFocusNote = true;
@@ -55,7 +52,7 @@ function prepareInspectorTab(
 export async function openCandidateTab(
   ctx: AtsStoreContext,
   candidateId: number,
-  opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+  opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
 ) {
   if (!ctx.openTalentIds.includes(candidateId)) {
     ctx.openTalentIds = [...ctx.openTalentIds, candidateId];
@@ -83,7 +80,7 @@ export function closeCandidateTab(ctx: AtsStoreContext, candidateId: number) {
 export async function openJobTab(
   ctx: AtsStoreContext,
   jobId: number,
-  opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+  opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
 ) {
   if (!ctx.openJobIds.includes(jobId)) {
     ctx.openJobIds = [...ctx.openJobIds, jobId];
@@ -113,7 +110,7 @@ export function closeJobTab(ctx: AtsStoreContext, jobId: number) {
 export async function openClientTab(
   ctx: AtsStoreContext,
   clientId: number,
-  opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+  opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
 ) {
   if (!ctx.openClientIds.includes(clientId)) {
     ctx.openClientIds = [...ctx.openClientIds, clientId];

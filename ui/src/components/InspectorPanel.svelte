@@ -135,7 +135,7 @@
 </script>
 
 {#if ats.inspectorCollapsed}
-  <aside class="flex h-full w-9 shrink-0 flex-col items-center border-l border-surface-0 bg-mantle py-3">
+  <aside class="hidden h-full w-9 shrink-0 flex-col items-center border-l border-surface-0 bg-mantle py-3 sm:flex">
     <button
       type="button"
       onclick={() => ats.toggleInspector()}
@@ -201,11 +201,16 @@
     {/if}
   </aside>
 {:else}
+  <div
+    class="fixed inset-0 z-30 bg-black/50 lg:hidden"
+    role="presentation"
+    onclick={() => ats.toggleInspector()}
+  ></div>
   <aside
-    class={`relative flex h-full flex-col overflow-hidden border-l border-surface-0 bg-mantle ${
-      ats.inspectorMaximized ? "flex-1" : "shrink-0"
+    class={`fixed inset-y-0 right-0 z-40 flex h-full flex-col overflow-hidden border-l border-surface-0 bg-mantle shadow-2xl lg:static lg:z-auto lg:shadow-none ${
+      ats.inspectorMaximized ? "inset-x-0 w-full lg:inset-x-auto lg:flex-1" : "w-full max-w-md shrink-0 lg:w-(--inspector-width) lg:max-w-none"
     } ${isResizing ? "select-none" : ""}`}
-    style:width={ats.inspectorMaximized ? undefined : `${inspectorWidth}px`}
+    style:--inspector-width={ats.inspectorMaximized ? undefined : `${inspectorWidth}px`}
   >
     {#if !ats.inspectorMaximized}
       <!-- Left-edge resize handle -->
@@ -214,7 +219,7 @@
         aria-orientation="vertical"
         aria-label="Resize inspector"
         onpointerdown={startResize}
-        class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-blue/40"
+        class="absolute inset-y-0 left-0 z-10 hidden w-1.5 cursor-col-resize transition-colors hover:bg-blue/40 lg:block"
       ></div>
     {/if}
 

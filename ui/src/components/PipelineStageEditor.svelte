@@ -157,6 +157,7 @@
           onclick={() => removeStage(idx)}
           class="rounded p-1 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
           title="Remove stage"
+          aria-label="Remove stage"
         >
           ✕
         </button>

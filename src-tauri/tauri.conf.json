@@ -15,7 +15,7 @@
         "title": "LocalATS",
         "width": 1360,
         "height": 840,
-        "minWidth": 1024,
+        "minWidth": 640,
         "minHeight": 640,
         "dragDropEnabled": false
       }

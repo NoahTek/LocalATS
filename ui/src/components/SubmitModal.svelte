@@ -3,6 +3,7 @@
   import { api, type Job } from "../lib/api";
   import { formatSalary } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import Modal from "./Modal.svelte";
 
   let selectedClientId = $state<number>(0);
   let selectedJobId = $state<number>(0);
@@ -48,12 +49,11 @@
 </script>
 
 {#if ats.submitModal}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-    role="dialog"
-    aria-modal="true"
+  <Modal
+    onClose={() => (ats.submitModal = null)}
+    ariaLabel="Submit Candidate to Job Requisition"
+    class="max-w-lg"
   >
-    <div class="w-full max-w-lg overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl">
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
         <div>
           <h2 class="text-sm font-bold text-text">Submit Candidate to Job Requisition</h2>
@@ -154,6 +154,5 @@
           <ArrowRight class="size-3.5" />
         </button>
       </div>
-    </div>
-  </div>
+  </Modal>
 {/if}

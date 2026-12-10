@@ -1,115 +1,10 @@
 <script lang="ts">
   import { ArrowRight, BriefcaseBusiness, Building2, Plus } from "@lucide/svelte";
-  import { api, type Client, type EmploymentType, type JobStatus } from "../lib/api";
+  import { api, type Client } from "../lib/api";
   import { employmentLabel, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
-  import Select from "./Select.svelte";
   import ContextMenu from "./ContextMenu.svelte";
-  import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
 
-  interface ClientDraft {
-    name: string;
-    website: string;
-    contactName: string;
-    contactEmail: string;
-    contactPhone: string;
-    fee: string;
-    notes: string;
-  }
-
-  interface JobDraft {
-    clientId: number;
-    title: string;
-    department: string;
-    location: string;
-    employmentType: EmploymentType;
-    status: JobStatus;
-    salaryMin: string;
-    salaryMax: string;
-    currency: string;
-    fee: string;
-    saveFeeAsDefault: boolean;
-    description: string;
-  }
-
-  function emptyClientDraft(): ClientDraft {
-    return {
-      name: "",
-      website: "",
-      contactName: "",
-      contactEmail: "",
-      contactPhone: "",
-      fee: "15",
-      notes: "",
-    };
-  }
-
-  function emptyJobDraft(clientId: number): JobDraft {
-    const client = ats.clients.find((c) => c.id === clientId);
-    const defaultFee = client?.fee_percentage !== null && client?.fee_percentage !== undefined
-      ? String(client.fee_percentage)
-      : "";
-    return {
-      clientId,
-      title: "",
-      department: "",
-      location: "",
-      employmentType: "full_time",
-      status: "open",
-      salaryMin: "",
-      salaryMax: "",
-      currency: "INR",
-      fee: defaultFee,
-      saveFeeAsDefault: false,
-      description: "",
-    };
-  }
-
-  function parseOptionalNumber(raw: string | number | null | undefined): number | null {
-    if (raw === null || raw === undefined) return null;
-    const trimmed = String(raw).replace(/,/g, "").trim();
-    if (!trimmed) return null;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-
-  function formatIndianInput(raw: string): string {
-    const digits = raw.replace(/[^\d]/g, "");
-    if (!digits) return "";
-    return Number(digits).toLocaleString("en-IN");
-  }
-
-  function toClientPayload(draft: ClientDraft) {
-    return {
-      name: draft.name.trim(),
-      website: draft.website.trim() || null,
-      contact_name: draft.contactName.trim() || null,
-      contact_email: draft.contactEmail.trim() || null,
-      contact_phone: draft.contactPhone.trim() || null,
-      fee_percentage: parseOptionalNumber(draft.fee),
-      notes: draft.notes.trim() || null,
-    };
-  }
-
-  function toJobPayload(draft: JobDraft) {
-    return {
-      client_id: draft.clientId,
-      title: draft.title.trim(),
-      department: draft.department.trim() || null,
-      location: draft.location.trim() || null,
-      employment_type: draft.employmentType,
-      status: draft.status,
-      salary_min: parseOptionalNumber(draft.salaryMin),
-      salary_max: parseOptionalNumber(draft.salaryMax),
-      currency: draft.currency.trim() || "INR",
-      fee_percentage: parseOptionalNumber(draft.fee),
-      save_fee_as_client_default: draft.saveFeeAsDefault,
-      description: draft.description.trim() || null,
-    };
-  }
-
-  // Create forms state
-  let showClientForm = $state(false);
   let contextMenu = $state<{
     x: number;
     y: number;
@@ -152,244 +47,19 @@
       ats.showNotice("error", `Could not unarchive client: ${String(err)}`);
     }
   }
-  let newClient = $state<ClientDraft>(emptyClientDraft());
-  let savingClient = $state(false);
-
-  let showJobForm = $state(false);
-  let newJob = $state<JobDraft>(emptyJobDraft(0));
-  let savingJob = $state(false);
-
   const selectedClient = $derived(
     ats.clients.find((c) => c.id === ats.selectedClientId) ?? null
   );
 
   function toggleCreateClient() {
-    showClientForm = !showClientForm;
-  }
-
-  async function handleCreateClient(e: SubmitEvent) {
-    e.preventDefault();
-    if (!newClient.name.trim()) return;
-    savingClient = true;
-    try {
-      await ats.createClient(toClientPayload(newClient));
-      newClient = emptyClientDraft();
-      showClientForm = false;
-    } catch (err) {
-      ats.showNotice("error", `Could not create client: ${String(err)}`);
-    } finally {
-      savingClient = false;
-    }
+    ats.openClientModal();
   }
 
   function toggleCreateJob() {
-    showJobForm = !showJobForm;
-    if (showJobForm) {
-      const defaultClientId = ats.selectedClientId ?? ats.clients[0]?.id ?? 0;
-      newJob = emptyJobDraft(defaultClientId);
-    }
-  }
-
-  let customizePipeline = $state(false);
-  let customStages = $state<EditableStage[]>([]);
-  let saveAsClientDefault = $state(false);
-
-  function initCustomStages(clientId: number) {
-    const client = ats.clients.find((c) => c.id === clientId);
-    if (client?.default_pipeline_stages && client.default_pipeline_stages.length > 0) {
-      customStages = client.default_pipeline_stages.map((s) => ({
-        name: s.name,
-        stage_type: s.stage_type,
-      }));
-    } else {
-      customStages = [
-        { name: "Screening", stage_type: "screening" },
-        { name: "Interview", stage_type: "interview" },
-        { name: "Shortlisted", stage_type: "shortlisted" },
-        { name: "Offer", stage_type: "offer" },
-      ];
-    }
-  }
-
-  async function handleCreateJob(e: SubmitEvent) {
-    e.preventDefault();
-    const targetClientId = newJob.clientId || ats.selectedClientId || ats.clients[0]?.id;
-    if (!targetClientId || !newJob.title.trim()) return;
-    savingJob = true;
-    try {
-      await ats.createJob({
-        ...toJobPayload(newJob),
-        client_id: targetClientId,
-        ...(customizePipeline
-          ? {
-              pipeline_stages: customStages.map((s) => ({
-                name: s.name.trim() || s.stage_type,
-                stage_type: s.stage_type,
-              })),
-              save_as_client_default: saveAsClientDefault,
-            }
-          : {}),
-      });
-      newJob = emptyJobDraft(ats.selectedClientId ?? ats.clients[0]?.id ?? 0);
-      customizePipeline = false;
-      saveAsClientDefault = false;
-      showJobForm = false;
-    } catch (err) {
-      ats.showNotice("error", `Could not create requisition: ${String(err)}`);
-    } finally {
-      savingJob = false;
-    }
+    const defaultClientId = ats.selectedClientId ?? ats.clients[0]?.id;
+    ats.openJobModal({ defaultClientId });
   }
 </script>
-
-{#snippet clientFormFields(draft: ClientDraft)}
-  <input
-    required
-    bind:value={draft.name}
-    placeholder="Client company name *"
-    class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-  />
-  <div class="grid grid-cols-2 gap-2">
-    <input
-      bind:value={draft.contactName}
-      placeholder="Contact name"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-    <input
-      bind:value={draft.website}
-      placeholder="Website"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-  </div>
-  <div class="grid grid-cols-2 gap-2">
-    <input
-      bind:value={draft.contactEmail}
-      placeholder="Contact email"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-    <input
-      bind:value={draft.contactPhone}
-      placeholder="Phone"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-  </div>
-  <input
-    bind:value={draft.website}
-    placeholder="Website URL"
-    class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-  />
-  <textarea
-    rows="2"
-    bind:value={draft.notes}
-    placeholder="Account notes..."
-    class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-  ></textarea>
-{/snippet}
-
-{#snippet jobFormFields(draft: JobDraft)}
-  <div class="grid grid-cols-1 gap-2 sm:grid-cols-4">
-    <Select
-      ariaLabel="Client"
-      value={String(draft.clientId)}
-      onchange={(v) => (draft.clientId = Number(v))}
-      options={ats.clients.map((c) => ({ value: String(c.id), label: c.name }))}
-    />
-    <input
-      required
-      bind:value={draft.title}
-      placeholder="Job title *"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none sm:col-span-2"
-    />
-    <div class="grid grid-cols-2 gap-2">
-      <Select
-        ariaLabel="Employment type"
-        bind:value={draft.employmentType}
-        options={[
-          { value: "full_time", label: "Full-time" },
-          { value: "contract", label: "Contract" },
-          { value: "part_time", label: "Part-time" },
-          { value: "internship", label: "Internship" },
-        ]}
-      />
-      <Select
-        ariaLabel="Status"
-        bind:value={draft.status}
-        options={[
-          { value: "open", label: "Open" },
-          { value: "draft", label: "Draft" },
-          { value: "closed", label: "Closed" },
-        ]}
-      />
-    </div>
-  </div>
-  <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-    <input
-      type="number"
-      step="0.5"
-      min="0"
-      max="100"
-      bind:value={draft.fee}
-      placeholder="Fee % (optional)"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-    <label class="flex cursor-pointer items-center gap-2 text-xs text-subtext-1 sm:col-span-2">
-      <input
-        type="checkbox"
-        bind:checked={draft.saveFeeAsDefault}
-        class="h-3.5 w-3.5 rounded border-surface-1 text-blue focus:ring-blue"
-      />
-      <span>
-        Set as default fee for {ats.clients.find((c) => c.id === draft.clientId)?.name ?? "this company"}
-      </span>
-    </label>
-  </div>
-  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-    <input
-      bind:value={draft.department}
-      placeholder="Department"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-    <input
-      bind:value={draft.location}
-      placeholder="Location"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-  </div>
-  <div class="grid grid-cols-[84px_1fr_1fr] gap-2">
-    <input
-      bind:value={draft.currency}
-      placeholder="Currency"
-      aria-label="Currency"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text focus:border-blue focus:outline-none"
-    />
-    <input
-      value={draft.salaryMin}
-      oninput={(e) => {
-        draft.salaryMin = formatIndianInput(e.currentTarget.value);
-      }}
-      type="text"
-      inputmode="numeric"
-      placeholder="Min salary (e.g. 12,00,000)"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-    <input
-      value={draft.salaryMax}
-      oninput={(e) => {
-        draft.salaryMax = formatIndianInput(e.currentTarget.value);
-      }}
-      type="text"
-      inputmode="numeric"
-      placeholder="Max salary (e.g. 18,00,000)"
-      class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-    />
-  </div>
-  <textarea
-    rows="2"
-    bind:value={draft.description}
-    placeholder="Short role summary / description..."
-    class="rounded border border-surface-1 bg-mantle px-2.5 py-1.5 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-  ></textarea>
-{/snippet}
 
 <div class="grid h-full flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-[340px_1fr]">
   <!-- Clients Column -->
@@ -417,16 +87,10 @@
         <button
           type="button"
           onclick={toggleCreateClient}
-          class={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
-            showClientForm
-              ? "border border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
-              : "bg-blue text-on-accent hover:brightness-110"
-          }`}
+          class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110"
         >
-          {#if !showClientForm}
-            <Plus class="size-3.5" />
-          {/if}
-          <span>{showClientForm ? "Cancel" : "Client"}</span>
+          <Plus class="size-3.5" />
+          <span>Client</span>
         </button>
       </div>
     </div>
@@ -459,22 +123,6 @@
           {/each}
         {/if}
       </div>
-    {/if}
-
-    {#if showClientForm}
-      <form
-        onsubmit={handleCreateClient}
-        class="flex flex-col gap-2 border-b border-surface-0 bg-base/70 p-3 text-xs"
-      >
-        {@render clientFormFields(newClient)}
-        <button
-          type="submit"
-          disabled={savingClient || !newClient.name.trim()}
-          class="cursor-pointer rounded bg-green py-1.5 font-semibold text-on-accent hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {savingClient ? "Saving..." : "Save Client"}
-        </button>
-      </form>
     {/if}
 
     <div class="flex-1 overflow-y-auto p-2">
@@ -550,73 +198,12 @@
         type="button"
         disabled={ats.clients.length === 0}
         onclick={toggleCreateJob}
-        class={`inline-flex cursor-pointer items-center gap-1 rounded-md px-3 py-1 text-xs font-semibold transition disabled:opacity-50 ${
-          showJobForm
-            ? "border border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
-            : "bg-green text-on-accent hover:brightness-110"
-        }`}
+        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
       >
-        {#if !showJobForm}
-          <Plus class="size-3.5" />
-        {/if}
-        <span>{showJobForm ? "Cancel" : "New Requisition"}</span>
+        <Plus class="size-3.5" />
+        <span>New Requisition</span>
       </button>
     </div>
-
-    {#if showJobForm}
-      {@const minSal = parseOptionalNumber(newJob.salaryMin)}
-      {@const maxSal = parseOptionalNumber(newJob.salaryMax)}
-      {@const salaryRangeInvalid = minSal !== null && maxSal !== null && minSal > maxSal}
-      <form
-        onsubmit={handleCreateJob}
-        class="flex flex-col gap-2.5 border-b border-surface-0 bg-base/70 p-4 text-xs"
-      >
-        {@render jobFormFields(newJob)}
-
-        <div class="rounded border border-surface-0 bg-mantle/60 p-2.5">
-          <label class="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-text">
-            <span>Customize pipeline stages</span>
-            <input
-              type="checkbox"
-              checked={customizePipeline}
-              onchange={(e) => {
-                const checked = (e.currentTarget as HTMLInputElement).checked;
-                customizePipeline = checked;
-                if (checked) {
-                  const cid = newJob.clientId || ats.selectedClientId || ats.clients[0]?.id || 0;
-                  initCustomStages(cid);
-                }
-              }}
-              class="h-3.5 w-3.5 rounded border-surface-1 text-blue focus:ring-blue"
-            />
-          </label>
-          {#if customizePipeline}
-            {@const targetClient = ats.clients.find((c) => c.id === (newJob.clientId || ats.selectedClientId || ats.clients[0]?.id))}
-            <div class="mt-2.5">
-              <PipelineStageEditor
-                bind:stages={customStages}
-                bind:saveAsClientDefault={saveAsClientDefault}
-                clientName={targetClient?.name ?? null}
-              />
-            </div>
-          {/if}
-        </div>
-        <div class="flex items-center justify-between gap-2">
-          {#if salaryRangeInvalid}
-            <span class="text-[0.6875rem] text-red">Min salary cannot exceed Max salary.</span>
-          {:else}
-            <span></span>
-          {/if}
-          <button
-            type="submit"
-            disabled={savingJob || !newJob.title.trim() || salaryRangeInvalid}
-            class="cursor-pointer rounded bg-green px-4 py-1.5 font-semibold text-on-accent hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {savingJob ? "Creating..." : "Create Job"}
-          </button>
-        </div>
-      </form>
-    {/if}
 
     <div class="flex-1 space-y-2.5 overflow-y-auto p-4">
       {#if ats.jobs.length === 0}
@@ -712,7 +299,8 @@
             label: "Edit Client",
             icon: "edit",
             onClick: () => {
-              void ats.openClientTab(menu.id, { focus: true, edit: true });
+              const targetClient = ats.clients.find((c) => c.id === menu.id);
+              if (targetClient) ats.openClientModal(targetClient);
             },
           },
           {
@@ -743,7 +331,7 @@
             label: "Edit Job",
             icon: "edit",
             onClick: () => {
-              void ats.openJobTab(menu.id, { focus: true, edit: true });
+              if (targetJob) ats.openJobModal({ job: targetJob });
             },
           },
           {

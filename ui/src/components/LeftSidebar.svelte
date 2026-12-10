@@ -22,7 +22,7 @@
 </script>
 
 {#if ats.sidebarCollapsed}
-  <aside class="flex h-full w-12 shrink-0 flex-col items-center border-r border-surface-0 bg-mantle py-3">
+  <aside class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-surface-0 bg-mantle py-3 sm:flex">
     <button
       type="button"
       onclick={() => ats.toggleSidebar()}
@@ -92,7 +92,12 @@
     </div>
   </aside>
 {:else}
-  <aside class="flex h-full w-60 shrink-0 flex-col border-r border-surface-0 bg-mantle">
+  <div
+    class="fixed inset-0 z-30 bg-black/50 lg:hidden"
+    role="presentation"
+    onclick={() => ats.toggleSidebar()}
+  ></div>
+  <aside class="fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-surface-0 bg-mantle shadow-2xl lg:static lg:z-auto lg:shadow-none">
     <!-- Sidebar Header -->
     <div class="flex items-center justify-between border-b border-surface-0 px-3 py-2">
       <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">

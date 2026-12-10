@@ -19,10 +19,8 @@
   import { ats, type InspectorTab } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
   import TalentCvTab from "./TalentCvTab.svelte";
-  import TalentProfileForm from "./TalentProfileForm.svelte";
   import TalentSubmissionsTab from "./TalentSubmissionsTab.svelte";
 
-  let editingProfile = $state(false);
   let confirmDeleteCandidate = $state(false);
   let tagDraft = $state("");
 
@@ -50,26 +48,8 @@
 
   $effect(() => {
     void ats.selectedCandidateId;
-    editingProfile = false;
     confirmDeleteCandidate = false;
     tagDraft = "";
-  });
-
-  function startEditProfile() {
-    if (!profile) return;
-    editingProfile = true;
-    ats.inspectorTab = "summary";
-  }
-
-  $effect(() => {
-    if (
-      profile &&
-      ats.pendingEditTarget?.kind === "candidate" &&
-      ats.pendingEditTarget.id === profile.id
-    ) {
-      ats.pendingEditTarget = null;
-      startEditProfile();
-    }
   });
 
   async function saveTagsList(nextTags: string[]) {
@@ -185,13 +165,6 @@
   <div class="flex-1 overflow-y-auto p-4">
     {#if ats.inspectorTab === "summary"}
       <div class="flex flex-col gap-4">
-        {#if editingProfile}
-          <TalentProfileForm
-            {profile}
-            onCancel={() => (editingProfile = false)}
-            onSaved={() => (editingProfile = false)}
-          />
-        {:else}
           <!-- Contact Info -->
           <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
             <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
@@ -344,7 +317,6 @@
               {/if}
             </div>
           {/if}
-        {/if}
 
         <!-- Skills -->
         <div>
@@ -493,17 +465,12 @@
 
       <button
         type="button"
-        onclick={() => (editingProfile ? (editingProfile = false) : startEditProfile())}
+        onclick={() => ats.openCandidateModal(profile)}
         class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
         title="Edit candidate profile"
       >
-        {#if editingProfile}
-          <X class="size-3.5" />
-          <span>Cancel</span>
-        {:else}
-          <Pencil class="size-3.5" />
-          <span>Edit</span>
-        {/if}
+        <Pencil class="size-3.5" />
+        <span>Edit</span>
       </button>
 
       {#if confirmDeleteCandidate}

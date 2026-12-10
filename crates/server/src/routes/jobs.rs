@@ -100,7 +100,8 @@ pub(crate) async fn add_job_note(
 ) -> Result<Json<JobNote>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || {
-        ats::add_job_note(&db, job_id, &body.content).map_err(ApiError::bad_request)
+        ats::add_job_note(&db, job_id, &body.content, body.pinned.unwrap_or(false))
+            .map_err(ApiError::bad_request)
     })
     .await?;
     Ok(Json(res))
@@ -113,7 +114,8 @@ pub(crate) async fn update_job_note(
 ) -> Result<Json<JobNote>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || {
-        ats::update_job_note(&db, note_id, &body.content).map_err(map_ats_err)
+        ats::update_job_note(&db, note_id, &body.content, body.pinned.unwrap_or(false))
+            .map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))

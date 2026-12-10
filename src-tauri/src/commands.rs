@@ -359,8 +359,9 @@ pub async fn add_client_note(
     db: State<'_, Database>,
     client_id: i64,
     content: String,
+    pinned: Option<bool>,
 ) -> Result<ClientNote, String> {
-    run_db(db, move |db| ats::add_client_note(db, client_id, &content)).await
+    run_db(db, move |db| ats::add_client_note(db, client_id, &content, pinned.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -368,8 +369,9 @@ pub async fn update_client_note(
     db: State<'_, Database>,
     note_id: i64,
     content: String,
+    pinned: Option<bool>,
 ) -> Result<ClientNote, String> {
-    run_db(db, move |db| ats::update_client_note(db, note_id, &content)).await
+    run_db(db, move |db| ats::update_client_note(db, note_id, &content, pinned.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -387,8 +389,9 @@ pub async fn add_job_note(
     db: State<'_, Database>,
     job_id: i64,
     content: String,
+    pinned: Option<bool>,
 ) -> Result<JobNote, String> {
-    run_db(db, move |db| ats::add_job_note(db, job_id, &content)).await
+    run_db(db, move |db| ats::add_job_note(db, job_id, &content, pinned.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -396,8 +399,9 @@ pub async fn update_job_note(
     db: State<'_, Database>,
     note_id: i64,
     content: String,
+    pinned: Option<bool>,
 ) -> Result<JobNote, String> {
-    run_db(db, move |db| ats::update_job_note(db, note_id, &content)).await
+    run_db(db, move |db| ats::update_job_note(db, note_id, &content, pinned.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -545,9 +549,10 @@ pub async fn add_event_note(
     db: State<'_, Database>,
     event_id: i64,
     content: String,
+    pinned: Option<bool>,
 ) -> Result<EventNote, String> {
     run_db(db, move |db| {
-        db.add_event_note(event_id, &content).map_err(err_str)
+        db.add_event_note(event_id, &content, pinned.unwrap_or(false)).map_err(err_str)
     })
     .await
 }
@@ -557,9 +562,10 @@ pub async fn update_event_note(
     db: State<'_, Database>,
     note_id: i64,
     content: String,
+    pinned: Option<bool>,
 ) -> Result<EventNote, String> {
     run_db(db, move |db| {
-        db.update_event_note(note_id, &content).map_err(err_str)
+        db.update_event_note(note_id, &content, pinned.unwrap_or(false)).map_err(err_str)
     })
     .await
 }
@@ -792,24 +798,26 @@ mod tests {
         let client = db.list_clients().unwrap().into_iter().next().unwrap();
         let job = db.list_jobs(Some(client.id)).unwrap().into_iter().next().unwrap();
 
-        assert!(ats::add_client_note(&db, client.id, "   ").is_err());
-        let c_note = ats::add_client_note(&db, client.id, "  Fee agreed at 18%  ").unwrap();
+        assert!(ats::add_client_note(&db, client.id, "   ", false).is_err());
+        let c_note = ats::add_client_note(&db, client.id, "  Fee agreed at 18%  ", false).unwrap();
         assert_eq!(c_note.content, "Fee agreed at 18%");
-        let c_edited = ats::update_client_note(&db, c_note.id, "Fee updated to 20%").unwrap();
+        let c_edited = ats::update_client_note(&db, c_note.id, "Fee updated to 20%", true).unwrap();
         assert_eq!(c_edited.content, "Fee updated to 20%");
+        assert!(c_edited.pinned);
         assert_eq!(db.list_client_notes(client.id).unwrap().len(), 1);
 
-        assert!(ats::add_job_note(&db, job.id, "   ").is_err());
-        let j_note = ats::add_job_note(&db, job.id, "  Prioritize Rust + SQLite  ").unwrap();
+        assert!(ats::add_job_note(&db, job.id, "   ", false).is_err());
+        let j_note = ats::add_job_note(&db, job.id, "  Prioritize Rust + SQLite  ", false).unwrap();
         assert_eq!(j_note.content, "Prioritize Rust + SQLite");
-        let j_edited = ats::update_job_note(&db, j_note.id, "Prioritize distributed systems").unwrap();
+        let j_edited = ats::update_job_note(&db, j_note.id, "Prioritize distributed systems", true).unwrap();
         assert_eq!(j_edited.content, "Prioritize distributed systems");
+        assert!(j_edited.pinned);
         assert_eq!(db.list_job_notes(job.id).unwrap().len(), 1);
 
         db.delete_job_note(j_note.id).unwrap();
         assert!(db.list_job_notes(job.id).unwrap().is_empty());
 
-        let j_note_2 = ats::add_job_note(&db, job.id, "Cascade check").unwrap();
+        let j_note_2 = ats::add_job_note(&db, job.id, "Cascade check", false).unwrap();
         assert_eq!(db.list_job_notes(job.id).unwrap().len(), 1);
         ats::delete_job(&db, job.id).unwrap();
         assert!(db.list_job_notes(job.id).unwrap().is_empty());

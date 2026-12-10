@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { ArrowRight, ChevronDown, ChevronUp, Pin, Search, SlidersHorizontal, Star, StickyNote, X } from "@lucide/svelte";
+  import { ArrowRight, ChevronDown, ChevronUp, Search, SlidersHorizontal, Star, StickyNote, X } from "@lucide/svelte";
+  import CardNotesPreview from "./CardNotesPreview.svelte";
+  import EntityCard from "./EntityCard.svelte";
   import { api, type CandidateBoardCard, type StageType } from "../lib/api";
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
@@ -498,11 +500,11 @@
                   <div class="h-0.5 w-full rounded-full bg-blue"></div>
                 {/if}
 
-                <div
+                <EntityCard
                   id={`board-card-${card.candidate_profile_id}`}
-                  role="button"
-                  tabindex="0"
-                  draggable="true"
+                  {selected}
+                  dragging={draggingApplicationId === card.application_id}
+                  draggable={true}
                   ondragstart={(e) => handleDragStart(e, card)}
                   oncontextmenu={(e) => {
                     e.preventDefault();
@@ -516,17 +518,6 @@
                   ondragover={(e) => handleCardDragOver(e, stage.id, idx)}
                   onclick={() => (focusedCandidateId = card.candidate_profile_id)}
                   ondblclick={() => void ats.selectCandidate(card.candidate_profile_id)}
-                  onkeydown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      void ats.selectCandidate(card.candidate_profile_id);
-                    }
-                  }}
-                  class={`cursor-pointer rounded-lg border p-3 transition ${
-                    selected
-                      ? "border-blue bg-blue/10"
-                      : "border-surface-0 bg-base hover:border-surface-1"
-                  } ${draggingApplicationId === card.application_id ? "opacity-50" : ""}`}
                 >
                   <div class="flex items-start justify-between gap-2">
                     <div class="min-w-0">
@@ -602,34 +593,18 @@
                       onkeydown={(e) => e.stopPropagation()}
                       role="presentation"
                     >
-                      {#each card.notes as note (note.id)}
-                        <button
-                          type="button"
-                          onclick={() => {
-                            ats.pendingScrollToNoteId = note.id;
-                            void ats.selectCandidate(card.candidate_profile_id);
-                          }}
-                          class={`block w-full cursor-pointer rounded border px-2 py-1.5 text-left text-[0.6875rem] transition hover:border-blue/50 ${note.pinned ? "border-amber/40 bg-amber/5" : "border-surface-0 bg-mantle/60"}`}
-                        >
-                          <div class="mb-0.5 flex items-center gap-1.5">
-                            {#if note.pinned}
-                              <span class="inline-flex items-center gap-0.5 text-[0.625rem] font-semibold text-amber">
-                                <Pin class="size-2.5" />
-                                <span>Pinned</span>
-                              </span>
-                            {/if}
-                            {#if note.job_application_id === card.application_id}
-                              <span class="rounded bg-blue/12 px-1 py-0.2 text-[0.625rem] font-medium text-blue">
-                                This job
-                              </span>
-                            {/if}
-                          </div>
-                          <p class="line-clamp-3 whitespace-pre-wrap text-subtext-1">{note.content}</p>
-                        </button>
-                      {/each}
+                      <CardNotesPreview
+                        notes={card.notes}
+                        applicationId={card.application_id}
+                        clamp={true}
+                        onNoteClick={(noteId) => {
+                          ats.pendingScrollToNoteId = noteId;
+                          void ats.selectCandidate(card.candidate_profile_id);
+                        }}
+                      />
                     </div>
                   {/if}
-                </div>
+                </EntityCard>
               {/each}
 
               {#if isDropTarget && dropInsertIndex !== null && dropInsertIndex >= stageCards.length}

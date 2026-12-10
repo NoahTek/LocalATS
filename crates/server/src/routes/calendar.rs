@@ -11,6 +11,8 @@ use crate::common::{run_blocking, ApiError, ServerState};
 #[derive(Deserialize)]
 pub(crate) struct EventNoteBody {
     content: String,
+    #[serde(default)]
+    pinned: bool,
 }
 
 pub(crate) async fn list_calendar_events_handler(
@@ -86,7 +88,7 @@ pub(crate) async fn add_event_note_handler(
 ) -> Result<Json<EventNote>, ApiError> {
     let db = state.db.clone();
     let note = run_blocking(move || {
-        db.add_event_note(id, &body.content)
+        db.add_event_note(id, &body.content, body.pinned)
             .map_err(|e| ApiError::bad_request(e.to_string()))
     })
     .await?;
@@ -100,7 +102,7 @@ pub(crate) async fn update_event_note_handler(
 ) -> Result<Json<EventNote>, ApiError> {
     let db = state.db.clone();
     let note = run_blocking(move || {
-        db.update_event_note(id, &body.content)
+        db.update_event_note(id, &body.content, body.pinned)
             .map_err(|e| ApiError::bad_request(e.to_string()))
     })
     .await?;

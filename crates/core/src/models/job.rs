@@ -1,29 +1,25 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum EmploymentType {
+    #[default]
     FullTime,
     Contract,
     PartTime,
     Internship,
 }
 
-impl Default for EmploymentType {
-    fn default() -> Self {
-        EmploymentType::FullTime
-    }
-}
-
-impl ToString for EmploymentType {
-    fn to_string(&self) -> String {
-        match self {
-            EmploymentType::FullTime => "full_time".to_string(),
-            EmploymentType::Contract => "contract".to_string(),
-            EmploymentType::PartTime => "part_time".to_string(),
-            EmploymentType::Internship => "internship".to_string(),
-        }
+impl std::fmt::Display for EmploymentType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            EmploymentType::FullTime => "full_time",
+            EmploymentType::Contract => "contract",
+            EmploymentType::PartTime => "part_time",
+            EmploymentType::Internship => "internship",
+        };
+        f.write_str(s)
     }
 }
 
@@ -38,27 +34,23 @@ impl From<&str> for EmploymentType {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
+    #[default]
     Open,
     Closed,
     Draft,
 }
 
-impl Default for JobStatus {
-    fn default() -> Self {
-        JobStatus::Open
-    }
-}
-
-impl ToString for JobStatus {
-    fn to_string(&self) -> String {
-        match self {
-            JobStatus::Open => "open".to_string(),
-            JobStatus::Closed => "closed".to_string(),
-            JobStatus::Draft => "draft".to_string(),
-        }
+impl std::fmt::Display for JobStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            JobStatus::Open => "open",
+            JobStatus::Closed => "closed",
+            JobStatus::Draft => "draft",
+        };
+        f.write_str(s)
     }
 }
 
@@ -135,5 +127,6 @@ pub struct JobNote {
     pub id: i64,
     pub job_id: i64,
     pub content: String,
+    pub pinned: bool,
     pub created_at: DateTime<Utc>,
 }

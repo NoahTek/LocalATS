@@ -224,22 +224,16 @@ impl EducationDatabase {
 
     fn is_lone_verb(&self, lower: &str) -> bool {
         let clean = lower.trim();
-        if clean == "be"
+        (clean == "be"
             || clean == "me"
             || clean.starts_with("to be ")
             || clean.contains("will be")
             || clean.contains("can be")
-            || self.pronoun_me_re.is_match(clean)
-        {
-            if !clean.contains("b.e")
-                && !clean.contains("m.e")
-                && !clean.contains("bachelor")
-                && !clean.contains("master")
-            {
-                return true;
-            }
-        }
-        false
+            || self.pronoun_me_re.is_match(clean))
+            && !clean.contains("b.e")
+            && !clean.contains("m.e")
+            && !clean.contains("bachelor")
+            && !clean.contains("master")
     }
 
     fn find_specialization(&self, text: &str) -> Option<String> {

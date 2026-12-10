@@ -3,7 +3,9 @@ export type ThemePresetId =
   | "gruvbox"
   | "catppuccin"
   | "rose-pine"
-  | "tokyo-night";
+  | "tokyo-night"
+  | "nord"
+  | "dracula";
 
 export type ThemeMode = "dark" | "light" | "system";
 export type ResolvedThemeMode = "dark" | "light";
@@ -35,7 +37,7 @@ export interface ThemePresetMeta {
 export const THEME_STORAGE_KEY = "localats-theme";
 
 export const DEFAULT_THEME_CONFIG: ThemeConfig = {
-  preset: "everforest",
+  preset: "catppuccin",
   mode: "dark",
   accentOverride: null,
 };
@@ -45,7 +47,6 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: "everforest",
     name: "Everforest",
     tagline: "Warm forest greens",
-    isDefault: true,
     dark: {
       crust: "#232a2e",
       mantle: "#2d353b",
@@ -88,6 +89,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: "catppuccin",
     name: "Catppuccin",
     tagline: "Mocha & Latte pastels",
+    isDefault: true,
     dark: {
       crust: "#11111b",
       mantle: "#181825",
@@ -145,6 +147,48 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
       text: "#2e334a",
       accent: "#1554bd",
       swatches: ["#1554bd", "#4d702a", "#007197", "#8c6626", "#b15c00", "#7847bd"],
+    },
+  },
+  {
+    id: "nord",
+    name: "Nord",
+    tagline: "Arctic frost & snow",
+    dark: {
+      crust: "#242933",
+      mantle: "#2e3440",
+      base: "#3b4252",
+      text: "#eceff4",
+      accent: "#88c0d0",
+      swatches: ["#88c0d0", "#a3be8c", "#8fbcbb", "#ebcb8b", "#d08770", "#b48ead"],
+    },
+    light: {
+      crust: "#d8dee9",
+      mantle: "#e5e9f0",
+      base: "#eceff4",
+      text: "#2e3440",
+      accent: "#2e6b9e",
+      swatches: ["#2e6b9e", "#4d7c43", "#2b7a78", "#9a6b16", "#b55132", "#7d5478"],
+    },
+  },
+  {
+    id: "dracula",
+    name: "Dracula",
+    tagline: "High-contrast gothic",
+    dark: {
+      crust: "#191a21",
+      mantle: "#21222c",
+      base: "#282a36",
+      text: "#f8f8f2",
+      accent: "#bd93f9",
+      swatches: ["#bd93f9", "#50fa7b", "#8be9fd", "#f1fa8c", "#ffb86c", "#ff79c6"],
+    },
+    light: {
+      crust: "#e6e5ee",
+      mantle: "#efeff5",
+      base: "#f8f8f2",
+      text: "#282a36",
+      accent: "#6d3fc0",
+      swatches: ["#6d3fc0", "#1b8a44", "#0e7490", "#9c6d0a", "#c25115", "#b8297a"],
     },
   },
 ];

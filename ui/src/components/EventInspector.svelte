@@ -164,7 +164,7 @@
         Description
       </div>
       {#if ev.description}
-        <p class="whitespace-pre-wrap text-xs text-subtext-0">{ev.description}</p>
+        <p class="whitespace-pre-wrap [overflow-wrap:anywhere] text-xs text-subtext-0">{ev.description}</p>
       {:else}
         <p class="text-xs text-overlay-0">No description</p>
       {/if}
@@ -175,8 +175,9 @@
         entityKey={`event-${ev.id}`}
         notes={ats.eventNotesCache[ev.id] ?? []}
         placeholder="Add an event note (feedback, outcome, follow-up)..."
-        onAdd={(content) => ats.addEventNote(ev.id, content)}
-        onUpdate={(noteId, content) => ats.updateEventNote(ev.id, noteId, content)}
+        enablePinning={true}
+        onAdd={(content, _appId, pinned) => ats.addEventNote(ev.id, content, pinned)}
+        onUpdate={(noteId, content, _appId, pinned) => ats.updateEventNote(ev.id, noteId, content, pinned)}
         onDelete={(noteId) => ats.deleteEventNote(ev.id, noteId)}
       />
     </div>

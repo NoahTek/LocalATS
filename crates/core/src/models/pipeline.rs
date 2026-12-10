@@ -1,10 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum StageType {
     Applied,
+    #[default]
     Screening,
     Interview,
     Shortlisted,
@@ -13,23 +14,18 @@ pub enum StageType {
     Rejected,
 }
 
-impl Default for StageType {
-    fn default() -> Self {
-        StageType::Screening
-    }
-}
-
-impl ToString for StageType {
-    fn to_string(&self) -> String {
-        match self {
-            StageType::Applied => "applied".to_string(),
-            StageType::Screening => "screening".to_string(),
-            StageType::Interview => "interview".to_string(),
-            StageType::Shortlisted => "shortlisted".to_string(),
-            StageType::Offer => "offer".to_string(),
-            StageType::Hired => "hired".to_string(),
-            StageType::Rejected => "rejected".to_string(),
-        }
+impl std::fmt::Display for StageType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            StageType::Applied => "applied",
+            StageType::Screening => "screening",
+            StageType::Interview => "interview",
+            StageType::Shortlisted => "shortlisted",
+            StageType::Offer => "offer",
+            StageType::Hired => "hired",
+            StageType::Rejected => "rejected",
+        };
+        f.write_str(s)
     }
 }
 

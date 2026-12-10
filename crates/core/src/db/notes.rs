@@ -5,7 +5,7 @@ use crate::models::{CandidateNote, ClientNote, JobNote};
 
 use super::Database;
 
-type EntityNoteRow = (i64, i64, String, chrono::DateTime<chrono::Utc>);
+type EntityNoteRow = (i64, i64, String, bool, chrono::DateTime<chrono::Utc>);
 
 impl Database {
     pub fn add_note(
@@ -121,14 +121,17 @@ impl Database {
         fk_col: &str,
         entity_id: i64,
         content: &str,
-    ) -> Result<(i64, i64, String, chrono::DateTime<chrono::Utc>)> {
+        pinned: bool,
+    ) -> Result<EntityNoteRow> {
         let conn = self.write_conn();
-        let insert_sql = format!("INSERT INTO {table} ({fk_col}, content) VALUES (?1, ?2)");
-        conn.execute(&insert_sql, params![entity_id, content])?;
+        let insert_sql = format!("INSERT INTO {table} ({fk_col}, content, pinned) VALUES (?1, ?2, ?3)");
+        conn.execute(&insert_sql, params![entity_id, content, pinned as i64])?;
         let id = conn.last_insert_rowid();
-        let select_sql = format!("SELECT id, {fk_col}, content, created_at FROM {table} WHERE id = ?1");
+        let select_sql = format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1");
         let mut stmt = conn.prepare(&select_sql)?;
-        let row = stmt.query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let row = stmt.query_row(params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?))
+        })?;
         Ok(row)
     }
 
@@ -138,16 +141,19 @@ impl Database {
         fk_col: &str,
         note_id: i64,
         content: &str,
-    ) -> Result<(i64, i64, String, chrono::DateTime<chrono::Utc>)> {
+        pinned: bool,
+    ) -> Result<EntityNoteRow> {
         let conn = self.write_conn();
-        let update_sql = format!("UPDATE {table} SET content = ?1 WHERE id = ?2");
-        let affected = conn.execute(&update_sql, params![content, note_id])?;
+        let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2 WHERE id = ?3");
+        let affected = conn.execute(&update_sql, params![content, pinned as i64, note_id])?;
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
         }
-        let select_sql = format!("SELECT id, {fk_col}, content, created_at FROM {table} WHERE id = ?1");
+        let select_sql = format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1");
         let mut stmt = conn.prepare(&select_sql)?;
-        let row = stmt.query_row(params![note_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let row = stmt.query_row(params![note_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?))
+        })?;
         Ok(row)
     }
 
@@ -169,25 +175,27 @@ impl Database {
     ) -> Result<Vec<EntityNoteRow>> {
         let conn = self.read_conn();
         let select_sql = format!(
-            "SELECT id, {fk_col}, content, created_at FROM {table} WHERE {fk_col} = ?1 ORDER BY created_at DESC, id DESC"
+            "SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE {fk_col} = ?1 ORDER BY pinned DESC, created_at DESC, id DESC"
         );
         let mut stmt = conn.prepare(&select_sql)?;
         let rows = stmt
-            .query_map(params![entity_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map(params![entity_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
-    pub fn add_client_note(&self, client_id: i64, content: &str) -> Result<ClientNote> {
-        let (id, client_id, content, created_at) =
-            self.insert_entity_note("client_notes", "client_id", client_id, content)?;
-        Ok(ClientNote { id, client_id, content, created_at })
+    pub fn add_client_note(&self, client_id: i64, content: &str, pinned: bool) -> Result<ClientNote> {
+        let (id, client_id, content, pinned, created_at) =
+            self.insert_entity_note("client_notes", "client_id", client_id, content, pinned)?;
+        Ok(ClientNote { id, client_id, content, pinned, created_at })
     }
 
-    pub fn update_client_note(&self, note_id: i64, content: &str) -> Result<ClientNote> {
-        let (id, client_id, content, created_at) =
-            self.update_entity_note("client_notes", "client_id", note_id, content)?;
-        Ok(ClientNote { id, client_id, content, created_at })
+    pub fn update_client_note(&self, note_id: i64, content: &str, pinned: bool) -> Result<ClientNote> {
+        let (id, client_id, content, pinned, created_at) =
+            self.update_entity_note("client_notes", "client_id", note_id, content, pinned)?;
+        Ok(ClientNote { id, client_id, content, pinned, created_at })
     }
 
     pub fn delete_client_note(&self, note_id: i64) -> Result<()> {
@@ -198,25 +206,26 @@ impl Database {
         let rows = self.list_entity_notes("client_notes", "client_id", client_id)?;
         Ok(rows
             .into_iter()
-            .map(|(id, client_id, content, created_at)| ClientNote {
+            .map(|(id, client_id, content, pinned, created_at)| ClientNote {
                 id,
                 client_id,
                 content,
+                pinned,
                 created_at,
             })
             .collect())
     }
 
-    pub fn add_job_note(&self, job_id: i64, content: &str) -> Result<JobNote> {
-        let (id, job_id, content, created_at) =
-            self.insert_entity_note("job_notes", "job_id", job_id, content)?;
-        Ok(JobNote { id, job_id, content, created_at })
+    pub fn add_job_note(&self, job_id: i64, content: &str, pinned: bool) -> Result<JobNote> {
+        let (id, job_id, content, pinned, created_at) =
+            self.insert_entity_note("job_notes", "job_id", job_id, content, pinned)?;
+        Ok(JobNote { id, job_id, content, pinned, created_at })
     }
 
-    pub fn update_job_note(&self, note_id: i64, content: &str) -> Result<JobNote> {
-        let (id, job_id, content, created_at) =
-            self.update_entity_note("job_notes", "job_id", note_id, content)?;
-        Ok(JobNote { id, job_id, content, created_at })
+    pub fn update_job_note(&self, note_id: i64, content: &str, pinned: bool) -> Result<JobNote> {
+        let (id, job_id, content, pinned, created_at) =
+            self.update_entity_note("job_notes", "job_id", note_id, content, pinned)?;
+        Ok(JobNote { id, job_id, content, pinned, created_at })
     }
 
     pub fn delete_job_note(&self, note_id: i64) -> Result<()> {
@@ -227,10 +236,11 @@ impl Database {
         let rows = self.list_entity_notes("job_notes", "job_id", job_id)?;
         Ok(rows
             .into_iter()
-            .map(|(id, job_id, content, created_at)| JobNote {
+            .map(|(id, job_id, content, pinned, created_at)| JobNote {
                 id,
                 job_id,
                 content,
+                pinned,
                 created_at,
             })
             .collect())

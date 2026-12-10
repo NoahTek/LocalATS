@@ -646,22 +646,22 @@ class AtsStore {
     );
   }
 
-  async addClientNote(clientId: number, content: string) {
+  async addClientNote(clientId: number, content: string, pinned = false) {
     await this.runAction(
       "Failed to save client note",
       async () => {
-        await api.addClientNote(clientId, content);
+        await api.addClientNote(clientId, content, pinned);
         this.clientNotesCache = { ...this.clientNotesCache, [clientId]: await api.listClientNotes(clientId) };
       },
       { successMessage: "Client note saved." }
     );
   }
 
-  async updateClientNote(clientId: number, noteId: number, content: string) {
+  async updateClientNote(clientId: number, noteId: number, content: string, pinned = false) {
     await this.runAction(
       "Failed to update client note",
       async () => {
-        await api.updateClientNote(noteId, content);
+        await api.updateClientNote(noteId, content, pinned);
         this.clientNotesCache = { ...this.clientNotesCache, [clientId]: await api.listClientNotes(clientId) };
       },
       { successMessage: "Client note updated." }
@@ -679,22 +679,22 @@ class AtsStore {
     );
   }
 
-  async addJobNote(jobId: number, content: string) {
+  async addJobNote(jobId: number, content: string, pinned = false) {
     await this.runAction(
       "Failed to save job note",
       async () => {
-        await api.addJobNote(jobId, content);
+        await api.addJobNote(jobId, content, pinned);
         this.jobNotesCache = { ...this.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
       },
       { successMessage: "Job note saved." }
     );
   }
 
-  async updateJobNote(jobId: number, noteId: number, content: string) {
+  async updateJobNote(jobId: number, noteId: number, content: string, pinned = false) {
     await this.runAction(
       "Failed to update job note",
       async () => {
-        await api.updateJobNote(noteId, content);
+        await api.updateJobNote(noteId, content, pinned);
         this.jobNotesCache = { ...this.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
       },
       { successMessage: "Job note updated." }
@@ -1008,19 +1008,14 @@ class AtsStore {
     }
   }
 
-  async addEventNote(eventId: number, content: string) {
-    const note = await api.addEventNote(eventId, content);
-    const existing = this.eventNotesCache[eventId] ?? [];
-    this.eventNotesCache = { ...this.eventNotesCache, [eventId]: [note, ...existing] };
+  async addEventNote(eventId: number, content: string, pinned = false) {
+    await api.addEventNote(eventId, content, pinned);
+    this.eventNotesCache = { ...this.eventNotesCache, [eventId]: await api.listEventNotes(eventId) };
   }
 
-  async updateEventNote(eventId: number, noteId: number, content: string) {
-    const updated = await api.updateEventNote(noteId, content);
-    const existing = this.eventNotesCache[eventId] ?? [];
-    this.eventNotesCache = {
-      ...this.eventNotesCache,
-      [eventId]: existing.map((n) => (n.id === noteId ? updated : n)),
-    };
+  async updateEventNote(eventId: number, noteId: number, content: string, pinned = false) {
+    await api.updateEventNote(noteId, content, pinned);
+    this.eventNotesCache = { ...this.eventNotesCache, [eventId]: await api.listEventNotes(eventId) };
   }
 
   async deleteEventNote(eventId: number, noteId: number) {

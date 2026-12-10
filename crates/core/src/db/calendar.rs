@@ -290,14 +290,15 @@ impl Database {
     pub fn list_event_notes(&self, calendar_event_id: i64) -> Result<Vec<EventNote>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, calendar_event_id, content, created_at FROM event_notes WHERE calendar_event_id = ?1 ORDER BY created_at DESC, id DESC",
+            "SELECT id, calendar_event_id, content, pinned, created_at FROM event_notes WHERE calendar_event_id = ?1 ORDER BY pinned DESC, created_at DESC, id DESC",
         )?;
         let rows = stmt.query_map(params![calendar_event_id], |row| {
             Ok(EventNote {
                 id: row.get(0)?,
                 calendar_event_id: row.get(1)?,
                 content: row.get(2)?,
-                created_at: row.get(3)?,
+                pinned: row.get::<_, i64>(3)? != 0,
+                created_at: row.get(4)?,
             })
         })?;
         let mut out = Vec::new();
@@ -307,54 +308,56 @@ impl Database {
         Ok(out)
     }
 
-    pub fn add_event_note(&self, calendar_event_id: i64, content: &str) -> Result<EventNote> {
+    pub fn add_event_note(&self, calendar_event_id: i64, content: &str, pinned: bool) -> Result<EventNote> {
         let trimmed = content.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Note content cannot be empty");
         }
         let conn = self.write_conn();
         conn.execute(
-            "INSERT INTO event_notes (calendar_event_id, content) VALUES (?1, ?2)",
-            params![calendar_event_id, trimmed],
+            "INSERT INTO event_notes (calendar_event_id, content, pinned) VALUES (?1, ?2, ?3)",
+            params![calendar_event_id, trimmed, pinned as i64],
         )?;
         let id = conn.last_insert_rowid();
         let note = conn.query_row(
-            "SELECT id, calendar_event_id, content, created_at FROM event_notes WHERE id = ?1",
+            "SELECT id, calendar_event_id, content, pinned, created_at FROM event_notes WHERE id = ?1",
             params![id],
             |row| {
                 Ok(EventNote {
                     id: row.get(0)?,
                     calendar_event_id: row.get(1)?,
                     content: row.get(2)?,
-                    created_at: row.get(3)?,
+                    pinned: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
                 })
             },
         )?;
         Ok(note)
     }
 
-    pub fn update_event_note(&self, note_id: i64, content: &str) -> Result<EventNote> {
+    pub fn update_event_note(&self, note_id: i64, content: &str, pinned: bool) -> Result<EventNote> {
         let trimmed = content.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Note content cannot be empty");
         }
         let conn = self.write_conn();
         let affected = conn.execute(
-            "UPDATE event_notes SET content = ?1 WHERE id = ?2",
-            params![trimmed, note_id],
+            "UPDATE event_notes SET content = ?1, pinned = ?2 WHERE id = ?3",
+            params![trimmed, pinned as i64, note_id],
         )?;
         if affected == 0 {
             anyhow::bail!("Event note {} not found", note_id);
         }
         let note = conn.query_row(
-            "SELECT id, calendar_event_id, content, created_at FROM event_notes WHERE id = ?1",
+            "SELECT id, calendar_event_id, content, pinned, created_at FROM event_notes WHERE id = ?1",
             params![note_id],
             |row| {
                 Ok(EventNote {
                     id: row.get(0)?,
                     calendar_event_id: row.get(1)?,
                     content: row.get(2)?,
-                    created_at: row.get(3)?,
+                    pinned: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
                 })
             },
         )?;

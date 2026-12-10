@@ -15,16 +15,16 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-test("defaults to Everforest Dark with no accent override", () => {
+test("defaults to Catppuccin Dark with no accent override", () => {
   assert.deepEqual(DEFAULT_THEME_CONFIG, {
-    preset: "everforest",
+    preset: "catppuccin",
     mode: "dark",
     accentOverride: null,
   });
-  assert.equal(getPresetMeta("everforest").isDefault, true);
+  assert.equal(getPresetMeta("catppuccin").isDefault, true);
 });
 
-test("exposes all 5 presets with valid dark and light preview palettes", () => {
+test("exposes all 7 presets with valid dark and light preview palettes", () => {
   const ids = THEME_PRESETS.map((p) => p.id);
   assert.deepEqual(ids, [
     "everforest",
@@ -32,6 +32,8 @@ test("exposes all 5 presets with valid dark and light preview palettes", () => {
     "catppuccin",
     "rose-pine",
     "tokyo-night",
+    "nord",
+    "dracula",
   ]);
 
   for (const preset of THEME_PRESETS) {

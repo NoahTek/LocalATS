@@ -105,7 +105,7 @@
           <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Account Summary
           </div>
-          <p class="whitespace-pre-wrap text-xs leading-relaxed text-subtext-1">{client.notes}</p>
+          <p class="whitespace-pre-wrap [overflow-wrap:anywhere] text-xs leading-relaxed text-subtext-1">{client.notes}</p>
         </div>
       {/if}
 
@@ -161,8 +161,9 @@
         placeholder="Add call log, contract terms, stakeholder notes..."
         entityKey={client.id}
         {notes}
-        onAdd={(content) => ats.addClientNote(client.id, content)}
-        onUpdate={(noteId, content) => ats.updateClientNote(client.id, noteId, content)}
+        enablePinning={true}
+        onAdd={(content, _appId, pinned) => ats.addClientNote(client.id, content, pinned)}
+        onUpdate={(noteId, content, _appId, pinned) => ats.updateClientNote(client.id, noteId, content, pinned)}
         onDelete={(noteId) => ats.deleteClientNote(client.id, noteId)}
       />
     </div>

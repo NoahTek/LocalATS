@@ -48,5 +48,6 @@ pub struct ClientNote {
     pub id: i64,
     pub client_id: i64,
     pub content: String,
+    pub pinned: bool,
     pub created_at: DateTime<Utc>,
 }

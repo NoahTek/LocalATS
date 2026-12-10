@@ -278,7 +278,7 @@
               {/if}
             </div>
           {/if}
-          <p class="whitespace-pre-wrap text-subtext-1">{note.content}</p>
+          <p class="whitespace-pre-wrap [overflow-wrap:anywhere] text-subtext-1">{note.content}</p>
           <div class="mt-1.5 flex items-center justify-between text-[0.625rem] text-overlay-0">
             <span>{formatTimestamp(note.created_at)}</span>
             <div class="flex items-center gap-2">

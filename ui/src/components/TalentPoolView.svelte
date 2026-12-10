@@ -546,44 +546,82 @@
 
 {#if candidateContextMenu}
   {@const menu = candidateContextMenu}
+  {@const isBulkContext = selectedIds.size > 1 && selectedIds.has(menu.candidateId)}
+  {@const bulkIds = isBulkContext ? Array.from(selectedIds) : []}
   {@const targetCandidate = ats.talentPool.find((c) => c.id === menu.candidateId)}
   <ContextMenu
     x={menu.x}
     y={menu.y}
-    items={[
-      {
-        label: "Edit Candidate",
-        icon: "edit",
-        onClick: () => {
-          void ats.openCandidateEditModal(menu.candidateId);
-        },
-      },
-      {
-        label: "Submit to Job",
-        icon: "submit",
-        onClick: () => {
-          ats.submitModal = {
-            candidateId: menu.candidateId,
-            candidateName: targetCandidate ? fullName(targetCandidate) : "Candidate",
-          };
-        },
-      },
-      {
-        label: "Add Note",
-        icon: "note",
-        onClick: () => {
-          void ats.openCandidateTab(menu.candidateId, { focus: true, expand: true, focusNote: true });
-        },
-      },
-      {
-        label: "Delete Candidate",
-        icon: "delete",
-        danger: true,
-        onClick: () => {
-          void ats.deleteCandidate(menu.candidateId);
-        },
-      },
-    ]}
+    items={isBulkContext
+      ? [
+          {
+            label: `Submit ${bulkIds.length} Candidates to Job`,
+            icon: "submit",
+            onClick: () => {
+              ats.submitModal = {
+                candidateId: bulkIds[0],
+                candidateIds: bulkIds,
+                candidateName: `${bulkIds.length} selected candidates`,
+              };
+            },
+          },
+          {
+            label: `Bulk Edit ${bulkIds.length} Candidates`,
+            icon: "edit",
+            onClick: () => {
+              showBulkEditModal = true;
+            },
+          },
+          {
+            label: `Export ${bulkIds.length} Candidates (CSV)`,
+            icon: "note",
+            onClick: () => {
+              void exportSelectedCsv();
+            },
+          },
+          {
+            label: `Delete ${bulkIds.length} Candidates`,
+            icon: "delete",
+            danger: true,
+            onClick: () => {
+              confirmBulkDelete = true;
+            },
+          },
+        ]
+      : [
+          {
+            label: "Edit Candidate",
+            icon: "edit",
+            onClick: () => {
+              void ats.openCandidateEditModal(menu.candidateId);
+            },
+          },
+          {
+            label: "Submit to Job",
+            icon: "submit",
+            onClick: () => {
+              ats.submitModal = {
+                candidateId: menu.candidateId,
+                candidateName: targetCandidate ? fullName(targetCandidate) : "Candidate",
+              };
+            },
+          },
+          {
+            label: "Add Note",
+            icon: "note",
+            onClick: () => {
+              void ats.openCandidateTab(menu.candidateId, { focus: true, expand: true, focusNote: true });
+            },
+          },
+          {
+            label: "Delete Candidate",
+            icon: "delete",
+            danger: true,
+            onClick: () => {
+              void ats.deleteCandidate(menu.candidateId);
+            },
+          },
+        ]}
     onClose={() => (candidateContextMenu = null)}
   />
 {/if}

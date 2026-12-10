@@ -79,7 +79,8 @@ pub(crate) async fn add_client_note(
 ) -> Result<Json<ClientNote>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || {
-        ats::add_client_note(&db, client_id, &body.content).map_err(ApiError::bad_request)
+        ats::add_client_note(&db, client_id, &body.content, body.pinned.unwrap_or(false))
+            .map_err(ApiError::bad_request)
     })
     .await?;
     Ok(Json(res))
@@ -92,7 +93,8 @@ pub(crate) async fn update_client_note(
 ) -> Result<Json<ClientNote>, ApiError> {
     let db = state.db.clone();
     let res = run_blocking(move || {
-        ats::update_client_note(&db, note_id, &body.content).map_err(map_ats_err)
+        ats::update_client_note(&db, note_id, &body.content, body.pinned.unwrap_or(false))
+            .map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))

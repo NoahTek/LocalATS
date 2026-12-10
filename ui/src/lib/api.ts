@@ -335,6 +335,7 @@ export interface ClientNote {
   id: number;
   client_id: number;
   content: string;
+  pinned?: boolean;
   created_at: string;
 }
 
@@ -342,6 +343,7 @@ export interface JobNote {
   id: number;
   job_id: number;
   content: string;
+  pinned?: boolean;
   created_at: string;
 }
 
@@ -696,15 +698,15 @@ export const api = {
       ? tauriInvoke<ClientNote[]>("list_client_notes", { clientId })
       : apiFetch<ClientNote[]>(`/api/clients/${clientId}/notes`),
 
-  addClientNote: (clientId: number, content: string) =>
+  addClientNote: (clientId: number, content: string, pinned = false) =>
     isTauri
-      ? tauriInvoke<ClientNote>("add_client_note", { clientId, content })
-      : apiJson<ClientNote>(`/api/clients/${clientId}/notes`, "POST", { content }),
+      ? tauriInvoke<ClientNote>("add_client_note", { clientId, content, pinned })
+      : apiJson<ClientNote>(`/api/clients/${clientId}/notes`, "POST", { content, pinned }),
 
-  updateClientNote: (noteId: number, content: string) =>
+  updateClientNote: (noteId: number, content: string, pinned = false) =>
     isTauri
-      ? tauriInvoke<ClientNote>("update_client_note", { noteId, content })
-      : apiJson<ClientNote>(`/api/client-notes/${noteId}`, "PATCH", { content }),
+      ? tauriInvoke<ClientNote>("update_client_note", { noteId, content, pinned })
+      : apiJson<ClientNote>(`/api/client-notes/${noteId}`, "PATCH", { content, pinned }),
 
   deleteClientNote: (noteId: number) =>
     isTauri
@@ -716,15 +718,15 @@ export const api = {
       ? tauriInvoke<JobNote[]>("list_job_notes", { jobId })
       : apiFetch<JobNote[]>(`/api/jobs/${jobId}/notes`),
 
-  addJobNote: (jobId: number, content: string) =>
+  addJobNote: (jobId: number, content: string, pinned = false) =>
     isTauri
-      ? tauriInvoke<JobNote>("add_job_note", { jobId, content })
-      : apiJson<JobNote>(`/api/jobs/${jobId}/notes`, "POST", { content }),
+      ? tauriInvoke<JobNote>("add_job_note", { jobId, content, pinned })
+      : apiJson<JobNote>(`/api/jobs/${jobId}/notes`, "POST", { content, pinned }),
 
-  updateJobNote: (noteId: number, content: string) =>
+  updateJobNote: (noteId: number, content: string, pinned = false) =>
     isTauri
-      ? tauriInvoke<JobNote>("update_job_note", { noteId, content })
-      : apiJson<JobNote>(`/api/job-notes/${noteId}`, "PATCH", { content }),
+      ? tauriInvoke<JobNote>("update_job_note", { noteId, content, pinned })
+      : apiJson<JobNote>(`/api/job-notes/${noteId}`, "PATCH", { content, pinned }),
 
   deleteJobNote: (noteId: number) =>
     isTauri
@@ -867,15 +869,15 @@ export const api = {
       ? tauriInvoke<EventNote[]>("list_event_notes", { eventId })
       : apiFetch<EventNote[]>(`/api/calendar-events/${eventId}/notes`),
 
-  addEventNote: (eventId: number, content: string) =>
+  addEventNote: (eventId: number, content: string, pinned = false) =>
     isTauri
-      ? tauriInvoke<EventNote>("add_event_note", { eventId, content })
-      : apiJson<EventNote>(`/api/calendar-events/${eventId}/notes`, "POST", { content }),
+      ? tauriInvoke<EventNote>("add_event_note", { eventId, content, pinned })
+      : apiJson<EventNote>(`/api/calendar-events/${eventId}/notes`, "POST", { content, pinned }),
 
-  updateEventNote: (noteId: number, content: string) =>
+  updateEventNote: (noteId: number, content: string, pinned = false) =>
     isTauri
-      ? tauriInvoke<EventNote>("update_event_note", { noteId, content })
-      : apiJson<EventNote>(`/api/event-notes/${noteId}`, "PATCH", { content }),
+      ? tauriInvoke<EventNote>("update_event_note", { noteId, content, pinned })
+      : apiJson<EventNote>(`/api/event-notes/${noteId}`, "PATCH", { content, pinned }),
 
   deleteEventNote: (noteId: number) =>
     isTauri
@@ -989,6 +991,7 @@ export interface EventNote {
   id: number;
   calendar_event_id: number;
   content: string;
+  pinned?: boolean;
   created_at: string;
 }
 

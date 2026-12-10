@@ -150,9 +150,10 @@ pub fn add_client_note(
     db: &Database,
     client_id: i64,
     content: &str,
+    pinned: bool,
 ) -> Result<ClientNote, String> {
     let trimmed = validate_note_content(content)?;
-    db.add_client_note(client_id, trimmed).map_err(err_str)
+    db.add_client_note(client_id, trimmed, pinned).map_err(err_str)
 }
 
 /// Validate and update an existing client note.
@@ -160,9 +161,10 @@ pub fn update_client_note(
     db: &Database,
     note_id: i64,
     content: &str,
+    pinned: bool,
 ) -> Result<ClientNote, String> {
     let trimmed = validate_note_content(content)?;
-    db.update_client_note(note_id, trimmed).map_err(err_str)
+    db.update_client_note(note_id, trimmed, pinned).map_err(err_str)
 }
 
 /// Validate and append a timestamped note for a job requisition.
@@ -170,9 +172,10 @@ pub fn add_job_note(
     db: &Database,
     job_id: i64,
     content: &str,
+    pinned: bool,
 ) -> Result<JobNote, String> {
     let trimmed = validate_note_content(content)?;
-    db.add_job_note(job_id, trimmed).map_err(err_str)
+    db.add_job_note(job_id, trimmed, pinned).map_err(err_str)
 }
 
 /// Validate and update an existing job note.
@@ -180,9 +183,10 @@ pub fn update_job_note(
     db: &Database,
     note_id: i64,
     content: &str,
+    pinned: bool,
 ) -> Result<JobNote, String> {
     let trimmed = validate_note_content(content)?;
-    db.update_job_note(note_id, trimmed).map_err(err_str)
+    db.update_job_note(note_id, trimmed, pinned).map_err(err_str)
 }
 
 /// Normalize and update a client account.

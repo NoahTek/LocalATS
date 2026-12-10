@@ -23,6 +23,7 @@
   type ViewMode = "week" | "month" | "agenda";
 
   let viewMode = $state<ViewMode>("week");
+  let showAgendaNotes = $state(false);
   let anchorDate = $state(new Date());
   let typeFilter = $state<CalendarEventType | "all">("all");
   let clientFilter = $state<string>("all");
@@ -318,6 +319,13 @@
     </div>
 
     <div class="flex items-center gap-2.5">
+      {#if viewMode === "agenda"}
+        <label class="flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-0 bg-base px-2.5 py-1 text-xs text-subtext-1 hover:border-surface-1">
+          <input type="checkbox" bind:checked={showAgendaNotes} class="size-3 accent-blue" />
+          <span>Notes</span>
+        </label>
+      {/if}
+
       <div class="flex items-center rounded-md border border-surface-1 bg-base p-0.5 text-xs">
         {#each ["week", "month", "agenda"] as mode (mode)}
           <button
@@ -454,6 +462,7 @@
       {:else}
         <CalendarAgendaView
           {agendaGroups}
+          showNotes={showAgendaNotes}
           onContextMenu={openEventContextMenu}
         />
       {/if}

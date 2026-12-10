@@ -122,6 +122,18 @@ impl Database {
             [],
         );
         let _ = conn.execute(
+            "ALTER TABLE client_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE job_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE event_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
             "ALTER TABLE candidate_profiles ADD COLUMN location TEXT",
             [],
         );

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="everforest" data-mode="dark" class="dark">
+<html lang="en" data-theme="catppuccin" data-mode="dark" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -10,8 +10,8 @@
           const raw = localStorage.getItem("localats-theme");
           if (!raw) return;
           const cfg = JSON.parse(raw);
-          const presets = ["everforest", "gruvbox", "catppuccin", "rose-pine", "tokyo-night"];
-          const preset = presets.includes(cfg?.preset) ? cfg.preset : "everforest";
+          const presets = ["everforest", "gruvbox", "catppuccin", "rose-pine", "tokyo-night", "nord", "dracula"];
+          const preset = presets.includes(cfg?.preset) ? cfg.preset : "catppuccin";
           const mode = cfg?.mode === "light" || cfg?.mode === "dark" || cfg?.mode === "system" ? cfg.mode : "dark";
           const resolved =
             mode === "system"
@@ -34,7 +34,7 @@
             root.style.setProperty("--color-on-accent", lum > 0.38 ? "#1a1d1f" : "#faf8f5");
           }
         } catch {
-          // Ignore malformed theme storage and keep default Everforest Dark
+          // Ignore malformed theme storage and keep default Catppuccin Dark
         }
       })();
     </script>

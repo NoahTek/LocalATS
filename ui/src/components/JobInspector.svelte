@@ -212,7 +212,7 @@
           <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
             Description
           </div>
-          <p class="whitespace-pre-wrap text-xs leading-relaxed text-subtext-1">
+          <p class="whitespace-pre-wrap [overflow-wrap:anywhere] text-xs leading-relaxed text-subtext-1">
             {job.description}
           </p>
         </div>
@@ -278,8 +278,9 @@
         placeholder="Add hiring manager feedback, intake notes, compensation flexibility..."
         entityKey={job.id}
         {notes}
-        onAdd={(content) => ats.addJobNote(job.id, content)}
-        onUpdate={(noteId, content) => ats.updateJobNote(job.id, noteId, content)}
+        enablePinning={true}
+        onAdd={(content, _appId, pinned) => ats.addJobNote(job.id, content, pinned)}
+        onUpdate={(noteId, content, _appId, pinned) => ats.updateJobNote(job.id, noteId, content, pinned)}
         onDelete={(noteId) => ats.deleteJobNote(job.id, noteId)}
       />
     </div>

@@ -150,5 +150,6 @@ pub struct EventNote {
     pub id: i64,
     pub calendar_event_id: i64,
     pub content: String,
+    pub pinned: bool,
     pub created_at: DateTime<Utc>,
 }

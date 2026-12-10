@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Calendar as CalendarIcon, Plus } from "@lucide/svelte";
-  import type { CalendarEventItem } from "../lib/api";
+  import CardNotesPreview from "./CardNotesPreview.svelte";
+  import EntityCard from "./EntityCard.svelte";
+  import { api, type CalendarEventItem } from "../lib/api";
   import {
     formatTime,
     typeBadgeClass,
@@ -11,10 +13,23 @@
 
   interface Props {
     agendaGroups: { key: string; date: Date; items: CalendarEventItem[] }[];
+    showNotes?: boolean;
     onContextMenu: (e: MouseEvent, ev: CalendarEventItem) => void;
   }
 
-  let { agendaGroups, onContextMenu }: Props = $props();
+  let { agendaGroups, showNotes = false, onContextMenu }: Props = $props();
+
+  $effect(() => {
+    if (!showNotes) return;
+    const ids = agendaGroups.flatMap((g) => g.items.map((ev) => ev.id));
+    for (const id of ids) {
+      if (!(id in ats.eventNotesCache)) {
+        void api.listEventNotes(id).then((notes) => {
+          ats.eventNotesCache = { ...ats.eventNotesCache, [id]: notes };
+        });
+      }
+    }
+  });
 </script>
 
 {#if agendaGroups.length === 0}
@@ -44,15 +59,13 @@
             day: "numeric",
           }).format(group.date)}
         </div>
-        <div class="divide-y divide-surface-0">
+        <div class="space-y-2 p-3">
           {#each group.items as ev (ev.id)}
-            <button
-              type="button"
+            <EntityCard
+              selected={ats.inspectedEventId === ev.id}
               ondblclick={() => ats.openEventTab(ev, { focus: true })}
               oncontextmenu={(e) => onContextMenu(e, ev)}
-              class={`flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-surface-0/40 ${
-                ats.inspectedEventId === ev.id ? "bg-surface-0/70" : ""
-              }`}
+              class="flex w-full items-center justify-between gap-3"
             >
               <div class="flex min-w-0 items-center gap-3">
                 <span class={`size-2 shrink-0 rounded-full ${typeDotClass[ev.event_type]}`}></span>
@@ -73,12 +86,26 @@
                       <span>• {ev.job_title}</span>
                     {/if}
                   </div>
+                  {#if ev.description?.trim()}
+                    <p class="mt-1.5 line-clamp-2 text-[0.6875rem] leading-relaxed text-subtext-1">
+                      {ev.description}
+                    </p>
+                  {/if}
+                  {#if showNotes}
+                    <CardNotesPreview
+                      notes={ats.eventNotesCache[ev.id] ?? []}
+                      onNoteClick={(noteId) => {
+                        ats.pendingScrollToNoteId = noteId;
+                        ats.openEventTab(ev, { focus: true });
+                      }}
+                    />
+                  {/if}
                 </div>
               </div>
               <span class={`shrink-0 rounded border px-2 py-0.5 text-[0.625rem] font-medium ${typeBadgeClass[ev.event_type]}`}>
                 {typeLabel[ev.event_type]}
               </span>
-            </button>
+            </EntityCard>
           {/each}
         </div>
       </div>

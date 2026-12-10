@@ -16,15 +16,29 @@ pub fn parse_candidate_metadata_with_aliases(
     file_name: &str,
     custom_aliases: &[crate::services::skills::CustomSkillAlias],
 ) -> ParsedResume {
+    let sections = super::segment_resume(raw_text);
     let email = extract_email(raw_text);
     let phone = extract_phone(raw_text);
     let linkedin_url = extract_linkedin(raw_text);
     let (first_name, last_name) = extract_name(raw_text, file_name);
-    let (current_title, current_company) = extract_experience_headline(raw_text);
+    let (current_title, current_company) = extract_experience_headline(raw_text, &sections);
+    let location = super::LocationDatabase::global().find_location(
+        raw_text,
+        &sections,
+        &first_name,
+        &last_name,
+    );
+    let educations =
+        super::EducationDatabase::global().extract_educations(raw_text, &sections);
+    let (experiences, total_experience_years) =
+        super::extract_experience_timeline(raw_text, file_name, &sections);
+    let additional_links = super::extract_links(raw_text, &sections);
+    let certifications = super::extract_certifications(raw_text, &sections, custom_aliases);
+    let languages = super::extract_languages(raw_text, &sections);
     let tags = crate::services::skills::SkillTaxonomy::global()
         .extract_skills_with_aliases(raw_text, custom_aliases);
 
-    ParsedResume {
+    let mut parsed = ParsedResume {
         first_name,
         last_name,
         email,
@@ -32,9 +46,19 @@ pub fn parse_candidate_metadata_with_aliases(
         linkedin_url,
         current_title,
         current_company,
+        location,
+        educations,
+        experiences,
+        total_experience_years,
+        additional_links,
+        certifications,
+        languages,
+        audit_flags: Vec::new(),
         tags,
         raw_text: raw_text.to_string(),
-    }
+    };
+    parsed.audit_flags = super::audit_parsed_resume(&parsed);
+    parsed
 }
 
 fn normalize_email_domain(raw: &str) -> String {
@@ -604,8 +628,11 @@ fn is_blank_placeholder(val: &str) -> bool {
         || matches!(lower.as_str(), "-" | "n/a" | "na" | "none" | "nil" | "not mentioned")
 }
 
-fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
-    let (mut found_title, mut found_company) = extract_experience_headline_raw(text);
+fn extract_experience_headline(
+    text: &str,
+    sections: &super::ResumeSections,
+) -> (Option<String>, Option<String>) {
+    let (mut found_title, mut found_company) = extract_experience_headline_raw(text, sections);
     if let Some(ref mut c) = found_company {
         if let Some(idx) = c.to_lowercase().find(" as an ") {
             let role = c[idx + 7..].trim().to_string();
@@ -631,7 +658,10 @@ fn extract_experience_headline(text: &str) -> (Option<String>, Option<String>) {
     )
 }
 
-fn extract_experience_headline_raw(text: &str) -> (Option<String>, Option<String>) {
+fn extract_experience_headline_raw(
+    text: &str,
+    sections: &super::ResumeSections,
+) -> (Option<String>, Option<String>) {
     let mut found_title = None;
     let mut found_company = None;
 
@@ -717,7 +747,7 @@ fn extract_experience_headline_raw(text: &str) -> (Option<String>, Option<String
     }
 
     // Tier 2: Experience-section first-entry parser
-    let exp_lines = extract_first_experience_lines(text);
+    let exp_lines: Vec<String> = sections.experience.iter().take(8).cloned().collect();
     for (idx, line) in exp_lines.iter().enumerate() {
         let clean = strip_trailing_date_range(line);
         if clean.is_empty() || clean.len() > 90 {
@@ -864,7 +894,7 @@ fn extract_experience_headline_raw(text: &str) -> (Option<String>, Option<String
     )
 }
 
-fn clean_headline_field(s: &str) -> String {
+pub(super) fn clean_headline_field(s: &str) -> String {
     // Collapse all whitespace (tabs, NBSP, multiple spaces) first
     let mut out = s.split_whitespace().collect::<Vec<_>>().join(" ");
 
@@ -944,61 +974,7 @@ fn clean_headline_field(s: &str) -> String {
         .to_string()
 }
 
-fn extract_first_experience_lines(text: &str) -> Vec<String> {
-    const EXP_HEADERS: &[&str] = &[
-        "work experience",
-        "professional experience",
-        "experience",
-        "employment",
-        "employment history",
-        "career history",
-        "work history",
-    ];
-    const STOP_HEADERS: &[&str] = &[
-        "education",
-        "academic",
-        "skills",
-        "key skills",
-        "technical skills",
-        "projects",
-        "certifications",
-        "personal",
-        "declaration",
-        "languages",
-    ];
-
-    let mut lines = Vec::new();
-    let mut in_exp = false;
-
-    for raw in text.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lower = trimmed.to_lowercase();
-        let clean_hdr = lower.trim_end_matches(':').trim();
-
-        if !in_exp {
-            if EXP_HEADERS.contains(&clean_hdr) {
-                in_exp = true;
-            }
-            continue;
-        }
-
-        if STOP_HEADERS.iter().any(|h| clean_hdr.starts_with(h)) {
-            break;
-        }
-
-        lines.push(trimmed.to_string());
-        if lines.len() >= 8 {
-            break;
-        }
-    }
-
-    lines
-}
-
-fn strip_trailing_date_range(s: &str) -> String {
+pub(super) fn strip_trailing_date_range(s: &str) -> String {
     // Strip trailing "(Aug 2016 - Aug 2017)" or "- Jan 2019 to Present"
     let mut out = s.trim().to_string();
     if let Some(idx) = out.rfind('(') {
@@ -1023,7 +999,7 @@ fn looks_like_date_range(s: &str) -> bool {
     has_month_or_year && has_sep
 }
 
-fn split_title_at_company(s: &str) -> Option<(String, String)> {
+pub(super) fn split_title_at_company(s: &str) -> Option<(String, String)> {
     for sep in [" at ", " @ "] {
         if let Some(idx) = s.to_lowercase().find(sep) {
             let left = s[..idx].trim().to_string();
@@ -1036,7 +1012,7 @@ fn split_title_at_company(s: &str) -> Option<(String, String)> {
     None
 }
 
-fn looks_like_company(s: &str) -> bool {
+pub(super) fn looks_like_company(s: &str) -> bool {
     let lower = s.to_lowercase();
     let words = s.split_whitespace().count();
     if words == 0 || words > 8 {
@@ -1095,7 +1071,7 @@ fn looks_like_company(s: &str) -> bool {
     })
 }
 
-fn looks_like_title(s: &str) -> bool {
+pub(super) fn looks_like_title(s: &str) -> bool {
     let lower = s.to_lowercase();
     let words = s.split_whitespace().count();
     if words == 0 || words > 7 {

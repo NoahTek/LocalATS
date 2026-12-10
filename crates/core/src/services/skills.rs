@@ -174,7 +174,8 @@ impl SkillTaxonomy {
         );
 
         // 2. Section-targeted extraction for dedicated Skills sections
-        for section_line in extract_skills_section_lines(text) {
+        let sections = crate::services::resume::segment_resume(text);
+        for section_line in sections.skills {
             let sec_tokens = tokenize_preserving_skills(&section_line);
             self.match_ngrams(
                 &sec_tokens,
@@ -424,92 +425,6 @@ fn contains_context_term(lower_text: &str, term: &str) -> bool {
         }
     }
     false
-}
-
-fn extract_skills_section_lines(text: &str) -> Vec<String> {
-    const SKILL_HEADERS: &[&str] = &[
-        "skills",
-        "key skills",
-        "technical skills",
-        "technical proficiency",
-        "core competencies",
-        "competencies",
-        "areas of expertise",
-    ];
-    const STOP_HEADERS: &[&str] = &[
-        "experience",
-        "work experience",
-        "professional experience",
-        "work history",
-        "employment",
-        "education",
-        "academic qualification",
-        "academic details",
-        "projects",
-        "summary",
-        "objective",
-        "career objective",
-        "certifications",
-        "achievements",
-        "declaration",
-        "personal details",
-        "personal information",
-        "personal profile",
-        "personal vitae",
-        "languages",
-        "linguistic abilities",
-        "extra-curricular activities",
-        "extracurricular activities",
-        "hobbies",
-        "interests",
-        "references",
-    ];
-
-    let mut lines = Vec::new();
-    let mut in_section = false;
-
-    for raw_line in text.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            in_section = false;
-            continue;
-        }
-        let lower = trimmed.to_lowercase();
-
-        // Inline header, e.g. "Key Skills: Rust, Python, Go"
-        if let Some((head, rest)) = lower.split_once(':') {
-            let head_clean = head.trim();
-            if SKILL_HEADERS.contains(&head_clean) {
-                let orig_rest = trimmed.split_once(':').map(|(_, r)| r.trim()).unwrap_or("");
-                if !orig_rest.is_empty() {
-                    lines.push(orig_rest.to_string());
-                }
-                in_section = orig_rest.is_empty();
-                continue;
-            }
-            if STOP_HEADERS.contains(&head_clean) {
-                in_section = false;
-                continue;
-            }
-            let _ = rest;
-        }
-
-        let clean_header = lower.trim_end_matches(':').trim();
-        if SKILL_HEADERS.contains(&clean_header) {
-            in_section = true;
-            continue;
-        }
-        if STOP_HEADERS.contains(&clean_header) {
-            in_section = false;
-            continue;
-        }
-
-        if in_section {
-            lines.push(trimmed.to_string());
-        }
-    }
-
-    lines
 }
 
 fn is_valid_open_vocab_skill(s: &str) -> bool {

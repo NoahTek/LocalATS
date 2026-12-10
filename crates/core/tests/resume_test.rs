@@ -86,6 +86,7 @@ fn test_search_token_normalization_and_fts() {
             source: Some("direct".to_string()),
             tags: Some("C++, Node.js".to_string()),
             notes: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -101,6 +102,7 @@ fn test_search_token_normalization_and_fts() {
             source: Some("direct".to_string()),
             tags: Some("Communication, SEO".to_string()),
             notes: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -307,6 +309,7 @@ fn test_skill_aliases_and_retag_all_candidates() {
             source: Some("direct".to_string()),
             tags: Some("stale noisy tag".to_string()),
             notes: None,
+            ..Default::default()
         })
         .expect("create profile");
 
@@ -322,6 +325,7 @@ fn test_skill_aliases_and_retag_all_candidates() {
             source: Some("direct".to_string()),
             tags: Some("postgres".to_string()),
             notes: None,
+            ..Default::default()
         })
         .expect("create manual profile");
 
@@ -409,5 +413,178 @@ fn test_zip_entry_exceeding_max_size_is_rejected() {
         preview.errors.iter().any(|e| e.contains("exceeds 25 MB limit")),
         "expected 25 MB limit error, got: {:?}",
         preview.errors
+    );
+}
+
+#[test]
+#[ignore]
+fn test_testdata_audit_report() {
+    use localats_core::services::resume::AuditSeverity;
+    use std::path::PathBuf;
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("testdata");
+
+    let mut files: Vec<String> = std::fs::read_dir(&testdata_dir)
+        .expect("read testdata dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    files.sort();
+
+    let preview = preview_resume_files(&db, &files);
+    let total = preview.items.len();
+
+    let mut has_name = 0usize;
+    let mut has_email = 0usize;
+    let mut has_phone = 0usize;
+    let mut has_loc = 0usize;
+    let mut has_edu = 0usize;
+    let mut has_exp_yrs = 0usize;
+    let mut has_skills = 0usize;
+    let mut warn_count = 0usize;
+    let mut total_score = 0u64;
+
+    println!("\n=== TESTDATA PARSE REPORT ({total} files) ===");
+    for item in &preview.items {
+        let name = format!("{} {}", item.first_name, item.last_name).trim().to_string();
+        let name_ok = !name.is_empty()
+            && !item
+                .audit_flags
+                .iter()
+                .any(|f| f.code == "placeholder_name" || f.code == "missing_name");
+        let email_ok = item.email.is_some();
+        let phone_ok = item.phone.is_some();
+        let loc_ok = item.location.is_some();
+        let edu_ok = !item.educations.is_empty();
+        let exp_ok = item.total_experience_years.is_some();
+        let skills_ok = !item.tags.trim().is_empty();
+
+        if name_ok { has_name += 1; }
+        if email_ok { has_email += 1; }
+        if phone_ok { has_phone += 1; }
+        if loc_ok { has_loc += 1; }
+        if edu_ok { has_edu += 1; }
+        if exp_ok { has_exp_yrs += 1; }
+        if skills_ok { has_skills += 1; }
+
+        let warns: Vec<&str> = item
+            .audit_flags
+            .iter()
+            .filter(|f| f.severity == AuditSeverity::Warning)
+            .map(|f| f.code.as_str())
+            .collect();
+        if !warns.is_empty() {
+            warn_count += 1;
+        }
+
+        // Weighted 100-pt completeness score:
+        // Name(15) + Email(20) + Phone(15) + Location(15) + Education(15) + ExpYears(10) + Skills(10)
+        let score = (if name_ok { 15 } else { 0 })
+            + (if email_ok { 20 } else { 0 })
+            + (if phone_ok { 15 } else { 0 })
+            + (if loc_ok { 15 } else { 0 })
+            + (if edu_ok { 15 } else { 0 })
+            + (if exp_ok { 10 } else { 0 })
+            + (if skills_ok { 10 } else { 0 });
+        total_score += score as u64;
+
+        println!(
+            "[{score:3}/100] {:36} | {:7} | {} | loc={:?} | edu={:?} | exp={:?} | warns={:?}",
+            item.file_name,
+            item.parse_method,
+            name,
+            item.location.as_deref().unwrap_or("-"),
+            item.highest_education.as_deref().unwrap_or("-"),
+            item.total_experience_years,
+            warns,
+        );
+    }
+
+    let avg_score = if total > 0 { total_score as f64 / total as f64 } else { 0.0 };
+    println!("\n=== SUMMARY ({total} files, {} errors) ===", preview.errors.len());
+    println!("Average Score : {avg_score:.1} / 100");
+    println!("Name (clean)  : {has_name}/{total}");
+    println!("Email         : {has_email}/{total}");
+    println!("Phone         : {has_phone}/{total}");
+    println!("Location      : {has_loc}/{total}");
+    println!("Education     : {has_edu}/{total}");
+    println!("Exp Years     : {has_exp_yrs}/{total}");
+    println!("Skills/Tags   : {has_skills}/{total}");
+    println!("With Warnings : {warn_count}/{total}");
+}
+
+#[test]
+#[ignore]
+fn test_commit_testdata_to_default_db() {
+    use localats_core::services::resume::{commit_reviewed_resumes, CommitResumeItem};
+    use std::path::PathBuf;
+
+    let db = Database::open_default().expect("open default db");
+    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("testdata");
+
+    let mut files: Vec<String> = std::fs::read_dir(&testdata_dir)
+        .expect("read testdata dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    files.sort();
+
+    let preview = preview_resume_files(&db, &files);
+    let commit_items: Vec<CommitResumeItem> = preview
+        .items
+        .into_iter()
+        .filter(|i| i.status != "error")
+        .map(|i| CommitResumeItem {
+            staged_path: i.staged_path,
+            file_name: i.file_name,
+            first_name: if i.first_name.trim().is_empty() {
+                "Candidate".to_string()
+            } else {
+                i.first_name
+            },
+            last_name: i.last_name,
+            email: i.email,
+            phone: i.phone,
+            linkedin_url: i.linkedin_url,
+            current_title: i.current_title,
+            current_company: i.current_company,
+            location: i.location,
+            highest_education: i.highest_education,
+            educations: i.educations,
+            experiences: i.experiences,
+            total_experience_years: i.total_experience_years,
+            additional_links: i.additional_links,
+            certifications: i.certifications,
+            languages: i.languages,
+            tags: if i.tags.trim().is_empty() {
+                None
+            } else {
+                Some(i.tags)
+            },
+            update_if_duplicate: true,
+            raw_text: Some(i.raw_text),
+            parse_method: Some(i.parse_method),
+        })
+        .collect();
+
+    let res = commit_reviewed_resumes(&db, &commit_items, None, None);
+    println!(
+        "\n=== COMMITTED TO DEFAULT DB ===\nsubmitted={}, created={}, updated={}, skipped={}, errors={:?}",
+        res.submitted, res.created, res.updated, res.skipped, res.errors
     );
 }

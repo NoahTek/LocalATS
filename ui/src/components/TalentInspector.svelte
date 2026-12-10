@@ -14,6 +14,7 @@
     UserRound,
     X,
   } from "@lucide/svelte";
+  import type { EducationEntry, ExperienceEntry } from "../lib/api";
   import { formatDate, formatSize, parseTags } from "../lib/format";
   import { ats, type InspectorTab } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
@@ -30,6 +31,22 @@
   const resumes = $derived(details?.resumes ?? []);
   const notes = $derived(details?.notes ?? []);
   const submissions = $derived(details?.submissions ?? []);
+
+  function parseJsonArray<T>(raw?: string | null): T[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  const educations = $derived(parseJsonArray<EducationEntry>(profile?.educations_json));
+  const experiences = $derived(parseJsonArray<ExperienceEntry>(profile?.experiences_json));
+  const additionalLinks = $derived(parseJsonArray<string>(profile?.additional_links_json));
+  const certifications = $derived(parseJsonArray<string>(profile?.certifications_json));
+  const languages = $derived(parseJsonArray<string>(profile?.languages_json));
 
   $effect(() => {
     void ats.selectedCandidateId;
@@ -269,6 +286,18 @@
                 <dd class="truncate text-blue">{profile.linkedin_url ?? "—"}</dd>
               </div>
               <div class="flex items-center justify-between gap-2">
+                <dt class="text-overlay-0">Location</dt>
+                <dd class="truncate text-subtext-1">{profile.location ?? "—"}</dd>
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <dt class="text-overlay-0">Experience</dt>
+                <dd class="text-subtext-1">
+                  {profile.total_experience_years != null
+                    ? `${profile.total_experience_years} yrs`
+                    : "—"}
+                </dd>
+              </div>
+              <div class="flex items-center justify-between gap-2">
                 <dt class="inline-flex items-center gap-1.5 text-overlay-0">
                   <Tag class="size-3" />
                   <span>Source</span>
@@ -281,6 +310,106 @@
               </div>
             </dl>
           </div>
+
+          {#if educations.length > 0 || profile.highest_education}
+            <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
+              <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+                Education
+              </div>
+              {#if educations.length > 0}
+                <ul class="space-y-1.5">
+                  {#each educations as edu}
+                    <li class="flex items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="font-medium text-text">{edu.canonical}</div>
+                        {#if edu.institution}
+                          <div class="truncate text-[0.6875rem] text-subtext-0">{edu.institution}</div>
+                        {/if}
+                      </div>
+                      {#if edu.graduation_year}
+                        <span class="shrink-0 text-[0.6875rem] text-overlay-0">{edu.graduation_year}</span>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <div class="text-text">{profile.highest_education}</div>
+              {/if}
+            </div>
+          {/if}
+
+          {#if experiences.length > 0}
+            <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
+              <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+                Work History
+              </div>
+              <ul class="space-y-1.5">
+                {#each experiences as exp}
+                  <li class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="font-medium text-text">
+                        {exp.title ?? exp.company ?? "Role"}
+                      </div>
+                      {#if exp.title && exp.company}
+                        <div class="truncate text-[0.6875rem] text-subtext-0">{exp.company}</div>
+                      {/if}
+                    </div>
+                    {#if exp.start_date || exp.end_date}
+                      <span class="shrink-0 text-[0.6875rem] text-overlay-0">
+                        {exp.start_date ?? "?"} – {exp.end_date ?? (exp.is_current ? "Present" : "?")}
+                      </span>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+
+          {#if additionalLinks.length > 0 || certifications.length > 0 || languages.length > 0}
+            <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs space-y-2">
+              {#if additionalLinks.length > 0}
+                <div>
+                  <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+                    Links
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    {#each additionalLinks as url}
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        class="truncate text-blue hover:underline"
+                      >
+                        {url}
+                      </a>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+              {#if certifications.length > 0}
+                <div>
+                  <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+                    Certifications
+                  </div>
+                  <div class="flex flex-wrap gap-1">
+                    {#each certifications as cert}
+                      <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.6875rem] text-subtext-1">
+                        {cert}
+                      </span>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+              {#if languages.length > 0}
+                <div>
+                  <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+                    Languages
+                  </div>
+                  <div class="text-subtext-1">{languages.join(", ")}</div>
+                </div>
+              {/if}
+            </div>
+          {/if}
         {/if}
 
         <!-- Skills -->

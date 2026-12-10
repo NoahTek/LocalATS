@@ -227,6 +227,15 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                         linkedin_url: None,
                         current_title: None,
                         current_company: None,
+                        location: None,
+                        highest_education: None,
+                        educations: Vec::new(),
+                        experiences: Vec::new(),
+                        total_experience_years: None,
+                        additional_links: Vec::new(),
+                        certifications: Vec::new(),
+                        languages: Vec::new(),
+                        audit_flags: Vec::new(),
                         tags: String::new(),
                         raw_text_len: raw_text.len(),
                         raw_text,
@@ -257,6 +266,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     status = "missing_email".to_string();
                 }
 
+                let highest_education = parsed.educations.first().map(|e| e.canonical.clone());
                 items.push(ResumePreviewItem {
                     id,
                     staged_path: file_path.to_string_lossy().to_string(),
@@ -268,6 +278,15 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     linkedin_url: parsed.linkedin_url,
                     current_title: parsed.current_title,
                     current_company: parsed.current_company,
+                    location: parsed.location,
+                    highest_education,
+                    educations: parsed.educations,
+                    experiences: parsed.experiences,
+                    total_experience_years: parsed.total_experience_years,
+                    additional_links: parsed.additional_links,
+                    certifications: parsed.certifications,
+                    languages: parsed.languages,
+                    audit_flags: parsed.audit_flags,
                     tags: parsed.tags.join(", "),
                     raw_text_len: raw_text.len(),
                     raw_text,
@@ -290,6 +309,15 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     linkedin_url: None,
                     current_title: None,
                     current_company: None,
+                    location: None,
+                    highest_education: None,
+                    educations: Vec::new(),
+                    experiences: Vec::new(),
+                    total_experience_years: None,
+                    additional_links: Vec::new(),
+                    certifications: Vec::new(),
+                    languages: Vec::new(),
+                    audit_flags: Vec::new(),
                     tags: String::new(),
                     raw_text: String::new(),
                     raw_text_len: 0,
@@ -342,6 +370,15 @@ pub fn reparse_staged_resume(
                     linkedin_url: None,
                     current_title: None,
                     current_company: None,
+                    location: None,
+                    highest_education: None,
+                    educations: Vec::new(),
+                    experiences: Vec::new(),
+                    total_experience_years: None,
+                    additional_links: Vec::new(),
+                    certifications: Vec::new(),
+                    languages: Vec::new(),
+                    audit_flags: Vec::new(),
                     tags: String::new(),
                     raw_text_len: raw_text.len(),
                     raw_text,
@@ -368,6 +405,7 @@ pub fn reparse_staged_resume(
                 status = "missing_email".to_string();
             }
 
+            let highest_education = parsed.educations.first().map(|e| e.canonical.clone());
             ResumePreviewItem {
                 id,
                 staged_path: staged_path.to_string(),
@@ -379,6 +417,15 @@ pub fn reparse_staged_resume(
                 linkedin_url: parsed.linkedin_url,
                 current_title: parsed.current_title,
                 current_company: parsed.current_company,
+                location: parsed.location,
+                highest_education,
+                educations: parsed.educations,
+                experiences: parsed.experiences,
+                total_experience_years: parsed.total_experience_years,
+                additional_links: parsed.additional_links,
+                certifications: parsed.certifications,
+                languages: parsed.languages,
+                audit_flags: parsed.audit_flags,
                 tags: parsed.tags.join(", "),
                 raw_text_len: raw_text.len(),
                 raw_text,
@@ -399,6 +446,15 @@ pub fn reparse_staged_resume(
             linkedin_url: None,
             current_title: None,
             current_company: None,
+            location: None,
+            highest_education: None,
+            educations: Vec::new(),
+            experiences: Vec::new(),
+            total_experience_years: None,
+            additional_links: Vec::new(),
+            certifications: Vec::new(),
+            languages: Vec::new(),
+            audit_flags: Vec::new(),
             tags: String::new(),
             raw_text: String::new(),
             raw_text_len: 0,
@@ -447,6 +503,37 @@ pub fn reparse_candidate_resume(
     let parsed = parse_candidate_metadata_with_aliases(&raw_text, &target_resume.file_name, &aliases);
     let existing = &details.profile;
 
+    let highest_education = parsed
+        .educations
+        .first()
+        .map(|e| e.canonical.clone())
+        .or_else(|| existing.highest_education.clone());
+    let educations_json = if parsed.educations.is_empty() {
+        existing.educations_json.clone()
+    } else {
+        serde_json::to_string(&parsed.educations).ok()
+    };
+    let experiences_json = if parsed.experiences.is_empty() {
+        existing.experiences_json.clone()
+    } else {
+        serde_json::to_string(&parsed.experiences).ok()
+    };
+    let additional_links_json = if parsed.additional_links.is_empty() {
+        existing.additional_links_json.clone()
+    } else {
+        serde_json::to_string(&parsed.additional_links).ok()
+    };
+    let certifications_json = if parsed.certifications.is_empty() {
+        existing.certifications_json.clone()
+    } else {
+        serde_json::to_string(&parsed.certifications).ok()
+    };
+    let languages_json = if parsed.languages.is_empty() {
+        existing.languages_json.clone()
+    } else {
+        serde_json::to_string(&parsed.languages).ok()
+    };
+
     db.update_candidate_profile(
         candidate_id,
         &UpdateCandidateProfile {
@@ -461,6 +548,16 @@ pub fn reparse_candidate_resume(
             linkedin_url: parsed.linkedin_url.or_else(|| existing.linkedin_url.clone()),
             current_company: parsed.current_company.or_else(|| existing.current_company.clone()),
             current_title: parsed.current_title.or_else(|| existing.current_title.clone()),
+            location: parsed.location.or_else(|| existing.location.clone()),
+            highest_education,
+            educations_json,
+            total_experience_years: parsed
+                .total_experience_years
+                .or(existing.total_experience_years),
+            experiences_json,
+            additional_links_json,
+            certifications_json,
+            languages_json,
             source: Some(existing.source.clone()),
             tags: if parsed.tags.is_empty() {
                 existing.tags.clone()
@@ -585,6 +682,36 @@ pub fn commit_reviewed_resumes_checked(
                     if !item.update_if_duplicate {
                         return Ok((existing, false, true));
                     }
+                    let highest_education = item
+                        .highest_education
+                        .clone()
+                        .or_else(|| item.educations.first().map(|e| e.canonical.clone()))
+                        .or_else(|| existing.highest_education.clone());
+                    let educations_json = if item.educations.is_empty() {
+                        existing.educations_json.clone()
+                    } else {
+                        serde_json::to_string(&item.educations).ok()
+                    };
+                    let experiences_json = if item.experiences.is_empty() {
+                        existing.experiences_json.clone()
+                    } else {
+                        serde_json::to_string(&item.experiences).ok()
+                    };
+                    let additional_links_json = if item.additional_links.is_empty() {
+                        existing.additional_links_json.clone()
+                    } else {
+                        serde_json::to_string(&item.additional_links).ok()
+                    };
+                    let certifications_json = if item.certifications.is_empty() {
+                        existing.certifications_json.clone()
+                    } else {
+                        serde_json::to_string(&item.certifications).ok()
+                    };
+                    let languages_json = if item.languages.is_empty() {
+                        existing.languages_json.clone()
+                    } else {
+                        serde_json::to_string(&item.languages).ok()
+                    };
                     let upd = db.update_candidate_profile(
                         existing.id,
                         &UpdateCandidateProfile {
@@ -595,6 +722,16 @@ pub fn commit_reviewed_resumes_checked(
                             linkedin_url: item.linkedin_url.clone().or(existing.linkedin_url.clone()),
                             current_company: item.current_company.clone().or(existing.current_company.clone()),
                             current_title: item.current_title.clone().or(existing.current_title.clone()),
+                            location: item.location.clone().or(existing.location.clone()),
+                            highest_education,
+                            educations_json,
+                            total_experience_years: item
+                                .total_experience_years
+                                .or(existing.total_experience_years),
+                            experiences_json,
+                            additional_links_json,
+                            certifications_json,
+                            languages_json,
                             source: Some(source_str.clone()),
                             tags: clean_tags.clone().or(existing.tags.clone()),
                             notes: existing.notes.clone(),
@@ -604,6 +741,35 @@ pub fn commit_reviewed_resumes_checked(
                 }
             }
 
+            let highest_education = item
+                .highest_education
+                .clone()
+                .or_else(|| item.educations.first().map(|e| e.canonical.clone()));
+            let educations_json = if item.educations.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&item.educations).ok()
+            };
+            let experiences_json = if item.experiences.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&item.experiences).ok()
+            };
+            let additional_links_json = if item.additional_links.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&item.additional_links).ok()
+            };
+            let certifications_json = if item.certifications.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&item.certifications).ok()
+            };
+            let languages_json = if item.languages.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&item.languages).ok()
+            };
             let created_profile = db.create_candidate_profile(&NewCandidateProfile {
                 first_name: if item.first_name.trim().is_empty() {
                     "Candidate".to_string()
@@ -616,6 +782,14 @@ pub fn commit_reviewed_resumes_checked(
                 linkedin_url: item.linkedin_url.clone(),
                 current_company: item.current_company.clone(),
                 current_title: item.current_title.clone(),
+                location: item.location.clone(),
+                highest_education,
+                educations_json,
+                total_experience_years: item.total_experience_years,
+                experiences_json,
+                additional_links_json,
+                certifications_json,
+                languages_json,
                 source: Some(source_str.clone()),
                 tags: clean_tags.clone(),
                 notes: Some(format!("Ingested from {} ({} chars).", item.file_name, raw_text.len())),
@@ -755,6 +929,33 @@ fn create_profile_from_parsed(db: &Database, parsed: &ParsedResume) -> Result<Ca
         Some(parsed.tags.join(", "))
     };
 
+    let highest_education = parsed.educations.first().map(|e| e.canonical.clone());
+    let educations_json = if parsed.educations.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&parsed.educations).ok()
+    };
+    let experiences_json = if parsed.experiences.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&parsed.experiences).ok()
+    };
+    let additional_links_json = if parsed.additional_links.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&parsed.additional_links).ok()
+    };
+    let certifications_json = if parsed.certifications.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&parsed.certifications).ok()
+    };
+    let languages_json = if parsed.languages.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&parsed.languages).ok()
+    };
+
     let new_profile = NewCandidateProfile {
         first_name: parsed.first_name.clone(),
         last_name: parsed.last_name.clone(),
@@ -763,6 +964,14 @@ fn create_profile_from_parsed(db: &Database, parsed: &ParsedResume) -> Result<Ca
         linkedin_url: parsed.linkedin_url.clone(),
         current_company: parsed.current_company.clone(),
         current_title: parsed.current_title.clone(),
+        location: parsed.location.clone(),
+        highest_education,
+        educations_json,
+        total_experience_years: parsed.total_experience_years,
+        experiences_json,
+        additional_links_json,
+        certifications_json,
+        languages_json,
         source: Some("resume_ingestion".to_string()),
         tags: tags_str,
         notes: Some(format!("Auto-ingested from resume ({} characters extracted).", parsed.raw_text.len())),

@@ -111,6 +111,14 @@
         linkedin_url: i.linkedin_url?.trim() || null,
         current_title: i.current_title?.trim() || null,
         current_company: i.current_company?.trim() || null,
+        location: i.location?.trim() || null,
+        highest_education: i.highest_education?.trim() || null,
+        educations: i.educations ?? [],
+        experiences: i.experiences ?? [],
+        total_experience_years: i.total_experience_years ?? null,
+        additional_links: i.additional_links ?? [],
+        certifications: i.certifications ?? [],
+        languages: i.languages ?? [],
         tags: i.tags.trim() || null,
         update_if_duplicate: i.update_if_duplicate,
         raw_text: i.raw_text || null,
@@ -289,6 +297,33 @@
                     </button>
                   {/if}
                 </div>
+                {#if item.location || item.highest_education || item.total_experience_years != null}
+                  <div class="mt-1 flex flex-wrap items-center gap-1 text-[0.625rem] text-subtext-0">
+                    {#if item.location}
+                      <span class="rounded bg-surface-0 px-1.5 py-0.5">{item.location}</span>
+                    {/if}
+                    {#if item.total_experience_years != null}
+                      <span class="rounded bg-surface-0 px-1.5 py-0.5">{item.total_experience_years}y exp</span>
+                    {/if}
+                    {#if item.highest_education}
+                      <span class="truncate rounded bg-surface-0 px-1.5 py-0.5" title={item.highest_education}>
+                        {item.highest_education}
+                      </span>
+                    {/if}
+                  </div>
+                {/if}
+                {#if item.audit_flags?.some((f) => f.severity === "warning")}
+                  <div class="mt-1 flex flex-wrap items-center gap-1">
+                    {#each item.audit_flags.filter((f) => f.severity === "warning") as flag}
+                      <span
+                        class="rounded bg-yellow/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-yellow"
+                        title={flag.message}
+                      >
+                        {flag.code.replaceAll("_", " ")}
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
               </div>
 
               {#if item.status === "error"}

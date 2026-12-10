@@ -14,6 +14,22 @@ pub struct ParsedResume {
     pub linkedin_url: Option<String>,
     pub current_title: Option<String>,
     pub current_company: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub educations: Vec<EducationEntry>,
+    #[serde(default)]
+    pub experiences: Vec<ExperienceEntry>,
+    #[serde(default)]
+    pub total_experience_years: Option<f32>,
+    #[serde(default)]
+    pub additional_links: Vec<String>,
+    #[serde(default)]
+    pub certifications: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub audit_flags: Vec<AuditFlag>,
     pub tags: Vec<String>,
     pub raw_text: String,
 }
@@ -30,6 +46,24 @@ pub struct ResumePreviewItem {
     pub linkedin_url: Option<String>,
     pub current_title: Option<String>,
     pub current_company: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub highest_education: Option<String>,
+    #[serde(default)]
+    pub educations: Vec<EducationEntry>,
+    #[serde(default)]
+    pub experiences: Vec<ExperienceEntry>,
+    #[serde(default)]
+    pub total_experience_years: Option<f32>,
+    #[serde(default)]
+    pub additional_links: Vec<String>,
+    #[serde(default)]
+    pub certifications: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub audit_flags: Vec<AuditFlag>,
     pub tags: String,
     pub raw_text: String,
     pub raw_text_len: usize,
@@ -56,6 +90,22 @@ pub struct CommitResumeItem {
     pub linkedin_url: Option<String>,
     pub current_title: Option<String>,
     pub current_company: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub highest_education: Option<String>,
+    #[serde(default)]
+    pub educations: Vec<EducationEntry>,
+    #[serde(default)]
+    pub experiences: Vec<ExperienceEntry>,
+    #[serde(default)]
+    pub total_experience_years: Option<f32>,
+    #[serde(default)]
+    pub additional_links: Vec<String>,
+    #[serde(default)]
+    pub certifications: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
     pub tags: Option<String>,
     pub update_if_duplicate: bool,
     #[serde(default)]
@@ -151,10 +201,22 @@ pub fn resolve_ocr_engine(db: &Database) -> OcrEngine {
     OcrEngine::from_env()
 }
 
+mod audit;
+mod education;
+mod experience;
 mod extract;
+mod extras;
 mod ingest;
+mod location;
 mod parse;
+mod sections;
 
+pub use audit::*;
+pub use education::*;
+pub use experience::*;
 pub use extract::*;
+pub use extras::*;
 pub use ingest::*;
+pub use location::*;
 pub use parse::*;
+pub use sections::*;

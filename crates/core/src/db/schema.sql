@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     linkedin_url TEXT,
     current_company TEXT,
     current_title TEXT,
+    location TEXT,
+    highest_education TEXT,
+    educations_json TEXT,
+    total_experience_years REAL,
+    experiences_json TEXT,
+    additional_links_json TEXT,
+    certifications_json TEXT,
+    languages_json TEXT,
     source TEXT NOT NULL DEFAULT 'direct',             -- 'naukri', 'linkedin', 'direct', 'bulk_sourcing', 'referral'
     tags TEXT,                                         -- Comma-separated or JSON list of skills/tags
     notes TEXT,

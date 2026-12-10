@@ -1,0 +1,132 @@
+{
+  "degrees": [
+    {
+      "pattern": "(?i)\\b(Ph\\.?D\\.?|(?:Doctor|Doctorate)\\s+of\\s+Philosophy)\\b",
+      "level": "Ph.D.",
+      "rank": 40
+    },
+    {
+      "pattern": "(?i)\\b(M\\.?Tech(?:nology)?|(?:Master|Masters|Master's)\\s+(?:of|in)\\s+Technology)\\b",
+      "level": "M.Tech",
+      "rank": 30
+    },
+    {
+      "pattern": "(?i)\\b(M\\.\\s*E\\.(?:\\s+(?:degree|in|from))?|(?:Master|Masters|Master's)\\s+(?:of|in)\\s+Engineering)\\b|(?:^|[^\\w])ME(?:\\s*[\\(\\-\\/]\\s*|\\s+(?:in|from|degree|mechanical|electrical|civil|computer|electronics|automobile|information|software))\\b",
+      "level": "M.E.",
+      "rank": 30
+    },
+    {
+      "pattern": "(?i)\\b(M\\.?B\\.?A\\.?|(?:Master|Masters|Master's)\\s+(?:of|in)\\s+Business\\s+Administration|PGDM|PGDBM)\\b",
+      "level": "MBA",
+      "rank": 30
+    },
+    {
+      "pattern": "(?i)\\b(M\\.?C\\.?A\\.?|(?:Master|Masters|Master's)\\s+(?:of|in)\\s+Computer\\s+Applications?)\\b",
+      "level": "MCA",
+      "rank": 30
+    },
+    {
+      "pattern": "(?i)\\b(M\\.?\\s*Sc\\.?|MSc|M\\.\\s*S\\.|(?:Master|Masters|Master's)\\s+(?:of|in)\\s+Science)\\b",
+      "level": "M.Sc",
+      "rank": 30
+    },
+    {
+      "pattern": "(?i)\\b(M\\.?Com(?:merce)?|(?:Master|Masters|Master's)\\s+(?:of|in)\\s+Commerce)\\b",
+      "level": "M.Com",
+      "rank": 30
+    },
+    {
+      "pattern": "(?i)\\b(M\\.\\s*A\\.|(?:Master|Masters|Master's)\\s+(?:of|in)\\s+Arts)\\b",
+      "level": "M.A.",
+      "rank": 30
+    },
+    {
+      "pattern": "(?i)\\b(PGDFM|PGD(?:CA|HRM|MM|IB)|Post\\s+Graduate\\s+Diploma)\\b",
+      "level": "PG Diploma",
+      "rank": 25
+    },
+    {
+      "pattern": "(?i)\\b(B\\.?Tech(?:nology)?|(?:Bachelor|Bachelors|Bachelor's)\\s+(?:of|in)\\s+Technology)\\b",
+      "level": "B.Tech",
+      "rank": 20
+    },
+    {
+      "pattern": "(?i)\\b(B\\.\\s*E\\.?|(?:Bachelor|Bachelors|Bachelor's)\\s+(?:of|in)\\s+Engineering|\\bBE(?:\\s*[\\(\\-\\/:,]\\s*|\\s+(?:in|from|degree|graduate|graduated|candidate|mechanical|electrical|civil|computer|electronics|automobile|information|software|mba))|(?:bachelor\\s+degree\\s+in\\s+[A-Za-z\\s&]+Engineering))\\b",
+      "level": "B.E.",
+      "rank": 20
+    },
+    {
+      "pattern": "(?i)\\b(B\\.?C\\.?A\\.?|(?:Bachelor|Bachelors|Bachelor's)\\s+(?:of|in)\\s+Computer\\s+Applications?)\\b",
+      "level": "BCA",
+      "rank": 20
+    },
+    {
+      "pattern": "(?i)\\b(B\\.?B\\.?A\\.?|(?:Bachelor|Bachelors|Bachelor's)\\s+(?:of|in)\\s+Business\\s+Administration|BMS|Bachelor\\s+of\\s+Management\\s+Studies)\\b",
+      "level": "BBA",
+      "rank": 20
+    },
+    {
+      "pattern": "(?i)\\b(B\\.?\\s*Sc\\.?|BSc|B\\.\\s*S\\.|(?:Bachelor|Bachelors|Bachelor's)\\s+(?:of|in)\\s+Science)\\b",
+      "level": "B.Sc",
+      "rank": 20
+    },
+    {
+      "pattern": "(?i)\\b(B\\.?Com(?:merce)?(?:\\.?\\s*\\(?CA\\)?)?|TYBFM|(?:Bachelor|Bachelors|Bachelor's)\\s+(?:of|in)\\s+Commerce)\\b",
+      "level": "B.Com",
+      "rank": 20
+    },
+    {
+      "pattern": "(?i)\\b(B\\.\\s*A\\.|(?:Bachelor|Bachelors|Bachelor's)\\s+(?:of|in)\\s+Arts)\\b",
+      "level": "B.A.",
+      "rank": 20
+    },
+    {
+      "pattern": "(?i)\\b(Diploma|DME)\\b",
+      "level": "Diploma",
+      "rank": 10
+    }
+  ],
+  "specializations": {
+    "electronics and communication engineering": "Electronics & Communication",
+    "electronics and communication": "Electronics & Communication",
+    "electronics & communication": "Electronics & Communication",
+    "ece": "Electronics & Communication",
+    "electrical and electronics": "Electrical & Electronics",
+    "eee": "Electrical & Electronics",
+    "electronics": "Electronics",
+    "computer science and engineering": "Computer Science",
+    "computer science of engineering": "Computer Science",
+    "computer science": "Computer Science",
+    "information technology": "Information Technology",
+    "cse": "Computer Science",
+    "it": "Information Technology",
+    "software engineering": "Software Engineering",
+    "computer applications": "Computer Applications",
+    "mechanical engineering": "Mechanical Engineering",
+    "mechanical": "Mechanical Engineering",
+    "civil engineering": "Civil Engineering",
+    "civil": "Civil Engineering",
+    "finance & hr": "Finance & HR",
+    "finance and hr": "Finance & HR",
+    "finance&hr": "Finance & HR",
+    "hr & finance": "Finance & HR",
+    "hr and finance": "Finance & HR",
+    "hr&finance": "Finance & HR",
+    "finance & marketing": "Finance & Marketing",
+    "finance and marketing": "Finance & Marketing",
+    "finance&marketing": "Finance & Marketing",
+    "finance management": "Finance",
+    "finance": "Finance",
+    "marketing": "Marketing",
+    "human resources": "Human Resources",
+    "hr": "Human Resources",
+    "commerce": "Commerce",
+    "general": "General",
+    "banking": "Banking & Finance",
+    "mathematics with computer": "Mathematics",
+    "mathematics": "Mathematics",
+    "maths": "Mathematics",
+    "physics": "Physics",
+    "chemistry": "Chemistry"
+  }
+}

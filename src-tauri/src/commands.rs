@@ -648,6 +648,7 @@ mod tests {
                 source: Some(target.source.clone()),
                 tags: Some("Rust, Svelte, Tauri".to_string()),
                 notes: Some("Updated summary".to_string()),
+                ..Default::default()
             },
         )
         .unwrap();

@@ -261,7 +261,8 @@ impl Database {
             r#"
             SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
                    p.current_company, p.current_title, p.source, p.tags, p.notes,
-                   p.created_at, p.updated_at
+                   p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
+                   p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json
             FROM candidate_search_fts f
             JOIN candidate_profiles p ON f.candidate_profile_id = p.id
             WHERE candidate_search_fts MATCH ?1
@@ -294,7 +295,8 @@ impl Database {
                     r#"
                     SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
                            p.current_company, p.current_title, p.source, p.tags, p.notes,
-                           p.created_at, p.updated_at,
+                           p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
+                           p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json,
                            (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
                     FROM candidate_profiles p
                     WHERE p.source = ?1
@@ -306,7 +308,7 @@ impl Database {
                     Ok(CandidatePoolEntry {
                         profile: map_candidate_profile_row(row)?,
                         cv_snippet: None,
-                        submission_count: row.get(13)?,
+                        submission_count: row.get(21)?,
                     })
                 })?;
                 for r in rows {
@@ -317,7 +319,8 @@ impl Database {
                     r#"
                     SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
                            p.current_company, p.current_title, p.source, p.tags, p.notes,
-                           p.created_at, p.updated_at,
+                           p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
+                           p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json,
                            (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
                     FROM candidate_profiles p
                     ORDER BY p.created_at DESC
@@ -328,7 +331,7 @@ impl Database {
                     Ok(CandidatePoolEntry {
                         profile: map_candidate_profile_row(row)?,
                         cv_snippet: None,
-                        submission_count: row.get(13)?,
+                        submission_count: row.get(21)?,
                     })
                 })?;
                 for r in rows {
@@ -342,7 +345,8 @@ impl Database {
             r#"
             SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
                    p.current_company, p.current_title, p.source, p.tags, p.notes,
-                   p.created_at, p.updated_at,
+                   p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
+                   p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json,
                    snippet(candidate_search_fts, 5, '[[', ']]', '...', 16) AS cv_snippet,
                    (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
             FROM candidate_search_fts f
@@ -356,12 +360,12 @@ impl Database {
 
         let entries = stmt
             .query_map(params![fts_query, source_filter, limit as i64], |row| {
-                let raw_snip: Option<String> = row.get(13)?;
+                let raw_snip: Option<String> = row.get(21)?;
                 let cv_snippet = raw_snip.filter(|s| s.contains("[[") && s.contains("]]"));
                 Ok(CandidatePoolEntry {
                     profile: map_candidate_profile_row(row)?,
                     cv_snippet,
-                    submission_count: row.get(14)?,
+                    submission_count: row.get(22)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -433,6 +437,7 @@ mod tests {
             source: None,
             tags: Some("rust, kubernetes".into()),
             notes: None,
+            ..Default::default()
         })?;
 
         db.create_candidate_profile(&NewCandidateProfile {
@@ -446,6 +451,7 @@ mod tests {
             source: None,
             tags: Some("golang, kubernetes".into()),
             notes: None,
+            ..Default::default()
         })?;
 
         db.create_candidate_profile(&NewCandidateProfile {
@@ -459,6 +465,7 @@ mod tests {
             source: None,
             tags: Some("python".into()),
             notes: None,
+            ..Default::default()
         })?;
 
         // OR + grouping + NOT

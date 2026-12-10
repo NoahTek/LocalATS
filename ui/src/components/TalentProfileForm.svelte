@@ -19,6 +19,7 @@
   let editEmail = $state("");
   let editPhone = $state("");
   let editLinkedin = $state("");
+  let editLocation = $state("");
   let editSource = $state("direct");
   let editProfileNotes = $state("");
 
@@ -30,6 +31,7 @@
     editEmail = profile.email ?? "";
     editPhone = profile.phone ?? "";
     editLinkedin = profile.linkedin_url ?? "";
+    editLocation = profile.location ?? "";
     editSource = profile.source || "direct";
     editProfileNotes = profile.notes ?? "";
   });
@@ -47,6 +49,14 @@
         linkedin_url: editLinkedin.trim() || null,
         current_title: editTitle.trim() || null,
         current_company: editCompany.trim() || null,
+        location: editLocation.trim() || null,
+        highest_education: profile.highest_education ?? null,
+        educations_json: profile.educations_json ?? null,
+        total_experience_years: profile.total_experience_years ?? null,
+        experiences_json: profile.experiences_json ?? null,
+        additional_links_json: profile.additional_links_json ?? null,
+        certifications_json: profile.certifications_json ?? null,
+        languages_json: profile.languages_json ?? null,
         source: editSource.trim() || "direct",
         tags: profile.tags,
         notes: editProfileNotes.trim() || null,
@@ -101,6 +111,11 @@
     <input
       bind:value={editLinkedin}
       placeholder="LinkedIn URL"
+      class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
+    />
+    <input
+      bind:value={editLocation}
+      placeholder="Location (City, State)"
       class="rounded border border-surface-1 bg-mantle px-2 py-1.5 text-text focus:border-blue focus:outline-none"
     />
     <Select

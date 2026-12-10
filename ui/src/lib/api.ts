@@ -200,6 +200,30 @@ export interface UpdateJobPipeline {
   save_as_client_default?: boolean;
 }
 
+export interface EducationEntry {
+  level: string;
+  specialization: string | null;
+  institution: string | null;
+  graduation_year: number | null;
+  rank: number;
+  canonical: string;
+}
+
+export interface ExperienceEntry {
+  title: string | null;
+  company: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  is_current: boolean;
+}
+
+export interface AuditFlag {
+  code: string;
+  field: string;
+  severity: "warning" | "info";
+  message: string;
+}
+
 export interface CandidateProfile {
   id: number;
   first_name: string;
@@ -209,6 +233,14 @@ export interface CandidateProfile {
   linkedin_url: string | null;
   current_company: string | null;
   current_title: string | null;
+  location?: string | null;
+  highest_education?: string | null;
+  educations_json?: string | null;
+  total_experience_years?: number | null;
+  experiences_json?: string | null;
+  additional_links_json?: string | null;
+  certifications_json?: string | null;
+  languages_json?: string | null;
   source: string;
   tags: string | null;
   notes: string | null;
@@ -244,6 +276,14 @@ export interface NewCandidateProfile {
   linkedin_url?: string | null;
   current_company?: string | null;
   current_title?: string | null;
+  location?: string | null;
+  highest_education?: string | null;
+  educations_json?: string | null;
+  total_experience_years?: number | null;
+  experiences_json?: string | null;
+  additional_links_json?: string | null;
+  certifications_json?: string | null;
+  languages_json?: string | null;
   source?: string | null;
   tags?: string | null;
   notes?: string | null;
@@ -363,6 +403,15 @@ export interface ResumePreviewItem {
   linkedin_url: string | null;
   current_title: string | null;
   current_company: string | null;
+  location?: string | null;
+  highest_education?: string | null;
+  educations?: EducationEntry[];
+  experiences?: ExperienceEntry[];
+  total_experience_years?: number | null;
+  additional_links?: string[];
+  certifications?: string[];
+  languages?: string[];
+  audit_flags?: AuditFlag[];
   tags: string;
   raw_text: string;
   raw_text_len: number;
@@ -387,6 +436,14 @@ export interface CommitResumeItem {
   linkedin_url: string | null;
   current_title: string | null;
   current_company: string | null;
+  location?: string | null;
+  highest_education?: string | null;
+  educations?: EducationEntry[];
+  experiences?: ExperienceEntry[];
+  total_experience_years?: number | null;
+  additional_links?: string[];
+  certifications?: string[];
+  languages?: string[];
   tags: string | null;
   update_if_duplicate: boolean;
   raw_text?: string | null;

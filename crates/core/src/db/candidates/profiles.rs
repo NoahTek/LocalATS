@@ -20,8 +20,8 @@ impl Database {
 
         conn.execute(
             r#"
-            INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, source, tags, notes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, tags, notes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
             "#,
             params![
                 p.first_name,
@@ -31,6 +31,14 @@ impl Database {
                 p.linkedin_url,
                 p.current_company,
                 p.current_title,
+                p.location,
+                p.highest_education,
+                p.educations_json,
+                p.total_experience_years,
+                p.experiences_json,
+                p.additional_links_json,
+                p.certifications_json,
+                p.languages_json,
                 source,
                 p.tags,
                 p.notes,
@@ -69,11 +77,19 @@ impl Database {
                 linkedin_url = ?5,
                 current_company = ?6,
                 current_title = ?7,
-                source = ?8,
-                tags = ?9,
-                notes = ?10,
+                location = ?8,
+                highest_education = ?9,
+                educations_json = ?10,
+                total_experience_years = ?11,
+                experiences_json = ?12,
+                additional_links_json = ?13,
+                certifications_json = ?14,
+                languages_json = ?15,
+                source = ?16,
+                tags = ?17,
+                notes = ?18,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?11
+            WHERE id = ?19
             "#,
             params![
                 patch.first_name.trim(),
@@ -83,6 +99,14 @@ impl Database {
                 patch.linkedin_url,
                 patch.current_company,
                 patch.current_title,
+                patch.location,
+                patch.highest_education,
+                patch.educations_json,
+                patch.total_experience_years,
+                patch.experiences_json,
+                patch.additional_links_json,
+                patch.certifications_json,
+                patch.languages_json,
                 source,
                 patch.tags,
                 patch.notes,
@@ -124,7 +148,8 @@ impl Database {
         let mut stmt = conn.prepare(
             r#"
             SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
-                   source, tags, notes, created_at, updated_at
+                   source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
+                   total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json
             FROM candidate_profiles WHERE id = ?1
             "#,
         )?;
@@ -138,7 +163,8 @@ impl Database {
         let mut stmt = conn.prepare(
             r#"
             SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
-                   source, tags, notes, created_at, updated_at
+                   source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
+                   total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json
             FROM candidate_profiles WHERE lower(email) = lower(?1)
             "#,
         )?;
@@ -157,7 +183,8 @@ impl Database {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
-                       source, tags, notes, created_at, updated_at
+                       source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
+                       total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json
                 FROM candidate_profiles
                 WHERE source = ?1
                 ORDER BY created_at DESC
@@ -171,7 +198,8 @@ impl Database {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
-                       source, tags, notes, created_at, updated_at
+                       source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
+                       total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json
                 FROM candidate_profiles
                 ORDER BY created_at DESC
                 "#,

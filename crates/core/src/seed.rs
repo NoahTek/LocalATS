@@ -93,6 +93,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         source: Some("naukri".to_string()),
         tags: Some("FMCG, Brand Strategy, ATL/BTL, Go-to-Market".to_string()),
         notes: Some("Excellent communicator, 7 years in FMCG brand management.".to_string()),
+        ..Default::default()
     })?;
 
     let c2 = db.create_candidate_profile(&NewCandidateProfile {
@@ -106,6 +107,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         source: Some("direct".to_string()),
         tags: Some("Digital Marketing, Campaigns, Product Launches".to_string()),
         notes: Some("Looking for faster promotion track.".to_string()),
+        ..Default::default()
     })?;
 
     let c3 = db.create_candidate_profile(&NewCandidateProfile {
@@ -119,6 +121,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         source: Some("naukri".to_string()),
         tags: Some("Trade Marketing, Vendor Operations, FMCG".to_string()),
         notes: Some("Currently based in Jaipur, open to Mumbai.".to_string()),
+        ..Default::default()
     })?;
 
     let c4 = db.create_candidate_profile(&NewCandidateProfile {
@@ -134,6 +137,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         notes: Some(
             "Expert in high-throughput distributed systems and asynchronous services.".to_string(),
         ),
+        ..Default::default()
     })?;
 
     let _c5 = db.create_candidate_profile(&NewCandidateProfile {
@@ -147,6 +151,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         source: Some("bulk_sourcing".to_string()),
         tags: Some("Salesforce, Apex, Lightning, LWC".to_string()),
         notes: Some("Bulk ingested from Naukri_BalaKumar[5y_0m].doc".to_string()),
+        ..Default::default()
     })?;
 
     let pdf1 = std::path::Path::new("/home/manu/Projects/ats-parser/testdata/Hardik Sheth.pdf");

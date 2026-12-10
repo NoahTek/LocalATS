@@ -20,6 +20,14 @@ pub(super) fn map_candidate_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Re
         notes: row.get(10)?,
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
+        location: row.get(13)?,
+        highest_education: row.get(14)?,
+        educations_json: row.get(15)?,
+        total_experience_years: row.get(16)?,
+        experiences_json: row.get(17)?,
+        additional_links_json: row.get(18)?,
+        certifications_json: row.get(19)?,
+        languages_json: row.get(20)?,
     })
 }
 

@@ -63,6 +63,7 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
         source: Some("naukri".to_string()),
         tags: Some("Rust, Distributed Systems, High Throughput".to_string()),
         notes: Some("Open to relocate to Bangalore".to_string()),
+        ..Default::default()
     })?;
     assert_eq!(candidate.full_name(), "Hardik Sheth");
 
@@ -135,6 +136,7 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
         source: Some("direct".to_string()),
         tags: None,
         notes: None,
+        ..Default::default()
     })?;
     let cand3 = db.create_candidate_profile(&NewCandidateProfile {
         first_name: "Rohan".to_string(),
@@ -147,6 +149,7 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
         source: Some("direct".to_string()),
         tags: None,
         notes: None,
+        ..Default::default()
     })?;
 
     let app2 = db.submit_candidate_to_job(&NewJobApplication {
@@ -222,6 +225,7 @@ fn test_file_backed_wal_concurrent_reads_and_writes() -> anyhow::Result<()> {
                 source: Some("direct".to_string()),
                 tags: Some("Rust, SQLite".to_string()),
                 notes: None,
+                ..Default::default()
             })?;
         }
         Ok(())

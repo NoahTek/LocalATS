@@ -11,6 +11,22 @@ pub struct CandidateProfile {
     pub linkedin_url: Option<String>,
     pub current_company: Option<String>,
     pub current_title: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub highest_education: Option<String>,
+    #[serde(default)]
+    pub educations_json: Option<String>,
+    #[serde(default)]
+    pub total_experience_years: Option<f32>,
+    #[serde(default)]
+    pub experiences_json: Option<String>,
+    #[serde(default)]
+    pub additional_links_json: Option<String>,
+    #[serde(default)]
+    pub certifications_json: Option<String>,
+    #[serde(default)]
+    pub languages_json: Option<String>,
     pub source: String,
     pub tags: Option<String>,
     pub notes: Option<String>,
@@ -24,7 +40,7 @@ impl CandidateProfile {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewCandidateProfile {
     pub first_name: String,
     pub last_name: String,
@@ -33,12 +49,28 @@ pub struct NewCandidateProfile {
     pub linkedin_url: Option<String>,
     pub current_company: Option<String>,
     pub current_title: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub highest_education: Option<String>,
+    #[serde(default)]
+    pub educations_json: Option<String>,
+    #[serde(default)]
+    pub total_experience_years: Option<f32>,
+    #[serde(default)]
+    pub experiences_json: Option<String>,
+    #[serde(default)]
+    pub additional_links_json: Option<String>,
+    #[serde(default)]
+    pub certifications_json: Option<String>,
+    #[serde(default)]
+    pub languages_json: Option<String>,
     pub source: Option<String>,
     pub tags: Option<String>,
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateCandidateProfile {
     pub first_name: String,
     pub last_name: String,
@@ -47,6 +79,22 @@ pub struct UpdateCandidateProfile {
     pub linkedin_url: Option<String>,
     pub current_company: Option<String>,
     pub current_title: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub highest_education: Option<String>,
+    #[serde(default)]
+    pub educations_json: Option<String>,
+    #[serde(default)]
+    pub total_experience_years: Option<f32>,
+    #[serde(default)]
+    pub experiences_json: Option<String>,
+    #[serde(default)]
+    pub additional_links_json: Option<String>,
+    #[serde(default)]
+    pub certifications_json: Option<String>,
+    #[serde(default)]
+    pub languages_json: Option<String>,
     pub source: Option<String>,
     pub tags: Option<String>,
     pub notes: Option<String>,

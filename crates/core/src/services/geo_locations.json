@@ -1,0 +1,601 @@
+{
+  "entries": [
+    {
+      "city_or_district": "San Francisco",
+      "state": "CA",
+      "aliases": [
+        "sf",
+        "san francisco"
+      ]
+    },
+    {
+      "city_or_district": "New York",
+      "state": "NY",
+      "aliases": [
+        "nyc",
+        "new york",
+        "new york city"
+      ]
+    },
+    {
+      "city_or_district": "Austin",
+      "state": "TX",
+      "aliases": [
+        "austin"
+      ]
+    },
+    {
+      "city_or_district": "Seattle",
+      "state": "WA",
+      "aliases": [
+        "seattle"
+      ]
+    },
+    {
+      "city_or_district": "Boston",
+      "state": "MA",
+      "aliases": [
+        "boston"
+      ]
+    },
+    {
+      "city_or_district": "Chicago",
+      "state": "IL",
+      "aliases": [
+        "chicago"
+      ]
+    },
+    {
+      "city_or_district": "Remote",
+      "state": "Remote",
+      "aliases": [
+        "remote",
+        "work from home"
+      ]
+    },
+    {
+      "city_or_district": "New Delhi",
+      "state": "Delhi",
+      "aliases": [
+        "delhi",
+        "new delhi"
+      ]
+    },
+    {
+      "city_or_district": "Noida",
+      "state": "Uttar Pradesh",
+      "aliases": [
+        "noida",
+        "greater noida"
+      ]
+    },
+    {
+      "city_or_district": "Gurugram",
+      "state": "Haryana",
+      "aliases": [
+        "gurugram",
+        "gurgaon"
+      ]
+    },
+    {
+      "city_or_district": "Faridabad",
+      "state": "Haryana",
+      "aliases": [
+        "faridabad"
+      ]
+    },
+    {
+      "city_or_district": "Ghaziabad",
+      "state": "Uttar Pradesh",
+      "aliases": [
+        "ghaziabad"
+      ]
+    },
+    {
+      "city_or_district": "Chennai",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "chennai",
+        "madras"
+      ]
+    },
+    {
+      "city_or_district": "Coimbatore",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "coimbatore",
+        "kovai"
+      ]
+    },
+    {
+      "city_or_district": "Tiruchirappalli",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "trichy",
+        "tiruchirappalli",
+        "tiruchirapalli",
+        "annamalainagar"
+      ]
+    },
+    {
+      "city_or_district": "Madurai",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "madurai"
+      ]
+    },
+    {
+      "city_or_district": "Salem",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "salem"
+      ]
+    },
+    {
+      "city_or_district": "Tirupur",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "tirupur",
+        "tiruppur"
+      ]
+    },
+    {
+      "city_or_district": "Erode",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "erode"
+      ]
+    },
+    {
+      "city_or_district": "Vellore",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "vellore"
+      ]
+    },
+    {
+      "city_or_district": "Villupuram",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "villupuram",
+        "viluppuram"
+      ]
+    },
+    {
+      "city_or_district": "Thanjavur",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "thanjavur",
+        "tanjore"
+      ]
+    },
+    {
+      "city_or_district": "Tirunelveli",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "tirunelveli"
+      ]
+    },
+    {
+      "city_or_district": "Dindigul",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "dindigul"
+      ]
+    },
+    {
+      "city_or_district": "Kanchipuram",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "kanchipuram",
+        "kancheepuram",
+        "potheri"
+      ]
+    },
+    {
+      "city_or_district": "Cuddalore",
+      "state": "Tamil Nadu",
+      "aliases": [
+        "cuddalore",
+        "panruti",
+        "nadukuppam",
+        "chidambaram"
+      ]
+    },
+    {
+      "city_or_district": "Mumbai",
+      "state": "Maharashtra",
+      "aliases": [
+        "mumbai",
+        "bombay",
+        "navi mumbai",
+        "malad",
+        "juinagar",
+        "penkarpada"
+      ]
+    },
+    {
+      "city_or_district": "Palghar",
+      "state": "Maharashtra",
+      "aliases": [
+        "palghar",
+        "virar",
+        "arnala",
+        "vasai",
+        "nalasopara"
+      ]
+    },
+    {
+      "city_or_district": "Pune",
+      "state": "Maharashtra",
+      "aliases": [
+        "pune",
+        "poona"
+      ]
+    },
+    {
+      "city_or_district": "Nagpur",
+      "state": "Maharashtra",
+      "aliases": [
+        "nagpur"
+      ]
+    },
+    {
+      "city_or_district": "Thane",
+      "state": "Maharashtra",
+      "aliases": [
+        "thane",
+        "mira road"
+      ]
+    },
+    {
+      "city_or_district": "Nashik",
+      "state": "Maharashtra",
+      "aliases": [
+        "nashik",
+        "nasik"
+      ]
+    },
+    {
+      "city_or_district": "Aurangabad",
+      "state": "Maharashtra",
+      "aliases": [
+        "aurangabad",
+        "chhatrapati sambhajinagar"
+      ]
+    },
+    {
+      "city_or_district": "Solapur",
+      "state": "Maharashtra",
+      "aliases": [
+        "solapur",
+        "sholapur"
+      ]
+    },
+    {
+      "city_or_district": "Kolhapur",
+      "state": "Maharashtra",
+      "aliases": [
+        "kolhapur"
+      ]
+    },
+    {
+      "city_or_district": "Ahmedabad",
+      "state": "Gujarat",
+      "aliases": [
+        "ahmedabad",
+        "amdavad"
+      ]
+    },
+    {
+      "city_or_district": "Surat",
+      "state": "Gujarat",
+      "aliases": [
+        "surat"
+      ]
+    },
+    {
+      "city_or_district": "Vadodara",
+      "state": "Gujarat",
+      "aliases": [
+        "vadodara",
+        "baroda"
+      ]
+    },
+    {
+      "city_or_district": "Rajkot",
+      "state": "Gujarat",
+      "aliases": [
+        "rajkot"
+      ]
+    },
+    {
+      "city_or_district": "Bharuch",
+      "state": "Gujarat",
+      "aliases": [
+        "bharuch",
+        "broach"
+      ]
+    },
+    {
+      "city_or_district": "Bhavnagar",
+      "state": "Gujarat",
+      "aliases": [
+        "bhavnagar"
+      ]
+    },
+    {
+      "city_or_district": "Jamnagar",
+      "state": "Gujarat",
+      "aliases": [
+        "jamnagar"
+      ]
+    },
+    {
+      "city_or_district": "Gandhidham",
+      "state": "Gujarat",
+      "aliases": [
+        "gandhidham",
+        "kutch"
+      ]
+    },
+    {
+      "city_or_district": "Gandhinagar",
+      "state": "Gujarat",
+      "aliases": [
+        "gandhinagar"
+      ]
+    },
+    {
+      "city_or_district": "Bengaluru",
+      "state": "Karnataka",
+      "aliases": [
+        "bengaluru",
+        "bangalore"
+      ]
+    },
+    {
+      "city_or_district": "Mysuru",
+      "state": "Karnataka",
+      "aliases": [
+        "mysuru",
+        "mysore"
+      ]
+    },
+    {
+      "city_or_district": "Mangaluru",
+      "state": "Karnataka",
+      "aliases": [
+        "mangaluru",
+        "mangalore"
+      ]
+    },
+    {
+      "city_or_district": "Hubballi",
+      "state": "Karnataka",
+      "aliases": [
+        "hubli",
+        "hubballi"
+      ]
+    },
+    {
+      "city_or_district": "Belagavi",
+      "state": "Karnataka",
+      "aliases": [
+        "belgaum",
+        "belagavi"
+      ]
+    },
+    {
+      "city_or_district": "Hyderabad",
+      "state": "Telangana",
+      "aliases": [
+        "hyderabad",
+        "secunderabad"
+      ]
+    },
+    {
+      "city_or_district": "Warangal",
+      "state": "Telangana",
+      "aliases": [
+        "warangal"
+      ]
+    },
+    {
+      "city_or_district": "Visakhapatnam",
+      "state": "Andhra Pradesh",
+      "aliases": [
+        "visakhapatnam",
+        "vizag"
+      ]
+    },
+    {
+      "city_or_district": "Vijayawada",
+      "state": "Andhra Pradesh",
+      "aliases": [
+        "vijayawada"
+      ]
+    },
+    {
+      "city_or_district": "Tirupati",
+      "state": "Andhra Pradesh",
+      "aliases": [
+        "tirupati"
+      ]
+    },
+    {
+      "city_or_district": "Jaipur",
+      "state": "Rajasthan",
+      "aliases": [
+        "jaipur"
+      ]
+    },
+    {
+      "city_or_district": "Jodhpur",
+      "state": "Rajasthan",
+      "aliases": [
+        "jodhpur"
+      ]
+    },
+    {
+      "city_or_district": "Udaipur",
+      "state": "Rajasthan",
+      "aliases": [
+        "udaipur"
+      ]
+    },
+    {
+      "city_or_district": "Kota",
+      "state": "Rajasthan",
+      "aliases": [
+        "kota"
+      ]
+    },
+    {
+      "city_or_district": "Bikaner",
+      "state": "Rajasthan",
+      "aliases": [
+        "bikaner"
+      ]
+    },
+    {
+      "city_or_district": "Ajmer",
+      "state": "Rajasthan",
+      "aliases": [
+        "ajmer"
+      ]
+    },
+    {
+      "city_or_district": "Kochi",
+      "state": "Kerala",
+      "aliases": [
+        "kochi",
+        "cochin",
+        "ernakulam"
+      ]
+    },
+    {
+      "city_or_district": "Thiruvananthapuram",
+      "state": "Kerala",
+      "aliases": [
+        "thiruvananthapuram",
+        "trivandrum"
+      ]
+    },
+    {
+      "city_or_district": "Kozhikode",
+      "state": "Kerala",
+      "aliases": [
+        "kozhikode",
+        "calicut"
+      ]
+    },
+    {
+      "city_or_district": "Thrissur",
+      "state": "Kerala",
+      "aliases": [
+        "thrissur",
+        "trichur"
+      ]
+    },
+    {
+      "city_or_district": "Indore",
+      "state": "Madhya Pradesh",
+      "aliases": [
+        "indore"
+      ]
+    },
+    {
+      "city_or_district": "Bhopal",
+      "state": "Madhya Pradesh",
+      "aliases": [
+        "bhopal"
+      ]
+    },
+    {
+      "city_or_district": "Gwalior",
+      "state": "Madhya Pradesh",
+      "aliases": [
+        "gwalior"
+      ]
+    },
+    {
+      "city_or_district": "Jabalpur",
+      "state": "Madhya Pradesh",
+      "aliases": [
+        "jabalpur"
+      ]
+    },
+    {
+      "city_or_district": "Bhubaneswar",
+      "state": "Odisha",
+      "aliases": [
+        "bhubaneswar",
+        "bhubaneshwar"
+      ]
+    },
+    {
+      "city_or_district": "Cuttack",
+      "state": "Odisha",
+      "aliases": [
+        "cuttack"
+      ]
+    },
+    {
+      "city_or_district": "Lucknow",
+      "state": "Uttar Pradesh",
+      "aliases": [
+        "lucknow"
+      ]
+    },
+    {
+      "city_or_district": "Kanpur",
+      "state": "Uttar Pradesh",
+      "aliases": [
+        "kanpur"
+      ]
+    },
+    {
+      "city_or_district": "Varanasi",
+      "state": "Uttar Pradesh",
+      "aliases": [
+        "varanasi",
+        "banaras"
+      ]
+    },
+    {
+      "city_or_district": "Prayagraj",
+      "state": "Uttar Pradesh",
+      "aliases": [
+        "prayagraj",
+        "allahabad"
+      ]
+    },
+    {
+      "city_or_district": "Kolkata",
+      "state": "West Bengal",
+      "aliases": [
+        "kolkata",
+        "calcutta"
+      ]
+    },
+    {
+      "city_or_district": "Chandigarh",
+      "state": "Punjab",
+      "aliases": [
+        "chandigarh"
+      ]
+    }
+  ],
+  "protected_names": [
+    "bhuvaneshwar",
+    "bhubaneswar",
+    "bhuvan",
+    "anand",
+    "kalyan",
+    "salem",
+    "austin",
+    "madhavan",
+    "rameshwar"
+  ]
+}

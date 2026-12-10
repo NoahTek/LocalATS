@@ -121,6 +121,38 @@ impl Database {
             "ALTER TABLE candidate_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN location TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN highest_education TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN educations_json TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN total_experience_years REAL",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN experiences_json TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN additional_links_json TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN certifications_json TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN languages_json TEXT",
+            [],
+        );
         // Backfill any existing candidate_profiles.source strings into candidate_sources and link source_id
         let _ = conn.execute(
             r#"

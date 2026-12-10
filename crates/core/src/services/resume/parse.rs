@@ -354,7 +354,7 @@ fn to_title_case(s: &str) -> String {
 
 fn clean_candidate_name_line(raw: &str) -> String {
     let mut s = raw
-        .trim_start_matches(|c: char| matches!(c, '#' | '*' | '"' | '\'' | ' ' | '\t'))
+        .trim_start_matches(['#', '*', '"', '\'', ' ', '\t'])
         .to_string();
 
     if let Some(idx) = s.find(['|', ';', '•', '\t']) {
@@ -1022,7 +1022,7 @@ pub(super) fn clean_headline_field(s: &str) -> String {
     }
 
     out = strip_trailing_date_range(&out);
-    out.trim_end_matches(|c: char| matches!(c, ':' | '-' | '–' | '—'))
+    out.trim_end_matches([':', '-', '–', '—'])
         .trim()
         .to_string()
 }
@@ -1036,7 +1036,7 @@ pub(super) fn strip_trailing_date_range(s: &str) -> String {
             out = out[..idx].trim().to_string();
         }
     }
-    out.trim_end_matches(|c: char| matches!(c, '-' | '|' | '–' | '—' | ','))
+    out.trim_end_matches(['-', '|', '–', '—', ','])
         .trim()
         .to_string()
 }

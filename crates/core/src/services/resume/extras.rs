@@ -22,7 +22,7 @@ pub fn extract_links(raw_text: &str, sections: &ResumeSections) -> Vec<String> {
         for m in url_re.find_iter(line) {
             let raw = m
                 .as_str()
-                .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')' | ']' | '>'));
+                .trim_end_matches(['.', ',', ';', ')', ']', '>']);
             let lower = raw.to_lowercase();
 
             if lower.contains("linkedin.com")
@@ -57,7 +57,7 @@ pub fn extract_links(raw_text: &str, sections: &ResumeSections) -> Vec<String> {
             for m in url_re.find_iter(line) {
                 let raw = m
                     .as_str()
-                    .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')' | ']' | '>'));
+                    .trim_end_matches(['.', ',', ';', ')', ']', '>']);
                 let lower = raw.to_lowercase();
                 if lower.contains("linkedin.com")
                     || lower.contains("w3.org")
@@ -117,7 +117,7 @@ pub fn extract_certifications(
         }) {
             let clean = part
                 .trim()
-                .trim_start_matches(|c: char| matches!(c, '-' | '*' | '—'))
+                .trim_start_matches(['-', '*', '—'])
                 .trim();
             if clean.len() >= 3 && clean.len() <= 80 && seen.insert(clean.to_lowercase()) {
                 certs.push(clean.to_string());

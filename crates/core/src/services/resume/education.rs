@@ -265,7 +265,7 @@ impl EducationDatabase {
 
     fn extract_institution(&self, line: &str, next_line: Option<&str>) -> Option<String> {
         for candidate_line in std::iter::once(line).chain(next_line) {
-            for segment in candidate_line.split(|c| matches!(c, ',' | '|' | ';')) {
+            for segment in candidate_line.split([',', '|', ';']) {
                 let seg = segment.trim();
                 if seg.len() >= 4
                     && seg.len() <= 100

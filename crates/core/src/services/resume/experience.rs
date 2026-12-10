@@ -81,11 +81,10 @@ fn parse_date_range(line: &str) -> Option<(String, String, bool, MonthInterval, 
         let yr: i32 = y.as_str().parse().ok()?;
         let mo: i32 = m.as_str().parse().ok()?;
         (yr, mo, format!("{yr:04}-{mo:02}"), false)
-    } else if let Some(y) = caps.name("syo") {
+    } else {
+        let y = caps.name("syo")?;
         let yr: i32 = y.as_str().parse().ok()?;
         (yr, 1, format!("{yr:04}"), true)
-    } else {
-        return None;
     };
 
     if sy < 1970 {
@@ -106,11 +105,10 @@ fn parse_date_range(line: &str) -> Option<(String, String, bool, MonthInterval, 
         let yr: i32 = y.as_str().parse().ok()?;
         let mo: i32 = m.as_str().parse().ok()?;
         (yr, mo, format!("{yr:04}-{mo:02}"), false, false)
-    } else if let Some(y) = caps.name("eyo") {
+    } else {
+        let y = caps.name("eyo")?;
         let yr: i32 = y.as_str().parse().ok()?;
         (yr, 1, format!("{yr:04}"), false, true)
-    } else {
-        return None;
     };
 
     let start_ym = month_index(sy, sm);

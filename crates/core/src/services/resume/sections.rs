@@ -102,7 +102,7 @@ fn normalize_heading(raw: &str) -> String {
                 | '|'
         )
     });
-    let trimmed = stripped.trim().trim_end_matches(|c: char| matches!(c, ':' | '-' | '—'));
+    let trimmed = stripped.trim().trim_end_matches([':', '-', '—']);
     trimmed
         .split_whitespace()
         .collect::<Vec<_>>()

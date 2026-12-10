@@ -194,7 +194,7 @@ impl SkillTaxonomy {
             );
 
             // Open-vocabulary fallback for comma/bullet-delimited items in Skills sections
-            for raw_item in section_line.split(|c: char| matches!(c, ',' | '|' | ';' | '•' | '·' | '\u{f0b7}' | '▪' | '▸' | '►' | '➢' | '●' | '○' | '❖' | '➤')) {
+            for raw_item in section_line.split([',', '|', ';', '•', '·', '\u{f0b7}', '▪', '▸', '►', '➢', '●', '○', '❖', '➤']) {
                 let mut cleaned = raw_item
                     .trim()
                     .trim_start_matches(|c: char| {

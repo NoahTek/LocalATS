@@ -381,11 +381,10 @@ fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
                     if !out.ends_with('\n') {
                         out.push('\n');
                     }
-                } else if name.as_ref() == "tc" {
-                    if !out.ends_with('\t') && !out.ends_with('\n') {
+                } else if name.as_ref() == "tc"
+                    && !out.ends_with('\t') && !out.ends_with('\n') {
                         out.push(' ');
                     }
-                }
             }
             Ok(Event::Text(e)) => {
                 if in_text_node {
@@ -557,7 +556,7 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
     }
     let plc_pcd = &clx[pos..pos + lcb];
     // PlcPcd: (n + 1) * 4 bytes of CP + n * 8 bytes of PCD => lcb = 4 + 12*n
-    if (lcb - 4) % 12 != 0 {
+    if !(lcb - 4).is_multiple_of(12) {
         return None;
     }
     let n = (lcb - 4) / 12;
@@ -613,7 +612,7 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
             let end_off = (byte_off + char_count * 2).min(word_doc.len());
             if byte_off + 1 < word_doc.len() {
                 let u16s: Vec<u16> = word_doc[byte_off..end_off]
-                    .chunks_exact(2)
+                    .as_chunks::<2>().0.iter()
                     .map(|c| u16::from_le_bytes([c[0], c[1]]))
                     .collect();
                 out.push_str(&String::from_utf16_lossy(&u16s));
@@ -623,8 +622,7 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
 
     // Normalize MS-DOC special characters (\r -> \n, \x07 table cell -> \t, \x0B soft break -> \n)
     let normalized = out
-        .replace('\r', "\n")
-        .replace('\x0B', "\n")
+        .replace(['\r', '\x0B'], "\n")
         .replace('\x07', "\t");
     Some(normalized)
 }

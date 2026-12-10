@@ -1,6 +1,6 @@
 <script lang="ts">
   import { BriefcaseBusiness, FileUp, Mail, Phone, Search, UserPlus, X } from "@lucide/svelte";
-  import type { CandidateProfile } from "../lib/api";
+  import type { CandidateProfile, EducationEntry } from "../lib/api";
   import { exportCandidatesCsv } from "../lib/csv-export";
   import { formatDate, parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
@@ -173,6 +173,20 @@
     return `${c.first_name} ${c.last_name}`.trim();
   }
 
+  function parseTopEducations(c: CandidateProfile): string[] {
+    if (c.educations_json) {
+      try {
+        const parsed = JSON.parse(c.educations_json) as EducationEntry[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.slice(0, 2).map((e) => e.canonical).filter(Boolean);
+        }
+      } catch {
+        // ignore invalid json
+      }
+    }
+    return c.highest_education ? [c.highest_education] : [];
+  }
+
   function headline(c: CandidateProfile): string {
     if (c.current_title && c.current_company) return `${c.current_title} @ ${c.current_company}`;
     return c.current_title ?? c.current_company ?? "Available";
@@ -324,7 +338,7 @@
 
   <!-- Table -->
   <div class="flex-1 overflow-auto rounded-lg border border-surface-0 bg-mantle">
-    <div class="sticky top-0 z-10 grid min-w-[800px] grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
+    <div class="sticky top-0 z-10 grid min-w-[980px] grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
       <div class="flex items-center">
         <input
           type="checkbox"
@@ -339,12 +353,14 @@
       </div>
       <div>Candidate</div>
       <div>Contact</div>
-      <div>Source</div>
+      <div>Exp</div>
+      <div>Location</div>
+      <div>Education</div>
       <div>Skills & Tags</div>
-      <div>Date Added</div>
+      <div>Source</div>
     </div>
 
-    <div class="min-w-[800px]">
+    <div class="min-w-[980px]">
       {#if displayedCandidates.length === 0}
         <div class="p-8 text-center text-sm text-overlay-0">
           No candidates match your current search or filter.
@@ -374,7 +390,7 @@
                 candidateId: candidate.id,
               };
             }}
-            class={`group grid cursor-pointer grid-cols-[36px_minmax(180px,1.2fr)_minmax(170px,1fr)_120px_minmax(170px,1.2fr)_110px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
+            class={`group grid cursor-pointer grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
               checked
                 ? "bg-blue/15"
                 : selected
@@ -455,14 +471,33 @@
               </div>
             </div>
 
-            <div>
-              <span
-                class={`inline-block rounded border px-2 py-0.5 text-[0.6875rem] font-semibold ${sourceBadgeClass(
-                  candidate.source
-                )}`}
-              >
-                {candidate.source}
-              </span>
+            <div class="pr-2 text-xs font-medium text-subtext-1">
+              {candidate.total_experience_years != null
+                ? `${candidate.total_experience_years}y`
+                : "—"}
+            </div>
+
+            <div class="min-w-0 pr-3 text-xs text-subtext-1" title={candidate.location ?? undefined}>
+              <span class="block truncate">{candidate.location ?? "—"}</span>
+            </div>
+
+            <div
+              class="min-w-0 space-y-0.5 pr-3 text-xs"
+              title={parseTopEducations(candidate).join(" • ") || undefined}
+            >
+              {#if parseTopEducations(candidate).length === 0}
+                <span class="text-subtext-1">—</span>
+              {:else}
+                {#each parseTopEducations(candidate) as edu, idx}
+                  <span
+                    class={`block truncate ${
+                      idx === 0 ? "text-subtext-1" : "text-[0.6875rem] text-overlay-0"
+                    }`}
+                  >
+                    {edu}
+                  </span>
+                {/each}
+              {/if}
             </div>
 
             <div class="flex flex-wrap gap-1 pr-3">
@@ -477,8 +512,17 @@
               {/if}
             </div>
 
-            <div class="text-xs text-subtext-0">
-              {formatDate(candidate.created_at)}
+            <div class="min-w-0 space-y-0.5">
+              <span
+                class={`inline-block rounded border px-2 py-0.5 text-[0.6875rem] font-semibold ${sourceBadgeClass(
+                  candidate.source
+                )}`}
+              >
+                {candidate.source}
+              </span>
+              <div class="text-[0.6875rem] text-overlay-0">
+                {formatDate(candidate.created_at)}
+              </div>
             </div>
           </div>
         {/each}

@@ -21,7 +21,7 @@ pub fn parse_candidate_metadata_with_aliases(
     let phone = extract_phone(raw_text);
     let linkedin_url = extract_linkedin(raw_text);
     let (first_name, last_name) = extract_name(raw_text, file_name);
-    let (current_title, current_company) = extract_experience_headline(raw_text, &sections);
+    let (mut current_title, mut current_company) = extract_experience_headline(raw_text, &sections);
     let location = super::LocationDatabase::global().find_location(
         raw_text,
         &sections,
@@ -32,6 +32,14 @@ pub fn parse_candidate_metadata_with_aliases(
         super::EducationDatabase::global().extract_educations(raw_text, &sections);
     let (experiences, total_experience_years) =
         super::extract_experience_timeline(raw_text, file_name, &sections);
+    if let Some(first_exp) = experiences.first() {
+        if current_title.is_none() {
+            current_title = first_exp.title.clone();
+        }
+        if current_company.is_none() {
+            current_company = first_exp.company.clone();
+        }
+    }
     let additional_links = super::extract_links(raw_text, &sections);
     let certifications = super::extract_certifications(raw_text, &sections, custom_aliases);
     let languages = super::extract_languages(raw_text, &sections);
@@ -665,11 +673,42 @@ fn extract_experience_headline(
     (
         found_title
             .map(|t| clean_headline_field(&t))
-            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("working")),
+            .filter(|t| {
+                !t.is_empty() && !t.eq_ignore_ascii_case("working") && !is_duration_sentence(t)
+            }),
         found_company
-            .map(|c| clean_headline_field(&c))
+            .map(|c| strip_trailing_company_location(&clean_headline_field(&c)))
             .filter(|c| !c.is_empty()),
     )
+}
+
+fn is_duration_sentence(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    if lower.contains("experience in ") {
+        return true;
+    }
+    let has_digit = lower.chars().any(|c| c.is_ascii_digit());
+    let has_unit = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "year" | "years" | "yr" | "yrs" | "month" | "months"));
+    has_digit && has_unit
+}
+
+fn strip_trailing_company_location(company: &str) -> String {
+    let loc_db = super::LocationDatabase::global();
+    let mut parts: Vec<&str> = company.split(',').map(str::trim).collect();
+    while parts.len() > 1 {
+        let last = parts.last().copied().unwrap_or("");
+        let has_loc = last
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w.eq_ignore_ascii_case("india") || loc_db.is_location_token(w));
+        if has_loc {
+            parts.pop();
+        } else {
+            break;
+        }
+    }
+    parts.join(", ").trim().to_string()
 }
 
 fn extract_experience_headline_raw(
@@ -1086,6 +1125,9 @@ pub(super) fn looks_like_company(s: &str) -> bool {
 }
 
 pub(super) fn looks_like_title(s: &str) -> bool {
+    if is_duration_sentence(s) {
+        return false;
+    }
     let lower = s.to_lowercase();
     let words = s.split_whitespace().count();
     if words == 0 || words > 7 {

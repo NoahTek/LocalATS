@@ -1,0 +1,239 @@
+use localats_core::db::Database;
+use localats_core::models::{
+    CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateSource, NewCandidateProfile,
+    TagRecord, UpdateCandidateProfile,
+};
+use localats_core::services::ats::{self, CandidateDetails};
+use tauri::State;
+
+use super::{err_str, run_db};
+
+#[tauri::command]
+pub async fn list_candidates(
+    db: State<'_, Database>,
+    source_filter: Option<String>,
+) -> Result<Vec<CandidateProfile>, String> {
+    run_db(db, move |db| {
+        db.list_candidate_profiles(source_filter.as_deref())
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn search_candidates(
+    db: State<'_, Database>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<CandidateProfile>, String> {
+    run_db(db, move |db| ats::search_candidates(db, &query, limit)).await
+}
+
+#[tauri::command]
+pub async fn query_talent_pool(
+    db: State<'_, Database>,
+    query: String,
+    source_filter: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<CandidatePoolEntry>, String> {
+    run_db(db, move |db| {
+        db.query_talent_pool(&query, source_filter.as_deref(), limit.unwrap_or(200))
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_candidate(
+    db: State<'_, Database>,
+    profile: NewCandidateProfile,
+) -> Result<CandidateProfile, String> {
+    run_db(db, move |db| {
+        db.create_candidate_profile(&profile).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_candidate(
+    db: State<'_, Database>,
+    candidate_id: i64,
+    profile: UpdateCandidateProfile,
+) -> Result<CandidateProfile, String> {
+    run_db(db, move |db| ats::update_candidate(db, candidate_id, profile)).await
+}
+
+#[tauri::command]
+pub async fn delete_candidate(db: State<'_, Database>, candidate_id: i64) -> Result<(), String> {
+    run_db(db, move |db| ats::delete_candidate(db, candidate_id)).await
+}
+
+#[tauri::command]
+pub async fn retag_all_candidates(db: State<'_, Database>) -> Result<usize, String> {
+    run_db(db, |db| db.retag_all_candidates().map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn update_application_rating(
+    db: State<'_, Database>,
+    application_id: i64,
+    rating: Option<i32>,
+) -> Result<(), String> {
+    run_db(db, move |db| {
+        db.update_application_rating(application_id, rating)
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_application_status(
+    db: State<'_, Database>,
+    application_id: i64,
+    status: String,
+) -> Result<(), String> {
+    run_db(db, move |db| {
+        db.update_application_status(application_id, &status)
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_job_application(
+    db: State<'_, Database>,
+    application_id: i64,
+) -> Result<(), String> {
+    run_db(db, move |db| ats::delete_job_application(db, application_id)).await
+}
+
+#[tauri::command]
+pub async fn delete_candidate_resume(
+    db: State<'_, Database>,
+    resume_id: i64,
+) -> Result<(), String> {
+    run_db(db, move |db| ats::delete_candidate_resume(db, resume_id)).await
+}
+
+#[tauri::command]
+pub async fn save_text_file(path: String, contents: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::write(&path, contents).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_sources(db: State<'_, Database>) -> Result<Vec<CandidateSource>, String> {
+    run_db(db, |db| db.list_candidate_sources().map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn create_source(
+    db: State<'_, Database>,
+    label: String,
+) -> Result<CandidateSource, String> {
+    run_db(db, move |db| {
+        db.create_candidate_source(&label).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_source(
+    db: State<'_, Database>,
+    source_id: i64,
+    label: String,
+) -> Result<CandidateSource, String> {
+    run_db(db, move |db| {
+        db.update_candidate_source(source_id, &label)
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_source(db: State<'_, Database>, source_id: i64) -> Result<(), String> {
+    run_db(db, move |db| {
+        db.delete_candidate_source(source_id).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_tags(db: State<'_, Database>) -> Result<Vec<TagRecord>, String> {
+    run_db(db, |db| db.list_tags().map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn create_tag(db: State<'_, Database>, name: String) -> Result<TagRecord, String> {
+    run_db(db, move |db| db.create_tag(&name).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn update_tag(
+    db: State<'_, Database>,
+    tag_id: i64,
+    name: String,
+) -> Result<TagRecord, String> {
+    run_db(db, move |db| db.update_tag(tag_id, &name).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn delete_tag(db: State<'_, Database>, tag_id: i64) -> Result<(), String> {
+    run_db(db, move |db| db.delete_tag(tag_id).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn get_candidate_details(
+    db: State<'_, Database>,
+    candidate_id: i64,
+) -> Result<Option<CandidateDetails>, String> {
+    run_db(db, move |db| ats::get_candidate_details(db, candidate_id)).await
+}
+
+#[tauri::command]
+pub async fn add_note(
+    db: State<'_, Database>,
+    candidate_id: i64,
+    job_application_id: Option<i64>,
+    content: String,
+    pinned: Option<bool>,
+) -> Result<CandidateNote, String> {
+    run_db(db, move |db| {
+        ats::add_note(
+            db,
+            candidate_id,
+            job_application_id,
+            &content,
+            pinned.unwrap_or(false),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_note(
+    db: State<'_, Database>,
+    note_id: i64,
+    content: String,
+    job_application_id: Option<i64>,
+    pinned: Option<bool>,
+) -> Result<CandidateNote, String> {
+    run_db(db, move |db| {
+        ats::update_note(
+            db,
+            note_id,
+            &content,
+            job_application_id,
+            pinned.unwrap_or(false),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
+    run_db(db, move |db| db.delete_note(note_id).map_err(err_str)).await
+}

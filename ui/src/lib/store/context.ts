@@ -1,13 +1,18 @@
 import type {
   CalendarEventItem,
+  CandidateBoardCard,
   CandidateDetails,
   CandidatePoolEntry,
+  CandidateProfile,
+  CandidateSource,
   Client,
   ClientNote,
   EventNote,
   Job,
   JobBoardData,
   JobNote,
+  PipelineStage,
+  TagRecord,
 } from "../api";
 import type {
   AppTab,
@@ -15,6 +20,7 @@ import type {
   InspectorTab,
   NoticeState,
   ReviewModalState,
+  SubmitModalState,
 } from "../store-types";
 
 export interface AtsStoreContext {
@@ -26,7 +32,13 @@ export interface AtsStoreContext {
   ingestingMessage: string | null;
 
   clients: Client[];
+  jobs: Job[];
+  stages: PipelineStage[];
+  boardCards: CandidateBoardCard[];
   talentPool: CandidatePoolEntry[];
+  sources: CandidateSource[];
+  tags: TagRecord[];
+
   selectedClientId: number | null;
   selectedJobId: number | null;
   selectedCandidateId: number | null;
@@ -35,6 +47,8 @@ export interface AtsStoreContext {
   inspectedEventId: number | null;
 
   pendingFocusNote: boolean;
+  pendingFocusCandidateId: number | null;
+  pendingFocusStageId: number | null;
 
   openTalentIds: number[];
   openJobIds: number[];
@@ -50,6 +64,11 @@ export interface AtsStoreContext {
   eventCache: Record<number, CalendarEventItem>;
   eventNotesCache: Record<number, EventNote[]>;
 
+  searchQuery: string;
+  sourceFilter: string | null;
+
+  submitModal: SubmitModalState | null;
+  candidateModal: { candidate?: CandidateProfile } | null;
   reviewModal: ReviewModalState | null;
   skipReviewOnMultiIngest: boolean;
   fileInputEl: HTMLInputElement | null;
@@ -58,14 +77,37 @@ export interface AtsStoreContext {
   runAction<T>(
     errorPrefix: string,
     fn: () => Promise<T>,
-    opts?: { successMessage?: string | ((result: T) => string); rethrow?: boolean }
+    opts: { successMessage?: string | ((result: T) => string); rethrow: true }
+  ): Promise<T>;
+  runAction<T>(
+    errorPrefix: string,
+    fn: () => Promise<T>,
+    opts?: { successMessage?: string | ((result: T) => string); rethrow?: false }
   ): Promise<T | null>;
 
+  refreshClients(autoSelectFirst?: boolean): Promise<void>;
+  refreshJobs(): Promise<void>;
   refreshBoard(): Promise<void>;
   refreshTalentPool(): Promise<void>;
+  refreshSources(): Promise<void>;
   refreshTags(): Promise<void>;
   refreshCachedCandidate(candidateId: number): Promise<void>;
+  refreshCachedJob(jobId: number): Promise<void>;
+
+  selectClient(clientId: number | null): Promise<void>;
+  selectJob(jobId: number): Promise<void>;
   selectCandidate(candidateId: number, opts?: { focus?: boolean; expand?: boolean }): Promise<void>;
+
+  openClientTab(
+    clientId: number,
+    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+  ): Promise<void>;
+  closeClientTab(clientId: number): void;
+  openJobTab(
+    jobId: number,
+    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+  ): Promise<void>;
+  closeJobTab(jobId: number): void;
   closeCandidateTab(candidateId: number): void;
   loadEventNotes(eventId: number): Promise<void>;
 }

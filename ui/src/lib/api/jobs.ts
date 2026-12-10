@@ -1,0 +1,83 @@
+import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client";
+import type {
+  Job,
+  JobBoardData,
+  JobNote,
+  NewJob,
+  NewJobApplication,
+  OverviewData,
+  PipelineStage,
+  UpdateJob,
+  UpdateJobPipeline,
+} from "./types";
+
+export const jobsApi = {
+  listJobs: (clientId?: number | null) => {
+    if (isTauri) {
+      return tauriInvoke<Job[]>("list_jobs", { clientId: clientId ?? null });
+    }
+    const qs = clientId != null ? `?client_id=${encodeURIComponent(String(clientId))}` : "";
+    return apiFetch<Job[]>(`/api/jobs${qs}`);
+  },
+
+  createJob: (job: NewJob) =>
+    isTauri ? tauriInvoke<Job>("create_job", { job }) : apiJson<Job>("/api/jobs", "POST", job),
+
+  updateJob: (jobId: number, job: UpdateJob) =>
+    isTauri
+      ? tauriInvoke<Job>("update_job", { jobId, job })
+      : apiJson<Job>(`/api/jobs/${jobId}`, "PUT", job),
+
+  deleteJob: (jobId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_job", { jobId })
+      : apiFetch<void>(`/api/jobs/${jobId}`, { method: "DELETE" }),
+
+  getJobBoard: (jobId: number) =>
+    isTauri
+      ? tauriInvoke<JobBoardData>("get_job_board", { jobId })
+      : apiFetch<JobBoardData>(`/api/jobs/${jobId}/board`),
+
+  getOverviewData: () =>
+    isTauri
+      ? tauriInvoke<OverviewData>("get_overview_data")
+      : apiFetch<OverviewData>("/api/overview"),
+
+  updateJobPipeline: (jobId: number, payload: UpdateJobPipeline) =>
+    isTauri
+      ? tauriInvoke<PipelineStage[]>("update_job_pipeline", { jobId, payload })
+      : apiJson<PipelineStage[]>(`/api/jobs/${jobId}/pipeline`, "PUT", payload),
+
+  moveCandidateStage: (applicationId: number, targetStageId: number, newPosition = 0) =>
+    isTauri
+      ? tauriInvoke<void>("move_candidate_stage", { applicationId, targetStageId, newPosition })
+      : apiJson<void>(`/api/applications/${applicationId}/move`, "POST", {
+          target_stage_id: targetStageId,
+          new_position: newPosition,
+        }),
+
+  submitCandidateToJob: (application: NewJobApplication) =>
+    isTauri
+      ? tauriInvoke<unknown>("submit_candidate_to_job", { application })
+      : apiJson<unknown>("/api/applications", "POST", application),
+
+  listJobNotes: (jobId: number) =>
+    isTauri
+      ? tauriInvoke<JobNote[]>("list_job_notes", { jobId })
+      : apiFetch<JobNote[]>(`/api/jobs/${jobId}/notes`),
+
+  addJobNote: (jobId: number, content: string, pinned = false) =>
+    isTauri
+      ? tauriInvoke<JobNote>("add_job_note", { jobId, content, pinned })
+      : apiJson<JobNote>(`/api/jobs/${jobId}/notes`, "POST", { content, pinned }),
+
+  updateJobNote: (noteId: number, content: string, pinned = false) =>
+    isTauri
+      ? tauriInvoke<JobNote>("update_job_note", { noteId, content, pinned })
+      : apiJson<JobNote>(`/api/job-notes/${noteId}`, "PATCH", { content, pinned }),
+
+  deleteJobNote: (noteId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_job_note", { noteId })
+      : apiFetch<void>(`/api/job-notes/${noteId}`, { method: "DELETE" }),
+};

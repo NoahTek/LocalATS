@@ -1,0 +1,82 @@
+export const isTauri =
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+const AUTH_TOKEN_STORAGE_KEY = "localats.authToken";
+
+function getStoredAuthToken(): string | null {
+  if (typeof localStorage === "undefined") return null;
+  const val = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)?.trim();
+  return val ? val : null;
+}
+
+function setStoredAuthToken(token: string | null) {
+  if (typeof localStorage === "undefined") return;
+  if (token && token.trim()) {
+    localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token.trim());
+  } else {
+    localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  }
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init?: RequestInit,
+  allowAuthPrompt = true
+): Promise<T> {
+  const headers = new Headers(init?.headers);
+  const token = getStoredAuthToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(path, { ...init, headers });
+  if (res.status === 401 && allowAuthPrompt && typeof window !== "undefined") {
+    const entered = window.prompt("LocalATS requires an access token (LOCALATS_TOKEN):");
+    if (entered && entered.trim()) {
+      setStoredAuthToken(entered);
+      return apiFetch<T>(path, init, false);
+    }
+    setStoredAuthToken(null);
+  }
+
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = text || `Request failed (${res.status})`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed?.error) msg = parsed.error;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(msg);
+  }
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  const text = await res.text();
+  if (!text) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
+}
+
+export function apiJson<T>(path: string, method: string, body?: unknown): Promise<T> {
+  return apiFetch<T>(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+export function toResumeFormData(files: File[]): FormData {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file, file.name);
+  }
+  return form;
+}

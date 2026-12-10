@@ -1,0 +1,120 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { Check, Cpu, ScanText } from "@lucide/svelte";
+  import { api } from "../../lib/api";
+  import { ats } from "../../lib/state.svelte";
+
+  type OcrOption = {
+    id: string;
+    label: string;
+    description: string;
+    badge?: string;
+  };
+
+  const ocrOptions: OcrOption[] = [
+    {
+      id: "ocria-nano",
+      label: "OCRia-nano (lit)",
+      description: "Fast local CPU OCR via LiteParse. Best speed-to-accuracy balance.",
+      badge: "Default",
+    },
+    {
+      id: "tesseract",
+      label: "Tesseract (lit --ocr-backend tesseract)",
+      description: "Classic CPU OCR executed through LiteParse.",
+    },
+    {
+      id: "indra-ocr",
+      label: "Indra OCR (indra-ocr)",
+      description: "Slower per page, with strong multi-column layout and Markdown recovery.",
+    },
+    {
+      id: "off",
+      label: "Off (Digital text only)",
+      description: "Disable OCR fallback; scanned or corrupted-CMap PDFs will not be OCR'd.",
+    },
+  ];
+
+  let selectedOcr = $state("ocria-nano");
+  let loadingOcr = $state(true);
+  let savingOcr = $state(false);
+
+  onMount(async () => {
+    try {
+      selectedOcr = await api.getOcrEngine();
+    } catch (e) {
+      ats.showNotice("error", `Failed to load OCR setting: ${String(e)}`);
+    } finally {
+      loadingOcr = false;
+    }
+  });
+
+  async function selectOcrEngine(engine: string) {
+    if (savingOcr || engine === selectedOcr) return;
+    const prev = selectedOcr;
+    selectedOcr = engine;
+    savingOcr = true;
+    try {
+      selectedOcr = await api.setOcrEngine(engine);
+      ats.showNotice("success", `OCR engine set to ${selectedOcr}.`);
+    } catch (e) {
+      selectedOcr = prev;
+      ats.showNotice("error", `Failed to save OCR setting: ${String(e)}`);
+    } finally {
+      savingOcr = false;
+    }
+  }
+</script>
+
+<section class="rounded-lg border border-surface-0 bg-mantle p-4">
+  <div class="flex items-start gap-2.5">
+    <ScanText class="mt-0.5 size-4 shrink-0 text-blue" />
+    <div class="flex-1">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold text-text">OCR Model</h2>
+        {#if loadingOcr}
+          <span class="text-[0.6875rem] text-subtext-0">Loading...</span>
+        {:else if savingOcr}
+          <span class="text-[0.6875rem] text-blue">Saving...</span>
+        {/if}
+      </div>
+      <p class="mt-0.5 text-xs text-subtext-0">
+        Used automatically only when digital PDF text is missing, scanned, or has a corrupted font CMap.
+      </p>
+
+      <div class="mt-3 flex flex-col gap-2">
+        {#each ocrOptions as opt (opt.id)}
+          {@const active = selectedOcr === opt.id}
+          <button
+            type="button"
+            disabled={loadingOcr || savingOcr}
+            onclick={() => void selectOcrEngine(opt.id)}
+            class={`flex w-full cursor-pointer items-start justify-between gap-3 rounded-md border px-3 py-2.5 text-left transition disabled:opacity-60 ${
+              active
+                ? "border-blue bg-surface-0/70"
+                : "border-surface-0 bg-base/60 hover:border-surface-1 hover:bg-surface-0/40"
+            }`}
+          >
+            <div class="flex items-start gap-2.5">
+              <Cpu class={`mt-0.5 size-3.5 shrink-0 ${active ? "text-blue" : "text-subtext-0"}`} />
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="text-xs font-semibold text-text">{opt.label}</span>
+                  {#if opt.badge}
+                    <span class="rounded bg-blue/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-blue">
+                      {opt.badge}
+                    </span>
+                  {/if}
+                </div>
+                <p class="mt-0.5 text-[0.6875rem] text-subtext-0">{opt.description}</p>
+              </div>
+            </div>
+            {#if active}
+              <Check class="mt-0.5 size-4 shrink-0 text-blue" />
+            {/if}
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+</section>

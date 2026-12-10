@@ -1,0 +1,147 @@
+import { api, type NewClient, type UpdateClient } from "../api";
+import type { AtsStoreContext } from "./context";
+
+export async function refreshClients(ctx: AtsStoreContext, autoSelectFirst = false) {
+  const clients = await api.listClients();
+  ctx.clients = clients;
+  if (ctx.selectedClientId !== null && !clients.some((c) => c.id === ctx.selectedClientId)) {
+    ctx.selectedClientId = clients[0]?.id ?? null;
+    ctx.selectedJobId = null;
+  } else if (autoSelectFirst && ctx.selectedClientId === null && clients.length > 0) {
+    ctx.selectedClientId = clients[0].id;
+  }
+  await ctx.refreshJobs();
+}
+
+export async function selectClient(ctx: AtsStoreContext, clientId: number | null) {
+  ctx.selectedClientId = clientId;
+  ctx.selectedJobId = null;
+  await ctx.refreshJobs();
+}
+
+export async function archiveClient(ctx: AtsStoreContext, clientId: number) {
+  const client = ctx.clients.find((c) => c.id === clientId);
+  if (!client) return;
+  await ctx.runAction(
+    "Failed to archive client",
+    async () => {
+      await api.updateClient(clientId, {
+        name: client.name,
+        website: client.website,
+        contact_name: client.contact_name,
+        contact_email: client.contact_email,
+        contact_phone: client.contact_phone,
+        fee_percentage: client.fee_percentage,
+        notes: client.notes,
+        status: "archived",
+      });
+      await ctx.refreshClients();
+    },
+    { successMessage: `Archived ${client.name}.` }
+  );
+}
+
+export async function createClient(ctx: AtsStoreContext, payload: NewClient) {
+  const client = await api.createClient(payload);
+  await ctx.refreshClients();
+  await ctx.selectClient(client.id);
+  await ctx.openClientTab(client.id, { focus: true });
+  ctx.showNotice("success", `Client "${client.name}" created.`);
+  return client;
+}
+
+export async function updateClient(
+  ctx: AtsStoreContext,
+  clientId: number,
+  payload: UpdateClient
+) {
+  return ctx.runAction(
+    "Failed to update client",
+    async () => {
+      const client = await api.updateClient(clientId, payload);
+      await ctx.refreshClients();
+      if (ctx.selectedCandidateId !== null) {
+        await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
+      }
+      return client;
+    },
+    { successMessage: (c) => `Client "${c.name}" updated.`, rethrow: true }
+  );
+}
+
+export async function deleteClient(ctx: AtsStoreContext, clientId: number) {
+  const targetName = ctx.clients.find((c) => c.id === clientId)?.name;
+  await ctx.runAction(
+    "Failed to delete client",
+    async () => {
+      const jobsToClose = ctx.openJobIds.filter(
+        (jid) => ctx.allJobsCache[jid]?.client_id === clientId
+      );
+      await api.deleteClient(clientId);
+      ctx.closeClientTab(clientId);
+      for (const jid of jobsToClose) ctx.closeJobTab(jid);
+      await Promise.all([ctx.refreshClients(), ctx.refreshTalentPool()]);
+      if (ctx.selectedCandidateId !== null) {
+        await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
+      }
+    },
+    { successMessage: targetName ? `Client "${targetName}" deleted.` : "Client deleted." }
+  );
+}
+
+export async function addClientNote(
+  ctx: AtsStoreContext,
+  clientId: number,
+  content: string,
+  pinned = false
+) {
+  await ctx.runAction(
+    "Failed to save client note",
+    async () => {
+      await api.addClientNote(clientId, content, pinned);
+      ctx.clientNotesCache = {
+        ...ctx.clientNotesCache,
+        [clientId]: await api.listClientNotes(clientId),
+      };
+    },
+    { successMessage: "Client note saved." }
+  );
+}
+
+export async function updateClientNote(
+  ctx: AtsStoreContext,
+  clientId: number,
+  noteId: number,
+  content: string,
+  pinned = false
+) {
+  await ctx.runAction(
+    "Failed to update client note",
+    async () => {
+      await api.updateClientNote(noteId, content, pinned);
+      ctx.clientNotesCache = {
+        ...ctx.clientNotesCache,
+        [clientId]: await api.listClientNotes(clientId),
+      };
+    },
+    { successMessage: "Client note updated." }
+  );
+}
+
+export async function deleteClientNote(
+  ctx: AtsStoreContext,
+  clientId: number,
+  noteId: number
+) {
+  await ctx.runAction(
+    "Failed to delete client note",
+    async () => {
+      await api.deleteClientNote(noteId);
+      ctx.clientNotesCache = {
+        ...ctx.clientNotesCache,
+        [clientId]: await api.listClientNotes(clientId),
+      };
+    },
+    { successMessage: "Client note deleted." }
+  );
+}

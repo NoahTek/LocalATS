@@ -1,0 +1,297 @@
+import { api, type NewJob, type UpdateJob } from "../api";
+import type { AtsStoreContext } from "./context";
+import { omitKey } from "./tabs";
+
+export async function refreshJobs(ctx: AtsStoreContext) {
+  const jobs = await api.listJobs(ctx.selectedClientId);
+  ctx.jobs = jobs;
+  const nextCache = { ...ctx.allJobsCache };
+  for (const j of jobs) {
+    nextCache[j.id] = j;
+  }
+  ctx.allJobsCache = nextCache;
+  if (
+    (ctx.selectedJobId === null || !jobs.some((j) => j.id === ctx.selectedJobId)) &&
+    jobs.length > 0
+  ) {
+    ctx.selectedJobId = jobs[0].id;
+  } else if (jobs.length === 0) {
+    ctx.selectedJobId = null;
+  }
+  await ctx.refreshBoard();
+}
+
+export async function selectJob(ctx: AtsStoreContext, jobId: number) {
+  ctx.selectedJobId = jobId;
+  await ctx.refreshBoard();
+}
+
+export async function jumpToBoard(
+  ctx: AtsStoreContext,
+  clientId: number,
+  jobId: number,
+  candidateId?: number,
+  stageId?: number
+) {
+  ctx.selectedClientId = clientId;
+  ctx.selectedJobId = jobId;
+  ctx.pendingFocusCandidateId = candidateId ?? null;
+  ctx.pendingFocusStageId = stageId ?? null;
+  await ctx.refreshJobs();
+  ctx.currentTab = "pipeline";
+}
+
+export async function refreshBoard(ctx: AtsStoreContext) {
+  if (ctx.selectedJobId === null) {
+    ctx.stages = [];
+    ctx.boardCards = [];
+    return;
+  }
+  const board = await api.getJobBoard(ctx.selectedJobId);
+  ctx.stages = board.stages;
+  ctx.boardCards = board.cards;
+  if (ctx.openJobIds.includes(ctx.selectedJobId)) {
+    ctx.jobBoardsCache = {
+      ...ctx.jobBoardsCache,
+      [ctx.selectedJobId]: board,
+    };
+  }
+}
+
+export async function moveCardToStage(
+  ctx: AtsStoreContext,
+  applicationId: number,
+  targetStageId: number,
+  position = 0
+) {
+  await ctx.runAction("Failed to move candidate", async () => {
+    await api.moveCandidateStage(applicationId, targetStageId, position);
+    await ctx.refreshBoard();
+    if (ctx.selectedCandidateId !== null) {
+      await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
+    }
+    if (ctx.inspectedJobId !== null && ctx.inspectedJobId !== ctx.selectedJobId) {
+      await ctx.refreshCachedJob(ctx.inspectedJobId);
+    }
+  });
+}
+
+export async function submitCandidate(
+  ctx: AtsStoreContext,
+  candidateId: number,
+  jobId: number
+) {
+  await ctx.runAction(
+    "Submission failed",
+    async () => {
+      await api.submitCandidateToJob({
+        job_id: jobId,
+        candidate_profile_id: candidateId,
+        stage_position: 0,
+        rating: 4,
+        status: "active",
+      });
+      ctx.submitModal = null;
+      await Promise.all([
+        ctx.refreshBoard(),
+        ctx.refreshTalentPool(),
+        ctx.refreshCachedCandidate(candidateId),
+        ctx.refreshCachedJob(jobId),
+      ]);
+    },
+    { successMessage: "Candidate submitted to requisition." }
+  );
+}
+
+export async function submitCandidates(
+  ctx: AtsStoreContext,
+  candidateIds: number[],
+  jobId: number
+) {
+  let submitted = 0;
+  let failed = 0;
+  for (const candidateId of candidateIds) {
+    try {
+      await api.submitCandidateToJob({
+        job_id: jobId,
+        candidate_profile_id: candidateId,
+        stage_position: 0,
+        rating: 4,
+        status: "active",
+      });
+      submitted += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  ctx.submitModal = null;
+  await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshCachedJob(jobId)]);
+  if (failed === 0) {
+    ctx.showNotice(
+      "success",
+      `Submitted ${submitted} candidate${submitted === 1 ? "" : "s"} to requisition.`
+    );
+  } else if (submitted > 0) {
+    ctx.showNotice("info", `Submitted ${submitted} candidate(s); ${failed} skipped or failed.`);
+  } else {
+    ctx.showNotice("error", "Failed to submit selected candidates.");
+  }
+}
+
+export async function deleteSubmission(
+  ctx: AtsStoreContext,
+  applicationId: number,
+  candidateId: number,
+  jobId: number
+) {
+  await ctx.runAction(
+    "Failed to remove submission",
+    async () => {
+      await api.deleteJobApplication(applicationId);
+      await Promise.all([
+        ctx.refreshBoard(),
+        ctx.refreshTalentPool(),
+        ctx.refreshCachedCandidate(candidateId),
+        ctx.refreshCachedJob(jobId),
+      ]);
+    },
+    { successMessage: "Submission removed." }
+  );
+}
+
+export async function updateApplicationRating(
+  ctx: AtsStoreContext,
+  applicationId: number,
+  rating: number | null
+) {
+  await ctx.runAction("Failed to update rating", async () => {
+    await api.updateApplicationRating(applicationId, rating);
+    await ctx.refreshBoard();
+    if (ctx.selectedCandidateId !== null) {
+      await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
+    }
+  });
+}
+
+export async function updateApplicationStatus(
+  ctx: AtsStoreContext,
+  applicationId: number,
+  status: string
+) {
+  await ctx.runAction(
+    "Failed to update status",
+    async () => {
+      await api.updateApplicationStatus(applicationId, status);
+      await ctx.refreshBoard();
+      if (ctx.selectedCandidateId !== null) {
+        await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
+      }
+    },
+    { successMessage: `Submission marked as ${status}.` }
+  );
+}
+
+export async function createJob(ctx: AtsStoreContext, payload: NewJob) {
+  const job = await api.createJob(payload);
+  if (ctx.selectedClientId !== null && ctx.selectedClientId !== job.client_id) {
+    ctx.selectedClientId = job.client_id;
+  }
+  await ctx.refreshJobs();
+  await ctx.selectJob(job.id);
+  if (ctx.openClientIds.includes(job.client_id)) {
+    const clientJobs = await api.listJobs(job.client_id);
+    ctx.clientJobsCache = { ...ctx.clientJobsCache, [job.client_id]: clientJobs };
+  }
+  await ctx.openJobTab(job.id, { focus: true });
+  ctx.showNotice("success", `Requisition "${job.title}" created.`);
+  return job;
+}
+
+export async function updateJob(ctx: AtsStoreContext, jobId: number, payload: UpdateJob) {
+  return ctx.runAction(
+    "Failed to update requisition",
+    async () => {
+      const job = await api.updateJob(jobId, payload);
+      ctx.allJobsCache = { ...ctx.allJobsCache, [job.id]: job };
+      await ctx.refreshJobs();
+      if (ctx.openClientIds.includes(job.client_id)) {
+        const clientJobs = await api.listJobs(job.client_id);
+        ctx.clientJobsCache = { ...ctx.clientJobsCache, [job.client_id]: clientJobs };
+      }
+      if (ctx.selectedCandidateId !== null) {
+        await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
+      }
+      return job;
+    },
+    { successMessage: (j) => `Requisition "${j.title}" updated.`, rethrow: true }
+  );
+}
+
+export async function deleteJob(ctx: AtsStoreContext, jobId: number) {
+  const target = ctx.allJobsCache[jobId] ?? ctx.jobs.find((j) => j.id === jobId);
+  const targetTitle = target?.title;
+  await ctx.runAction(
+    "Failed to delete requisition",
+    async () => {
+      await api.deleteJob(jobId);
+      ctx.closeJobTab(jobId);
+      if (ctx.selectedJobId === jobId) ctx.selectedJobId = null;
+      ctx.allJobsCache = omitKey(ctx.allJobsCache, jobId);
+      await Promise.all([ctx.refreshJobs(), ctx.refreshTalentPool()]);
+      if (target && ctx.openClientIds.includes(target.client_id)) {
+        const clientJobs = await api.listJobs(target.client_id);
+        ctx.clientJobsCache = { ...ctx.clientJobsCache, [target.client_id]: clientJobs };
+      }
+      if (ctx.selectedCandidateId !== null) {
+        await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
+      }
+    },
+    {
+      successMessage: targetTitle ? `Requisition "${targetTitle}" deleted.` : "Requisition deleted.",
+    }
+  );
+}
+
+export async function addJobNote(
+  ctx: AtsStoreContext,
+  jobId: number,
+  content: string,
+  pinned = false
+) {
+  await ctx.runAction(
+    "Failed to save job note",
+    async () => {
+      await api.addJobNote(jobId, content, pinned);
+      ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+    },
+    { successMessage: "Job note saved." }
+  );
+}
+
+export async function updateJobNote(
+  ctx: AtsStoreContext,
+  jobId: number,
+  noteId: number,
+  content: string,
+  pinned = false
+) {
+  await ctx.runAction(
+    "Failed to update job note",
+    async () => {
+      await api.updateJobNote(noteId, content, pinned);
+      ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+    },
+    { successMessage: "Job note updated." }
+  );
+}
+
+export async function deleteJobNote(ctx: AtsStoreContext, jobId: number, noteId: number) {
+  await ctx.runAction(
+    "Failed to delete job note",
+    async () => {
+      await api.deleteJobNote(noteId);
+      ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+    },
+    { successMessage: "Job note deleted." }
+  );
+}

@@ -1,0 +1,116 @@
+use localats_core::db::Database;
+use localats_core::models::{
+    Job, JobApplication, JobNote, NewJob, NewJobApplication, PipelineStage, UpdateJob,
+    UpdateJobPipeline,
+};
+use localats_core::services::ats::{self, JobBoardData, OverviewData};
+use tauri::State;
+
+use super::{err_str, run_db};
+
+#[tauri::command]
+pub async fn list_jobs(db: State<'_, Database>, client_id: Option<i64>) -> Result<Vec<Job>, String> {
+    run_db(db, move |db| db.list_jobs(client_id).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn create_job(db: State<'_, Database>, job: NewJob) -> Result<Job, String> {
+    run_db(db, move |db| db.create_job(&job).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn update_job(
+    db: State<'_, Database>,
+    job_id: i64,
+    job: UpdateJob,
+) -> Result<Job, String> {
+    run_db(db, move |db| ats::update_job(db, job_id, job)).await
+}
+
+#[tauri::command]
+pub async fn delete_job(db: State<'_, Database>, job_id: i64) -> Result<(), String> {
+    run_db(db, move |db| ats::delete_job(db, job_id)).await
+}
+
+#[tauri::command]
+pub async fn get_job_board(db: State<'_, Database>, job_id: i64) -> Result<JobBoardData, String> {
+    run_db(db, move |db| ats::get_job_board(db, job_id)).await
+}
+
+#[tauri::command]
+pub async fn get_overview_data(db: State<'_, Database>) -> Result<OverviewData, String> {
+    run_db(db, ats::get_overview_data).await
+}
+
+#[tauri::command]
+pub async fn update_job_pipeline(
+    db: State<'_, Database>,
+    job_id: i64,
+    payload: UpdateJobPipeline,
+) -> Result<Vec<PipelineStage>, String> {
+    run_db(db, move |db| {
+        db.update_job_pipeline(job_id, &payload).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn move_candidate_stage(
+    db: State<'_, Database>,
+    application_id: i64,
+    target_stage_id: i64,
+    new_position: i32,
+) -> Result<(), String> {
+    run_db(db, move |db| {
+        db.move_candidate_stage(application_id, target_stage_id, new_position)
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn submit_candidate_to_job(
+    db: State<'_, Database>,
+    application: NewJobApplication,
+) -> Result<JobApplication, String> {
+    run_db(db, move |db| {
+        db.submit_candidate_to_job(&application).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_job_notes(db: State<'_, Database>, job_id: i64) -> Result<Vec<JobNote>, String> {
+    run_db(db, move |db| db.list_job_notes(job_id).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn add_job_note(
+    db: State<'_, Database>,
+    job_id: i64,
+    content: String,
+    pinned: Option<bool>,
+) -> Result<JobNote, String> {
+    run_db(db, move |db| {
+        ats::add_job_note(db, job_id, &content, pinned.unwrap_or(false))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_job_note(
+    db: State<'_, Database>,
+    note_id: i64,
+    content: String,
+    pinned: Option<bool>,
+) -> Result<JobNote, String> {
+    run_db(db, move |db| {
+        ats::update_job_note(db, note_id, &content, pinned.unwrap_or(false))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_job_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
+    run_db(db, move |db| db.delete_job_note(note_id).map_err(err_str)).await
+}

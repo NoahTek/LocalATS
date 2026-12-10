@@ -1,16 +1,25 @@
 <script lang="ts">
-  import { ArrowRight, ChevronDown, ChevronUp, Search, SlidersHorizontal, Star, StickyNote, X } from "@lucide/svelte";
-  import CardNotesPreview from "./CardNotesPreview.svelte";
-  import EntityCard from "./EntityCard.svelte";
-  import { api, type CandidateBoardCard, type StageType } from "../lib/api";
-  import { parseTags } from "../lib/format";
+  import type { CandidateBoardCard } from "../lib/api";
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
-  import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
-  import Select from "./Select.svelte";
+  import EditPipelineModal from "./pipeline/EditPipelineModal.svelte";
+  import PipelineStageColumn from "./pipeline/PipelineStageColumn.svelte";
+  import PipelineToolbar from "./pipeline/PipelineToolbar.svelte";
 
   let draggingApplicationId = $state<number | null>(null);
   let expandedNoteCards = $state<Record<number, boolean>>({});
+  let focusedCandidateId = $state<number | null>(null);
+  let dragOverStageId = $state<number | null>(null);
+  let dropInsertIndex = $state<number | null>(null);
+
+  let boardFilterOverride = $state<string | null>(null);
+  let minRatingFilter = $state<number>(0);
+  let hideRejectedStage = $state<boolean>(false);
+
+  let showEditPipeline = $state(false);
+  let candidateContextMenu = $state<{ x: number; y: number; candidateId: number } | null>(null);
+
+  const activeJob = $derived(ats.jobs.find((j) => j.id === ats.selectedJobId) ?? null);
 
   function toggleCardNotes(applicationId: number) {
     expandedNoteCards = {
@@ -18,7 +27,6 @@
       [applicationId]: !expandedNoteCards[applicationId],
     };
   }
-  let focusedCandidateId = $state<number | null>(null);
 
   $effect(() => {
     const targetId = ats.pendingFocusCandidateId;
@@ -54,103 +62,11 @@
       });
     }
   });
-  let dragOverStageId = $state<number | null>(null);
-  let dropInsertIndex = $state<number | null>(null);
-
-  // Board filtering state
-  let boardFilterOverride = $state<string | null>(null);
-  let minRatingFilter = $state<number>(0);
-  let hideRejectedStage = $state<boolean>(false);
-
-  // Edit pipeline modal state
-  let showEditPipeline = $state(false);
-  let candidateContextMenu = $state<{ x: number; y: number; candidateId: number } | null>(null);
-  let editStages = $state<EditableStage[]>([]);
-  let saveAsClientDefault = $state(false);
-  let savingPipeline = $state(false);
-  let deleteMigrations = $state<{ stage_id: number; move_to_stage_id: number }[]>([]);
-  let pendingDeleteStage = $state<{
-    stage: EditableStage;
-    index: number;
-    moveToStageId: number;
-  } | null>(null);
-
-  const activeJob = $derived(ats.jobs.find((j) => j.id === ats.selectedJobId) ?? null);
-
-  function openEditPipeline() {
-    if (!activeJob) return;
-    const cardCounts = new Map<number, number>();
-    for (const card of ats.boardCards) {
-      cardCounts.set(card.stage_id, (cardCounts.get(card.stage_id) ?? 0) + 1);
-    }
-    editStages = ats.stages
-      .filter((s) => s.stage_type !== "applied" && s.stage_type !== "hired" && s.stage_type !== "rejected")
-      .map((s) => ({
-        id: s.id,
-        name: s.name,
-        stage_type: s.stage_type,
-        candidateCount: cardCounts.get(s.id) ?? 0,
-      }));
-    deleteMigrations = [];
-    pendingDeleteStage = null;
-    saveAsClientDefault = false;
-    showEditPipeline = true;
-  }
-
-  function handleRemoveWithCandidates(stage: EditableStage, index: number) {
-    if (!activeJob) return;
-    const appliedStage = ats.stages.find((s) => s.stage_type === "applied");
-    const prevStage = index > 0 ? editStages[index - 1] : null;
-    const defaultTargetId = (prevStage?.id ?? appliedStage?.id ?? ats.stages[0]?.id) || 0;
-    pendingDeleteStage = {
-      stage,
-      index,
-      moveToStageId: defaultTargetId,
-    };
-  }
-
-  function confirmDeleteStage() {
-    if (!pendingDeleteStage) return;
-    const { stage, index, moveToStageId } = pendingDeleteStage;
-    if (stage.id) {
-      deleteMigrations = [
-        ...deleteMigrations,
-        { stage_id: stage.id, move_to_stage_id: moveToStageId },
-      ];
-    }
-    editStages = editStages.filter((_, i) => i !== index);
-    pendingDeleteStage = null;
-  }
-
-  async function savePipelineChanges() {
-    if (!activeJob) return;
-    savingPipeline = true;
-    try {
-      await api.updateJobPipeline(activeJob.id, {
-        stages: editStages.map((s) => ({
-          id: s.id ?? null,
-          name: s.name.trim() || s.stage_type,
-          stage_type: s.stage_type,
-        })),
-        delete_stage_migrations: deleteMigrations,
-        save_as_client_default: saveAsClientDefault,
-      });
-      await ats.selectJob(activeJob.id);
-      if (saveAsClientDefault) {
-        await ats.refreshClients();
-      }
-      showEditPipeline = false;
-    } catch (err) {
-      ats.showNotice("error", `Could not update pipeline: ${String(err)}`);
-    } finally {
-      savingPipeline = false;
-    }
-  }
 
   $effect(() => {
     if (activeJob && ats.pendingEditPipelineJobId === activeJob.id) {
       ats.pendingEditPipelineJobId = null;
-      openEditPipeline();
+      showEditPipeline = true;
     }
   });
 
@@ -164,16 +80,6 @@
     }
     return new Set(ats.talentPool.map((c) => c.id));
   });
-
-  const stageStyles: Record<StageType, { bar: string; dot: string }> = {
-    applied: { bar: "bg-overlay-0", dot: "bg-overlay-0" },
-    screening: { bar: "bg-sky", dot: "bg-sky" },
-    interview: { bar: "bg-yellow", dot: "bg-yellow" },
-    shortlisted: { bar: "bg-mauve", dot: "bg-mauve" },
-    offer: { bar: "bg-peach", dot: "bg-peach" },
-    hired: { bar: "bg-green", dot: "bg-green" },
-    rejected: { bar: "bg-red", dot: "bg-red" },
-  };
 
   const visibleStages = $derived(
     hideRejectedStage
@@ -290,7 +196,6 @@
     const stageCards = rawCardsForStage(targetStageId);
     const visibleCards = cardsForStage(targetStageId);
 
-    // Map visible insertion index to raw stage index
     let targetPos: number;
     if (chosenVisibleIdx === null || chosenVisibleIdx >= visibleCards.length) {
       targetPos = stageCards.length;
@@ -315,113 +220,20 @@
 </script>
 
 <div class="flex h-full flex-1 flex-col overflow-hidden">
-  <!-- Client / Job Pickers (left) & Board Search / Filters (right) -->
-  <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-surface-0 bg-mantle/80 px-4 py-2 text-xs">
-    <!-- Client & Job Pickers -->
-    <div class="flex flex-wrap items-center gap-1.5">
-      <Select
-        ariaLabel="Client"
-        class="w-44"
-        searchable={ats.clients.length > 6}
-        value={ats.selectedClientId === null ? "" : String(ats.selectedClientId)}
-        onchange={(val) => void ats.selectClient(val === "" ? null : Number(val))}
-        options={[
-          { value: "", label: "All Clients" },
-          ...ats.clients.map((client) => ({ value: String(client.id), label: client.name })),
-        ]}
-      />
-
-      <Select
-        ariaLabel="Job"
-        class="w-56"
-        searchable={ats.jobs.length > 6}
-        value={ats.selectedJobId === null ? "" : String(ats.selectedJobId)}
-        onchange={(val) => {
-          if (val) void ats.selectJob(Number(val));
-        }}
-        options={ats.jobs.length === 0
-          ? [{ value: "", label: "No Active Jobs" }]
-          : ats.jobs.map((job) => {
-              const client =
-                ats.selectedClientId === null
-                  ? ats.clients.find((c) => c.id === job.client_id)
-                  : null;
-              return {
-                value: String(job.id),
-                label: client ? `${client.name} — ${job.title}` : job.title,
-              };
-            })}
-      />
-    </div>
-
-    <!-- Search, Ratings & Hide Rejected (center) -->
-    <div class="ml-auto flex flex-wrap items-center justify-center gap-2">
-      <div class="relative flex items-center">
-        <Search class="pointer-events-none absolute left-2.5 size-3.5 text-overlay-0" />
-        <input
-          type="text"
-          value={effectiveBoardFilter}
-          oninput={(e) => {
-            boardFilterOverride = (e.currentTarget as HTMLInputElement).value;
-          }}
-          placeholder="Filter board cards (name, skill, title)..."
-          class="w-64 rounded-md border border-surface-1 bg-base py-1 pl-8 pr-6 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        {#if effectiveBoardFilter.trim()}
-          <button
-            type="button"
-            onclick={() => (boardFilterOverride = "")}
-            class="absolute right-1.5 cursor-pointer text-overlay-0 hover:text-text"
-            aria-label="Clear board filter"
-          >
-            <X class="size-3.5" />
-          </button>
-        {/if}
-      </div>
-
-      <Select
-        ariaLabel="Minimum rating filter"
-        class="w-32"
-        value={String(minRatingFilter)}
-        onchange={(v) => (minRatingFilter = Number(v))}
-        options={[
-          { value: "0", label: "All Ratings" },
-          { value: "3", label: "★ 3+ Stars" },
-          { value: "4", label: "★ 4+ Stars" },
-          { value: "5", label: "★ 5 Stars" },
-        ]}
-      />
-
-      <label class="flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-0 bg-base px-2.5 py-1 text-subtext-1 hover:border-surface-1">
-        <input type="checkbox" bind:checked={hideRejectedStage} />
-        Hide Rejected
-      </label>
-
-      {#if hasActiveBoardFilter}
-        <button
-          type="button"
-          onclick={clearBoardFilters}
-          class="cursor-pointer rounded bg-surface-0 px-2 py-1 text-[0.6875rem] font-medium text-blue hover:bg-surface-1"
-        >
-          Reset Filters
-        </button>
-      {/if}
-
-      <button
-        type="button"
-        onclick={openEditPipeline}
-        class="ml-auto flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-0 bg-base px-2.5 py-1 text-subtext-1 hover:border-surface-1 hover:text-text"
-      >
-        <SlidersHorizontal class="h-3.5 w-3.5" />
-        Edit Pipeline
-      </button>
-    </div>
-
-    <!-- Active Card Count (right) -->
-    <div class="ml-auto flex justify-end text-right text-[0.6875rem] text-overlay-0">
-      {totalVisibleCards} of {ats.boardCards.length} active card{ats.boardCards.length === 1 ? "" : "s"}
-    </div>
-  </div>
+  <PipelineToolbar
+    {effectiveBoardFilter}
+    {minRatingFilter}
+    {hideRejectedStage}
+    {hasActiveBoardFilter}
+    {totalVisibleCards}
+    onFilterChange={(v) => (boardFilterOverride = v)}
+    onMinRatingChange={(v) => (minRatingFilter = v)}
+    onToggleHideRejected={(checked) => (hideRejectedStage = checked)}
+    onClearFilters={clearBoardFilters}
+    onOpenEditPipeline={() => {
+      if (activeJob) showEditPipeline = true;
+    }}
+  />
 
   {#if ats.stages.length === 0}
     <div class="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
@@ -433,18 +245,26 @@
       </p>
     </div>
   {:else}
-    <!-- Columns -->
     <div class="flex flex-1 gap-3.5 overflow-x-auto p-4">
       {#each visibleStages as stage (stage.id)}
         {@const stageCards = cardsForStage(stage.id)}
-        {@const style = stageStyles[stage.stage_type] ?? stageStyles.screening}
-        {@const isDropTarget = dragOverStageId === stage.id}
-
-        <section
-          id={`board-stage-${stage.id}`}
-          aria-label={stage.name}
-          ondragover={(e) => handleColumnDragOver(e, stage.id, stageCards.length)}
-          ondragleave={(e) => {
+        <PipelineStageColumn
+          {stage}
+          cards={stageCards}
+          nextStageId={nextStageId(stage.id)}
+          {focusedCandidateId}
+          {draggingApplicationId}
+          isDropTarget={dragOverStageId === stage.id}
+          {dropInsertIndex}
+          {hasActiveBoardFilter}
+          {expandedNoteCards}
+          onFocusCandidate={(id) => (focusedCandidateId = id)}
+          onToggleCardNotes={toggleCardNotes}
+          onContextMenu={(x, y, candidateId) => (candidateContextMenu = { x, y, candidateId })}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+          onColumnDragOver={(e, count) => handleColumnDragOver(e, stage.id, count)}
+          onColumnDragLeave={(e) => {
             if (
               dragOverStageId === stage.id &&
               !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)
@@ -453,251 +273,22 @@
               dropInsertIndex = null;
             }
           }}
-          ondrop={(e) => void handleDrop(e, stage.id)}
-          class={`flex h-full w-72 shrink-0 flex-col overflow-hidden rounded-lg border transition ${
-            isDropTarget
-              ? "border-blue bg-base/80 ring-1 ring-blue/40"
-              : "border-surface-0 bg-mantle"
-          }`}
-        >
-          <!-- Stage Accent Strip -->
-          <div class={`h-0.5 w-full ${style.bar}`}></div>
-
-          <!-- Column Header -->
-          <div class="flex items-center justify-between border-b border-surface-0 bg-base px-3 py-2.5">
-            <div class="flex items-center gap-2">
-              <span class={`h-2 w-2 rounded-full ${style.dot}`}></span>
-              <h2 class="text-xs font-semibold text-text">{stage.name}</h2>
-            </div>
-            <span class="rounded-full bg-surface-0 px-2 py-0.5 text-[0.6875rem] font-medium text-subtext-0">
-              {stageCards.length}
-            </span>
-          </div>
-
-          <!-- Cards -->
-          <div
-            role="list"
-            class="flex flex-1 flex-col gap-2 overflow-y-auto p-2"
-            ondragover={(e) => {
-              if (e.target === e.currentTarget) {
-                dragOverStageId = stage.id;
-                dropInsertIndex = stageCards.length;
-              }
-            }}
-          >
-            {#if stageCards.length === 0}
-              <div class="rounded-md border border-dashed border-surface-0/70 p-4 text-center text-[0.6875rem] text-overlay-0">
-                {hasActiveBoardFilter ? "No matching candidates" : "Drop candidate here"}
-              </div>
-            {:else}
-              {#each stageCards as card, idx (card.application_id)}
-                {@const selected = focusedCandidateId === card.candidate_profile_id}
-                {@const nextId = nextStageId(stage.id)}
-                {@const tags = parseTags(card.tags, 3)}
-                {@const showLineBefore = isDropTarget && dropInsertIndex === idx}
-
-                {#if showLineBefore}
-                  <div class="h-0.5 w-full rounded-full bg-blue"></div>
-                {/if}
-
-                <EntityCard
-                  id={`board-card-${card.candidate_profile_id}`}
-                  {selected}
-                  dragging={draggingApplicationId === card.application_id}
-                  draggable={true}
-                  ondragstart={(e) => handleDragStart(e, card)}
-                  oncontextmenu={(e) => {
-                    e.preventDefault();
-                    candidateContextMenu = {
-                      x: e.clientX,
-                      y: e.clientY,
-                      candidateId: card.candidate_profile_id,
-                    };
-                  }}
-                  ondragend={handleDragEnd}
-                  ondragover={(e) => handleCardDragOver(e, stage.id, idx)}
-                  onclick={() => (focusedCandidateId = card.candidate_profile_id)}
-                  ondblclick={() => void ats.selectCandidate(card.candidate_profile_id)}
-                >
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="min-w-0">
-                      <div class="truncate text-sm font-semibold text-rosewater">
-                        {card.full_name}
-                      </div>
-                      <div class="truncate text-xs text-subtext-0">
-                        {#if card.current_title && card.current_company}
-                          {card.current_title} @ {card.current_company}
-                        {:else}
-                          {card.current_title ?? card.current_company ?? "Candidate"}
-                        {/if}
-                      </div>
-                    </div>
-                    {#if card.rating}
-                      <span class="inline-flex shrink-0 items-center gap-0.5 rounded bg-surface-0 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-yellow">
-                        <Star class="size-3 fill-yellow" />
-                        <span>{card.rating}</span>
-                      </span>
-                    {/if}
-                  </div>
-
-                  {#if tags.length > 0}
-                    <div class="mt-2 flex flex-wrap gap-1">
-                      {#each tags as tag}
-                        <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.625rem] text-blue">
-                          {tag}
-                        </span>
-                      {/each}
-                    </div>
-                  {/if}
-
-                  <div class="mt-2.5 flex items-center justify-between border-t border-surface-0/70 pt-2 text-[0.6875rem] text-overlay-0">
-                    <div class="flex items-center gap-2">
-                      <span>{card.days_in_stage}d in stage</span>
-                      {#if card.notes && card.notes.length > 0}
-                        <button
-                          type="button"
-                          onclick={(e) => {
-                            e.stopPropagation();
-                            toggleCardNotes(card.application_id);
-                          }}
-                          class="inline-flex cursor-pointer items-center gap-1 rounded bg-surface-0/80 px-1.5 py-0.5 text-[0.625rem] font-medium text-subtext-1 transition hover:bg-surface-1"
-                        >
-                          <StickyNote class="size-2.5 text-blue" />
-                          <span>{card.notes.length}</span>
-                          {#if expandedNoteCards[card.application_id]}
-                            <ChevronUp class="size-2.5" />
-                          {:else}
-                            <ChevronDown class="size-2.5" />
-                          {/if}
-                        </button>
-                      {/if}
-                    </div>
-                    {#if nextId !== null}
-                      <button
-                        type="button"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void ats.moveCardToStage(card.application_id, nextId, 0);
-                        }}
-                        class="inline-flex cursor-pointer items-center gap-1 rounded bg-surface-0 px-2 py-0.5 font-medium text-green transition hover:bg-surface-1"
-                      >
-                        <span>Advance</span>
-                        <ArrowRight class="size-3" />
-                      </button>
-                    {/if}
-                  </div>
-                  {#if expandedNoteCards[card.application_id] && card.notes && card.notes.length > 0}
-                    <div
-                      class="mt-2 space-y-1.5 border-t border-surface-0/70 pt-2"
-                      onclick={(e) => e.stopPropagation()}
-                      onkeydown={(e) => e.stopPropagation()}
-                      role="presentation"
-                    >
-                      <CardNotesPreview
-                        notes={card.notes}
-                        applicationId={card.application_id}
-                        clamp={true}
-                        onNoteClick={(noteId) => {
-                          ats.pendingScrollToNoteId = noteId;
-                          void ats.selectCandidate(card.candidate_profile_id);
-                        }}
-                      />
-                    </div>
-                  {/if}
-                </EntityCard>
-              {/each}
-
-              {#if isDropTarget && dropInsertIndex !== null && dropInsertIndex >= stageCards.length}
-                <div class="h-0.5 w-full rounded-full bg-blue"></div>
-              {/if}
-            {/if}
-          </div>
-        </section>
+          onListDragOver={(e, count) => {
+            if (e.target === e.currentTarget) {
+              dragOverStageId = stage.id;
+              dropInsertIndex = count;
+            }
+          }}
+          onCardDragOver={(e, idx) => handleCardDragOver(e, stage.id, idx)}
+          onDrop={(e) => void handleDrop(e, stage.id)}
+        />
       {/each}
     </div>
   {/if}
 </div>
 
 {#if showEditPipeline && activeJob}
-  {@const boardClient = ats.clients.find((c) => c.id === activeJob.client_id)}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-    <div class="w-full max-w-lg rounded-lg border border-surface-1 bg-base p-5 shadow-xl">
-      <div class="mb-4 flex items-center justify-between">
-        <div>
-          <h3 class="text-sm font-semibold text-text">Edit Pipeline Stages</h3>
-          <p class="text-xs text-subtext-0">{activeJob.title}</p>
-        </div>
-        <button
-          type="button"
-          onclick={() => (showEditPipeline = false)}
-          class="rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-text"
-        >
-          <X class="h-4 w-4" />
-        </button>
-      </div>
-
-      {#if pendingDeleteStage}
-        <div class="mb-4 rounded-md border border-yellow/40 bg-yellow/10 p-3 text-xs">
-          <p class="font-medium text-text">
-            "{pendingDeleteStage.stage.name}" has {pendingDeleteStage.stage.candidateCount} candidate(s).
-          </p>
-          <p class="mt-1 text-subtext-1">Move them to which stage before deleting?</p>
-          <div class="mt-2.5 flex items-center gap-2">
-            <Select
-              ariaLabel="Move candidates to stage"
-              class="flex-1"
-              value={String(pendingDeleteStage.moveToStageId ?? "")}
-              onchange={(v) => {
-                if (pendingDeleteStage && v) pendingDeleteStage.moveToStageId = Number(v);
-              }}
-              options={ats.stages
-                .filter((s) => s.id !== pendingDeleteStage?.stage.id)
-                .map((s) => ({ value: String(s.id), label: s.name }))}
-            />
-            <button
-              type="button"
-              onclick={confirmDeleteStage}
-              class="rounded bg-red px-2.5 py-1 font-medium text-on-accent hover:brightness-110"
-            >
-              Move & Delete
-            </button>
-            <button
-              type="button"
-              onclick={() => (pendingDeleteStage = null)}
-              class="rounded bg-surface-0 px-2.5 py-1 text-subtext-1 hover:bg-surface-1"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      {/if}
-
-      <PipelineStageEditor
-        bind:stages={editStages}
-        bind:saveAsClientDefault={saveAsClientDefault}
-        clientName={boardClient?.name ?? null}
-        onRemoveWithCandidates={handleRemoveWithCandidates}
-      />
-
-      <div class="mt-5 flex justify-end gap-2">
-        <button
-          type="button"
-          onclick={() => (showEditPipeline = false)}
-          class="rounded border border-surface-1 px-3 py-1.5 text-xs text-subtext-1 hover:bg-surface-0"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          onclick={savePipelineChanges}
-          disabled={savingPipeline || pendingDeleteStage !== null}
-          class="rounded bg-blue px-4 py-1.5 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
-        >
-          {savingPipeline ? "Saving..." : "Save Pipeline"}
-        </button>
-      </div>
-    </div>
-  </div>
+  <EditPipelineModal job={activeJob} onClose={() => (showEditPipeline = false)} />
 {/if}
 
 {#if candidateContextMenu}

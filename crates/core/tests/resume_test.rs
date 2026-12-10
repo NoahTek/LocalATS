@@ -588,3 +588,88 @@ fn test_commit_testdata_to_default_db() {
         res.submitted, res.created, res.updated, res.skipped, res.errors
     );
 }
+
+#[test]
+#[ignore]
+fn test_ocr_engine_comparison() {
+    use localats_core::services::resume::{
+        extract_text_from_file_with_method, AuditSeverity, OcrEngine,
+    };
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("testdata");
+
+    let targets = [
+        "Naukri_ChandanManojZulya[2y_8m].pdf",
+        "Naukri_mahendrachauhan[5y_0m].pdf",
+        "Shweta Dubey.pdf",
+        "kkodedara143@gmailDotcom.pdf",
+    ];
+
+    println!("\n=== OCR ENGINE COMPARISON (OcriaNano vs IndraOcr) ===");
+    for file_name in targets {
+        let path = testdata_dir.join(file_name);
+        println!("\n--- {file_name} ---");
+
+        for (label, engine) in [
+            ("ocria-nano", OcrEngine::OcriaNano),
+            ("indra-ocr ", OcrEngine::IndraOcr),
+        ] {
+            let t0 = Instant::now();
+            match extract_text_from_file_with_method(&path, engine) {
+                Ok((raw_text, _method)) => {
+                    let elapsed = t0.elapsed().as_secs_f32();
+                    let parsed = parse_candidate_metadata(&raw_text, file_name);
+                    let name = format!("{} {}", parsed.first_name, parsed.last_name)
+                        .trim()
+                        .to_string();
+                    let name_ok = !name.is_empty()
+                        && !parsed
+                            .audit_flags
+                            .iter()
+                            .any(|f| f.code == "placeholder_name" || f.code == "missing_name");
+                    let email_ok = parsed.email.is_some();
+                    let phone_ok = parsed.phone.is_some();
+                    let loc_ok = parsed.location.is_some();
+                    let edu_ok = !parsed.educations.is_empty();
+                    let exp_ok = parsed.total_experience_years.is_some();
+                    let skills_ok = !parsed.tags.is_empty();
+
+                    let score = (if name_ok { 15 } else { 0 })
+                        + (if email_ok { 20 } else { 0 })
+                        + (if phone_ok { 15 } else { 0 })
+                        + (if loc_ok { 15 } else { 0 })
+                        + (if edu_ok { 15 } else { 0 })
+                        + (if exp_ok { 10 } else { 0 })
+                        + (if skills_ok { 10 } else { 0 });
+
+                    let warns: Vec<&str> = parsed
+                        .audit_flags
+                        .iter()
+                        .filter(|f| f.severity == AuditSeverity::Warning)
+                        .map(|f| f.code.as_str())
+                        .collect();
+
+                    println!(
+                        "  {label} | [{score:3}/100] | {elapsed:4.1}s | {:5} chars | name={name:?} | email={:?} | phone={:?} | loc={:?} | edu={:?} | exp={:?} | warns={warns:?}",
+                        raw_text.len(),
+                        parsed.email.as_deref().unwrap_or("-"),
+                        parsed.phone.as_deref().unwrap_or("-"),
+                        parsed.location.as_deref().unwrap_or("-"),
+                        parsed.educations.first().map(|e| e.canonical.as_str()).unwrap_or("-"),
+                        parsed.total_experience_years,
+                    );
+                }
+                Err(err) => {
+                    println!("  {label} | FAILED ({:.1}s): {err}", t0.elapsed().as_secs_f32());
+                }
+            }
+        }
+    }
+}

@@ -110,6 +110,7 @@ impl LocationDatabase {
 
         let state_names = [
             "Tamil Nadu",
+            "Tamilnadu",
             "Maharashtra",
             "Gujarat",
             "Karnataka",

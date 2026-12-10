@@ -130,6 +130,7 @@ fn classify_heading(raw: &str) -> Option<SectionKind> {
 
         "experience"
         | "work experience"
+        | "workexperience"
         | "working experience"
         | "professional experience"
         | "work history"

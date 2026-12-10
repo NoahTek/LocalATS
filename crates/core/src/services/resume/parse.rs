@@ -463,7 +463,21 @@ fn is_valid_candidate_name(val: &str) -> bool {
     }
     for w in &words {
         let lw = w.trim_matches('.').to_lowercase();
-        if DISALLOWED_NAME_WORDS.contains(&lw.as_str()) {
+        if DISALLOWED_NAME_WORDS.contains(&lw.as_str())
+            || matches!(
+                lw.as_str(),
+                "and"
+                    | "or"
+                    | "for"
+                    | "with"
+                    | "resources"
+                    | "profits"
+                    | "profit"
+                    | "maximum"
+                    | "growth"
+                    | "organization"
+            )
+        {
             return false;
         }
     }

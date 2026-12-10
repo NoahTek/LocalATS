@@ -55,7 +55,7 @@ fn date_range_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:(?P<sm>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*[-,/]?\s*(?P<sy>(?:19|20)\d{2})|(?P<smn>0?[1-9]|1[0-2])[/\-](?P<syn>(?:19|20)\d{2})|(?P<syo>(?:19|20)\d{2}))\s*(?:-|–|—|\bto\b)\s*(?:(?P<present>present|current|till\s+date|till\s+now|now|ongoing)|(?P<em>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*[-,/]?\s*(?P<ey>(?:19|20)\d{2})|(?P<emn>0?[1-9]|1[0-2])[/\-](?P<eyn>(?:19|20)\d{2})|(?P<eyo>(?:19|20)\d{2}))",
+            r"(?i)(?:(?:\d{1,2}(?:st|nd|rd|th)?\s+)?(?P<sm>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*[-,/]?\s*(?P<sy>(?:19|20)\d{2})|(?P<sy_rev>(?:19|20)\d{2})\s+(?P<sm_rev>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?|(?P<smn>0?[1-9]|1[0-2])[/\-](?P<syn>(?:19|20)\d{2})|(?P<syo>(?:19|20)\d{2}))\s*(?:-|–|—|\bto\b)\s*(?:(?P<present>present|current|till\s+date|till\s+now|now|ongoing)|(?:\d{1,2}(?:st|nd|rd|th)?\s+)?(?P<em>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*[-,/]?\s*(?P<ey>(?:19|20)\d{2})|(?P<ey_rev>(?:19|20)\d{2})\s+(?P<em_rev>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?|(?P<emn>0?[1-9]|1[0-2])[/\-](?P<eyn>(?:19|20)\d{2})|(?P<eyo>(?:19|20)\d{2}))",
         )
         .expect("valid date_range regex")
     })
@@ -70,6 +70,10 @@ fn parse_date_range(line: &str) -> Option<(String, String, bool, MonthInterval, 
     let (sy, sm, start_str, start_year_only) = if let (Some(m), Some(y)) =
         (caps.name("sm"), caps.name("sy"))
     {
+        let yr: i32 = y.as_str().parse().ok()?;
+        let mo = parse_month_name(m.as_str())?;
+        (yr, mo, format!("{yr:04}-{mo:02}"), false)
+    } else if let (Some(m), Some(y)) = (caps.name("sm_rev"), caps.name("sy_rev")) {
         let yr: i32 = y.as_str().parse().ok()?;
         let mo = parse_month_name(m.as_str())?;
         (yr, mo, format!("{yr:04}-{mo:02}"), false)
@@ -91,6 +95,10 @@ fn parse_date_range(line: &str) -> Option<(String, String, bool, MonthInterval, 
     let (ey, em, end_str, is_current, end_year_only) = if caps.name("present").is_some() {
         (cur_y, cur_m, "Present".to_string(), true, false)
     } else if let (Some(m), Some(y)) = (caps.name("em"), caps.name("ey")) {
+        let yr: i32 = y.as_str().parse().ok()?;
+        let mo = parse_month_name(m.as_str())?;
+        (yr, mo, format!("{yr:04}-{mo:02}"), false, false)
+    } else if let (Some(m), Some(y)) = (caps.name("em_rev"), caps.name("ey_rev")) {
         let yr: i32 = y.as_str().parse().ok()?;
         let mo = parse_month_name(m.as_str())?;
         (yr, mo, format!("{yr:04}-{mo:02}"), false, false)

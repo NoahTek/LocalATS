@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="catppuccin" data-mode="dark" class="dark">
+<html lang="en" data-theme="catppuccin" data-variant="mocha" data-mode="dark" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -12,6 +12,17 @@
           const cfg = JSON.parse(raw);
           const presets = ["everforest", "gruvbox", "catppuccin", "rose-pine", "tokyo-night", "nord", "dracula"];
           const preset = presets.includes(cfg?.preset) ? cfg.preset : "catppuccin";
+          const variants = {
+            everforest: ["medium", "hard", "soft"],
+            gruvbox: ["medium", "hard", "soft"],
+            catppuccin: ["mocha", "macchiato", "frappe"],
+            "rose-pine": ["main", "moon"],
+            "tokyo-night": ["night", "storm"],
+            nord: ["polar", "aurora"],
+            dracula: ["classic", "soft"],
+          };
+          const presetVariants = variants[preset];
+          const variant = presetVariants.includes(cfg?.variant) ? cfg.variant : presetVariants[0];
           const mode = cfg?.mode === "light" || cfg?.mode === "dark" || cfg?.mode === "system" ? cfg.mode : "dark";
           const resolved =
             mode === "system"
@@ -21,6 +32,7 @@
               : mode;
           const root = document.documentElement;
           root.dataset.theme = preset;
+          root.dataset.variant = variant;
           root.dataset.mode = resolved;
           root.classList.toggle("dark", resolved === "dark");
           if (typeof cfg?.accentOverride === "string" && /^#[0-9a-fA-F]{6}$/.test(cfg.accentOverride)) {

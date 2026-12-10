@@ -328,3 +328,189 @@
   --color-red: #c92a2a;
   --color-on-accent: #f8f8f2;
 }
+
+/* Theme Variants */
+
+/* Everforest Hard & Soft */
+:root[data-theme="everforest"][data-variant="hard"][data-mode="dark"] {
+  --color-crust: #1e2326;
+  --color-mantle: #272e33;
+  --color-base: #2e383c;
+  --color-surface-0: #374145;
+  --color-surface-1: #414b50;
+  --color-surface-2: #4f5b58;
+  --color-on-accent: #1e2326;
+}
+
+:root[data-theme="everforest"][data-variant="hard"][data-mode="light"] {
+  --color-crust: #f2efdf;
+  --color-mantle: #f8f5e4;
+  --color-base: #fffbef;
+  --color-surface-0: #edeada;
+  --color-surface-1: #e2dfcf;
+  --color-surface-2: #c5c9b8;
+  --color-on-accent: #fffbef;
+}
+
+:root[data-theme="everforest"][data-variant="soft"][data-mode="dark"] {
+  --color-crust: #293136;
+  --color-mantle: #333c43;
+  --color-base: #3a464c;
+  --color-surface-0: #434f55;
+  --color-surface-1: #4d5960;
+  --color-surface-2: #5c6a66;
+  --color-on-accent: #293136;
+}
+
+:root[data-theme="everforest"][data-variant="soft"][data-mode="light"] {
+  --color-crust: #e5e1cc;
+  --color-mantle: #eeeadd;
+  --color-base: #f3ead3;
+  --color-surface-0: #dfd9c5;
+  --color-surface-1: #d3cdb9;
+  --color-surface-2: #b2b6a6;
+  --color-on-accent: #f3ead3;
+}
+
+/* Gruvbox Hard & Soft */
+:root[data-theme="gruvbox"][data-variant="hard"][data-mode="dark"] {
+  --color-crust: #161819;
+  --color-mantle: #1d2021;
+  --color-base: #282828;
+  --color-surface-0: #32302f;
+  --color-surface-1: #3c3836;
+  --color-surface-2: #504945;
+  --color-on-accent: #161819;
+}
+
+:root[data-theme="gruvbox"][data-variant="hard"][data-mode="light"] {
+  --color-crust: #ebdbb2;
+  --color-mantle: #f2e5bc;
+  --color-base: #f9f5d7;
+  --color-surface-0: #e2d3aa;
+  --color-surface-1: #d5c4a1;
+  --color-surface-2: #bdae93;
+  --color-on-accent: #f9f5d7;
+}
+
+:root[data-theme="gruvbox"][data-variant="soft"][data-mode="dark"] {
+  --color-crust: #282828;
+  --color-mantle: #32302f;
+  --color-base: #3c3836;
+  --color-surface-0: #504945;
+  --color-surface-1: #665c54;
+  --color-surface-2: #7c6f64;
+  --color-on-accent: #282828;
+}
+
+:root[data-theme="gruvbox"][data-variant="soft"][data-mode="light"] {
+  --color-crust: #d5c4a1;
+  --color-mantle: #ebdbb2;
+  --color-base: #f2e5bc;
+  --color-surface-0: #d5c4a1;
+  --color-surface-1: #c8b693;
+  --color-surface-2: #bdae93;
+  --color-on-accent: #f2e5bc;
+}
+
+/* Catppuccin Macchiato & Frappe */
+:root[data-theme="catppuccin"][data-variant="macchiato"][data-mode="dark"] {
+  --color-crust: #181926;
+  --color-mantle: #1e2030;
+  --color-base: #24273a;
+  --color-surface-0: #363a4f;
+  --color-surface-1: #494d64;
+  --color-surface-2: #5b6078;
+  --color-overlay-0: #6e738d;
+  --color-subtext-0: #a5adcb;
+  --color-subtext-1: #b8c0e0;
+  --color-text: #cad3f5;
+  --color-rosewater: #f4dbd6;
+  --color-blue: #8aadf4;
+  --color-sky: #91d7e3;
+  --color-green: #a6da95;
+  --color-yellow: #eed49f;
+  --color-peach: #f5a97f;
+  --color-mauve: #c6a0f6;
+  --color-red: #ed8796;
+  --color-on-accent: #181926;
+}
+
+:root[data-theme="catppuccin"][data-variant="frappe"][data-mode="dark"] {
+  --color-crust: #232634;
+  --color-mantle: #292c3c;
+  --color-base: #303446;
+  --color-surface-0: #414559;
+  --color-surface-1: #51576d;
+  --color-surface-2: #626880;
+  --color-overlay-0: #737994;
+  --color-subtext-0: #a5adce;
+  --color-subtext-1: #b5bfe2;
+  --color-text: #c6d0f5;
+  --color-rosewater: #f2d5cf;
+  --color-blue: #8caaee;
+  --color-sky: #99d1db;
+  --color-green: #a6d189;
+  --color-yellow: #e5c890;
+  --color-peach: #ef9f76;
+  --color-mauve: #ca9ee6;
+  --color-red: #e78284;
+  --color-on-accent: #232634;
+}
+
+/* Rose Pine Moon */
+:root[data-theme="rose-pine"][data-variant="moon"][data-mode="dark"] {
+  --color-crust: #191724;
+  --color-mantle: #232136;
+  --color-base: #2a273f;
+  --color-surface-0: #393552;
+  --color-surface-1: #44415a;
+  --color-surface-2: #56526e;
+  --color-overlay-0: #6e6a86;
+  --color-subtext-0: #908caa;
+  --color-subtext-1: #c4bddb;
+  --color-text: #e0def4;
+  --color-rosewater: #ea9a97;
+  --color-blue: #9ccfd8;
+  --color-sky: #3e8fb0;
+  --color-green: #6db5a0;
+  --color-yellow: #f6c177;
+  --color-peach: #ea9a97;
+  --color-mauve: #c4a7e7;
+  --color-red: #eb6f92;
+  --color-on-accent: #191724;
+}
+
+/* Tokyo Night Storm */
+:root[data-theme="tokyo-night"][data-variant="storm"][data-mode="dark"] {
+  --color-crust: #1a1b26;
+  --color-mantle: #1f2335;
+  --color-base: #24283b;
+  --color-surface-0: #292e42;
+  --color-surface-1: #3b4261;
+  --color-surface-2: #545c7e;
+  --color-on-accent: #1a1b26;
+}
+
+/* Nord Aurora */
+:root[data-theme="nord"][data-variant="aurora"][data-mode="dark"] {
+  --color-crust: #1f242d;
+  --color-mantle: #292e39;
+  --color-base: #343b4a;
+  --color-surface-0: #3e4758;
+  --color-surface-1: #485266;
+  --color-blue: #8fbcbb;
+  --color-sky: #88c0d0;
+  --color-on-accent: #1f242d;
+}
+
+/* Dracula Soft */
+:root[data-theme="dracula"][data-variant="soft"][data-mode="dark"] {
+  --color-crust: #1e1f29;
+  --color-mantle: #282a36;
+  --color-base: #313444;
+  --color-surface-0: #3c4054;
+  --color-surface-1: #4b5066;
+  --color-surface-2: #5e647e;
+  --color-on-accent: #1e1f29;
+}

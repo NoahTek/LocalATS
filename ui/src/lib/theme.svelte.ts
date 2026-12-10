@@ -3,18 +3,22 @@ import {
   THEME_PRESETS,
   THEME_STORAGE_KEY,
   getPresetMeta,
+  getPresetPreview,
+  getVariantsForMode,
   isValidHexColor,
   parseThemeConfig,
   pickContrastForeground,
   resolveThemeMode,
+  resolveVariantId,
   type ResolvedThemeMode,
   type ThemeConfig,
   type ThemeMode,
+  type ThemeModePreview,
   type ThemePresetId,
 } from "./theme-utils";
 
-export { THEME_PRESETS };
-export type { ResolvedThemeMode, ThemeConfig, ThemeMode, ThemePresetId };
+export { THEME_PRESETS, getPresetPreview, getVariantsForMode };
+export type { ResolvedThemeMode, ThemeConfig, ThemeMode, ThemeModePreview, ThemePresetId };
 
 export type FontSizePreset = "compact" | "default" | "comfortable" | "large";
 
@@ -36,6 +40,7 @@ function parseFontSizePreset(raw: string | null): FontSizePreset {
 
 class ThemeStore {
   preset = $state<ThemePresetId>(DEFAULT_THEME_CONFIG.preset);
+  variant = $state<string>(DEFAULT_THEME_CONFIG.variant);
   mode = $state<ThemeMode>(DEFAULT_THEME_CONFIG.mode);
   accentOverride = $state<string | null>(DEFAULT_THEME_CONFIG.accentOverride);
   fontSize = $state<FontSizePreset>("default");
@@ -49,11 +54,12 @@ class ThemeStore {
 
   currentPreset = $derived(getPresetMeta(this.preset));
 
+  activePreview = $derived<ThemeModePreview>(
+    getPresetPreview(this.currentPreset, this.resolvedMode, this.variant)
+  );
+
   activeAccent = $derived<string>(
-    this.accentOverride ??
-      (this.resolvedMode === "light"
-        ? this.currentPreset.light.accent
-        : this.currentPreset.dark.accent)
+    this.accentOverride ?? this.activePreview.accent
   );
 
   init() {
@@ -62,6 +68,7 @@ class ThemeStore {
 
     const stored = parseThemeConfig(window.localStorage.getItem(THEME_STORAGE_KEY));
     this.preset = stored.preset;
+    this.variant = stored.variant;
     this.mode = stored.mode;
     this.accentOverride = stored.accentOverride;
     this.fontSize = parseFontSizePreset(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY));
@@ -83,8 +90,19 @@ class ThemeStore {
   setPreset(preset: ThemePresetId) {
     if (this.preset !== preset) {
       this.accentOverride = null;
+      this.variant = getPresetMeta(preset).defaultVariant;
     }
     this.preset = preset;
+    this.persist();
+    this.applyToDom();
+  }
+
+  setVariant(variant: string) {
+    const resolved = resolveVariantId(this.preset, variant);
+    if (this.variant !== resolved) {
+      this.accentOverride = null;
+    }
+    this.variant = resolved;
     this.persist();
     this.applyToDom();
   }
@@ -125,6 +143,7 @@ class ThemeStore {
 
   resetAll() {
     this.preset = DEFAULT_THEME_CONFIG.preset;
+    this.variant = DEFAULT_THEME_CONFIG.variant;
     this.mode = DEFAULT_THEME_CONFIG.mode;
     this.accentOverride = null;
     this.fontSize = "default";
@@ -143,6 +162,7 @@ class ThemeStore {
     if (typeof window === "undefined") return;
     const payload: ThemeConfig = {
       preset: this.preset,
+      variant: this.variant,
       mode: this.mode,
       accentOverride: this.accentOverride,
     };
@@ -159,6 +179,7 @@ class ThemeStore {
     const resolved = this.resolvedMode;
 
     root.dataset.theme = this.preset;
+    root.dataset.variant = this.variant;
     root.dataset.mode = resolved;
     root.classList.toggle("dark", resolved === "dark");
 

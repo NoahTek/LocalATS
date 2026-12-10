@@ -1,6 +1,12 @@
 <script lang="ts">
   import { Check, Monitor, Moon, Palette, RotateCcw, Sun } from "@lucide/svelte";
-  import { THEME_PRESETS, themeStore, type ThemeMode } from "../lib/theme.svelte";
+  import {
+    THEME_PRESETS,
+    getPresetPreview,
+    getVariantsForMode,
+    themeStore,
+    type ThemeMode,
+  } from "../lib/theme.svelte";
 
   interface Props {
     placement?: "header" | "sidebar" | "sidebar-collapsed";
@@ -19,11 +25,7 @@
         : "right-0 top-full mt-1.5"
   );
 
-  const activePreview = $derived(
-    themeStore.resolvedMode === "light"
-      ? themeStore.currentPreset.light
-      : themeStore.currentPreset.dark
-  );
+  const activePreview = $derived(themeStore.activePreview);
 
   const modeOptions: { id: ThemeMode; label: string }[] = [
     { id: "dark", label: "Dark" },
@@ -142,52 +144,77 @@
         <div class="space-y-1">
           {#each THEME_PRESETS as preset (preset.id)}
             {@const active = themeStore.preset === preset.id}
-            {@const preview = themeStore.resolvedMode === "light" ? preset.light : preset.dark}
-            <button
-              type="button"
-              onclick={() => themeStore.setPreset(preset.id)}
-              class={`flex w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 py-2 text-left transition ${
-                active
-                  ? "border-blue bg-blue/10"
-                  : "border-surface-0 bg-base hover:border-surface-1"
-              }`}
-            >
-              <div class="flex min-w-0 items-center gap-2.5">
-                <div
-                  class="flex shrink-0 items-center gap-0.5 rounded-md border p-1"
-                  style={`background-color: ${preview.crust}; border-color: ${preview.base};`}
-                >
-                  <span
-                    class="size-2.5 rounded-full"
-                    style={`background-color: ${preview.accent};`}
-                  ></span>
-                  <span
-                    class="size-2.5 rounded-full"
-                    style={`background-color: ${preview.swatches[1]};`}
-                  ></span>
-                  <span
-                    class="size-2.5 rounded-full"
-                    style={`background-color: ${preview.text};`}
-                  ></span>
-                </div>
-                <div class="min-w-0">
-                  <div class="flex items-center gap-1.5">
-                    <span class="truncate text-xs font-semibold text-text">
-                      {preset.name}
-                    </span>
-                    {#if preset.isDefault}
-                      <span class="rounded bg-surface-1 px-1 py-0.25 text-[0.5625rem] font-medium text-subtext-0">
-                        Default
-                      </span>
-                    {/if}
+            {@const modeVariants = getVariantsForMode(preset, themeStore.resolvedMode)}
+            {@const preview = getPresetPreview(
+              preset,
+              themeStore.resolvedMode,
+              active ? themeStore.variant : preset.defaultVariant
+            )}
+            <div>
+              <button
+                type="button"
+                onclick={() => themeStore.setPreset(preset.id)}
+                class={`flex w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 py-2 text-left transition ${
+                  active
+                    ? "border-blue bg-blue/10"
+                    : "border-surface-0 bg-base hover:border-surface-1"
+                }`}
+              >
+                <div class="flex min-w-0 items-center gap-2.5">
+                  <div
+                    class="flex shrink-0 items-center gap-0.5 rounded-md border p-1"
+                    style={`background-color: ${preview.crust}; border-color: ${preview.base};`}
+                  >
+                    <span
+                      class="size-2.5 rounded-full"
+                      style={`background-color: ${preview.accent};`}
+                    ></span>
+                    <span
+                      class="size-2.5 rounded-full"
+                      style={`background-color: ${preview.swatches[1]};`}
+                    ></span>
+                    <span
+                      class="size-2.5 rounded-full"
+                      style={`background-color: ${preview.text};`}
+                    ></span>
                   </div>
-                  <div class="truncate text-[0.625rem] text-overlay-0">{preset.tagline}</div>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="truncate text-xs font-semibold text-text">
+                        {preset.name}
+                      </span>
+                      {#if preset.isDefault}
+                        <span class="rounded bg-surface-1 px-1 py-0.25 text-[0.5625rem] font-medium text-subtext-0">
+                          Default
+                        </span>
+                      {/if}
+                    </div>
+                    <div class="truncate text-[0.625rem] text-overlay-0">{preset.tagline}</div>
+                  </div>
                 </div>
-              </div>
-              {#if active}
-                <Check class="size-3.5 shrink-0 text-blue" />
+                {#if active}
+                  <Check class="size-3.5 shrink-0 text-blue" />
+                {/if}
+              </button>
+              {#if active && modeVariants.length > 1}
+                <div class="mt-1 flex flex-wrap gap-1 pl-2">
+                  {#each modeVariants as variant (variant.id)}
+                    {@const vActive = themeStore.variant === variant.id}
+                    <button
+                      type="button"
+                      onclick={() => themeStore.setVariant(variant.id)}
+                      class={`cursor-pointer rounded-md border px-2 py-0.5 text-[0.625rem] font-medium transition ${
+                        vActive
+                          ? "border-blue bg-blue/15 text-blue"
+                          : "border-surface-0 bg-base text-subtext-0 hover:border-surface-1 hover:text-text"
+                      }`}
+                    >
+                      {variant.name}
+                    </button>
+                  {/each}
+                </div>
               {/if}
-            </button>
+            </div>
           {/each}
         </div>
       </div>

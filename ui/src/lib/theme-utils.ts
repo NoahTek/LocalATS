@@ -12,6 +12,7 @@ export type ResolvedThemeMode = "dark" | "light";
 
 export interface ThemeConfig {
   preset: ThemePresetId;
+  variant: string;
   mode: ThemeMode;
   accentOverride: string | null;
 }
@@ -25,11 +26,20 @@ export interface ThemeModePreview {
   swatches: readonly [string, string, string, string, string, string];
 }
 
+export interface ThemeVariantMeta {
+  id: string;
+  name: string;
+  dark?: ThemeModePreview;
+  light?: ThemeModePreview;
+}
+
 export interface ThemePresetMeta {
   id: ThemePresetId;
   name: string;
   tagline: string;
   isDefault?: boolean;
+  defaultVariant: string;
+  variants: readonly ThemeVariantMeta[];
   dark: ThemeModePreview;
   light: ThemeModePreview;
 }
@@ -38,6 +48,7 @@ export const THEME_STORAGE_KEY = "localats-theme";
 
 export const DEFAULT_THEME_CONFIG: ThemeConfig = {
   preset: "catppuccin",
+  variant: "mocha",
   mode: "dark",
   accentOverride: null,
 };
@@ -47,6 +58,50 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: "everforest",
     name: "Everforest",
     tagline: "Warm forest greens",
+    defaultVariant: "medium",
+    variants: [
+      { id: "medium", name: "Medium" },
+      {
+        id: "hard",
+        name: "Hard",
+        dark: {
+          crust: "#1e2326",
+          mantle: "#272e33",
+          base: "#2e383c",
+          text: "#d3c6aa",
+          accent: "#7fbbb3",
+          swatches: ["#7fbbb3", "#a7c080", "#83c092", "#dbbc7f", "#e69875", "#d699b6"],
+        },
+        light: {
+          crust: "#f2efdf",
+          mantle: "#f8f5e4",
+          base: "#fffbef",
+          text: "#3a464c",
+          accent: "#1d6891",
+          swatches: ["#1d6891", "#728500", "#35a77c", "#b87f00", "#d45b12", "#b84a94"],
+        },
+      },
+      {
+        id: "soft",
+        name: "Soft",
+        dark: {
+          crust: "#293136",
+          mantle: "#333c43",
+          base: "#3a464c",
+          text: "#d3c6aa",
+          accent: "#7fbbb3",
+          swatches: ["#7fbbb3", "#a7c080", "#83c092", "#dbbc7f", "#e69875", "#d699b6"],
+        },
+        light: {
+          crust: "#e5e1cc",
+          mantle: "#eeeadd",
+          base: "#f3ead3",
+          text: "#3a464c",
+          accent: "#1d6891",
+          swatches: ["#1d6891", "#728500", "#35a77c", "#b87f00", "#d45b12", "#b84a94"],
+        },
+      },
+    ],
     dark: {
       crust: "#232a2e",
       mantle: "#2d353b",
@@ -68,6 +123,50 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: "gruvbox",
     name: "Gruvbox",
     tagline: "Retro warm contrast",
+    defaultVariant: "medium",
+    variants: [
+      { id: "medium", name: "Medium" },
+      {
+        id: "hard",
+        name: "Hard",
+        dark: {
+          crust: "#161819",
+          mantle: "#1d2021",
+          base: "#282828",
+          text: "#ebdbb2",
+          accent: "#83a598",
+          swatches: ["#83a598", "#b8bb26", "#8ec07c", "#fabd2f", "#fe8019", "#d3869b"],
+        },
+        light: {
+          crust: "#ebdbb2",
+          mantle: "#f2e5bc",
+          base: "#f9f5d7",
+          text: "#3c3836",
+          accent: "#065766",
+          swatches: ["#065766", "#79740e", "#427b58", "#b57614", "#af3a03", "#8f3f71"],
+        },
+      },
+      {
+        id: "soft",
+        name: "Soft",
+        dark: {
+          crust: "#282828",
+          mantle: "#32302f",
+          base: "#3c3836",
+          text: "#ebdbb2",
+          accent: "#83a598",
+          swatches: ["#83a598", "#b8bb26", "#8ec07c", "#fabd2f", "#fe8019", "#d3869b"],
+        },
+        light: {
+          crust: "#d5c4a1",
+          mantle: "#ebdbb2",
+          base: "#f2e5bc",
+          text: "#3c3836",
+          accent: "#065766",
+          swatches: ["#065766", "#79740e", "#427b58", "#b57614", "#af3a03", "#8f3f71"],
+        },
+      },
+    ],
     dark: {
       crust: "#1d2021",
       mantle: "#282828",
@@ -90,6 +189,34 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     name: "Catppuccin",
     tagline: "Mocha & Latte pastels",
     isDefault: true,
+    defaultVariant: "mocha",
+    variants: [
+      { id: "mocha", name: "Mocha" },
+      {
+        id: "macchiato",
+        name: "Macchiato",
+        dark: {
+          crust: "#181926",
+          mantle: "#1e2030",
+          base: "#24273a",
+          text: "#cad3f5",
+          accent: "#8aadf4",
+          swatches: ["#8aadf4", "#a6da95", "#91d7e3", "#eed49f", "#f5a97f", "#c6a0f6"],
+        },
+      },
+      {
+        id: "frappe",
+        name: "Frappé",
+        dark: {
+          crust: "#232634",
+          mantle: "#292c3c",
+          base: "#303446",
+          text: "#c6d0f5",
+          accent: "#8caaee",
+          swatches: ["#8caaee", "#a6d189", "#99d1db", "#e5c890", "#ef9f76", "#ca9ee6"],
+        },
+      },
+    ],
     dark: {
       crust: "#11111b",
       mantle: "#181825",
@@ -111,6 +238,22 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: "rose-pine",
     name: "Rosé Pine",
     tagline: "Muted rose & dawn",
+    defaultVariant: "main",
+    variants: [
+      { id: "main", name: "Main" },
+      {
+        id: "moon",
+        name: "Moon",
+        dark: {
+          crust: "#191724",
+          mantle: "#232136",
+          base: "#2a273f",
+          text: "#e0def4",
+          accent: "#9ccfd8",
+          swatches: ["#9ccfd8", "#3e8fb0", "#c4a7e7", "#f6c177", "#ea9a97", "#eb6f92"],
+        },
+      },
+    ],
     dark: {
       crust: "#191724",
       mantle: "#1f1d2e",
@@ -132,6 +275,22 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: "tokyo-night",
     name: "Tokyo Night",
     tagline: "Crisp indigo & day",
+    defaultVariant: "night",
+    variants: [
+      { id: "night", name: "Night" },
+      {
+        id: "storm",
+        name: "Storm",
+        dark: {
+          crust: "#1a1b26",
+          mantle: "#1f2335",
+          base: "#24283b",
+          text: "#c0caf5",
+          accent: "#7aa2f7",
+          swatches: ["#7aa2f7", "#9ece6a", "#7dcfff", "#e0af68", "#ff9e64", "#bb9af7"],
+        },
+      },
+    ],
     dark: {
       crust: "#16161e",
       mantle: "#1a1b26",
@@ -153,6 +312,22 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: "nord",
     name: "Nord",
     tagline: "Arctic frost & snow",
+    defaultVariant: "polar",
+    variants: [
+      { id: "polar", name: "Polar" },
+      {
+        id: "aurora",
+        name: "Aurora",
+        dark: {
+          crust: "#1f242d",
+          mantle: "#292e39",
+          base: "#343b4a",
+          text: "#eceff4",
+          accent: "#8fbcbb",
+          swatches: ["#8fbcbb", "#a3be8c", "#88c0d0", "#ebcb8b", "#d08770", "#b48ead"],
+        },
+      },
+    ],
     dark: {
       crust: "#242933",
       mantle: "#2e3440",
@@ -174,6 +349,22 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: "dracula",
     name: "Dracula",
     tagline: "High-contrast gothic",
+    defaultVariant: "classic",
+    variants: [
+      { id: "classic", name: "Classic" },
+      {
+        id: "soft",
+        name: "Soft",
+        dark: {
+          crust: "#1e1f29",
+          mantle: "#282a36",
+          base: "#313444",
+          text: "#f8f8f2",
+          accent: "#bd93f9",
+          swatches: ["#bd93f9", "#50fa7b", "#8be9fd", "#f1fa8c", "#ffb86c", "#ff79c6"],
+        },
+      },
+    ],
     dark: {
       crust: "#191a21",
       mantle: "#21222c",
@@ -235,6 +426,7 @@ export function parseThemeConfig(raw: string | null): ThemeConfig {
       typeof parsed.preset === "string" && VALID_PRESET_IDS.has(parsed.preset)
         ? (parsed.preset as ThemePresetId)
         : DEFAULT_THEME_CONFIG.preset;
+    const variant = resolveVariantId(preset, parsed.variant);
     const mode: ThemeMode =
       parsed.mode === "dark" || parsed.mode === "light" || parsed.mode === "system"
         ? parsed.mode
@@ -242,7 +434,7 @@ export function parseThemeConfig(raw: string | null): ThemeConfig {
     const accentOverride = isValidHexColor(parsed.accentOverride)
       ? parsed.accentOverride.toLowerCase()
       : null;
-    return { preset, mode, accentOverride };
+    return { preset, variant, mode, accentOverride };
   } catch {
     return { ...DEFAULT_THEME_CONFIG };
   }
@@ -250,4 +442,28 @@ export function parseThemeConfig(raw: string | null): ThemeConfig {
 
 export function getPresetMeta(id: ThemePresetId): ThemePresetMeta {
   return THEME_PRESETS.find((p) => p.id === id) ?? THEME_PRESETS[0];
+}
+
+export function resolveVariantId(presetId: ThemePresetId, variant?: unknown): string {
+  const preset = getPresetMeta(presetId);
+  if (typeof variant === "string" && preset.variants.some((v) => v.id === variant)) {
+    return variant;
+  }
+  return preset.defaultVariant;
+}
+
+export function getPresetPreview(
+  preset: ThemePresetMeta,
+  mode: ResolvedThemeMode,
+  variantId?: string
+): ThemeModePreview {
+  const variant = variantId ? preset.variants.find((v) => v.id === variantId) : undefined;
+  return variant?.[mode] ?? preset[mode];
+}
+
+export function getVariantsForMode(
+  preset: ThemePresetMeta,
+  mode: ResolvedThemeMode
+): ThemeVariantMeta[] {
+  return preset.variants.filter((v) => v.id === preset.defaultVariant || Boolean(v[mode]));
 }

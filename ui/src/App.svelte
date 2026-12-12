@@ -72,11 +72,18 @@
     };
 
     const mediaQuery = window.matchMedia("(max-width: 1023px)");
+    let sidebarAutoCollapsed = false;
     const onBreakpointChange = (e: MediaQueryListEvent) => {
       if (e.matches) {
-        ats.sidebarCollapsed = true;
+        if (!ats.sidebarCollapsed) {
+          sidebarAutoCollapsed = true;
+          ats.sidebarCollapsed = true;
+        }
         ats.inspectorCollapsed = true;
         ats.inspectorMaximized = false;
+      } else if (sidebarAutoCollapsed) {
+        ats.sidebarCollapsed = false;
+        sidebarAutoCollapsed = false;
       }
     };
     mediaQuery.addEventListener("change", onBreakpointChange);

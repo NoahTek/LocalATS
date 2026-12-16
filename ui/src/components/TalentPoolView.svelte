@@ -143,6 +143,22 @@
     }
   }
 
+  async function executeBulkArchiveToggle() {
+    bulkBusy = true;
+    try {
+      const nextStatus = ats.talentStatusFilter === "archived" ? "active" : "archived";
+      await ats.bulkSetCandidateStatus(Array.from(selectedIds), nextStatus);
+      clearSelection();
+    } finally {
+      bulkBusy = false;
+    }
+  }
+
+  function toggleArchivedTalent() {
+    clearSelection();
+    void ats.setTalentStatusFilter(ats.talentStatusFilter === "archived" ? "active" : "archived");
+  }
+
   async function exportSelectedCsv() {
     const selected = ats.talentPool.filter((c) => selectedIds.has(c.id));
     await exportCandidatesCsv(selected, (msg) => ats.showNotice("success", msg));
@@ -161,6 +177,7 @@
     onSearchInput={handleTalentSearchInput}
     onClearSearch={clearTalentSearch}
     onTagFilterChange={(v) => (tagFilter = v)}
+    onToggleArchived={toggleArchivedTalent}
   />
 
   {#if selectedIds.size > 0}
@@ -168,6 +185,7 @@
       selectedCount={selectedIds.size}
       visibleCount={visibleIds.length}
       {allVisibleSelected}
+      showingArchived={ats.talentStatusFilter === "archived"}
       {bulkBusy}
       {confirmBulkDelete}
       onSelectAll={toggleAllVisible}
@@ -183,6 +201,7 @@
       }}
       onOpenBulkEdit={() => (showBulkEditModal = true)}
       onExportCsv={() => void exportSelectedCsv()}
+      onToggleArchiveSelected={() => void executeBulkArchiveToggle()}
       onRequestDelete={() => (confirmBulkDelete = true)}
       onCancelDelete={() => (confirmBulkDelete = false)}
       onConfirmDelete={() => void executeBulkDelete()}
@@ -299,6 +318,16 @@
             },
           },
           {
+            label:
+              ats.talentStatusFilter === "archived"
+                ? `Unarchive ${bulkIds.length} Candidates`
+                : `Archive ${bulkIds.length} Candidates`,
+            icon: "archive",
+            onClick: () => {
+              void executeBulkArchiveToggle();
+            },
+          },
+          {
             label: `Delete ${bulkIds.length} Candidates`,
             icon: "delete",
             danger: true,
@@ -330,6 +359,20 @@
             icon: "note",
             onClick: () => {
               void ats.openCandidateTab(menu.candidateId, { focus: true, expand: true, focusNote: true });
+            },
+          },
+          {
+            label:
+              targetCandidate?.status === "archived" || ats.talentStatusFilter === "archived"
+                ? "Unarchive Candidate"
+                : "Archive Candidate",
+            icon: "archive",
+            onClick: () => {
+              const next =
+                targetCandidate?.status === "archived" || ats.talentStatusFilter === "archived"
+                  ? "active"
+                  : "archived";
+              void ats.setCandidateStatus(menu.candidateId, next);
             },
           },
           {

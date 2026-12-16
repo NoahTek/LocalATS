@@ -35,10 +35,16 @@ pub async fn query_talent_pool(
     query: String,
     source_filter: Option<String>,
     limit: Option<usize>,
+    status_filter: Option<String>,
 ) -> Result<Vec<CandidatePoolEntry>, String> {
     run_db(db, move |db| {
-        db.query_talent_pool(&query, source_filter.as_deref(), limit.unwrap_or(200))
-            .map_err(err_str)
+        db.query_talent_pool(
+            &query,
+            source_filter.as_deref(),
+            limit.unwrap_or(200),
+            status_filter.as_deref(),
+        )
+        .map_err(err_str)
     })
     .await
 }

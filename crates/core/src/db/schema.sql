@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     source TEXT NOT NULL DEFAULT 'direct',             -- 'naukri', 'linkedin', 'direct', 'bulk_sourcing', 'referral'
     tags TEXT,                                         -- Comma-separated or JSON list of skills/tags
     notes TEXT,
+    status TEXT NOT NULL DEFAULT 'active',             -- 'active', 'archived'
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

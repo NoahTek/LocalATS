@@ -1,6 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+fn default_active_status() -> String {
+    "active".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CandidateProfile {
     pub id: i64,
@@ -30,6 +34,8 @@ pub struct CandidateProfile {
     pub source: String,
     pub tags: Option<String>,
     pub notes: Option<String>,
+    #[serde(default = "default_active_status")]
+    pub status: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -98,6 +104,8 @@ pub struct UpdateCandidateProfile {
     pub source: Option<String>,
     pub tags: Option<String>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

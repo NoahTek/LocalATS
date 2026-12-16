@@ -68,6 +68,13 @@ impl Database {
             .unwrap_or("direct")
             .to_string();
 
+        let status = patch
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+
         let normalized_email = normalize_optional_email(patch.email.as_deref());
 
         let affected = conn.execute(
@@ -91,8 +98,9 @@ impl Database {
                 source = ?16,
                 tags = ?17,
                 notes = ?18,
+                status = COALESCE(?19, status),
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?19
+            WHERE id = ?20
             "#,
             params![
                 patch.first_name.trim(),
@@ -113,6 +121,7 @@ impl Database {
                 source,
                 patch.tags,
                 patch.notes,
+                status,
                 id,
             ],
         )?;
@@ -152,7 +161,7 @@ impl Database {
             r#"
             SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
                    source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
-                   total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json
+                   total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status
             FROM candidate_profiles WHERE id = ?1
             "#,
         )?;
@@ -167,7 +176,7 @@ impl Database {
             r#"
             SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
                    source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
-                   total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json
+                   total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status
             FROM candidate_profiles WHERE lower(email) = lower(?1)
             "#,
         )?;
@@ -187,9 +196,9 @@ impl Database {
                 r#"
                 SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
                        source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
-                       total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json
+                       total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status
                 FROM candidate_profiles
-                WHERE source = ?1
+                WHERE source = ?1 AND status = 'active'
                 ORDER BY created_at DESC
                 "#,
             )?;
@@ -202,8 +211,9 @@ impl Database {
                 r#"
                 SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
                        source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
-                       total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json
+                       total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status
                 FROM candidate_profiles
+                WHERE status = 'active'
                 ORDER BY created_at DESC
                 "#,
             )?;

@@ -28,6 +28,7 @@ pub(super) fn map_candidate_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Re
         additional_links_json: row.get(18)?,
         certifications_json: row.get(19)?,
         languages_json: row.get(20)?,
+        status: row.get(21)?,
     })
 }
 

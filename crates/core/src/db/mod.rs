@@ -150,6 +150,10 @@ impl Database {
             [],
         );
         let _ = conn.execute(
+            "ALTER TABLE candidate_profiles ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+            [],
+        );
+        let _ = conn.execute(
             "ALTER TABLE candidate_profiles ADD COLUMN experiences_json TEXT",
             [],
         );

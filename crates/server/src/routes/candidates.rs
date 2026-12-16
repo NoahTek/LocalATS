@@ -32,6 +32,7 @@ pub(crate) struct TalentPoolQuery {
     q: Option<String>,
     source: Option<String>,
     limit: Option<usize>,
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -154,7 +155,7 @@ pub(crate) async fn query_talent_pool(
     let q = query.q.unwrap_or_default();
     let limit = query.limit.unwrap_or(200);
     let res = run_blocking(move || {
-        db.query_talent_pool(&q, query.source.as_deref(), limit)
+        db.query_talent_pool(&q, query.source.as_deref(), limit, query.status.as_deref())
             .map_err(|e| ApiError::internal(e.to_string()))
     })
     .await?;

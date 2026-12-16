@@ -165,6 +165,7 @@ export interface CandidateProfile {
   source: string;
   tags: string | null;
   notes: string | null;
+  status: string;
   created_at: string;
   updated_at: string;
 }
@@ -208,6 +209,7 @@ export interface NewCandidateProfile {
   source?: string | null;
   tags?: string | null;
   notes?: string | null;
+  status?: string | null;
 }
 
 export type UpdateCandidateProfile = NewCandidateProfile;

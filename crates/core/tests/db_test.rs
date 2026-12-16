@@ -114,7 +114,7 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     assert_eq!(fts_results[0].id, candidate.id);
 
     // Verify FTS5 snippet preview and submission count in Talent Pool query
-    let pool_hits = db.query_talent_pool("asynchronous", None, 10)?;
+    let pool_hits = db.query_talent_pool("asynchronous", None, 10, None)?;
     assert_eq!(pool_hits.len(), 1);
     assert_eq!(pool_hits[0].submission_count, 1);
     let snippet = pool_hits[0].cv_snippet.as_deref().expect("expected cv_snippet");
@@ -235,7 +235,7 @@ fn test_file_backed_wal_concurrent_reads_and_writes() -> anyhow::Result<()> {
         for _ in 0..20 {
             let clients = reader_db.list_clients()?;
             assert!(!clients.is_empty());
-            let _ = reader_db.query_talent_pool("Rust", None, 50)?;
+            let _ = reader_db.query_talent_pool("Rust", None, 50, None)?;
         }
         Ok(())
     });

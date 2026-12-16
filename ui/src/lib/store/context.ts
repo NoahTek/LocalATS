@@ -67,6 +67,7 @@ export interface AtsStoreContext {
 
   searchQuery: string;
   sourceFilter: string | null;
+  talentStatusFilter: "active" | "archived";
 
   submitModal: SubmitModalState | null;
   candidateModal: { candidate?: CandidateProfile } | null;

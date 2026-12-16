@@ -2,7 +2,20 @@ import { api, type NewCandidateProfile, type UpdateCandidateProfile } from "../a
 import type { AtsStoreContext } from "./context";
 
 export async function refreshTalentPool(ctx: AtsStoreContext) {
-  ctx.talentPool = await api.queryTalentPool(ctx.searchQuery, ctx.sourceFilter, 200);
+  ctx.talentPool = await api.queryTalentPool(
+    ctx.searchQuery,
+    ctx.sourceFilter,
+    200,
+    ctx.talentStatusFilter
+  );
+}
+
+export async function setTalentStatusFilter(
+  ctx: AtsStoreContext,
+  status: "active" | "archived"
+) {
+  ctx.talentStatusFilter = status;
+  await ctx.refreshTalentPool();
 }
 
 export async function refreshSources(ctx: AtsStoreContext) {
@@ -178,6 +191,52 @@ export async function updateCandidate(
       ]);
     },
     { successMessage: "Candidate profile updated.", rethrow: true }
+  );
+}
+
+export async function setCandidateStatus(
+  ctx: AtsStoreContext,
+  candidateId: number,
+  status: "active" | "archived"
+) {
+  const existing =
+    ctx.talentPool.find((c) => c.id === candidateId) ??
+    ctx.candidateDetailsCache[candidateId]?.profile;
+  if (!existing) return;
+  const fullName = `${existing.first_name} ${existing.last_name}`.trim();
+  await ctx.runAction(
+    `Failed to ${status === "archived" ? "archive" : "unarchive"} candidate`,
+    async () => {
+      await api.updateCandidate(candidateId, {
+        first_name: existing.first_name,
+        last_name: existing.last_name,
+        email: existing.email,
+        phone: existing.phone,
+        linkedin_url: existing.linkedin_url,
+        current_company: existing.current_company,
+        current_title: existing.current_title,
+        location: existing.location,
+        highest_education: existing.highest_education,
+        educations_json: existing.educations_json,
+        total_experience_years: existing.total_experience_years,
+        experiences_json: existing.experiences_json,
+        additional_links_json: existing.additional_links_json,
+        certifications_json: existing.certifications_json,
+        languages_json: existing.languages_json,
+        source: existing.source,
+        tags: existing.tags,
+        notes: existing.notes,
+        status,
+      });
+      await Promise.all([
+        ctx.refreshTalentPool(),
+        ctx.refreshCachedCandidate(candidateId),
+      ]);
+    },
+    {
+      successMessage:
+        status === "archived" ? `Archived ${fullName}.` : `Unarchived ${fullName}.`,
+    }
   );
 }
 

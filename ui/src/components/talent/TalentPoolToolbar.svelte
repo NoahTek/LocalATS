@@ -10,6 +10,7 @@
     onSearchInput: (value: string) => void;
     onClearSearch: () => void;
     onTagFilterChange: (value: string | null) => void;
+    onToggleArchived: () => void;
   }
 
   let {
@@ -19,7 +20,10 @@
     onSearchInput,
     onClearSearch,
     onTagFilterChange,
+    onToggleArchived,
   }: Props = $props();
+
+  const showingArchived = $derived(ats.talentStatusFilter === "archived");
 </script>
 
 <!-- Bench Header -->
@@ -109,6 +113,18 @@
         ]}
       />
     </div>
+
+    <button
+      type="button"
+      onclick={onToggleArchived}
+      class={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+        showingArchived
+          ? "border-yellow/60 bg-yellow/10 text-yellow"
+          : "border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
+      }`}
+    >
+      {showingArchived ? "Active" : "Archived"}
+    </button>
   </div>
   <span class="text-xs text-overlay-0">
     Showing {displayedCount} candidate{displayedCount === 1 ? "" : "s"}

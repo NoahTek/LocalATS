@@ -247,6 +247,15 @@ pub fn update_candidate(
     if profile.first_name.is_empty() {
         return Err("First name cannot be empty.".to_string());
     }
+    if let Some(status) = profile.status.take() {
+        let trimmed = status.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            if !matches!(trimmed.as_str(), "active" | "archived") {
+                return Err(format!("Invalid candidate status: {status}"));
+            }
+            profile.status = Some(trimmed);
+        }
+    }
     db.update_candidate_profile(candidate_id, &profile)
         .map_err(err_str)
 }

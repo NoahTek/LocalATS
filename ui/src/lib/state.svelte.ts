@@ -132,6 +132,7 @@ class AtsStore {
 
   searchQuery = $state("");
   sourceFilter = $state<string | null>(null);
+  talentStatusFilter = $state<"active" | "archived">("active");
 
   submitModal = $state<SubmitModalState | null>(null);
   candidateModal = $state<{ candidate?: CandidateProfile } | null>(null);
@@ -490,6 +491,14 @@ class AtsStore {
     return talentStore.setSourceFilter(this, source);
   }
 
+  setTalentStatusFilter(status: "active" | "archived") {
+    return talentStore.setTalentStatusFilter(this, status);
+  }
+
+  setCandidateStatus(candidateId: number, status: "active" | "archived") {
+    return talentStore.setCandidateStatus(this, candidateId, status);
+  }
+
   selectCandidate(candidateId: number, opts?: { focus?: boolean; expand?: boolean }) {
     return this.openCandidateTab(candidateId, { focus: true, ...opts });
   }
@@ -549,6 +558,10 @@ class AtsStore {
     }
   ) {
     return bulkStore.bulkUpdateCandidates(this, candidateIds, patch);
+  }
+
+  bulkSetCandidateStatus(candidateIds: number[], status: "active" | "archived") {
+    return bulkStore.bulkSetCandidateStatus(this, candidateIds, status);
   }
 
   bulkDeleteCandidates(candidateIds: number[]) {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Archive,
     BriefcaseBusiness,
     Calendar,
     ExternalLink,
@@ -124,9 +125,32 @@
 {:else}
   <!-- Candidate Header -->
   <div class="border-b border-surface-0 bg-base p-4">
-    <div class="min-w-0">
-      <h2 class="truncate text-base font-bold text-rosewater">{fullName()}</h2>
-      <p class="truncate text-xs text-subtext-0">{headline()}</p>
+    <div class="flex items-start justify-between gap-2">
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <h2 class="truncate text-base font-bold text-rosewater">{fullName()}</h2>
+          {#if profile.status === "archived"}
+            <span class="rounded bg-yellow/15 px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase text-yellow">
+              archived
+            </span>
+          {/if}
+        </div>
+        <p class="truncate text-xs text-subtext-0">{headline()}</p>
+      </div>
+      <button
+        type="button"
+        onclick={() =>
+          void ats.setCandidateStatus(
+            profile.id,
+            profile.status === "archived" ? "active" : "archived"
+          )
+        }
+        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 transition hover:border-yellow hover:text-yellow"
+        title={profile.status === "archived" ? "Unarchive candidate" : "Archive candidate"}
+      >
+        <Archive class="size-3" />
+        <span>{profile.status === "archived" ? "Unarchive" : "Archive"}</span>
+      </button>
     </div>
 
     <!-- Sub-tabs -->

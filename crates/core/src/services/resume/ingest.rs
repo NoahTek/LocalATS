@@ -569,6 +569,7 @@ pub fn reparse_candidate_resume(
                 Some(parsed.tags.join(", "))
             },
             notes: existing.notes.clone(),
+            status: None,
         },
     )?;
 
@@ -739,6 +740,7 @@ pub fn commit_reviewed_resumes_checked(
                             source: Some(source_str.clone()),
                             tags: clean_tags.clone().or(existing.tags.clone()),
                             notes: existing.notes.clone(),
+                            status: None,
                         },
                     )?;
                     return Ok((upd, false, false));

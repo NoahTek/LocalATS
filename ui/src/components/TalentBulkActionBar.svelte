@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Download, Pencil, Send, Trash2 } from "@lucide/svelte";
+  import { Archive, Download, Pencil, Send, Trash2 } from "@lucide/svelte";
 
   interface Props {
     selectedCount: number;
     visibleCount: number;
     allVisibleSelected: boolean;
+    showingArchived: boolean;
     bulkBusy: boolean;
     confirmBulkDelete: boolean;
     onSelectAll: () => void;
@@ -12,6 +13,7 @@
     onSubmitSelected: () => void;
     onOpenBulkEdit: () => void;
     onExportCsv: () => void;
+    onToggleArchiveSelected: () => void;
     onRequestDelete: () => void;
     onCancelDelete: () => void;
     onConfirmDelete: () => void;
@@ -21,6 +23,7 @@
     selectedCount,
     visibleCount,
     allVisibleSelected,
+    showingArchived,
     bulkBusy,
     confirmBulkDelete,
     onSelectAll,
@@ -28,6 +31,7 @@
     onSubmitSelected,
     onOpenBulkEdit,
     onExportCsv,
+    onToggleArchiveSelected,
     onRequestDelete,
     onCancelDelete,
     onConfirmDelete,
@@ -86,6 +90,16 @@
     >
       <Download class="size-3" />
       <span>Export CSV</span>
+    </button>
+
+    <button
+      type="button"
+      disabled={bulkBusy}
+      onclick={onToggleArchiveSelected}
+      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-yellow/40 bg-yellow/10 px-2.5 py-1 text-xs font-semibold text-yellow transition hover:bg-yellow/20 disabled:opacity-50"
+    >
+      <Archive class="size-3" />
+      <span>{showingArchived ? "Unarchive Selected" : "Archive Selected"}</span>
     </button>
 
     {#if confirmBulkDelete}

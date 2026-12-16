@@ -262,10 +262,11 @@ impl Database {
             SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
                    p.current_company, p.current_title, p.source, p.tags, p.notes,
                    p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
-                   p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json
+                   p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status
             FROM candidate_search_fts f
             JOIN candidate_profiles p ON f.candidate_profile_id = p.id
             WHERE candidate_search_fts MATCH ?1
+              AND p.status = 'active'
             ORDER BY rank
             LIMIT ?2
             "#,
@@ -278,13 +279,18 @@ impl Database {
         Ok(profiles)
     }
 
-    /// Query the Talent Pool with optional FTS5 search, source filter, CV snippet previews, and submission counts.
+    /// Query the Talent Pool with optional FTS5 search, source filter, status filter, CV snippet previews, and submission counts.
     pub fn query_talent_pool(
         &self,
         query: &str,
         source_filter: Option<&str>,
         limit: usize,
+        status_filter: Option<&str>,
     ) -> Result<Vec<CandidatePoolEntry>> {
+        let target_status = match status_filter {
+            Some("archived") => "archived",
+            _ => "active",
+        };
         let fts_query_opt = Self::build_fts_query(query);
         let conn = self.read_conn();
 
@@ -296,19 +302,19 @@ impl Database {
                     SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
                            p.current_company, p.current_title, p.source, p.tags, p.notes,
                            p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
-                           p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json,
+                           p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status,
                            (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
                     FROM candidate_profiles p
-                    WHERE p.source = ?1
+                    WHERE p.source = ?1 AND p.status = ?2
                     ORDER BY p.created_at DESC
-                    LIMIT ?2
+                    LIMIT ?3
                     "#,
                 )?;
-                let rows = stmt.query_map(params![src, limit as i64], |row| {
+                let rows = stmt.query_map(params![src, target_status, limit as i64], |row| {
                     Ok(CandidatePoolEntry {
                         profile: map_candidate_profile_row(row)?,
                         cv_snippet: None,
-                        submission_count: row.get(21)?,
+                        submission_count: row.get(22)?,
                     })
                 })?;
                 for r in rows {
@@ -320,18 +326,19 @@ impl Database {
                     SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
                            p.current_company, p.current_title, p.source, p.tags, p.notes,
                            p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
-                           p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json,
+                           p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status,
                            (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
                     FROM candidate_profiles p
+                    WHERE p.status = ?1
                     ORDER BY p.created_at DESC
-                    LIMIT ?1
+                    LIMIT ?2
                     "#,
                 )?;
-                let rows = stmt.query_map(params![limit as i64], |row| {
+                let rows = stmt.query_map(params![target_status, limit as i64], |row| {
                     Ok(CandidatePoolEntry {
                         profile: map_candidate_profile_row(row)?,
                         cv_snippet: None,
-                        submission_count: row.get(21)?,
+                        submission_count: row.get(22)?,
                     })
                 })?;
                 for r in rows {
@@ -346,26 +353,27 @@ impl Database {
             SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
                    p.current_company, p.current_title, p.source, p.tags, p.notes,
                    p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
-                   p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json,
+                   p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status,
                    snippet(candidate_search_fts, 5, '[[', ']]', '...', 16) AS cv_snippet,
                    (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
             FROM candidate_search_fts f
             JOIN candidate_profiles p ON f.candidate_profile_id = p.id
             WHERE candidate_search_fts MATCH ?1
               AND (?2 IS NULL OR p.source = ?2)
+              AND p.status = ?3
             ORDER BY rank
-            LIMIT ?3
+            LIMIT ?4
             "#,
         )?;
 
         let entries = stmt
-            .query_map(params![fts_query, source_filter, limit as i64], |row| {
-                let raw_snip: Option<String> = row.get(21)?;
+            .query_map(params![fts_query, source_filter, target_status, limit as i64], |row| {
+                let raw_snip: Option<String> = row.get(22)?;
                 let cv_snippet = raw_snip.filter(|s| s.contains("[[") && s.contains("]]"));
                 Ok(CandidatePoolEntry {
                     profile: map_candidate_profile_row(row)?,
                     cv_snippet,
-                    submission_count: row.get(22)?,
+                    submission_count: row.get(23)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -469,26 +477,26 @@ mod tests {
         })?;
 
         // OR + grouping + NOT
-        let hits = db.query_talent_pool("(rust OR golang) AND kubernetes NOT intern", None, 20)?;
+        let hits = db.query_talent_pool("(rust OR golang) AND kubernetes NOT intern", None, 20, None)?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].profile.first_name, "Alice");
 
         // Shorthand -term + AND NOT
-        let hits2 = db.query_talent_pool("(rust OR golang) -intern", None, 20)?;
+        let hits2 = db.query_talent_pool("(rust OR golang) -intern", None, 20, None)?;
         assert_eq!(hits2.len(), 1);
         assert_eq!(hits2[0].profile.first_name, "Alice");
 
         // OR without NOT matches both Alice and Bob
-        let hits3 = db.query_talent_pool("rust OR golang", None, 20)?;
+        let hits3 = db.query_talent_pool("rust OR golang", None, 20, None)?;
         assert_eq!(hits3.len(), 2);
 
         // Quoted phrase
-        let hits4 = db.query_talent_pool("\"Staff Python\"", None, 20)?;
+        let hits4 = db.query_talent_pool("\"Staff Python\"", None, 20, None)?;
         assert_eq!(hits4.len(), 1);
         assert_eq!(hits4[0].profile.first_name, "Carol");
 
         // Malformed query should not error
-        let hits5 = db.query_talent_pool("(rust OR", None, 20)?;
+        let hits5 = db.query_talent_pool("(rust OR", None, 20, None)?;
         assert_eq!(hits5.len(), 1);
 
         Ok(())

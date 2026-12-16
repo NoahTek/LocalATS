@@ -29,16 +29,23 @@ export const candidatesApi = {
     return apiFetch<CandidateProfile[]>(`/api/candidates/search?${params.toString()}`);
   },
 
-  queryTalentPool: (query: string, sourceFilter?: string | null, limit = 200) => {
+  queryTalentPool: (
+    query: string,
+    sourceFilter?: string | null,
+    limit = 200,
+    statusFilter?: string | null
+  ) => {
     if (isTauri) {
       return tauriInvoke<CandidatePoolEntry[]>("query_talent_pool", {
         query,
         sourceFilter: sourceFilter ?? null,
         limit,
+        statusFilter: statusFilter ?? null,
       });
     }
     const params = new URLSearchParams({ q: query, limit: String(limit) });
     if (sourceFilter) params.set("source", sourceFilter);
+    if (statusFilter) params.set("status", statusFilter);
     return apiFetch<CandidatePoolEntry[]>(`/api/talent-pool?${params.toString()}`);
   },
 

@@ -176,6 +176,11 @@ impl Database {
             [],
         );
         let _ = conn.execute(
+            "UPDATE candidate_profiles SET email = NULL WHERE email IS NOT NULL AND trim(email) = ''",
+            [],
+        );
+
+        let _ = conn.execute(
             r#"
             UPDATE candidate_profiles
             SET source_id = (

@@ -593,9 +593,9 @@ fn test_commit_testdata_to_default_db() {
 #[ignore]
 fn test_ocr_engine_comparison() {
     use localats_core::services::resume::{
-        extract_text_from_file_with_method, AuditSeverity, OcrEngine,
+        extract_texts_batch_with_method, AuditSeverity, OcrEngine,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Instant;
 
     let testdata_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -611,20 +611,24 @@ fn test_ocr_engine_comparison() {
         "Shweta Dubey.pdf",
         "kkodedara143@gmailDotcom.pdf",
     ];
+    let paths: Vec<PathBuf> = targets.iter().map(|f| testdata_dir.join(f)).collect();
+    let path_refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
 
-    println!("\n=== OCR ENGINE COMPARISON (OcriaNano vs IndraOcr) ===");
-    for file_name in targets {
-        let path = testdata_dir.join(file_name);
-        println!("\n--- {file_name} ---");
+    println!("\n=== BATCHED OCR ENGINE COMPARISON (OcriaNano vs IndraOcr vs Tesseract) ===");
+    for (label, engine) in [
+        ("ocria-nano", OcrEngine::OcriaNano),
+        ("indra-ocr ", OcrEngine::IndraOcr),
+        ("tesseract ", OcrEngine::Tesseract),
+    ] {
+        let t0 = Instant::now();
+        let results = extract_texts_batch_with_method(&path_refs, engine);
+        let batch_elapsed = t0.elapsed().as_secs_f32();
+        let mut total_score: u32 = 0;
 
-        for (label, engine) in [
-            ("ocria-nano", OcrEngine::OcriaNano),
-            ("indra-ocr ", OcrEngine::IndraOcr),
-        ] {
-            let t0 = Instant::now();
-            match extract_text_from_file_with_method(&path, engine) {
-                Ok((raw_text, _method)) => {
-                    let elapsed = t0.elapsed().as_secs_f32();
+        println!("\n--- {label} (batch total: {batch_elapsed:.2}s for {} files) ---", targets.len());
+        for (file_name, res) in targets.iter().zip(results) {
+            match res {
+                Ok((raw_text, method)) => {
                     let parsed = parse_candidate_metadata(&raw_text, file_name);
                     let name = format!("{} {}", parsed.first_name, parsed.last_name)
                         .trim()
@@ -648,6 +652,7 @@ fn test_ocr_engine_comparison() {
                         + (if edu_ok { 15 } else { 0 })
                         + (if exp_ok { 10 } else { 0 })
                         + (if skills_ok { 10 } else { 0 });
+                    total_score += score;
 
                     let warns: Vec<&str> = parsed
                         .audit_flags
@@ -657,7 +662,7 @@ fn test_ocr_engine_comparison() {
                         .collect();
 
                     println!(
-                        "  {label} | [{score:3}/100] | {elapsed:4.1}s | {:5} chars | name={name:?} | email={:?} | phone={:?} | loc={:?} | edu={:?} | exp={:?} | warns={warns:?}",
+                        "  {file_name:<35} | [{score:3}/100] | {method:<10} | {:5} chars | name={name:?} | email={:?} | phone={:?} | loc={:?} | edu={:?} | exp={:?} | warns={warns:?}",
                         raw_text.len(),
                         parsed.email.as_deref().unwrap_or("-"),
                         parsed.phone.as_deref().unwrap_or("-"),
@@ -667,9 +672,14 @@ fn test_ocr_engine_comparison() {
                     );
                 }
                 Err(err) => {
-                    println!("  {label} | FAILED ({:.1}s): {err}", t0.elapsed().as_secs_f32());
+                    println!("  {file_name:<35} | FAILED: {err}");
                 }
             }
         }
+        println!(
+            "  => {label} avg score: {:.1}/100 | total: {batch_elapsed:.2}s ({:.2}s/file)",
+            total_score as f32 / targets.len() as f32,
+            batch_elapsed / targets.len() as f32,
+        );
     }
 }

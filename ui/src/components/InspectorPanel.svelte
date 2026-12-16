@@ -207,7 +207,7 @@
     onclick={() => ats.toggleInspector()}
   ></div>
   <aside
-    class={`fixed inset-y-0 right-0 z-40 flex h-full flex-col overflow-hidden border-l border-surface-0 bg-mantle shadow-2xl lg:static lg:z-auto lg:shadow-none ${
+    class={`fixed inset-y-0 right-0 z-40 flex h-full flex-col overflow-hidden border-l border-surface-0 bg-mantle shadow-2xl lg:relative lg:z-auto lg:shadow-none ${
       ats.inspectorMaximized ? "inset-x-0 w-full lg:inset-x-auto lg:flex-1" : "w-full max-w-md shrink-0 lg:w-(--inspector-width) lg:max-w-none"
     } ${isResizing ? "select-none" : ""}`}
     style:--inspector-width={ats.inspectorMaximized ? undefined : `${inspectorWidth}px`}

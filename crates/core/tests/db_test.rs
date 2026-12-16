@@ -1,7 +1,7 @@
 use anyhow::Result;
 use localats_core::db::Database;
 use localats_core::models::{
-    NewCandidateProfile, NewClient, NewJob, NewJobApplication,
+    NewCandidateProfile, NewClient, NewJob, NewJobApplication, UpdateCandidateProfile,
 };
 
 #[test]
@@ -247,6 +247,55 @@ fn test_file_backed_wal_concurrent_reads_and_writes() -> anyhow::Result<()> {
     assert_eq!(all_candidates.len(), 10);
     let hits = db.search_candidates_fts("Rust", 20)?;
     assert_eq!(hits.len(), 10);
+
+    Ok(())
+}
+
+#[test]
+fn test_update_multiple_candidates_without_email() -> anyhow::Result<()> {
+    let db = Database::open_in_memory()?;
+
+    let c1 = db.create_candidate_profile(&NewCandidateProfile {
+        first_name: "Alice".to_string(),
+        last_name: "One".to_string(),
+        email: None,
+        ..Default::default()
+    })?;
+    let c2 = db.create_candidate_profile(&NewCandidateProfile {
+        first_name: "Bob".to_string(),
+        last_name: "Two".to_string(),
+        email: Some("   ".to_string()),
+        ..Default::default()
+    })?;
+
+    assert_eq!(c1.email, None);
+    assert_eq!(c2.email, None);
+
+    let updated_c1 = db.update_candidate_profile(
+        c1.id,
+        &UpdateCandidateProfile {
+            first_name: "Alice".to_string(),
+            last_name: "Updated".to_string(),
+            email: Some("".to_string()),
+            tags: Some("Rust".to_string()),
+            ..Default::default()
+        },
+    )?;
+    let updated_c2 = db.update_candidate_profile(
+        c2.id,
+        &UpdateCandidateProfile {
+            first_name: "Bob".to_string(),
+            last_name: "Updated".to_string(),
+            email: Some("   ".to_string()),
+            notes: Some("No email yet".to_string()),
+            ..Default::default()
+        },
+    )?;
+
+    assert_eq!(updated_c1.email, None);
+    assert_eq!(updated_c1.last_name, "Updated");
+    assert_eq!(updated_c2.email, None);
+    assert_eq!(updated_c2.notes.as_deref(), Some("No email yet"));
 
     Ok(())
 }

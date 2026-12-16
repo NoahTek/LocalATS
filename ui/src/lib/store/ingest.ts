@@ -74,22 +74,16 @@ async function finalizeBatchIngest(
   return res;
 }
 
-async function previewOrIngest<T>(
+async function previewIngest<T>(
   ctx: AtsStoreContext,
   items: T[],
   getName: (item: T) => string,
-  singleIngest: (supported: T[]) => Promise<unknown>,
   previewFn: (supported: T[]) => Promise<PreviewIngestResult>,
   verb: string
 ) {
   const supported = items.filter((item) => isSupportedResumeName(getName(item)));
   if (supported.length === 0) {
     ctx.showNotice("info", "No supported resume files selected (PDF, DOCX, DOC, or ZIP).");
-    return;
-  }
-  const hasZip = supported.some((item) => getName(item).toLowerCase().endsWith(".zip"));
-  if (supported.length === 1 && !hasZip) {
-    await singleIngest(supported);
     return;
   }
   await withIngestProgress(
@@ -124,22 +118,20 @@ async function ingestBatch<T>(
 }
 
 export async function handleResumeFiles(ctx: AtsStoreContext, paths: string[]) {
-  await previewOrIngest(
+  await previewIngest(
     ctx,
     paths,
     (p) => p,
-    (s) => ingestResumes(ctx, s),
     (s) => api.previewIngestResumes(s),
     "Extracting"
   );
 }
 
 export async function handleResumeFileObjects(ctx: AtsStoreContext, files: File[]) {
-  await previewOrIngest(
+  await previewIngest(
     ctx,
     files,
     (f) => f.name,
-    (s) => ingestResumeFiles(ctx, s),
     (s) => api.previewIngestResumeFiles(s),
     "Uploading"
   );

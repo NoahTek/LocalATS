@@ -14,7 +14,8 @@ use crate::models::{
 };
 
 use super::{
-    extract_text_from_file_with_method, extract_text_from_file_with_ocr, has_usable_resume_text,
+    extract_text_from_file_with_method, extract_text_from_file_with_ocr,
+    extract_texts_batch_with_method, has_usable_resume_text,
     parse_candidate_metadata_with_aliases, resolve_ocr_engine, run_ocr_fallback_with_method,
     CommitIngestResult, CommitResumeItem, IngestedCandidateRecord, OcrEngine, ParsedResume,
     PreviewIngestResult, ResumePreviewItem,
@@ -209,9 +210,12 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
     let mut items = Vec::new();
     let mut seen_emails: HashSet<String> = HashSet::new();
 
-    for (file_path, display_name) in files {
+    let path_refs: Vec<&Path> = files.iter().map(|(p, _)| p.as_path()).collect();
+    let extracted_results = extract_texts_batch_with_method(&path_refs, resolve_ocr_engine(db));
+
+    for ((file_path, display_name), extracted) in files.into_iter().zip(extracted_results) {
         let id = Uuid::new_v4().to_string();
-        match extract_text_from_file_with_method(&file_path, resolve_ocr_engine(db)) {
+        match extracted {
             Ok((raw_text, parse_method)) => {
                 if !has_usable_resume_text(&raw_text) {
                     let msg = "No readable text extracted (possibly a scanned or image-only PDF)".to_string();

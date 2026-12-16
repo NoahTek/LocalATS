@@ -6,17 +6,18 @@ use crate::models::{CandidateProfile, NewCandidateProfile, UpdateCandidateProfil
 
 use super::map_candidate_profile_row;
 
+fn normalize_optional_email(email: Option<&str>) -> Option<String> {
+    email
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::to_lowercase)
+}
+
 impl Database {
     pub fn create_candidate_profile(&self, p: &NewCandidateProfile) -> Result<CandidateProfile> {
         let conn = self.write_conn();
         let source = p.source.clone().unwrap_or_else(|| "direct".to_string());
-
-        let normalized_email = p
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-            .map(|e| e.to_lowercase());
+        let normalized_email = normalize_optional_email(p.email.as_deref());
 
         conn.execute(
             r#"
@@ -67,6 +68,8 @@ impl Database {
             .unwrap_or("direct")
             .to_string();
 
+        let normalized_email = normalize_optional_email(patch.email.as_deref());
+
         let affected = conn.execute(
             r#"
             UPDATE candidate_profiles
@@ -94,7 +97,7 @@ impl Database {
             params![
                 patch.first_name.trim(),
                 patch.last_name.trim(),
-                patch.email,
+                normalized_email,
                 patch.phone,
                 patch.linkedin_url,
                 patch.current_company,

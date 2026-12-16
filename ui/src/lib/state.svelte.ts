@@ -149,6 +149,11 @@ class AtsStore {
       ? localStorage.getItem("localats.showCollapsedInspectorTabs") !== "false"
       : true
   );
+  clientsPanelCollapsed = $state(
+    typeof localStorage !== "undefined"
+      ? localStorage.getItem("localats.clientsPanelCollapsed") === "true"
+      : false
+  );
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   fileInputEl: HTMLInputElement | null = null;
@@ -179,6 +184,13 @@ class AtsStore {
 
   toggleInspectorMaximized() {
     this.inspectorMaximized = !this.inspectorMaximized;
+  }
+
+  toggleClientsPanel() {
+    this.clientsPanelCollapsed = !this.clientsPanelCollapsed;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("localats.clientsPanelCollapsed", String(this.clientsPanelCollapsed));
+    }
   }
 
   selectTab(tab: AppTab) {

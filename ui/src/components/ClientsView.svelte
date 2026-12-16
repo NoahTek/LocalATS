@@ -1,5 +1,12 @@
 <script lang="ts">
-  import { ArrowRight, BriefcaseBusiness, Building2, Plus } from "@lucide/svelte";
+  import {
+    ArrowRight,
+    BriefcaseBusiness,
+    Building2,
+    ChevronDown,
+    ChevronUp,
+    Plus,
+  } from "@lucide/svelte";
   import { api, type Client } from "../lib/api";
   import { employmentLabel, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
@@ -61,39 +68,87 @@
   }
 </script>
 
-<div class="grid h-full flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-[340px_1fr]">
+<div
+  class={`flex h-full flex-1 flex-col gap-4 overflow-hidden p-5 ${
+    ats.clientsPanelCollapsed ? "" : "lg:flex-row"
+  }`}
+>
   <!-- Clients Column -->
-  <section class="flex flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle">
-    <div class="flex items-center justify-between border-b border-surface-0 bg-base px-4 py-3">
-      <div>
-        <h2 class="inline-flex items-center gap-1.5 text-sm font-bold text-text">
-          <Building2 class="size-4 text-blue" />
-          <span>Clients ({ats.clients.length})</span>
-        </h2>
-        <p class="text-[0.6875rem] text-overlay-0">Agency client accounts</p>
+  {#if ats.clientsPanelCollapsed}
+    <section
+      class="flex shrink-0 items-center justify-between gap-2 overflow-hidden rounded-lg border border-surface-0 bg-base px-4 py-2.5"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <Building2 class="size-4 shrink-0 text-blue" />
+        <span class="truncate text-sm font-bold text-text">Clients ({ats.clients.length})</span>
+        {#if selectedClient}
+          <span class="truncate text-xs text-subtext-0">• {selectedClient.name}</span>
+        {/if}
       </div>
-      <div class="flex items-center gap-1.5">
-        <button
-          type="button"
-          onclick={toggleArchived}
-          class={`cursor-pointer rounded-md border px-2 py-1 text-[0.6875rem] font-medium transition ${
-            showArchived
-              ? "border-yellow/60 bg-yellow/10 text-yellow"
-              : "border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
-          }`}
-        >
-          {showArchived ? "Active" : "Archived"}
-        </button>
+
+      <div class="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
           onclick={toggleCreateClient}
           class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110"
+          title="New client"
+          aria-label="New client"
         >
           <Plus class="size-3.5" />
           <span>Client</span>
         </button>
+        <button
+          type="button"
+          onclick={() => ats.toggleClientsPanel()}
+          class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-text"
+          title="Expand clients"
+          aria-label="Expand clients"
+        >
+          <ChevronDown class="size-4" />
+        </button>
       </div>
-    </div>
+    </section>
+  {:else}
+    <section class="flex max-h-[45%] shrink-0 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle lg:max-h-none lg:w-[340px]">
+      <div class="flex items-center justify-between border-b border-surface-0 bg-base px-4 py-3">
+        <div>
+          <h2 class="inline-flex items-center gap-1.5 text-sm font-bold text-text">
+            <Building2 class="size-4 text-blue" />
+            <span>Clients ({ats.clients.length})</span>
+          </h2>
+          <p class="text-[0.6875rem] text-overlay-0">Agency client accounts</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            onclick={toggleArchived}
+            class={`cursor-pointer rounded-md border px-2 py-1 text-[0.6875rem] font-medium transition ${
+              showArchived
+                ? "border-yellow/60 bg-yellow/10 text-yellow"
+                : "border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
+            }`}
+          >
+            {showArchived ? "Active" : "Archived"}
+          </button>
+          <button
+            type="button"
+            onclick={toggleCreateClient}
+            class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110"
+          >
+            <Plus class="size-3.5" />
+            <span>Client</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => ats.toggleClientsPanel()}
+            class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-text"
+            title="Collapse clients"
+            aria-label="Collapse clients"
+          >
+            <ChevronUp class="size-4" />
+          </button>
+        </div>
+      </div>
 
     {#if showArchived}
       <div class="flex-1 space-y-2 overflow-y-auto p-3">
@@ -178,17 +233,28 @@
         </div>
       {/each}
     </div>
-  </section>
+    </section>
+  {/if}
 
   <!-- Job Requisitions Column -->
-  <section class="flex flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle">
+  <section class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle">
     <div class="flex items-center justify-between border-b border-surface-0 bg-base px-4 py-3">
       <div>
-        <h2 class="inline-flex items-center gap-1.5 text-sm font-bold text-text">
+        <h2 class="inline-flex flex-wrap items-center gap-1.5 text-sm font-bold text-text">
           <BriefcaseBusiness class="size-4 text-green" />
           <span>
             {selectedClient ? `${selectedClient.name} — Requisitions` : "All Requisitions"} ({ats.jobs.length})
           </span>
+          {#if selectedClient}
+            <button
+              type="button"
+              onclick={() => void ats.selectClient(null)}
+              class="ml-1 cursor-pointer rounded border border-surface-1 px-1.5 py-0.5 text-[0.625rem] font-medium text-subtext-0 transition hover:bg-surface-0 hover:text-text"
+              title="Show all clients' requisitions"
+            >
+              Show all
+            </button>
+          {/if}
         </h2>
         <p class="text-[0.6875rem] text-overlay-0">
           Each requisition auto-provisions default Kanban stages (Applied → Hired)

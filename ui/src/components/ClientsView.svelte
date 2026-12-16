@@ -68,11 +68,12 @@
   }
 </script>
 
-<div
-  class={`flex h-full flex-1 flex-col gap-4 overflow-hidden p-5 ${
-    ats.clientsPanelCollapsed ? "" : "lg:flex-row"
-  }`}
->
+<div class="@container flex h-full flex-1 overflow-hidden">
+  <div
+    class={`flex h-full w-full flex-col gap-4 overflow-hidden p-5 ${
+      ats.clientsPanelCollapsed ? "" : "@3xl:flex-row"
+    }`}
+  >
   <!-- Clients Column -->
   {#if ats.clientsPanelCollapsed}
     <section
@@ -109,7 +110,7 @@
       </div>
     </section>
   {:else}
-    <section class="flex max-h-[45%] shrink-0 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle lg:max-h-none lg:w-[340px]">
+    <section class="flex max-h-[45%] shrink-0 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle @3xl:max-h-none @3xl:w-[280px] @5xl:w-[340px]">
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-4 py-3">
         <div>
           <h2 class="inline-flex items-center gap-1.5 text-sm font-bold text-text">
@@ -238,8 +239,8 @@
 
   <!-- Job Requisitions Column -->
   <section class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle">
-    <div class="flex items-center justify-between border-b border-surface-0 bg-base px-4 py-3">
-      <div>
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-surface-0 bg-base px-4 py-3">
+      <div class="min-w-0 flex-1">
         <h2 class="inline-flex flex-wrap items-center gap-1.5 text-sm font-bold text-text">
           <BriefcaseBusiness class="size-4 text-green" />
           <span>
@@ -264,7 +265,7 @@
         type="button"
         disabled={ats.clients.length === 0}
         onclick={toggleCreateJob}
-        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
       >
         <Plus class="size-3.5" />
         <span>New Requisition</span>
@@ -351,6 +352,7 @@
       {/if}
     </div>
   </section>
+  </div>
 </div>
 
 {#if contextMenu}

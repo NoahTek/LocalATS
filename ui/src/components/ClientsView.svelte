@@ -263,7 +263,7 @@
                 {/if}
               </div>
               {#if job.description}
-                <p class="mt-1.5 text-xs text-overlay-0">{job.description}</p>
+                <p class="mt-1.5 line-clamp-2 text-xs text-overlay-0">{job.description}</p>
               {/if}
             </div>
 

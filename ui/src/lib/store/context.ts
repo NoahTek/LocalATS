@@ -28,6 +28,7 @@ export interface AtsStoreContext {
   inspectorEntity: InspectorEntity;
   inspectorTab: InspectorTab;
   inspectorCollapsed: boolean;
+  inspectorMaximized: boolean;
   ingesting: boolean;
   ingestingMessage: string | null;
 

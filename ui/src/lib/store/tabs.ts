@@ -15,11 +15,14 @@ export function ensureValidInspectorEntity(ctx: AtsStoreContext) {
     event: ctx.openEventIds.length,
   };
   if (counts[ctx.inspectorEntity] > 0) return;
-  const fallback = (["talent", "job", "client"] as InspectorEntity[]).find(
+  const fallback = (["talent", "job", "client", "event"] as InspectorEntity[]).find(
     (k) => counts[k] > 0
   );
   if (fallback) {
     ctx.inspectorEntity = fallback;
+  } else {
+    ctx.inspectorCollapsed = true;
+    ctx.inspectorMaximized = false;
   }
 }
 
@@ -145,11 +148,16 @@ export function closeAllTabs(ctx: AtsStoreContext, entity: InspectorEntity) {
     ctx.inspectedJobId = null;
     ctx.jobBoardsCache = {};
     ctx.jobNotesCache = {};
-  } else {
+  } else if (entity === "client") {
     ctx.openClientIds = [];
     ctx.inspectedClientId = null;
     ctx.clientJobsCache = {};
     ctx.clientNotesCache = {};
+  } else {
+    ctx.openEventIds = [];
+    ctx.inspectedEventId = null;
+    ctx.eventCache = {};
+    ctx.eventNotesCache = {};
   }
   ensureValidInspectorEntity(ctx);
 }
@@ -179,10 +187,5 @@ export function closeEventTab(ctx: AtsStoreContext, eventId: number) {
   );
   ctx.openEventIds = nextIds;
   ctx.inspectedEventId = nextActive;
-  if (nextIds.length === 0 && ctx.inspectorEntity === "event") {
-    if (ctx.openTalentIds.length > 0) ctx.inspectorEntity = "talent";
-    else if (ctx.openJobIds.length > 0) ctx.inspectorEntity = "job";
-    else if (ctx.openClientIds.length > 0) ctx.inspectorEntity = "client";
-    else ctx.inspectorCollapsed = true;
-  }
+  ensureValidInspectorEntity(ctx);
 }

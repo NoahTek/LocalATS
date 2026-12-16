@@ -75,19 +75,44 @@
     }`}
   >
   <!-- Clients Column -->
-  {#if ats.clientsPanelCollapsed}
-    <section
-      class="flex shrink-0 items-center justify-between gap-2 overflow-hidden rounded-lg border border-surface-0 bg-base px-4 py-2.5"
+  <section
+    class={`flex shrink-0 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle ${
+      ats.clientsPanelCollapsed
+        ? ""
+        : "max-h-[45%] @3xl:max-h-none @3xl:w-[310px] @5xl:w-[340px]"
+    }`}
+  >
+    <div
+      class={`flex items-center justify-between gap-2 bg-base px-4 ${
+        ats.clientsPanelCollapsed ? "py-2.5" : "border-b border-surface-0 py-3"
+      }`}
     >
-      <div class="flex min-w-0 items-center gap-2">
-        <Building2 class="size-4 shrink-0 text-blue" />
-        <span class="truncate text-sm font-bold text-text">Clients ({ats.clients.length})</span>
-        {#if selectedClient}
-          <span class="truncate text-xs text-subtext-0">• {selectedClient.name}</span>
+      <div class="min-w-0">
+        <h2 class="inline-flex max-w-full items-center gap-1.5 text-sm font-bold text-text">
+          <Building2 class="size-4 shrink-0 text-blue" />
+          <span class="truncate">Clients ({ats.clients.length})</span>
+          {#if ats.clientsPanelCollapsed && selectedClient}
+            <span class="truncate text-xs font-normal text-subtext-0">• {selectedClient.name}</span>
+          {/if}
+        </h2>
+        {#if !ats.clientsPanelCollapsed}
+          <p class="text-[0.6875rem] text-overlay-0">Agency client accounts</p>
         {/if}
       </div>
-
       <div class="flex shrink-0 items-center gap-1.5">
+        {#if !ats.clientsPanelCollapsed}
+          <button
+            type="button"
+            onclick={toggleArchived}
+            class={`cursor-pointer rounded-md border px-2 py-1 text-[0.6875rem] font-medium transition ${
+              showArchived
+                ? "border-yellow/60 bg-yellow/10 text-yellow"
+                : "border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
+            }`}
+          >
+            {showArchived ? "Active" : "Archived"}
+          </button>
+        {/if}
         <button
           type="button"
           onclick={toggleCreateClient}
@@ -102,54 +127,20 @@
           type="button"
           onclick={() => ats.toggleClientsPanel()}
           class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-text"
-          title="Expand clients"
-          aria-label="Expand clients"
+          title={ats.clientsPanelCollapsed ? "Expand clients" : "Collapse clients"}
+          aria-label={ats.clientsPanelCollapsed ? "Expand clients" : "Collapse clients"}
         >
-          <ChevronDown class="size-4" />
+          {#if ats.clientsPanelCollapsed}
+            <ChevronDown class="size-4" />
+          {:else}
+            <ChevronUp class="size-4" />
+          {/if}
         </button>
       </div>
-    </section>
-  {:else}
-    <section class="flex max-h-[45%] shrink-0 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle @3xl:max-h-none @3xl:w-[280px] @5xl:w-[340px]">
-      <div class="flex items-center justify-between border-b border-surface-0 bg-base px-4 py-3">
-        <div>
-          <h2 class="inline-flex items-center gap-1.5 text-sm font-bold text-text">
-            <Building2 class="size-4 text-blue" />
-            <span>Clients ({ats.clients.length})</span>
-          </h2>
-          <p class="text-[0.6875rem] text-overlay-0">Agency client accounts</p>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <button
-            type="button"
-            onclick={toggleArchived}
-            class={`cursor-pointer rounded-md border px-2 py-1 text-[0.6875rem] font-medium transition ${
-              showArchived
-                ? "border-yellow/60 bg-yellow/10 text-yellow"
-                : "border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
-            }`}
-          >
-            {showArchived ? "Active" : "Archived"}
-          </button>
-          <button
-            type="button"
-            onclick={toggleCreateClient}
-            class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-blue px-2.5 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110"
-          >
-            <Plus class="size-3.5" />
-            <span>Client</span>
-          </button>
-          <button
-            type="button"
-            onclick={() => ats.toggleClientsPanel()}
-            class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-text"
-            title="Collapse clients"
-            aria-label="Collapse clients"
-          >
-            <ChevronUp class="size-4" />
-          </button>
-        </div>
-      </div>
+    </div>
+
+    {#if !ats.clientsPanelCollapsed}
+      <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 
     {#if showArchived}
       <div class="flex-1 space-y-2 overflow-y-auto p-3">
@@ -234,8 +225,9 @@
         </div>
       {/each}
     </div>
-    </section>
-  {/if}
+      </div>
+    {/if}
+  </section>
 
   <!-- Job Requisitions Column -->
   <section class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-surface-0 bg-mantle">

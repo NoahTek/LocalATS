@@ -73,17 +73,27 @@
 
     const mediaQuery = window.matchMedia("(max-width: 1023px)");
     let sidebarAutoCollapsed = false;
+    let inspectorAutoCollapsed = false;
     const onBreakpointChange = (e: MediaQueryListEvent) => {
       if (e.matches) {
         if (!ats.sidebarCollapsed) {
           sidebarAutoCollapsed = true;
           ats.sidebarCollapsed = true;
         }
-        ats.inspectorCollapsed = true;
+        if (!ats.inspectorCollapsed) {
+          inspectorAutoCollapsed = true;
+          ats.inspectorCollapsed = true;
+        }
         ats.inspectorMaximized = false;
-      } else if (sidebarAutoCollapsed) {
-        ats.sidebarCollapsed = false;
-        sidebarAutoCollapsed = false;
+      } else {
+        if (sidebarAutoCollapsed) {
+          ats.sidebarCollapsed = false;
+          sidebarAutoCollapsed = false;
+        }
+        if (inspectorAutoCollapsed) {
+          ats.inspectorCollapsed = false;
+          inspectorAutoCollapsed = false;
+        }
       }
     };
     mediaQuery.addEventListener("change", onBreakpointChange);

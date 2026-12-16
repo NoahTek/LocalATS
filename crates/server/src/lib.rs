@@ -21,6 +21,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/clients/{id}/notes", get(clients::list_client_notes).post(clients::add_client_note))
         .route("/client-notes/{id}", patch(clients::update_client_note).delete(clients::delete_client_note))
         .route("/jobs", get(jobs::list_jobs).post(jobs::create_job))
+        .route("/jobs/archived", get(jobs::list_archived_jobs))
         .route("/jobs/{id}", put(jobs::update_job).delete(jobs::delete_job))
         .route("/jobs/{id}/board", get(jobs::get_job_board))
         .route("/jobs/{id}/pipeline", put(jobs::update_job_pipeline))

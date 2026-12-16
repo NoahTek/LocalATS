@@ -41,6 +41,7 @@ pub enum JobStatus {
     Open,
     Closed,
     Draft,
+    Archived,
 }
 
 impl std::fmt::Display for JobStatus {
@@ -49,6 +50,7 @@ impl std::fmt::Display for JobStatus {
             JobStatus::Open => "open",
             JobStatus::Closed => "closed",
             JobStatus::Draft => "draft",
+            JobStatus::Archived => "archived",
         };
         f.write_str(s)
     }
@@ -59,6 +61,7 @@ impl From<&str> for JobStatus {
         match s {
             "closed" => JobStatus::Closed,
             "draft" => JobStatus::Draft,
+            "archived" => JobStatus::Archived,
             _ => JobStatus::Open,
         }
     }

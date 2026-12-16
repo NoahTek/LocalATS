@@ -1,5 +1,5 @@
 export type EmploymentType = "full_time" | "contract" | "part_time" | "internship";
-export type JobStatus = "open" | "closed" | "draft";
+export type JobStatus = "open" | "closed" | "draft" | "archived";
 export type StageType =
   | "applied"
   | "screening"

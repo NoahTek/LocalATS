@@ -7,7 +7,7 @@
     ChevronUp,
     Plus,
   } from "@lucide/svelte";
-  import { api, type Client } from "../lib/api";
+  import { api, type Client, type Job } from "../lib/api";
   import { employmentLabel, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
@@ -21,6 +21,57 @@
   let showArchived = $state(false);
   let archivedClients = $state<Client[]>([]);
   let loadingArchived = $state(false);
+  let showArchivedJobs = $state(false);
+  let archivedJobs = $state<Job[]>([]);
+  let loadingArchivedJobs = $state(false);
+
+  async function loadArchivedJobs() {
+    loadingArchivedJobs = true;
+    try {
+      archivedJobs = await api.listArchivedJobs(ats.selectedClientId);
+    } catch (err) {
+      ats.showNotice("error", `Could not load archived requisitions: ${String(err)}`);
+    } finally {
+      loadingArchivedJobs = false;
+    }
+  }
+
+  async function toggleArchivedJobs() {
+    showArchivedJobs = !showArchivedJobs;
+    if (showArchivedJobs) {
+      await loadArchivedJobs();
+    }
+  }
+
+  $effect(() => {
+    void ats.selectedClientId;
+    if (showArchivedJobs) {
+      void loadArchivedJobs();
+    }
+  });
+
+  async function handleUnarchiveJob(job: Job) {
+    try {
+      await api.updateJob(job.id, {
+        client_id: job.client_id,
+        title: job.title,
+        department: job.department,
+        location: job.location,
+        employment_type: job.employment_type,
+        salary_min: job.salary_min,
+        salary_max: job.salary_max,
+        currency: job.currency,
+        fee_percentage: job.fee_percentage,
+        status: "open",
+        description: job.description,
+      });
+      archivedJobs = archivedJobs.filter((j) => j.id !== job.id);
+      await ats.refreshJobs();
+      ats.showNotice("success", `Unarchived "${job.title}".`);
+    } catch (err) {
+      ats.showNotice("error", `Could not unarchive requisition: ${String(err)}`);
+    }
+  }
 
   async function toggleArchived() {
     showArchived = !showArchived;
@@ -253,17 +304,67 @@
           Each requisition auto-provisions default Kanban stages (Applied → Hired)
         </p>
       </div>
-      <button
-        type="button"
-        disabled={ats.clients.length === 0}
-        onclick={toggleCreateJob}
-        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
-      >
-        <Plus class="size-3.5" />
-        <span>New Requisition</span>
-      </button>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onclick={toggleArchivedJobs}
+          class={`cursor-pointer rounded-md border px-2 py-1 text-[0.6875rem] font-medium transition ${
+            showArchivedJobs
+              ? "border-yellow/60 bg-yellow/10 text-yellow"
+              : "border-surface-1 bg-transparent text-subtext-0 hover:bg-surface-0 hover:text-text"
+          }`}
+        >
+          {showArchivedJobs ? "Active" : "Archived"}
+        </button>
+        <button
+          type="button"
+          disabled={ats.clients.length === 0}
+          onclick={toggleCreateJob}
+          class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-green px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+        >
+          <Plus class="size-3.5" />
+          <span>New Requisition</span>
+        </button>
+      </div>
     </div>
 
+    {#if showArchivedJobs}
+      <div class="flex-1 space-y-2 overflow-y-auto p-4">
+        {#if loadingArchivedJobs}
+          <p class="p-4 text-center text-xs text-overlay-0">Loading archived requisitions...</p>
+        {:else if archivedJobs.length === 0}
+          <div class="rounded-lg border border-dashed border-surface-0 p-8 text-center text-xs text-overlay-0">
+            No archived requisitions.
+          </div>
+        {:else}
+          {#each archivedJobs as job (job.id)}
+            {@const client = ats.clients.find((c) => c.id === job.client_id)}
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-surface-0 bg-base px-4 py-3 text-xs">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="truncate text-sm font-bold text-rosewater">{job.title}</span>
+                  {#if client}
+                    <span class="text-xs text-subtext-0">• {client.name}</span>
+                  {/if}
+                </div>
+                <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[0.6875rem] text-overlay-0">
+                  <span>{job.department ?? "General"}</span>
+                  <span>• {job.location ?? "Remote"}</span>
+                  <span>• {employmentLabel(job.employment_type)}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onclick={() => handleUnarchiveJob(job)}
+                class="shrink-0 cursor-pointer rounded border border-surface-1 px-2.5 py-1 text-[0.6875rem] font-medium text-subtext-1 hover:border-green hover:text-green"
+              >
+                Unarchive
+              </button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {:else}
     <div class="flex-1 space-y-2.5 overflow-y-auto p-4">
       {#if ats.jobs.length === 0}
         <div class="rounded-lg border border-dashed border-surface-0 p-8 text-center text-xs text-overlay-0">
@@ -343,6 +444,7 @@
         {/each}
       {/if}
     </div>
+    {/if}
   </section>
   </div>
 </div>
@@ -409,6 +511,13 @@
             icon: "note",
             onClick: () => {
               void ats.openJobTab(menu.id, { focus: true, expand: true, focusNote: true });
+            },
+          },
+          {
+            label: "Archive Job",
+            icon: "archive",
+            onClick: () => {
+              void ats.archiveJob(menu.id);
             },
           },
           {

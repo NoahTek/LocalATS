@@ -28,6 +28,7 @@ pub fn run() {
             commands::update_client,
             commands::delete_client,
             commands::list_jobs,
+            commands::list_archived_jobs,
             commands::create_job,
             commands::update_job,
             commands::delete_job,

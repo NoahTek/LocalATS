@@ -57,6 +57,8 @@ export function jobStatusBadgeClass(status: JobStatus): string {
       return "bg-red/15 text-red";
     case "draft":
       return "bg-yellow/15 text-yellow";
+    case "archived":
+      return "bg-surface-1 text-overlay-0";
   }
 }
 

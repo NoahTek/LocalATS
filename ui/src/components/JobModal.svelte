@@ -204,6 +204,7 @@
             { value: "open", label: "Open" },
             { value: "paused", label: "Paused" },
             { value: "closed", label: "Closed" },
+            { value: "archived", label: "Archived" },
           ]}
         />
         <input

@@ -25,6 +25,19 @@ pub(crate) async fn list_jobs(
     Ok(Json(res))
 }
 
+pub(crate) async fn list_archived_jobs(
+    State(state): State<ServerState>,
+    Query(query): Query<ListJobsQuery>,
+) -> Result<Json<Vec<Job>>, ApiError> {
+    let db = state.db.clone();
+    let res = run_blocking(move || {
+        db.list_archived_jobs(query.client_id)
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(res))
+}
+
 pub(crate) async fn create_job(
     State(state): State<ServerState>,
     Json(job): Json<NewJob>,

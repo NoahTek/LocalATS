@@ -176,78 +176,76 @@ impl Database {
         Ok(job)
     }
 
-    pub fn list_jobs(&self, client_id: Option<i64>) -> Result<Vec<Job>> {
+    fn map_job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+        let emp_str: String = row.get(5)?;
+        let status_str: String = row.get(10)?;
+        Ok(Job {
+            id: row.get(0)?,
+            client_id: row.get(1)?,
+            title: row.get(2)?,
+            department: row.get(3)?,
+            location: row.get(4)?,
+            employment_type: EmploymentType::from(emp_str.as_str()),
+            salary_min: row.get(6)?,
+            salary_max: row.get(7)?,
+            currency: row.get(8)?,
+            fee_percentage: row.get(9)?,
+            status: JobStatus::from(status_str.as_str()),
+            description: row.get(11)?,
+            created_at: row.get(12)?,
+            updated_at: row.get(13)?,
+        })
+    }
+
+    fn query_jobs_by_status_clause(
+        &self,
+        client_id: Option<i64>,
+        status_clause: &str,
+    ) -> Result<Vec<Job>> {
         let conn = self.read_conn();
         let mut jobs = Vec::new();
 
         if let Some(cid) = client_id {
-            let mut stmt = conn.prepare(
+            let sql = format!(
                 r#"
                 SELECT id, client_id, title, department, location, employment_type,
                        salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at
                 FROM jobs
-                WHERE client_id = ?1
+                WHERE client_id = ?1 AND {status_clause}
                 ORDER BY created_at DESC
-                "#,
-            )?;
-            let rows = stmt.query_map(params![cid], |row| {
-                let emp_str: String = row.get(5)?;
-                let status_str: String = row.get(10)?;
-                Ok(Job {
-                    id: row.get(0)?,
-                    client_id: row.get(1)?,
-                    title: row.get(2)?,
-                    department: row.get(3)?,
-                    location: row.get(4)?,
-                    employment_type: EmploymentType::from(emp_str.as_str()),
-                    salary_min: row.get(6)?,
-                    salary_max: row.get(7)?,
-                    currency: row.get(8)?,
-                    fee_percentage: row.get(9)?,
-                    status: JobStatus::from(status_str.as_str()),
-                    description: row.get(11)?,
-                    created_at: row.get(12)?,
-                    updated_at: row.get(13)?,
-                })
-            })?;
+                "#
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![cid], Self::map_job_row)?;
             for j in rows {
                 jobs.push(j?);
             }
         } else {
-            let mut stmt = conn.prepare(
+            let sql = format!(
                 r#"
                 SELECT id, client_id, title, department, location, employment_type,
                        salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at
                 FROM jobs
+                WHERE {status_clause}
                 ORDER BY created_at DESC
-                "#,
-            )?;
-            let rows = stmt.query_map([], |row| {
-                let emp_str: String = row.get(5)?;
-                let status_str: String = row.get(10)?;
-                Ok(Job {
-                    id: row.get(0)?,
-                    client_id: row.get(1)?,
-                    title: row.get(2)?,
-                    department: row.get(3)?,
-                    location: row.get(4)?,
-                    employment_type: EmploymentType::from(emp_str.as_str()),
-                    salary_min: row.get(6)?,
-                    salary_max: row.get(7)?,
-                    currency: row.get(8)?,
-                    fee_percentage: row.get(9)?,
-                    status: JobStatus::from(status_str.as_str()),
-                    description: row.get(11)?,
-                    created_at: row.get(12)?,
-                    updated_at: row.get(13)?,
-                })
-            })?;
+                "#
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], Self::map_job_row)?;
             for j in rows {
                 jobs.push(j?);
             }
         }
 
         Ok(jobs)
+    }
+
+    pub fn list_jobs(&self, client_id: Option<i64>) -> Result<Vec<Job>> {
+        self.query_jobs_by_status_clause(client_id, "status != 'archived'")
+    }
+
+    pub fn list_archived_jobs(&self, client_id: Option<i64>) -> Result<Vec<Job>> {
+        self.query_jobs_by_status_clause(client_id, "status = 'archived'")
     }
 
     pub fn update_job(&self, id: i64, patch: &UpdateJob) -> Result<Job> {

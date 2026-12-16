@@ -429,6 +429,10 @@ class AtsStore {
     return jobStore.updateJob(this, jobId, payload);
   }
 
+  archiveJob(jobId: number) {
+    return jobStore.archiveJob(this, jobId);
+  }
+
   deleteJob(jobId: number) {
     return jobStore.deleteJob(this, jobId);
   }

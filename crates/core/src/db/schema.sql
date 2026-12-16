@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     salary_max REAL,
     currency TEXT NOT NULL DEFAULT 'INR',              -- Defaults to INR
     fee_percentage REAL,
-    status TEXT NOT NULL DEFAULT 'open',               -- 'open', 'closed', 'draft'
+    status TEXT NOT NULL DEFAULT 'open',               -- 'open', 'closed', 'draft', 'archived'
     description TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP

@@ -227,6 +227,41 @@ export async function updateJob(ctx: AtsStoreContext, jobId: number, payload: Up
   );
 }
 
+export async function archiveJob(ctx: AtsStoreContext, jobId: number) {
+  const job = ctx.allJobsCache[jobId] ?? ctx.jobs.find((j) => j.id === jobId);
+  if (!job) return;
+  await ctx.runAction(
+    "Failed to archive requisition",
+    async () => {
+      await api.updateJob(jobId, {
+        client_id: job.client_id,
+        title: job.title,
+        department: job.department,
+        location: job.location,
+        employment_type: job.employment_type,
+        salary_min: job.salary_min,
+        salary_max: job.salary_max,
+        currency: job.currency,
+        fee_percentage: job.fee_percentage,
+        status: "archived",
+        description: job.description,
+      });
+      ctx.closeJobTab(jobId);
+      if (ctx.selectedJobId === jobId) ctx.selectedJobId = null;
+      ctx.allJobsCache = omitKey(ctx.allJobsCache, jobId);
+      await ctx.refreshJobs();
+      if (ctx.openClientIds.includes(job.client_id)) {
+        const clientJobs = await api.listJobs(job.client_id);
+        ctx.clientJobsCache = { ...ctx.clientJobsCache, [job.client_id]: clientJobs };
+      }
+      if (ctx.selectedCandidateId !== null) {
+        await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
+      }
+    },
+    { successMessage: `Archived "${job.title}".` }
+  );
+}
+
 export async function deleteJob(ctx: AtsStoreContext, jobId: number) {
   const target = ctx.allJobsCache[jobId] ?? ctx.jobs.find((j) => j.id === jobId);
   const targetTitle = target?.title;

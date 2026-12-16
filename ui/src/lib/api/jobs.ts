@@ -20,6 +20,14 @@ export const jobsApi = {
     return apiFetch<Job[]>(`/api/jobs${qs}`);
   },
 
+  listArchivedJobs: (clientId?: number | null) => {
+    if (isTauri) {
+      return tauriInvoke<Job[]>("list_archived_jobs", { clientId: clientId ?? null });
+    }
+    const qs = clientId != null ? `?client_id=${encodeURIComponent(String(clientId))}` : "";
+    return apiFetch<Job[]>(`/api/jobs/archived${qs}`);
+  },
+
   createJob: (job: NewJob) =>
     isTauri ? tauriInvoke<Job>("create_job", { job }) : apiJson<Job>("/api/jobs", "POST", job),
 

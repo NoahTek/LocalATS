@@ -14,6 +14,14 @@ pub async fn list_jobs(db: State<'_, Database>, client_id: Option<i64>) -> Resul
 }
 
 #[tauri::command]
+pub async fn list_archived_jobs(
+    db: State<'_, Database>,
+    client_id: Option<i64>,
+) -> Result<Vec<Job>, String> {
+    run_db(db, move |db| db.list_archived_jobs(client_id).map_err(err_str)).await
+}
+
+#[tauri::command]
 pub async fn create_job(db: State<'_, Database>, job: NewJob) -> Result<Job, String> {
     run_db(db, move |db| db.create_job(&job).map_err(err_str)).await
 }

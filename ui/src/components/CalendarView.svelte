@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronLeft, ChevronRight, Plus } from "@lucide/svelte";
+  import { ChevronLeft, ChevronRight, Download, Plus } from "@lucide/svelte";
   import {
     api,
     type CalendarEventItem,
@@ -12,7 +12,12 @@
     startOfDay,
     startOfWeekMonday,
   } from "../lib/calendar-utils";
-  import { downloadCalendarEventIcs } from "../lib/ics";
+  import {
+    buildGoogleCalendarUrl,
+    downloadCalendarEventIcs,
+    downloadCalendarEventsIcs,
+    openExternalUrl,
+  } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
   import CalendarAgendaView from "./CalendarAgendaView.svelte";
   import CalendarMonthView from "./CalendarMonthView.svelte";
@@ -92,6 +97,11 @@
         label: "Export .ics",
         icon: "download",
         onClick: () => downloadCalendarEventIcs(ev),
+      },
+      {
+        label: "Add to Google Calendar",
+        icon: "external",
+        onClick: () => void openExternalUrl(buildGoogleCalendarUrl(ev)),
       },
       {
         label: "Delete",
@@ -341,6 +351,19 @@
           </button>
         {/each}
       </div>
+
+      <button
+        type="button"
+        onclick={() => downloadCalendarEventsIcs(visibleEvents)}
+        disabled={visibleEvents.length === 0}
+        title={visibleEvents.length === 0
+          ? "No visible events to export"
+          : `Export ${visibleEvents.length} visible event${visibleEvents.length === 1 ? "" : "s"} as .ics`}
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-1 transition hover:border-surface-2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Download class="size-3.5" />
+        <span>Export .ics</span>
+      </button>
 
       <button
         type="button"

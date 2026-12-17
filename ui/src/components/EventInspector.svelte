@@ -6,6 +6,7 @@
     CheckCircle2,
     Clock,
     Download,
+    ExternalLink,
     MapPin,
     Pencil,
     RotateCcw,
@@ -13,7 +14,7 @@
     UserRound,
   } from "@lucide/svelte";
   import { api, type CalendarEventItem, type CalendarEventType } from "../lib/api";
-  import { downloadCalendarEventIcs } from "../lib/ics";
+  import { buildGoogleCalendarUrl, downloadCalendarEventIcs, openExternalUrl } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
 
@@ -224,13 +225,22 @@
 
         <button
           type="button"
-          onclick={() => void removeEvent(ev)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20"
+          onclick={() => void openExternalUrl(buildGoogleCalendarUrl(ev))}
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text"
         >
-          <Trash2 class="size-3.5" />
-          <span>Delete</span>
+          <ExternalLink class="size-3.5" />
+          <span>Add to Google</span>
         </button>
       </div>
+
+      <button
+        type="button"
+        onclick={() => void removeEvent(ev)}
+        class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20"
+      >
+        <Trash2 class="size-3.5" />
+        <span>Delete</span>
+      </button>
     </div>
   </div>
 {/if}

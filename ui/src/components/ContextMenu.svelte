@@ -3,6 +3,7 @@
     Archive,
     CheckCircle2,
     Download,
+    ExternalLink,
     Kanban,
     Pencil,
     RotateCcw,
@@ -20,7 +21,8 @@
     | "delete"
     | "done"
     | "reopen"
-    | "download";
+    | "download"
+    | "external";
 
   export interface ContextMenuItem {
     label: string;
@@ -138,6 +140,8 @@
         <RotateCcw class="size-3.5 text-blue" />
       {:else if item.icon === "download"}
         <Download class="size-3.5 text-subtext-0" />
+      {:else if item.icon === "external"}
+        <ExternalLink class="size-3.5" />
       {:else if item.icon === "delete"}
         <Trash2 class={`size-3.5 ${isConfirming ? "text-on-accent" : "text-red"}`} />
       {:else}

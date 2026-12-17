@@ -8,7 +8,7 @@
     type UpdateProgress,
   } from "../../lib/api";
 
-  const FALLBACK_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.3";
+  const FALLBACK_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.4";
   let displayVersion = $state(FALLBACK_VERSION);
   let checkingUpdates = $state(false);
   let installingUpdate = $state(false);

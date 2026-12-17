@@ -46,7 +46,7 @@ pub fn get_updater_target() -> Option<String> {
             os_release.as_deref(),
         )?;
 
-        return Some(format!("linux-{}-{pkg}", std::env::consts::ARCH));
+        Some(format!("linux-{}-{pkg}", std::env::consts::ARCH))
     }
 
     #[cfg(not(target_os = "linux"))]

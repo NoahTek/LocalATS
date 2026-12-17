@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -13,13 +13,13 @@ use zip::write::SimpleFileOptions;
 
 use localats_server::{build_router, ServerState};
 
-static DATA_DIR_LOCK: Mutex<()> = Mutex::new(());
+static DATA_DIR_LOCK: Mutex<()> = Mutex::const_new(());
 
-fn setup_test_app(
+async fn setup_test_app(
     auth_token: Option<&str>,
     loopback_only: bool,
-) -> (axum::Router, Database, TempDir, std::sync::MutexGuard<'static, ()>) {
-    let guard = DATA_DIR_LOCK.lock().unwrap();
+) -> (axum::Router, Database, TempDir, MutexGuard<'static, ()>) {
+    let guard = DATA_DIR_LOCK.lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     std::env::set_var("LOCALATS_DATA_DIR", dir.path());
 
@@ -50,7 +50,7 @@ fn build_multipart_body(boundary: &str, field_name: &str, file_name: &str, conte
 
 #[tokio::test]
 async fn test_spa_and_crud_endpoints() {
-    let (app, _db, _dir, _guard) = setup_test_app(None, true);
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
 
     // 1. Static SPA index
     let res = app
@@ -258,7 +258,7 @@ async fn test_spa_and_crud_endpoints() {
 
 #[tokio::test]
 async fn test_security_guards_host_origin_and_bearer_token() {
-    let (app, _db, _dir, _guard) = setup_test_app(Some("secret-token"), true);
+    let (app, _db, _dir, _guard) = setup_test_app(Some("secret-token"), true).await;
 
     // Non-loopback Host rejected (DNS rebinding guard)
     let res = app
@@ -324,7 +324,7 @@ async fn test_security_guards_host_origin_and_bearer_token() {
 
 #[tokio::test]
 async fn test_multipart_zip_preview_commit_path_guard_and_file_download() {
-    let (app, _db, _dir, _guard) = setup_test_app(None, true);
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
 
     // Build an in-memory ZIP containing an HTML-disguised .doc resume
     let mut zip_buf = Vec::new();

@@ -9,6 +9,8 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             cleanup_stale_staging_dirs(Duration::ZERO);
             let db = Database::open_default()?;
@@ -85,6 +87,7 @@ pub fn run() {
             commands::add_event_note,
             commands::update_event_note,
             commands::delete_event_note,
+            commands::get_updater_target,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LocalATS Tauri application");

@@ -3,12 +3,14 @@ mod candidates;
 mod clients;
 mod jobs;
 mod resumes;
+mod updater;
 
 pub use calendar::*;
 pub use candidates::*;
 pub use clients::*;
 pub use jobs::*;
 pub use resumes::*;
+pub use updater::*;
 
 use localats_core::db::Database;
 use tauri::State;

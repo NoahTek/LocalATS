@@ -16,7 +16,6 @@ on:
           - msi
           - deb
           - rpm
-          - appimage
   push:
     tags:
       - 'v*'
@@ -24,8 +23,6 @@ on:
 jobs:
   build-windows:
     if: github.event_name == 'push' || contains(fromJSON('["all", "windows", "nsis", "msi"]'), inputs.target)
-    permissions:
-      contents: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -56,17 +53,12 @@ jobs:
             echo "value=" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0
+      - name: Build & sign Tauri app
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'LocalATS v__VERSION__'
-          releaseBody: 'See the assets to download and install this version.'
-          releaseDraft: true
-          prerelease: false
-          args: ${{ steps.args.outputs.value }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri build ${{ steps.args.outputs.value }}
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
@@ -74,12 +66,12 @@ jobs:
           name: localats-windows-${{ inputs.target || 'all' }}
           path: |
             target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.exe.sig
             target/release/bundle/msi/*.msi
+            target/release/bundle/msi/*.msi.sig
 
   build-linux:
-    if: github.event_name == 'push' || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target)
-    permissions:
-      contents: write
+    if: github.event_name == 'push' || contains(fromJSON('["all", "linux", "deb", "rpm"]'), inputs.target)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -109,23 +101,18 @@ jobs:
         id: args
         shell: bash
         run: |
-          if [[ "${{ inputs.target }}" == "deb" || "${{ inputs.target }}" == "rpm" || "${{ inputs.target }}" == "appimage" ]]; then
+          if [[ "${{ inputs.target }}" == "deb" || "${{ inputs.target }}" == "rpm" ]]; then
             echo "value=--bundles ${{ inputs.target }}" >> "$GITHUB_OUTPUT"
           else
-            echo "value=" >> "$GITHUB_OUTPUT"
+            echo "value=--bundles deb,rpm" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0
+      - name: Build & sign Tauri app
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'LocalATS v__VERSION__'
-          releaseBody: 'See the assets to download and install this version.'
-          releaseDraft: true
-          prerelease: false
-          args: ${{ steps.args.outputs.value }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri build ${{ steps.args.outputs.value }}
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v7
@@ -133,5 +120,107 @@ jobs:
           name: localats-linux-${{ inputs.target || 'all' }}
           path: |
             target/release/bundle/deb/*.deb
+            target/release/bundle/deb/*.deb.sig
             target/release/bundle/rpm/*.rpm
-            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/rpm/*.rpm.sig
+
+  create-release:
+    needs: [build-windows, build-linux]
+    if: |
+      !cancelled() &&
+      needs.build-windows.result != 'failure' &&
+      needs.build-linux.result != 'failure' &&
+      (needs.build-windows.result == 'success' || needs.build-linux.result == 'success')
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Create/update draft release and latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")
+          TAG="v${VERSION}"
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --title "LocalATS ${TAG}" \
+              --notes "See the assets to download and install this version."
+          else
+            gh release download "$TAG" -p "latest.json" -D existing-manifest >/dev/null 2>&1 || true
+          fi
+
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            const repo = process.env.GITHUB_REPOSITORY;
+            const version = process.argv[1];
+            const tag = `v${version}`;
+            const rootDir = "dist-artifacts";
+
+            const files = [];
+            function walk(dir) {
+              if (!fs.existsSync(dir)) return;
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else files.push(full);
+              }
+            }
+            walk(rootDir);
+
+            let manifest = {
+              version,
+              notes: "See the assets to download and install this version.",
+              pub_date: new Date().toISOString(),
+              platforms: {},
+            };
+            const existingPath = "existing-manifest/latest.json";
+            if (fs.existsSync(existingPath)) {
+              try {
+                const prev = JSON.parse(fs.readFileSync(existingPath, "utf8"));
+                if (prev && typeof prev.platforms === "object") {
+                  manifest.platforms = { ...prev.platforms };
+                }
+              } catch {}
+            }
+            manifest.version = version;
+            manifest.pub_date = new Date().toISOString();
+
+            function addPlatform(key, ext) {
+              const bin = files.find((f) => f.endsWith(ext) && !f.endsWith(`${ext}.sig`));
+              if (!bin) return false;
+              const sig = files.find((f) => f === `${bin}.sig`);
+              if (!sig) return false;
+              const assetName = path.basename(bin);
+              manifest.platforms[key] = {
+                signature: fs.readFileSync(sig, "utf8").trim(),
+                url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(assetName)}`,
+              };
+              return true;
+            }
+
+            if (!addPlatform("windows-x86_64", ".exe")) {
+              addPlatform("windows-x86_64", ".msi");
+            }
+            addPlatform("linux-x86_64-deb", ".deb");
+            addPlatform("linux-x86_64-rpm", ".rpm");
+
+            fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2));
+            console.log("Generated latest.json:", JSON.stringify(manifest, null, 2));
+          ' "$VERSION"
+
+          mapfile -t ASSETS < <(find dist-artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.sig" \))
+          gh release upload "$TAG" "${ASSETS[@]}" latest.json --clobber

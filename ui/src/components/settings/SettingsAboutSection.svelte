@@ -1,21 +1,67 @@
 <script lang="ts">
-  import { ExternalLink, Info, RefreshCw } from "@lucide/svelte";
-  import { api, isTauri, type UpdateCheckResult } from "../../lib/api";
+  import { onMount } from "svelte";
+  import { Download, ExternalLink, Info, RefreshCw, RotateCw } from "@lucide/svelte";
+  import {
+    api,
+    isTauri,
+    type UpdateCheckResult,
+    type UpdateProgress,
+  } from "../../lib/api";
 
-  const APP_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.1";
+  const FALLBACK_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.3";
+  let displayVersion = $state(FALLBACK_VERSION);
   let checkingUpdates = $state(false);
+  let installingUpdate = $state(false);
+  let installCompleted = $state(false);
+  let updateProgress = $state<UpdateProgress | null>(null);
   let updateResult = $state<UpdateCheckResult | null>(null);
   let updateError = $state<string | null>(null);
+
+  onMount(() => {
+    void api.getAppVersion(FALLBACK_VERSION).then((v) => {
+      displayVersion = v;
+    });
+  });
+
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  const progressPercent = $derived.by(() => {
+    if (!updateProgress?.totalBytes || updateProgress.totalBytes <= 0) return null;
+    return Math.min(100, Math.round((updateProgress.downloadedBytes / updateProgress.totalBytes) * 100));
+  });
 
   async function handleCheckUpdates() {
     checkingUpdates = true;
     updateError = null;
+    installCompleted = false;
+    updateProgress = null;
     try {
-      updateResult = await api.checkForUpdates(APP_VERSION);
+      updateResult = await api.checkForUpdates(displayVersion);
     } catch (e) {
       updateError = e instanceof Error ? e.message : String(e);
     } finally {
       checkingUpdates = false;
+    }
+  }
+
+  async function handleInstallUpdate() {
+    installingUpdate = true;
+    updateError = null;
+    installCompleted = false;
+    updateProgress = { phase: "downloading", downloadedBytes: 0, totalBytes: null };
+    try {
+      await api.installUpdate((progress) => {
+        updateProgress = progress;
+      });
+      installCompleted = true;
+    } catch (e) {
+      updateError = e instanceof Error ? e.message : String(e);
+    } finally {
+      installingUpdate = false;
     }
   }
 </script>
@@ -28,11 +74,11 @@
         <h2 class="text-sm font-semibold text-text">About LocalATS</h2>
         <div class="flex items-center gap-2">
           <span class="rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] font-semibold text-blue">
-            v{APP_VERSION}
+            v{displayVersion}
           </span>
           <button
             type="button"
-            disabled={checkingUpdates}
+            disabled={checkingUpdates || installingUpdate}
             onclick={() => void handleCheckUpdates()}
             class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1 text-[0.6875rem] font-medium text-text transition hover:bg-surface-0 disabled:opacity-50"
           >
@@ -46,23 +92,113 @@
       </p>
 
       {#if updateError}
-        <div class="mt-3 rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
-          Could not check for updates: {updateError}
-        </div>
-      {:else if updateResult?.status === "update_available"}
-        <div class="mt-3 flex items-center justify-between gap-3 rounded-md border border-green/40 bg-green/10 px-3 py-2 text-xs text-green">
-          <span>
-            Update available: <strong>v{updateResult.latestVersion}</strong>
-          </span>
+        <div class="mt-3 flex items-center justify-between gap-3 rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
+          <span>Update failed: {updateError}</span>
           <a
-            href={updateResult.releaseUrl}
+            href={updateResult?.releaseUrl ?? "https://github.com/NoahTek/LocalATS/releases"}
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex items-center gap-1 font-semibold underline hover:brightness-110"
+            class="inline-flex shrink-0 items-center gap-1 font-medium underline hover:brightness-110"
           >
-            <span>Download Release</span>
+            <span>Releases</span>
             <ExternalLink class="size-3" />
           </a>
+        </div>
+      {:else if updateResult?.status === "update_available"}
+        <div class="mt-3 rounded-md border border-green/40 bg-green/10 px-3 py-2.5 text-xs text-green">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Update available: <strong>v{updateResult.latestVersion}</strong>
+            </span>
+
+            <div class="flex items-center gap-2.5">
+              {#if updateResult.canAutoInstall}
+                {#if installCompleted}
+                  <button
+                    type="button"
+                    onclick={() => void api.relaunchApp()}
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-green px-2.5 py-1 text-[0.6875rem] font-semibold text-base transition hover:brightness-110"
+                  >
+                    <RotateCw class="size-3" />
+                    <span>Restart Now</span>
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    disabled={installingUpdate}
+                    onclick={() => void handleInstallUpdate()}
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-green px-2.5 py-1 text-[0.6875rem] font-semibold text-base transition hover:brightness-110 disabled:opacity-60"
+                  >
+                    <Download class={`size-3 ${installingUpdate ? "animate-bounce" : ""}`} />
+                    <span>
+                      {#if installingUpdate}
+                        {updateProgress?.phase === "installing" ? "Installing..." : "Downloading..."}
+                      {:else}
+                        Install &amp; Restart
+                      {/if}
+                    </span>
+                  </button>
+                {/if}
+                <a
+                  href={updateResult.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 text-[0.6875rem] font-medium underline opacity-85 hover:opacity-100"
+                >
+                  <span>GitHub</span>
+                  <ExternalLink class="size-3" />
+                </a>
+              {:else}
+                <a
+                  href={updateResult.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 font-semibold underline hover:brightness-110"
+                >
+                  <span>Download Release</span>
+                  <ExternalLink class="size-3" />
+                </a>
+              {/if}
+            </div>
+          </div>
+
+          {#if installingUpdate && updateProgress}
+            <div class="mt-2.5 space-y-1">
+              <div class="h-1.5 w-full overflow-hidden rounded-full bg-surface-0">
+                <div
+                  class={`h-full rounded-full bg-green transition-all duration-150 ${
+                    progressPercent === null ? "animate-pulse" : ""
+                  }`}
+                  style:width={progressPercent !== null ? `${progressPercent}%` : "100%"}
+                ></div>
+              </div>
+              <div class="flex items-center justify-between text-[0.6875rem] opacity-90">
+                <span>
+                  {updateProgress.phase === "installing"
+                    ? "Installing update and restarting..."
+                    : "Downloading update..."}
+                </span>
+                {#if updateProgress.phase === "downloading"}
+                  <span>
+                    {#if progressPercent !== null && updateProgress.totalBytes}
+                      {progressPercent}% ({formatBytes(updateProgress.downloadedBytes)} / {formatBytes(updateProgress.totalBytes)})
+                    {:else if updateProgress.downloadedBytes > 0}
+                      {formatBytes(updateProgress.downloadedBytes)}
+                    {/if}
+                  </span>
+                {/if}
+              </div>
+            </div>
+          {/if}
+
+          {#if updateResult.notes?.trim()}
+            <details class="mt-2 text-[0.6875rem] text-text/90">
+              <summary class="cursor-pointer font-medium text-green hover:underline">
+                Release notes
+              </summary>
+              <pre class="mt-1.5 whitespace-pre-wrap rounded border border-green/20 bg-base/60 p-2 font-sans text-[0.6875rem] text-subtext-0">{updateResult.notes.trim()}</pre>
+            </details>
+          {/if}
         </div>
       {:else if updateResult?.status === "up_to_date"}
         <div class="mt-3 rounded-md border border-surface-1 bg-base px-3 py-2 text-xs text-subtext-0">

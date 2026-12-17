@@ -389,6 +389,14 @@ export interface UpdateCheckResult {
   currentVersion: string;
   latestVersion: string | null;
   releaseUrl: string;
+  canAutoInstall: boolean;
+  notes: string | null;
+}
+
+export interface UpdateProgress {
+  phase: "downloading" | "installing";
+  downloadedBytes: number;
+  totalBytes: number | null;
 }
 
 export type CalendarEventType = "interview" | "follow_up" | "deadline" | "other";

@@ -5,18 +5,7 @@ import type {
   EventNote,
   NewCalendarEvent,
   UpdateCalendarEvent,
-  UpdateCheckResult,
 } from "./types";
-
-function compareSemver(a: string, b: string): number {
-  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
 
 export const calendarApi = {
   listCalendarEvents: (filter?: CalendarEventFilter) => {
@@ -73,35 +62,4 @@ export const calendarApi = {
     isTauri
       ? tauriInvoke<void>("delete_event_note", { noteId })
       : apiFetch<void>(`/api/event-notes/${noteId}`, { method: "DELETE" }),
-
-  checkForUpdates: async (currentVersion: string): Promise<UpdateCheckResult> => {
-    const res = await fetch(
-      "https://api.github.com/repos/NoahTek/LocalATS/releases/latest",
-      { headers: { Accept: "application/vnd.github+json" } }
-    );
-    if (res.status === 404) {
-      return {
-        status: "no_releases",
-        currentVersion,
-        latestVersion: null,
-        releaseUrl: "https://github.com/NoahTek/LocalATS/releases",
-      };
-    }
-    if (!res.ok) {
-      throw new Error(`GitHub API returned ${res.status}`);
-    }
-    const data = (await res.json()) as {
-      tag_name?: string;
-      html_url?: string;
-    };
-    const latestRaw = (data.tag_name ?? "").replace(/^v/i, "").trim();
-    const currentClean = currentVersion.replace(/^v/i, "").trim();
-    const hasUpdate = latestRaw.length > 0 && compareSemver(latestRaw, currentClean) > 0;
-    return {
-      status: hasUpdate ? "update_available" : "up_to_date",
-      currentVersion: currentClean,
-      latestVersion: latestRaw || null,
-      releaseUrl: data.html_url ?? "https://github.com/NoahTek/LocalATS/releases",
-    };
-  },
 };

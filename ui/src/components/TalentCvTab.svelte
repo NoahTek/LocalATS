@@ -13,8 +13,7 @@
     Trash2,
     X,
   } from "@lucide/svelte";
-  import DOMPurify from "dompurify";
-  import { marked } from "marked";
+  import { renderMarkdownHtml } from "../lib/utils/markdown";
   import type { CandidateResume } from "../lib/api";
   import { ats } from "../lib/state.svelte";
   import {
@@ -47,12 +46,7 @@
     cvSearchOverride !== null ? cvSearchOverride : ats.searchQuery
   );
 
-  const sanitizedCvHtml = $derived.by(() => {
-    const raw = activeResume?.raw_text || "";
-    if (!raw) return "";
-    const parsedHtml = marked.parse(raw, { async: false, gfm: true, breaks: true });
-    return DOMPurify.sanitize(parsedHtml);
-  });
+  const sanitizedCvHtml = $derived(renderMarkdownHtml(activeResume?.raw_text || ""));
 
   const cvHighlightResult = $derived(
     highlightSanitizedCvHtml(sanitizedCvHtml, effectiveCvQuery)

@@ -2,7 +2,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use super::ocr::{no_window, run_ocr_fallback_with_method};
+use super::ocr::run_ocr_fallback_with_method;
+use super::process::no_window;
 use super::quality::{clean_extracted_text, is_text_quality_sufficient};
 use crate::services::resume::{strip_markdown, OcrEngine};
 

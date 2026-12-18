@@ -279,46 +279,87 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
         .and_then(|n| n.to_str())
         .unwrap_or("resume.pdf");
 
-    let file_size = fs::metadata(file_path).map(|m| m.len() as i64).ok();
-
-    // 1. Extract text from PDF / DOCX / DOC
-    let raw_text = extract_text_from_file_with_ocr(file_path, resolve_ocr_engine(db))?;
-    if !has_usable_resume_text(&raw_text) {
-        anyhow::bail!("No readable text extracted (possibly a scanned or image-only PDF)");
-    }
-
-    // 2. Parse candidate metadata
-    let aliases = db.list_skill_aliases().unwrap_or_default();
-    let parsed = parse_candidate_metadata_with_aliases(&raw_text, original_name, &aliases);
-
-    // 3. Save copy to persistent resume directory
     let storage_dir = get_resume_storage_dir()?;
-    let unique_filename = format!("{}_{}", Uuid::new_v4(), original_name);
-    let target_path = storage_dir.join(&unique_filename);
-    fs::copy(file_path, &target_path)
-        .with_context(|| format!("Failed to copy resume to {:?}", target_path))?;
+    let docx_name = super::super::extract::normalized_docx_display_name(original_name);
+    let docx_target = storage_dir.join(format!("{}_{}", Uuid::new_v4(), docx_name));
 
-    // 4. Create or find Candidate Profile
-    let profile = if let Some(ref email) = parsed.email {
-        if let Some(existing) = db.get_candidate_by_email(email)? {
-            existing
+    let (raw_text, parsed, stored_name, target_path, file_size) =
+        if super::super::extract::normalize_doc_to_docx_path(file_path, &docx_target) {
+            // 1. Extract text directly from normalized DOCX
+            let raw_text = match super::super::extract::extract_text_from_docx(&docx_target) {
+                Ok(t) => t,
+                Err(err) => {
+                    let _ = fs::remove_file(&docx_target);
+                    return Err(err);
+                }
+            };
+            if !has_usable_resume_text(&raw_text) {
+                let _ = fs::remove_file(&docx_target);
+                anyhow::bail!("No readable text extracted (possibly a scanned or image-only PDF)");
+            }
+
+            // 2. Parse candidate metadata with normalized DOCX name
+            let aliases = db.list_skill_aliases().unwrap_or_default();
+            let parsed = parse_candidate_metadata_with_aliases(&raw_text, &docx_name, &aliases);
+            let file_size = fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
+            (raw_text, parsed, docx_name, docx_target, file_size)
+        } else {
+            let file_size = fs::metadata(file_path).map(|m| m.len() as i64).ok();
+
+            // 1. Extract text from PDF / DOCX / DOC
+            let raw_text = extract_text_from_file_with_ocr(file_path, resolve_ocr_engine(db))?;
+            if !has_usable_resume_text(&raw_text) {
+                anyhow::bail!("No readable text extracted (possibly a scanned or image-only PDF)");
+            }
+
+            // 2. Parse candidate metadata
+            let aliases = db.list_skill_aliases().unwrap_or_default();
+            let parsed = parse_candidate_metadata_with_aliases(&raw_text, original_name, &aliases);
+
+            // 3. Save copy to persistent resume directory
+            let unique_filename = format!("{}_{}", Uuid::new_v4(), original_name);
+            let target_path = storage_dir.join(&unique_filename);
+            fs::copy(file_path, &target_path)
+                .with_context(|| format!("Failed to copy resume to {:?}", target_path))?;
+
+            (
+                raw_text,
+                parsed,
+                original_name.to_string(),
+                target_path,
+                file_size,
+            )
+        };
+
+    let res: Result<(CandidateProfile, CandidateResume)> = (|| {
+        // 4. Create or find Candidate Profile
+        let profile = if let Some(ref email) = parsed.email {
+            if let Some(existing) = db.get_candidate_by_email(email)? {
+                existing
+            } else {
+                create_profile_from_parsed(db, &parsed)?
+            }
         } else {
             create_profile_from_parsed(db, &parsed)?
-        }
-    } else {
-        create_profile_from_parsed(db, &parsed)?
-    };
+        };
 
-    // 5. Insert Candidate Resume Record
-    let resume = db.add_resume(
-        profile.id,
-        original_name,
-        target_path.to_str().unwrap_or(""),
-        file_size,
-        Some(&raw_text),
-    )?;
+        // 5. Insert Candidate Resume Record
+        let resume = db.add_resume(
+            profile.id,
+            &stored_name,
+            target_path.to_str().unwrap_or(""),
+            file_size,
+            Some(&raw_text),
+        )?;
 
-    Ok((profile, resume))
+        Ok((profile, resume))
+    })();
+
+    if res.is_err() {
+        let _ = fs::remove_file(&target_path);
+    }
+
+    res
 }
 
 fn create_profile_from_parsed(db: &Database, parsed: &ParsedResume) -> Result<CandidateProfile> {

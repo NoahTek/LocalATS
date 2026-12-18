@@ -205,7 +205,19 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
 
 /// Preview and parse a batch of resumes (PDF, DOCX, DOC, or ZIP archives) without writing to DB.
 pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestResult {
-    let (files, mut errors) = expand_inputs_to_staged_files(paths);
+    let (mut files, mut errors) = expand_inputs_to_staged_files(paths);
+    let orig_paths: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+    if let Ok(staging_dir) = get_resume_staging_dir() {
+        let norm_dir = staging_dir.join(Uuid::new_v4().to_string());
+        super::super::extract::normalize_docs_batch_to_dir(&mut files, &norm_dir);
+        if let Ok(canonical_staging) = staging_dir.canonicalize().or(Ok::<_, std::io::Error>(staging_dir.clone())) {
+            for (old_p, (new_p, _)) in orig_paths.iter().zip(files.iter()) {
+                if old_p != new_p {
+                    cleanup_staged_file_if_managed(old_p, &canonical_staging);
+                }
+            }
+        }
+    }
     let mut items = Vec::new();
     let mut seen_emails: HashSet<String> = HashSet::new();
 

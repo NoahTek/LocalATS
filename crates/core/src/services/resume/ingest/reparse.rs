@@ -126,11 +126,47 @@ pub fn reparse_candidate_resume(
 
     let path = Path::new(&target_resume.file_path);
     let engine = OcrEngine::from_str_lossy(ocr_engine);
-    let (raw_text, parse_method) = extract_for_reparse(path, engine)?;
 
-    db.update_resume_raw_text(resume_id, &raw_text, parse_method)?;
+    let docx_name = super::super::extract::normalized_docx_display_name(&target_resume.file_name);
+    let docx_target = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{}_{}", Uuid::new_v4(), docx_name));
+
+    let (raw_text, effective_file_name) =
+        if super::super::extract::normalize_doc_to_docx_path(path, &docx_target) {
+            let text = match super::super::extract::extract_text_from_docx(&docx_target) {
+                Ok(t) => t,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&docx_target);
+                    return Err(err);
+                }
+            };
+            let file_size = std::fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
+            let docx_path_str = docx_target.to_string_lossy().to_string();
+            if let Err(err) = db.update_resume_file_and_text(
+                resume_id,
+                &docx_name,
+                &docx_path_str,
+                file_size,
+                &text,
+                "digital",
+            ) {
+                let _ = std::fs::remove_file(&docx_target);
+                return Err(err);
+            }
+            if path != docx_target {
+                let _ = std::fs::remove_file(path);
+            }
+            (text, docx_name)
+        } else {
+            let (raw_text, parse_method) = extract_for_reparse(path, engine)?;
+            db.update_resume_raw_text(resume_id, &raw_text, parse_method)?;
+            (raw_text, target_resume.file_name.clone())
+        };
+
     let aliases = db.list_skill_aliases().unwrap_or_default();
-    let parsed = parse_candidate_metadata_with_aliases(&raw_text, &target_resume.file_name, &aliases);
+    let parsed = parse_candidate_metadata_with_aliases(&raw_text, &effective_file_name, &aliases);
     let existing = &details.profile;
 
     let highest_education = parsed

@@ -330,6 +330,30 @@ impl Database {
         Ok(())
     }
 
+    /// Update stored file metadata, extracted raw_text, and parse_method for a resume and sync FTS5.
+    pub fn update_resume_file_and_text(
+        &self,
+        resume_id: i64,
+        file_name: &str,
+        file_path: &str,
+        file_size: Option<i64>,
+        raw_text: &str,
+        parse_method: &str,
+    ) -> Result<()> {
+        let conn = self.write_conn();
+        let candidate_profile_id: i64 = conn.query_row(
+            "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1",
+            params![resume_id],
+            |row| row.get(0),
+        )?;
+        conn.execute(
+            "UPDATE candidate_resumes SET file_name = ?1, file_path = ?2, file_size = ?3, raw_text = ?4, parse_method = ?5 WHERE id = ?6",
+            params![file_name, file_path, file_size, raw_text, parse_method, resume_id],
+        )?;
+        Self::sync_candidate_fts_conn(&conn, candidate_profile_id)?;
+        Ok(())
+    }
+
     /// Update parse_method for a stored resume.
     pub fn update_resume_parse_method(&self, resume_id: i64, parse_method: &str) -> Result<()> {
         let conn = self.write_conn();

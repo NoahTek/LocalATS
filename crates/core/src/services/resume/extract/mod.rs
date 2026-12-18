@@ -1,7 +1,9 @@
 mod doc;
+mod doc_convert;
 mod docx;
 mod ocr;
 mod pdf;
+mod process;
 mod quality;
 
 use std::fs;
@@ -11,15 +13,20 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use super::{strip_markdown, OcrEngine};
-use doc::looks_like_html;
+use doc::DocKind;
 use ocr::{
-    find_cli_binary, no_window, read_combined_txt_dir, run_indra_ocr, run_lit_batch_parse_dir,
-    run_lit_ocr, screenshot_pdf_pages,
+    read_combined_txt_dir, run_indra_ocr, run_lit_batch_parse_dir, run_lit_ocr,
+    screenshot_pdf_pages,
 };
 use pdf::{extract_digital_pdf_text, finalize_pdf_with_digital_fallback};
+use process::{find_cli_binary, no_window};
 use quality::clean_extracted_text;
 
 pub use doc::extract_text_from_doc;
+#[allow(unused_imports)]
+pub(in crate::services::resume) use doc_convert::{
+    normalize_doc_to_docx_path, normalize_docs_batch_to_dir, normalized_docx_display_name,
+};
 pub use docx::extract_text_from_docx;
 pub(super) use ocr::run_ocr_fallback_with_method;
 pub use pdf::{
@@ -49,21 +56,26 @@ pub fn extract_text_from_file_with_method(path: &Path, ocr: OcrEngine) -> Result
     match ext.as_str() {
         "pdf" => extract_text_from_pdf_with_method(path, ocr),
         "docx" => extract_text_from_docx(path).map(|t| (t, "digital")),
-        "doc" => extract_text_from_doc(path).map(|t| (t, "digital")),
+        "doc" | "rtf" => extract_text_from_doc(path).map(|t| (t, "digital")),
         _ => {
             // Sniff magic bytes
-            let mut header = [0u8; 8];
-            if let Ok(mut f) = fs::File::open(path) {
-                let _ = f.read(&mut header);
-            }
+            let mut buf = [0u8; 512];
+            let n = fs::File::open(path)
+                .and_then(|mut f| f.read(&mut buf))
+                .unwrap_or(0);
+            let header = &buf[..n];
             if header.starts_with(b"%PDF") {
                 extract_text_from_pdf_with_method(path, ocr)
-            } else if header.starts_with(b"PK\x03\x04") {
-                extract_text_from_docx(path).map(|t| (t, "digital"))
-            } else if header.starts_with(b"\xD0\xCF\x11\xE0") || looks_like_html(&header) {
-                extract_text_from_doc(path).map(|t| (t, "digital"))
             } else {
-                anyhow::bail!("Unsupported resume file format: {:?}", path)
+                match doc::classify_doc_bytes(header) {
+                    DocKind::DocxZip => extract_text_from_docx(path).map(|t| (t, "digital")),
+                    DocKind::Html | DocKind::Ole2 | DocKind::Rtf => {
+                        extract_text_from_doc(path).map(|t| (t, "digital"))
+                    }
+                    DocKind::Unknown => {
+                        anyhow::bail!("Unsupported resume file format: {:?}", path)
+                    }
+                }
             }
         }
     }
@@ -99,6 +111,12 @@ pub fn extract_texts_batch_with_method(
         digital_err: Option<anyhow::Error>,
     }
 
+    struct PendingDoc<'a> {
+        idx: usize,
+        path: &'a Path,
+        kind: DocKind,
+    }
+
     let lit_backend = match ocr {
         OcrEngine::OcriaNano => Some("ocria-nano"),
         OcrEngine::Tesseract => Some("tesseract"),
@@ -109,6 +127,7 @@ pub fn extract_texts_batch_with_method(
     let mut results: Vec<Option<Result<(String, &'static str)>>> =
         (0..paths.len()).map(|_| None).collect();
     let mut pending_pdfs: Vec<PendingPdf<'_>> = Vec::new();
+    let mut pending_docs: Vec<PendingDoc<'_>> = Vec::new();
 
     for (idx, &path) in paths.iter().enumerate() {
         if use_batch_ocr && is_pdf_file(path) {
@@ -123,8 +142,26 @@ pub fn extract_texts_batch_with_method(
                     digital_err,
                 });
             }
+        } else if let Ok(kind @ (DocKind::Ole2 | DocKind::Rtf)) = doc::sniff_doc_kind(path) {
+            pending_docs.push(PendingDoc { idx, path, kind });
         } else {
             results[idx] = Some(extract_text_from_file_with_method(path, ocr));
+        }
+    }
+
+    if !pending_docs.is_empty() {
+        let pending_inputs: Vec<(&Path, DocKind)> =
+            pending_docs.iter().map(|p| (p.path, p.kind)).collect();
+        let converted = doc_convert::convert_docs_batch_to_docx(&pending_inputs);
+        for (pending, converted_opt) in pending_docs.into_iter().zip(converted.paths.into_iter()) {
+            results[pending.idx] = Some(
+                doc::extract_text_from_doc_with_converted(
+                    pending.path,
+                    pending.kind,
+                    converted_opt.as_deref(),
+                )
+                .map(|t| (t, "digital")),
+            );
         }
     }
 
@@ -315,5 +352,86 @@ mod tests {
             stripped,
             "Education\nDegree Details\nB.Tech | CS IIT Delhi 2016 - 2020\nEnd"
         );
+    }
+
+    #[test]
+    fn extensionless_magic_byte_sniffing() {
+        use super::{extract_text_from_file_with_method, OcrEngine};
+        use std::io::Write;
+
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+
+        // 1. PK\x03\x04 (DOCX without extension)
+        let docx_path = dir.join(format!("localats_sniff_docx_{pid}"));
+        {
+            let file = std::fs::File::create(&docx_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("word/document.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body><w:p><w:r><w:t>Extensionless DOCX</w:t></w:r></w:p></w:body>
+</w:document>"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let (text, method) =
+            extract_text_from_file_with_method(&docx_path, OcrEngine::Off).unwrap();
+        let _ = std::fs::remove_file(&docx_path);
+        assert_eq!(method, "digital");
+        assert!(text.contains("Extensionless DOCX"));
+
+        // 2. HTML without extension
+        let html_path = dir.join(format!("localats_sniff_html_{pid}"));
+        std::fs::write(&html_path, b"<html><body><h1>Extensionless HTML</h1></body></html>")
+            .unwrap();
+        let (text, method) =
+            extract_text_from_file_with_method(&html_path, OcrEngine::Off).unwrap();
+        let _ = std::fs::remove_file(&html_path);
+        assert_eq!(method, "digital");
+        assert!(text.contains("# Extensionless HTML"));
+
+        // 3. {\rtf1...} without extension (routed to RTF extractor, not rejected as Unknown)
+        let rtf_path = dir.join(format!("localats_sniff_rtf_{pid}"));
+        std::fs::write(&rtf_path, br"{\rtf1\ansi Hello RTF}").unwrap();
+        let rtf_res = extract_text_from_file_with_method(&rtf_path, OcrEngine::Off);
+        let _ = std::fs::remove_file(&rtf_path);
+        if let Err(err) = rtf_res {
+            assert!(
+                !err.to_string().contains("Unsupported resume file format"),
+                "RTF should not be classified as Unknown: {err}"
+            );
+        }
+
+        // 4. Unknown without extension bails
+        let unk_path = dir.join(format!("localats_sniff_unk_{pid}"));
+        std::fs::write(&unk_path, b"not a known resume format \x00\x01\x02").unwrap();
+        let err = extract_text_from_file_with_method(&unk_path, OcrEngine::Off).unwrap_err();
+        let _ = std::fs::remove_file(&unk_path);
+        assert!(err.to_string().contains("Unsupported resume file format"));
+    }
+
+    #[test]
+    fn extract_texts_batch_with_method_handles_html_disguised_doc() {
+        use super::{extract_texts_batch_with_method, OcrEngine};
+
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("localats_batch_html_{}.doc", std::process::id()));
+        std::fs::write(
+            &path,
+            b"<html><body><h1>Batch Candidate</h1><p>Rust Developer</p></body></html>",
+        )
+        .unwrap();
+
+        let results = extract_texts_batch_with_method(&[path.as_path()], OcrEngine::Off);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(results.len(), 1);
+        let (text, method) = results.into_iter().next().unwrap().unwrap();
+        assert_eq!(method, "digital");
+        assert!(text.contains("# Batch Candidate"));
+        assert!(text.contains("Rust Developer"));
     }
 }

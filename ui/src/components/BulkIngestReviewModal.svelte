@@ -2,6 +2,7 @@
   import { ArrowRight, FileText, FolderUp, Loader2, RotateCw, X } from "@lucide/svelte";
   import { api, type CommitResumeItem, type Job } from "../lib/api";
   import { ats, type EditablePreviewItem } from "../lib/state.svelte";
+  import { renderMarkdownHtml } from "../lib/utils/markdown";
   import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
 
@@ -12,6 +13,7 @@
   let clientJobs = $state<Job[]>([]);
   let committing = $state(false);
   let viewingItemId = $state<string | null>(null);
+  let cvViewMode = $state<"markdown" | "raw">("markdown");
   let reparsingId = $state<string | null>(null);
   let rowOcrEngine = $state<Record<string, string>>({});
 
@@ -19,6 +21,9 @@
   const items = $derived(modal?.items ?? []);
   const viewingItem = $derived(
     viewingItemId ? items.find((i) => i.id === viewingItemId) ?? null : null
+  );
+  const viewingItemHtml = $derived(
+    viewingItem?.raw_text ? renderMarkdownHtml(viewingItem.raw_text) : ""
   );
   const selectedCount = $derived(items.filter((i) => i.selected && i.status !== "error").length);
   const readyCount = $derived(items.filter((i) => i.status === "ready").length);
@@ -444,6 +449,26 @@
           </p>
         </div>
         <div class="flex items-center gap-2">
+          <div class="inline-flex rounded border border-surface-1 bg-base p-0.5 text-[0.6875rem]">
+            <button
+              type="button"
+              onclick={() => (cvViewMode = "markdown")}
+              class="cursor-pointer rounded px-2 py-0.5 font-semibold transition-colors {cvViewMode === 'markdown'
+                ? 'bg-surface-1 text-text'
+                : 'text-subtext-0 hover:text-text'}"
+            >
+              Markdown
+            </button>
+            <button
+              type="button"
+              onclick={() => (cvViewMode = "raw")}
+              class="cursor-pointer rounded px-2 py-0.5 font-semibold transition-colors {cvViewMode === 'raw'
+                ? 'bg-surface-1 text-text'
+                : 'text-subtext-0 hover:text-text'}"
+            >
+              Raw
+            </button>
+          </div>
           <Select
             ariaLabel="OCR model"
             class="w-32"
@@ -484,7 +509,157 @@
       </div>
 
       <div class="flex-1 overflow-y-auto p-4">
-        <pre class="whitespace-pre-wrap break-words rounded-lg border border-surface-0 bg-base p-4 font-mono text-xs leading-relaxed text-text">{viewingItem.raw_text}</pre>
+        {#if cvViewMode === "markdown"}
+          <div class="cv-markdown rounded-lg border border-surface-0 bg-base p-4 text-xs leading-relaxed text-subtext-1 select-text">
+            {@html viewingItemHtml}
+          </div>
+        {:else}
+          <pre class="whitespace-pre-wrap break-words rounded-lg border border-surface-0 bg-base p-4 font-mono text-xs leading-relaxed text-text">{viewingItem.raw_text}</pre>
+        {/if}
       </div>
   </Modal>
 {/if}
+
+<style>
+  .cv-markdown :global(h1),
+  .cv-markdown :global(h2),
+  .cv-markdown :global(h3),
+  .cv-markdown :global(h4) {
+    color: var(--color-text);
+    font-weight: 700;
+    line-height: 1.3;
+    margin-top: 0.9rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .cv-markdown :global(h1) {
+    font-size: 0.95rem;
+    border-bottom: 1px solid var(--color-surface-0);
+    padding-bottom: 0.25rem;
+  }
+
+  .cv-markdown :global(h2) {
+    font-size: 0.85rem;
+    border-bottom: 1px solid var(--color-surface-0);
+    padding-bottom: 0.2rem;
+  }
+
+  .cv-markdown :global(h3) {
+    font-size: 0.78rem;
+  }
+
+  .cv-markdown :global(h4) {
+    font-size: 0.75rem;
+    color: var(--color-subtext-0);
+  }
+
+  .cv-markdown :global(h1:first-child),
+  .cv-markdown :global(h2:first-child),
+  .cv-markdown :global(h3:first-child),
+  .cv-markdown :global(h4:first-child),
+  .cv-markdown :global(p:first-child) {
+    margin-top: 0;
+  }
+
+  .cv-markdown :global(p) {
+    margin: 0.35rem 0;
+  }
+
+  .cv-markdown :global(ul),
+  .cv-markdown :global(ol) {
+    margin: 0.3rem 0 0.45rem;
+    padding-left: 1.25rem;
+  }
+
+  .cv-markdown :global(ul) {
+    list-style-type: disc;
+  }
+
+  .cv-markdown :global(ol) {
+    list-style-type: decimal;
+  }
+
+  .cv-markdown :global(li) {
+    margin: 0.15rem 0;
+  }
+
+  .cv-markdown :global(li > p) {
+    margin: 0.1rem 0;
+  }
+
+  .cv-markdown :global(strong) {
+    color: var(--color-text);
+    font-weight: 600;
+  }
+
+  .cv-markdown :global(em) {
+    font-style: italic;
+  }
+
+  .cv-markdown :global(a) {
+    color: var(--color-blue);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .cv-markdown :global(a:hover) {
+    opacity: 0.85;
+  }
+
+  .cv-markdown :global(code) {
+    background: var(--color-surface-0);
+    color: var(--color-text);
+    border-radius: 0.25rem;
+    padding: 0.08rem 0.28rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.7rem;
+  }
+
+  .cv-markdown :global(pre) {
+    background: var(--color-mantle);
+    border: 1px solid var(--color-surface-0);
+    border-radius: 0.375rem;
+    padding: 0.55rem 0.7rem;
+    overflow-x: auto;
+    margin: 0.45rem 0;
+  }
+
+  .cv-markdown :global(pre code) {
+    background: transparent;
+    padding: 0;
+    border-radius: 0;
+  }
+
+  .cv-markdown :global(hr) {
+    border: 0;
+    border-top: 1px solid var(--color-surface-0);
+    margin: 0.65rem 0;
+  }
+
+  .cv-markdown :global(blockquote) {
+    border-left: 2px solid var(--color-surface-2);
+    padding-left: 0.65rem;
+    margin: 0.4rem 0;
+    color: var(--color-subtext-0);
+  }
+
+  .cv-markdown :global(table) {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0.45rem 0;
+    font-size: 0.7rem;
+  }
+
+  .cv-markdown :global(th),
+  .cv-markdown :global(td) {
+    border: 1px solid var(--color-surface-0);
+    padding: 0.25rem 0.45rem;
+    text-align: left;
+  }
+
+  .cv-markdown :global(th) {
+    background: var(--color-surface-0);
+    color: var(--color-text);
+    font-weight: 600;
+  }
+</style>

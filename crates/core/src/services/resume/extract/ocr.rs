@@ -1,56 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::process::{find_cli_binary, no_window};
 use super::quality::clean_extracted_text;
 use crate::services::resume::OcrEngine;
-
-pub(super) fn find_cli_binary(name: &str) -> Option<PathBuf> {
-    let exe_suffix = std::env::consts::EXE_SUFFIX;
-    let exe_name = if !exe_suffix.is_empty() && !name.ends_with(exe_suffix) {
-        Some(format!("{name}{exe_suffix}"))
-    } else {
-        None
-    };
-
-    let find_in_dir = |dir: &Path| -> Option<PathBuf> {
-        let cand = dir.join(name);
-        if cand.is_file() {
-            return Some(cand);
-        }
-        if let Some(ref exe) = exe_name {
-            let exe_cand = dir.join(exe);
-            if exe_cand.is_file() {
-                return Some(exe_cand);
-            }
-        }
-        None
-    };
-
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            if let Some(found) = find_in_dir(&dir) {
-                return Some(found);
-            }
-        }
-    }
-    if let Some(home) = dirs::home_dir() {
-        let local_bin = home.join(".local").join("bin");
-        if let Some(found) = find_in_dir(&local_bin) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-pub(super) fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
 
 fn collect_sorted_files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {

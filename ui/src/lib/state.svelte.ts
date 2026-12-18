@@ -546,6 +546,10 @@ class AtsStore {
     return talentStore.reparseCandidateResume(this, candidateId, resumeId, ocrEngine);
   }
 
+  updateCandidateResumeText(candidateId: number, resumeId: number, rawText: string) {
+    return talentStore.updateCandidateResumeText(this, candidateId, resumeId, rawText);
+  }
+
   // Bulk & Ingest
   bulkUpdateCandidates(
     candidateIds: number[],

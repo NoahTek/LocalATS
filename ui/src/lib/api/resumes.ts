@@ -105,4 +105,17 @@ export const resumesApi = {
           "POST",
           { ocr_engine: ocrEngine }
         ),
+
+  updateCandidateResumeText: (candidateId: number, resumeId: number, rawText: string) =>
+    isTauri
+      ? tauriInvoke<CandidateDetails>("update_candidate_resume_text", {
+          candidateId,
+          resumeId,
+          rawText,
+        })
+      : apiJson<CandidateDetails>(
+          `/api/candidates/${candidateId}/resumes/${resumeId}`,
+          "PUT",
+          { raw_text: rawText }
+        ),
 };

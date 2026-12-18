@@ -266,3 +266,18 @@ export async function reparseCandidateResume(
   await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
   return updated;
 }
+
+export async function updateCandidateResumeText(
+  ctx: AtsStoreContext,
+  candidateId: number,
+  resumeId: number,
+  rawText: string
+) {
+  const updated = await api.updateCandidateResumeText(candidateId, resumeId, rawText);
+  ctx.candidateDetailsCache = {
+    ...ctx.candidateDetailsCache,
+    [candidateId]: updated,
+  };
+  await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
+  return updated;
+}

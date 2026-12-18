@@ -62,6 +62,10 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/resumes/commit", post(resumes::commit_ingest_resumes))
         .route("/resumes/reparse", post(resumes::reparse_staged_resume_handler))
         .route(
+            "/candidates/{id}/resumes/{resume_id}",
+            put(resumes::update_candidate_resume_text_handler),
+        )
+        .route(
             "/candidates/{id}/resumes/{resume_id}/reparse",
             post(resumes::reparse_candidate_resume_handler),
         )

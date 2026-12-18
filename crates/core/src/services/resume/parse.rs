@@ -16,22 +16,23 @@ pub fn parse_candidate_metadata_with_aliases(
     file_name: &str,
     custom_aliases: &[crate::services::skills::CustomSkillAlias],
 ) -> ParsedResume {
-    let sections = super::segment_resume(raw_text);
-    let email = extract_email(raw_text);
+    let plain = crate::services::resume::strip_markdown(raw_text);
+    let sections = super::segment_resume(&plain);
+    let email = extract_email(&plain);
     let phone = extract_phone(raw_text);
     let linkedin_url = extract_linkedin(raw_text);
-    let (first_name, last_name) = extract_name(raw_text, file_name);
-    let (mut current_title, mut current_company) = extract_experience_headline(raw_text, &sections);
+    let (first_name, last_name) = extract_name(&plain, file_name);
+    let (mut current_title, mut current_company) = extract_experience_headline(&plain, &sections);
     let location = super::LocationDatabase::global().find_location(
-        raw_text,
+        &plain,
         &sections,
         &first_name,
         &last_name,
     );
     let educations =
-        super::EducationDatabase::global().extract_educations(raw_text, &sections);
+        super::EducationDatabase::global().extract_educations(&plain, &sections);
     let (experiences, total_experience_years) =
-        super::extract_experience_timeline(raw_text, file_name, &sections);
+        super::extract_experience_timeline(&plain, file_name, &sections);
     if let Some(first_exp) = experiences.first() {
         if current_title.is_none() {
             current_title = first_exp.title.clone();
@@ -40,11 +41,11 @@ pub fn parse_candidate_metadata_with_aliases(
             current_company = first_exp.company.clone();
         }
     }
-    let additional_links = super::extract_links(raw_text, &sections);
-    let certifications = super::extract_certifications(raw_text, &sections, custom_aliases);
-    let languages = super::extract_languages(raw_text, &sections);
+    let additional_links = super::extract_links(&plain, &sections);
+    let certifications = super::extract_certifications(&plain, &sections, custom_aliases);
+    let languages = super::extract_languages(&plain, &sections);
     let tags = crate::services::skills::SkillTaxonomy::global()
-        .extract_skills_with_aliases(raw_text, custom_aliases);
+        .extract_skills_with_aliases(&plain, custom_aliases);
 
     let mut parsed = ParsedResume {
         first_name,
@@ -126,8 +127,16 @@ fn extract_phone(text: &str) -> Option<String> {
     let phone_re = re!(r"(?:\+|00)?\d[\d \t().-]{7,20}\d");
     let spaced_digits_re = re!(r"(?:\d[ \t]+){5,}\d");
 
-    for cap in phone_re.find_iter(top_slice) {
-        let mut candidate = cap.as_str().trim().to_string();
+    let mut pos = 0;
+    while pos < top_slice.len() {
+        let Some(cap) = phone_re.find(&top_slice[pos..]) else {
+            break;
+        };
+        let cap_start = pos + cap.start();
+        let cap_end = pos + cap.end();
+        let raw_match = cap.as_str();
+
+        let mut candidate = raw_match.trim().to_string();
         if spaced_digits_re.is_match(&candidate) {
             // Collapse spaces between single digits (e.g., "8 8 8 8 5 8 5 6 9 5")
             let collapsed: String = candidate
@@ -139,12 +148,22 @@ fn extract_phone(text: &str) -> Option<String> {
 
         let digits: String = candidate.chars().filter(|c| c.is_ascii_digit()).collect();
         if digits.len() >= 9 && digits.len() <= 15 {
-            // Reject obvious 2-year ranges like "2015-2019" / "2018 - 2022"
-            if digits.len() == 8 && (digits.starts_with("19") || digits.starts_with("20")) {
-                continue;
-            }
             return Some(candidate);
         }
+
+        // If a match has >15 digits and contains separators (e.g., PIN + phone "392011 7096675217"),
+        // advance past the leading token and re-scan so the embedded phone number is not swallowed.
+        if digits.len() > 15 {
+            if let Some((sep_idx, sep_ch)) = raw_match
+                .char_indices()
+                .find(|(_, c)| c.is_ascii_whitespace() || matches!(c, '.' | '-' | '(' | ')'))
+            {
+                pos = cap_start + sep_idx + sep_ch.len_utf8();
+                continue;
+            }
+        }
+
+        pos = cap_end;
     }
     None
 }
@@ -948,8 +967,12 @@ fn extract_experience_headline_raw(
 }
 
 pub(super) fn clean_headline_field(s: &str) -> String {
-    // Collapse all whitespace (tabs, NBSP, multiple spaces) first
-    let mut out = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Strip stray Markdown emphasis/code markers and collapse all whitespace (tabs, NBSP, multiple spaces)
+    let stripped: String = s
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_' | '`'))
+        .collect();
+    let mut out = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
 
     for _ in 0..3 {
         let trimmed = out
@@ -1052,9 +1075,24 @@ fn looks_like_date_range(s: &str) -> bool {
     has_month_or_year && has_sep
 }
 
+fn find_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let n_bytes = needle_lower.as_bytes();
+    if n_bytes.is_empty() || haystack.len() < n_bytes.len() {
+        return None;
+    }
+    haystack.char_indices().find_map(|(idx, _)| {
+        let rest = &haystack.as_bytes()[idx..];
+        if rest.len() >= n_bytes.len() && rest[..n_bytes.len()].eq_ignore_ascii_case(n_bytes) {
+            Some(idx)
+        } else {
+            None
+        }
+    })
+}
+
 pub(super) fn split_title_at_company(s: &str) -> Option<(String, String)> {
     for sep in [" at ", " @ "] {
-        if let Some(idx) = s.to_lowercase().find(sep) {
+        if let Some(idx) = find_ascii_ci(s, sep) {
             let left = s[..idx].trim().to_string();
             let right = s[idx + sep.len()..].trim().to_string();
             if !left.is_empty() && !right.is_empty() && left.len() <= 60 && right.len() <= 60 {
@@ -1162,4 +1200,48 @@ pub(super) fn looks_like_title(s: &str) -> bool {
             .split(|c: char| !c.is_alphanumeric())
             .any(|w| w == *tok)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_phone_does_not_swallow_after_pin_code() {
+        let text = "Address: Ahmedabad 392011 7096675217\nEmail: test@example.com";
+        assert_eq!(extract_phone(text).as_deref(), Some("7096675217"));
+    }
+
+    #[test]
+    fn extract_phone_handles_standard_and_spaced_formats() {
+        assert_eq!(
+            extract_phone("Mobile: +91 98765 43210").as_deref(),
+            Some("+91 98765 43210")
+        );
+        assert_eq!(
+            extract_phone("Phone: 8 8 8 8 5 8 5 6 9 5").as_deref(),
+            Some("8888585695")
+        );
+        assert_eq!(extract_phone("Tenure: 2015-2019"), None);
+    }
+
+    #[test]
+    fn clean_headline_field_strips_stray_markdown_markers() {
+        assert_eq!(
+            clean_headline_field("Executive-Equity advisor.*"),
+            "Executive-Equity advisor."
+        );
+        assert_eq!(
+            clean_headline_field("_**Senior `Backend` Engineer**_"),
+            "Senior Backend Engineer"
+        );
+    }
+
+    #[test]
+    fn split_title_at_company_handles_unicode_safely() {
+        assert_eq!(
+            split_title_at_company("İstanbul Lead at Acme Corp"),
+            Some(("İstanbul Lead".to_string(), "Acme Corp".to_string()))
+        );
+    }
 }

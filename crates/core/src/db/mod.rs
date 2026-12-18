@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::get_app_data_dir;
-use crate::services::resume::normalize_for_search;
+use crate::services::resume::{normalize_for_search, strip_markdown};
 use crate::services::skills::{
     normalize_tag_list_with_aliases, CustomSkillAlias, SkillCategory, SkillTaxonomy,
 };
@@ -261,7 +261,8 @@ impl Database {
         let full_name = format!("{} {}", first_name, last_name).trim().to_string();
         let norm_title = normalize_for_search(current_title.as_deref().unwrap_or(""));
         let norm_tags = normalize_for_search(tags.as_deref().unwrap_or(""));
-        let norm_resume = normalize_for_search(raw_resume_text.as_deref().unwrap_or(""));
+        let plain_resume = strip_markdown(raw_resume_text.as_deref().unwrap_or(""));
+        let norm_resume = normalize_for_search(&plain_resume);
 
         conn.execute(
             "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",

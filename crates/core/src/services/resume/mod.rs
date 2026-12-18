@@ -156,6 +156,72 @@ pub fn normalize_for_search(text: &str) -> String {
     s.into_owned()
 }
 
+/// Strip Markdown formatting to plain text for FTS indexing and metadata extraction.
+pub fn strip_markdown(input: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let mut out = String::with_capacity(input.len());
+    for event in Parser::new_ext(input, options) {
+        match event {
+            Event::Text(text) | Event::Code(text) => out.push_str(&text),
+            Event::SoftBreak | Event::HardBreak | Event::Rule => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                if !out.is_empty() && !out.ends_with('\n') && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            Event::End(TagEnd::TableCell) => {
+                if !out.is_empty() && !out.ends_with('\n') && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::Item
+                | TagEnd::BlockQuote(_)
+                | TagEnd::CodeBlock
+                | TagEnd::TableHead
+                | TagEnd::TableRow,
+            ) => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            _ => {}
+        }
+    }
+    clean_stray_markdown_markers(&out)
+}
+
+fn clean_stray_markdown_markers(input: &str) -> String {
+    let re_line_only = re!(r"(?m)^[ \t]*[*_]{1,3}[ \t]*$");
+    let re_line_leading = re!(r"(?m)^[ \t]*[*_]{1,3}[ \t]+");
+    let re_mid_standalone = re!(r"(?m)[ \t]+[*_]{1,3}([ \t]|$)");
+    let re_leading = re!(r#"(^|[\s(\["'])[*_]{1,3}([^\s*_])"#);
+    let re_trailing = re!(r#"([^\s*_])[*_]{1,3}($|[\s.,;:!?)\]"'])"#);
+    let re_multi_nl = re!(r"\n{2,}");
+
+    let s = re_line_only.replace_all(input, "");
+    let s = re_line_leading.replace_all(&s, "");
+    let s = re_mid_standalone.replace_all(&s, "$1");
+    let s = re_leading.replace_all(&s, "$1$2");
+    let s = re_trailing.replace_all(&s, "$1$2");
+    let s = re_multi_nl.replace_all(&s, "\n");
+    s.trim().to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OcrEngine {
@@ -220,3 +286,61 @@ pub use ingest::*;
 pub use location::*;
 pub use parse::*;
 pub use sections::*;
+
+#[cfg(test)]
+mod tests {
+    use super::strip_markdown;
+
+    #[test]
+    fn strip_markdown_headings_and_bold() {
+        let md = "### Senior Engineer\n\n**Acme Corp** — *2020 to Present*";
+        assert_eq!(strip_markdown(md), "Senior Engineer\nAcme Corp — 2020 to Present");
+    }
+
+    #[test]
+    fn strip_markdown_mailto_and_links() {
+        let md = "Contact: [jane@example.com](mailto:jane@example.com) | [Portfolio](https://example.com)";
+        assert_eq!(strip_markdown(md), "Contact: jane@example.com | Portfolio");
+    }
+
+    #[test]
+    fn strip_markdown_bullet_lists_and_code() {
+        let md = "- Built `Rust` services\n- Scaled FTS5 search\n- Led team of 5";
+        assert_eq!(
+            strip_markdown(md),
+            "Built Rust services\nScaled FTS5 search\nLed team of 5"
+        );
+    }
+
+    #[test]
+    fn strip_markdown_soft_and_hard_breaks() {
+        let md = "Line one\nLine two  \nLine three";
+        assert_eq!(strip_markdown(md), "Line one\nLine two\nLine three");
+    }
+
+    #[test]
+    fn strip_markdown_gfm_tables_and_strikethrough() {
+        let md = "\
+### Education
+
+| Course | Institution | Year |
+|---|---|---|
+| B.Tech CS | IIT Delhi | 2020 |
+| ~~Old Diploma~~ | State Tech | 2016 |
+
+Summary line";
+        assert_eq!(
+            strip_markdown(md),
+            "Education\nCourse Institution Year\nB.Tech CS IIT Delhi 2020\nOld Diploma State Tech 2016\nSummary line"
+        );
+    }
+
+    #[test]
+    fn strip_markdown_stray_markers_preserves_identifiers() {
+        let md = "**Unclosed bold\nUnopened bold**\n*stray italic and _under_\nContact: jane_doe@example.com | snake_case_id\nFoo * Bar\n**";
+        assert_eq!(
+            strip_markdown(md),
+            "Unclosed bold\nUnopened bold\nstray italic and under\nContact: jane_doe@example.com | snake_case_id\nFoo Bar"
+        );
+    }
+}

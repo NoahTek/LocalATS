@@ -37,6 +37,11 @@ pub(crate) struct ReparseCandidateBody {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct UpdateResumeTextRequest {
+    raw_text: String,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct CommitResumesBody {
     items: Vec<CommitResumeItem>,
     source: Option<String>,
@@ -77,6 +82,37 @@ pub(crate) async fn reparse_candidate_resume_handler(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(res))
+}
+
+pub(crate) async fn update_candidate_resume_text_handler(
+    State(state): State<ServerState>,
+    AxumPath((candidate_id, resume_id)): AxumPath<(i64, i64)>,
+    Json(body): Json<UpdateResumeTextRequest>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ats::CandidateDetails, (StatusCode, String)> {
+        let details = ats::get_candidate_details(&db, candidate_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Candidate not found".to_string()))?;
+        if !details.resumes.iter().any(|r| r.id == resume_id) {
+            return Err((
+                StatusCode::NOT_FOUND,
+                "Resume not found for candidate".to_string(),
+            ));
+        }
+
+        db.update_resume_raw_text(resume_id, &body.raw_text, "manual")
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+        let updated = ats::get_candidate_details(&db, candidate_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Candidate not found".to_string()))?;
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+
     Ok(Json(res))
 }
 

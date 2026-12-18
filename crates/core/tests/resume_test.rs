@@ -237,7 +237,7 @@ fn test_leading_initials_moved_to_last_name() {
 fn test_noisy_layout_pdf_names_from_testdata() {
     let cases = [
         ("Mani Ratnam Tyagi.pdf", "Mani", "Ratnam Tyagi"),
-        ("Naukri_ChandanManojZulya[2y_8m].pdf", "Chandan", "Zulya"),
+        ("Naukri_ChandanManojZulya[2y_8m].pdf", "Chandan", "Manoj Zulya"),
         ("Naukri_KumarPramodJagtap[4y_0m].pdf", "Kumar", "Jagtap"),
         ("Naukri_Kumaresh[1y_1m].pdf", "Kumaresh", "R"),
     ];

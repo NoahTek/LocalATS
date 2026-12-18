@@ -193,6 +193,8 @@ fn run_lit_batch_parse_dir(
         .arg("batch-parse")
         .arg(in_dir)
         .arg(out_dir)
+        .arg("--format")
+        .arg("markdown")
         .arg("--ocr-backend")
         .arg(backend)
         .arg("-q");
@@ -203,12 +205,15 @@ fn run_lit_batch_parse_dir(
 }
 
 fn read_combined_txt_dir(dir: &Path) -> Option<String> {
-    let txt_files = collect_sorted_files_with_ext(dir, "txt");
-    if txt_files.is_empty() {
+    let mut files = collect_sorted_files_with_ext(dir, "md");
+    if files.is_empty() {
+        files = collect_sorted_files_with_ext(dir, "txt");
+    }
+    if files.is_empty() {
         return None;
     }
     let mut combined = String::new();
-    for p in txt_files {
+    for p in files {
         if let Ok(page_txt) = fs::read_to_string(&p) {
             if !page_txt.trim().is_empty() {
                 if !combined.is_empty() {
@@ -277,32 +282,60 @@ pub(super) fn run_ocr_fallback_with_method(path: &Path, engine: OcrEngine) -> Op
     }
 }
 
+fn extract_pdf_oxide_markdown(path: &Path) -> Result<String> {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String> {
+        let doc = pdf_oxide::PdfDocument::open(path)
+            .with_context(|| format!("Failed to open PDF with pdf_oxide at {:?}", path))?;
+        let opts = pdf_oxide::converters::ConversionOptions {
+            reading_order_mode: pdf_oxide::converters::ReadingOrderMode::TopToBottomLeftToRight,
+            ..Default::default()
+        };
+        doc.to_markdown_all(&opts)
+            .with_context(|| format!("Failed to convert PDF to markdown with pdf_oxide at {:?}", path))
+    }));
+
+    match outcome {
+        Ok(res) => res,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            anyhow::bail!("pdf_oxide panicked while extracting {:?}: {}", path, msg);
+        }
+    }
+}
+
 fn extract_digital_pdf_text(path: &Path) -> (String, Option<anyhow::Error>) {
     let mut digital_text = String::new();
     let mut digital_err: Option<anyhow::Error> = None;
 
-    let mut pdftotext_cmd = std::process::Command::new("pdftotext");
-    if let Ok(output) = no_window(&mut pdftotext_cmd)
-        .arg("-layout")
-        .arg(path)
-        .arg("-")
-        .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            let cleaned = clean_extracted_text(&text);
+    match extract_pdf_oxide_markdown(path) {
+        Ok(raw) => {
+            let cleaned = clean_extracted_text(&raw);
             if !cleaned.trim().is_empty() {
                 digital_text = cleaned;
             }
         }
+        Err(e) => digital_err = Some(e),
     }
 
     if digital_text.is_empty() {
-        match pdf_extract::extract_text(path)
-            .with_context(|| format!("Failed to extract text from PDF at {:?}", path))
+        let mut pdftotext_cmd = std::process::Command::new("pdftotext");
+        if let Ok(output) = no_window(&mut pdftotext_cmd)
+            .arg("-layout")
+            .arg(path)
+            .arg("-")
+            .output()
         {
-            Ok(raw) => digital_text = clean_extracted_text(&raw),
-            Err(e) => digital_err = Some(e),
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let cleaned = clean_extracted_text(&text);
+                if !cleaned.trim().is_empty() {
+                    digital_text = cleaned;
+                }
+            }
         }
     }
 
@@ -330,7 +363,7 @@ fn finalize_pdf_with_digital_fallback(
 pub fn extract_text_from_pdf_with_method(path: &Path, ocr: OcrEngine) -> Result<(String, &'static str)> {
     let (digital_text, digital_err) = extract_digital_pdf_text(path);
 
-    if is_text_quality_sufficient(&digital_text) {
+    if is_text_quality_sufficient(&super::strip_markdown(&digital_text)) {
         return Ok((digital_text, "digital"));
     }
 
@@ -343,7 +376,7 @@ pub fn extract_text_from_pdf_with_ocr(path: &Path, ocr: OcrEngine) -> Result<Str
     extract_text_from_pdf_with_method(path, ocr).map(|(t, _)| t)
 }
 
-/// Extract clean text from a PDF file, preferring `pdftotext -layout` when available and falling back to `pdf_extract`.
+/// Extract clean text from a PDF file, preferring `pdf_oxide` markdown extraction and falling back to `pdftotext -layout`.
 pub fn extract_text_from_pdf(path: &Path) -> Result<String> {
     extract_text_from_pdf_with_ocr(path, OcrEngine::from_env())
 }
@@ -399,58 +432,491 @@ pub fn extract_text_from_docx(path: &Path) -> Result<String> {
     Ok(clean_extracted_text(&combined))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WordBlockKind {
+    Heading,
+    ListItem,
+    Paragraph,
+    Table,
+}
+
+#[derive(Debug)]
+struct StyledSpan {
+    text: String,
+    bold: bool,
+    italic: bool,
+}
+
+#[derive(Debug)]
+struct WordParaState {
+    p_depth: usize,
+    in_p_pr: bool,
+    heading_level: Option<u8>,
+    is_list_item: bool,
+    spans: Vec<StyledSpan>,
+}
+
+impl WordParaState {
+    fn new(p_depth: usize) -> Self {
+        Self {
+            p_depth,
+            in_p_pr: false,
+            heading_level: None,
+            is_list_item: false,
+            spans: Vec::new(),
+        }
+    }
+
+    fn push_text(&mut self, text: &str, bold: bool, italic: bool) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = self.spans.last_mut() {
+            if last.bold == bold && last.italic == italic {
+                last.text.push_str(text);
+                return;
+            }
+        }
+        self.spans.push(StyledSpan {
+            text: text.to_string(),
+            bold,
+            italic,
+        });
+    }
+
+    fn push_char(&mut self, ch: char, bold: bool, italic: bool) {
+        if let Some(last) = self.spans.last_mut() {
+            if last.bold == bold && last.italic == italic {
+                last.text.push(ch);
+                return;
+            }
+        }
+        let mut text = String::with_capacity(4);
+        text.push(ch);
+        self.spans.push(StyledSpan { text, bold, italic });
+    }
+
+    fn render_inline(&self) -> String {
+        let mut out = String::new();
+        for span in &self.spans {
+            append_styled_text(&mut out, &span.text, span.bold, span.italic);
+        }
+        out
+    }
+}
+
+#[derive(Debug)]
+struct WordRunState {
+    r_depth: usize,
+    in_r_pr: bool,
+    bold: bool,
+    italic: bool,
+}
+
+#[derive(Debug, Default)]
+struct WordTableState {
+    rows: Vec<Vec<String>>,
+    current_row: Option<Vec<String>>,
+    current_cell_paras: Option<Vec<String>>,
+}
+
+fn append_styled_text(out: &mut String, text: &str, bold: bool, italic: bool) {
+    if !bold && !italic {
+        out.push_str(text);
+        return;
+    }
+    let marker = match (bold, italic) {
+        (true, true) => "***",
+        (true, false) => "**",
+        (false, true) => "*",
+        (false, false) => unreachable!(),
+    };
+    let mut first = true;
+    for seg in text.split('\n') {
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        let trimmed = seg.trim();
+        if trimmed.is_empty() {
+            out.push_str(seg);
+            continue;
+        }
+        let lead_len = seg.len() - seg.trim_start().len();
+        let trail_start = seg.trim_end().len();
+        out.push_str(&seg[..lead_len]);
+        out.push_str(marker);
+        out.push_str(&seg[lead_len..trail_start]);
+        out.push_str(marker);
+        out.push_str(&seg[trail_start..]);
+    }
+}
+
+fn get_w_val_attr(e: &quick_xml::events::BytesStart<'_>) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        if attr.key.local_name().as_ref() == "val" {
+            if let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
+                return Some(val.into_owned());
+            }
+        }
+    }
+    None
+}
+
+fn is_word_toggle_on(e: &quick_xml::events::BytesStart<'_>) -> bool {
+    match get_w_val_attr(e) {
+        Some(v) => {
+            let lower = v.trim().to_ascii_lowercase();
+            lower != "0" && lower != "false" && lower != "off"
+        }
+        None => true,
+    }
+}
+
+fn parse_heading_level(val: &str) -> Option<u8> {
+    let norm: String = val
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match norm.as_str() {
+        "title" | "heading1" | "h1" => Some(1),
+        "heading2" | "h2" => Some(2),
+        "heading3" | "h3" => Some(3),
+        _ => None,
+    }
+}
+
+fn push_word_block(
+    out: &mut String,
+    prev: &mut Option<WordBlockKind>,
+    kind: WordBlockKind,
+    text: &str,
+) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(prev_kind) = *prev {
+        let needs_blank_line = matches!(kind, WordBlockKind::Table | WordBlockKind::Heading)
+            || matches!(prev_kind, WordBlockKind::Table)
+            || (prev_kind == WordBlockKind::ListItem && kind != WordBlockKind::ListItem);
+        out.push_str(if needs_blank_line { "\n\n" } else { "\n" });
+    }
+    out.push_str(text);
+    *prev = Some(kind);
+}
+
+fn format_gfm_table(rows: Vec<Vec<String>>) -> Option<String> {
+    let non_empty_rows: Vec<Vec<String>> = rows
+        .into_iter()
+        .filter(|row| row.iter().any(|cell| !cell.is_empty()))
+        .collect();
+    let num_cols = non_empty_rows.iter().map(Vec::len).max().unwrap_or(0);
+    if num_cols == 0 {
+        return None;
+    }
+
+    let mut out = String::new();
+    for (idx, row) in non_empty_rows.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push('|');
+        for col in 0..num_cols {
+            let cell = row.get(col).map(String::as_str).unwrap_or("");
+            out.push(' ');
+            out.push_str(cell);
+            out.push(' ');
+            out.push('|');
+        }
+        if idx == 0 {
+            out.push('\n');
+            out.push('|');
+            for _ in 0..num_cols {
+                out.push_str("---|");
+            }
+        }
+    }
+    Some(out)
+}
+
+fn apply_word_prop_tag(
+    e: &quick_xml::events::BytesStart<'_>,
+    local_name: &str,
+    para_stack: &mut [WordParaState],
+    run_stack: &mut [WordRunState],
+) {
+    match local_name {
+        "pStyle" => {
+            if let Some(para) = para_stack.last_mut().filter(|p| p.in_p_pr) {
+                if let Some(val) = get_w_val_attr(e) {
+                    para.heading_level = parse_heading_level(&val);
+                }
+            }
+        }
+        "numPr" => {
+            if let Some(para) = para_stack.last_mut().filter(|p| p.in_p_pr) {
+                para.is_list_item = true;
+            }
+        }
+        "b" => {
+            if let Some(run) = run_stack.last_mut().filter(|r| r.in_r_pr) {
+                run.bold = is_word_toggle_on(e);
+            }
+        }
+        "i" => {
+            if let Some(run) = run_stack.last_mut().filter(|r| r.in_r_pr) {
+                run.italic = is_word_toggle_on(e);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
     let mut reader = Reader::from_reader(xml_bytes);
     reader.config_mut().trim_text(false);
 
     let mut out = String::new();
+    let mut prev_block: Option<WordBlockKind> = None;
+    let mut depth = 0usize;
     let mut in_text_node = false;
+    let mut table_stack: Vec<WordTableState> = Vec::new();
+    let mut para_stack: Vec<WordParaState> = Vec::new();
+    let mut run_stack: Vec<WordRunState> = Vec::new();
     let mut buf = Vec::new();
 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
+                depth += 1;
                 let name = e.local_name();
-                if name.as_ref() == "t" || name.as_ref() == "delText" {
-                    in_text_node = true;
+                match name.as_ref() {
+                    "tbl" => table_stack.push(WordTableState::default()),
+                    "tr" => {
+                        if let Some(tbl) = table_stack.last_mut() {
+                            tbl.current_row = Some(Vec::new());
+                        }
+                    }
+                    "tc" => {
+                        if let Some(tbl) = table_stack.last_mut() {
+                            tbl.current_cell_paras = Some(Vec::new());
+                        }
+                    }
+                    "p" => para_stack.push(WordParaState::new(depth)),
+                    "pPr" => {
+                        if let Some(para) = para_stack.last_mut() {
+                            if depth == para.p_depth + 1 {
+                                para.in_p_pr = true;
+                            }
+                        }
+                    }
+                    "r" => run_stack.push(WordRunState {
+                        r_depth: depth,
+                        in_r_pr: false,
+                        bold: false,
+                        italic: false,
+                    }),
+                    "rPr" => {
+                        if let Some(run) = run_stack.last_mut() {
+                            if depth == run.r_depth + 1 {
+                                run.in_r_pr = true;
+                            }
+                        }
+                    }
+                    "t" | "delText" => in_text_node = true,
+                    other => apply_word_prop_tag(e, other, &mut para_stack, &mut run_stack),
                 }
             }
             Ok(Event::Empty(ref e)) => {
                 let name = e.local_name();
-                if name.as_ref() == "br" || name.as_ref() == "cr" {
-                    out.push('\n');
-                } else if name.as_ref() == "tab" {
-                    out.push('\t');
+                match name.as_ref() {
+                    "br" | "cr" => {
+                        if let Some(para) = para_stack.last_mut() {
+                            para.push_char('\n', false, false);
+                        } else {
+                            out.push('\n');
+                        }
+                    }
+                    "tab" => {
+                        if let Some(para) = para_stack.last_mut() {
+                            let ch = if table_stack.is_empty() { '\t' } else { ' ' };
+                            para.push_char(ch, false, false);
+                        } else {
+                            out.push('\t');
+                        }
+                    }
+                    other => apply_word_prop_tag(e, other, &mut para_stack, &mut run_stack),
                 }
             }
             Ok(Event::End(ref e)) => {
                 let name = e.local_name();
-                if name.as_ref() == "t" || name.as_ref() == "delText" {
-                    in_text_node = false;
-                } else if name.as_ref() == "p" || name.as_ref() == "tr" {
-                    if !out.ends_with('\n') {
-                        out.push('\n');
+                match name.as_ref() {
+                    "t" | "delText" => in_text_node = false,
+                    "rPr" => {
+                        if let Some(run) = run_stack.last_mut() {
+                            if depth == run.r_depth + 1 {
+                                run.in_r_pr = false;
+                            }
+                        }
                     }
-                } else if name.as_ref() == "tc"
-                    && !out.ends_with('\t') && !out.ends_with('\n') {
-                        out.push(' ');
+                    "r" => {
+                        if let Some(run) = run_stack.last() {
+                            if depth == run.r_depth {
+                                run_stack.pop();
+                            }
+                        }
                     }
+                    "pPr" => {
+                        if let Some(para) = para_stack.last_mut() {
+                            if depth == para.p_depth + 1 {
+                                para.in_p_pr = false;
+                            }
+                        }
+                    }
+                    "p" => {
+                        if let Some(para) = para_stack.pop() {
+                            let inline = para.render_inline();
+                            let trimmed = inline.trim();
+                            if !trimmed.is_empty() {
+                                if let Some(outer) = para_stack.last_mut() {
+                                    if !outer.spans.is_empty() {
+                                        outer.push_char(' ', false, false);
+                                    }
+                                    outer.push_text(trimmed, false, false);
+                                } else if let Some(cell_paras) = table_stack
+                                    .last_mut()
+                                    .and_then(|t| t.current_cell_paras.as_mut())
+                                {
+                                    let single_line =
+                                        trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+                                    if !single_line.is_empty() {
+                                        cell_paras.push(single_line);
+                                    }
+                                } else if let Some(level) = para.heading_level {
+                                    let prefix = match level {
+                                        1 => "# ",
+                                        2 => "## ",
+                                        _ => "### ",
+                                    };
+                                    let single_line =
+                                        trimmed.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
+                                    push_word_block(
+                                        &mut out,
+                                        &mut prev_block,
+                                        WordBlockKind::Heading,
+                                        &format!("{prefix}{single_line}"),
+                                    );
+                                } else if para.is_list_item {
+                                    let single_line =
+                                        trimmed.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
+                                    push_word_block(
+                                        &mut out,
+                                        &mut prev_block,
+                                        WordBlockKind::ListItem,
+                                        &format!("- {single_line}"),
+                                    );
+                                } else {
+                                    push_word_block(
+                                        &mut out,
+                                        &mut prev_block,
+                                        WordBlockKind::Paragraph,
+                                        trimmed,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "tc" => {
+                        if let Some(tbl) = table_stack.last_mut() {
+                            if let Some(paras) = tbl.current_cell_paras.take() {
+                                let cell = paras.join(" ").replace('|', "\\|");
+                                if let Some(row) = tbl.current_row.as_mut() {
+                                    row.push(cell);
+                                }
+                            }
+                        }
+                    }
+                    "tr" => {
+                        if let Some(tbl) = table_stack.last_mut() {
+                            if let Some(row) = tbl.current_row.take() {
+                                if !row.is_empty() {
+                                    tbl.rows.push(row);
+                                }
+                            }
+                        }
+                    }
+                    "tbl" => {
+                        if let Some(tbl) = table_stack.pop() {
+                            if let Some(outer_cell_paras) = table_stack
+                                .last_mut()
+                                .and_then(|t| t.current_cell_paras.as_mut())
+                            {
+                                for row in tbl.rows {
+                                    let line = row
+                                        .into_iter()
+                                        .filter(|c| !c.is_empty())
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
+                                    if !line.is_empty() {
+                                        outer_cell_paras.push(line);
+                                    }
+                                }
+                            } else if let Some(md_table) = format_gfm_table(tbl.rows) {
+                                push_word_block(
+                                    &mut out,
+                                    &mut prev_block,
+                                    WordBlockKind::Table,
+                                    &md_table,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                depth = depth.saturating_sub(1);
             }
             Ok(Event::Text(e)) => {
                 if in_text_node {
-                    out.push_str(&e.xml10_content());
+                    let text = e.xml10_content();
+                    let (bold, italic) = run_stack
+                        .last()
+                        .map(|r| (r.bold, r.italic))
+                        .unwrap_or((false, false));
+                    if let Some(para) = para_stack.last_mut() {
+                        para.push_text(&text, bold, italic);
+                    } else {
+                        out.push_str(&text);
+                    }
                 }
             }
             Ok(Event::GeneralRef(e)) => {
                 if in_text_node {
                     if let Some(ch) = resolve_xml_entity(e.as_ref()) {
-                        out.push(ch);
+                        let (bold, italic) = run_stack
+                            .last()
+                            .map(|r| (r.bold, r.italic))
+                            .unwrap_or((false, false));
+                        if let Some(para) = para_stack.last_mut() {
+                            para.push_char(ch, bold, italic);
+                        } else {
+                            out.push(ch);
+                        }
                     }
                 }
             }
             Ok(Event::CData(e)) => {
                 if in_text_node {
-                    out.push_str(e.as_ref());
+                    let text = e.as_ref();
+                    let (bold, italic) = run_stack
+                        .last()
+                        .map(|r| (r.bold, r.italic))
+                        .unwrap_or((false, false));
+                    if let Some(para) = para_stack.last_mut() {
+                        para.push_text(text, bold, italic);
+                    } else {
+                        out.push_str(text);
+                    }
                 }
             }
             Ok(Event::Eof) => break,
@@ -821,7 +1287,7 @@ pub fn extract_texts_batch_with_method(
     for (idx, &path) in paths.iter().enumerate() {
         if use_batch_ocr && is_pdf_file(path) {
             let (digital_text, digital_err) = extract_digital_pdf_text(path);
-            if is_text_quality_sufficient(&digital_text) {
+            if is_text_quality_sufficient(&super::strip_markdown(&digital_text)) {
                 results[idx] = Some(Ok((digital_text, "digital")));
             } else {
                 pending_pdfs.push(PendingPdf {
@@ -994,4 +1460,106 @@ pub(super) fn has_usable_resume_text(text: &str) -> bool {
     }
     let alnum: usize = text.chars().filter(|c| c.is_alphanumeric()).count();
     alnum >= 40 && (alnum * 100 / visible) >= 50
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_text_from_word_xml;
+    use crate::services::resume::strip_markdown;
+
+    #[test]
+    fn word_xml_headings_emphasis_and_lists_emit_clean_markdown() {
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Title"/></w:pPr>
+      <w:r><w:t>Jane Doe</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading 1"/></w:pPr>
+      <w:r><w:t>   </w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="heading 2"/></w:pPr>
+      <w:r><w:t>Experience</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading3"/><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr>
+      <w:r><w:t>Acme Corp</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:rPr><w:b/></w:rPr><w:t>Senior </w:t></w:r>
+      <w:r><w:rPr><w:b w:val="1"/></w:rPr><w:t>Engineer </w:t></w:r>
+      <w:r><w:rPr><w:b w:val="0"/><w:i/></w:rPr><w:t>2020-2024</w:t></w:r>
+      <w:r><w:rPr><w:b/><w:i w:val="false"/></w:rPr><w:t>   </w:t></w:r>
+      <w:r><w:t>Remote</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr>
+      <w:r><w:t>Built </w:t></w:r>
+      <w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>Rust</w:t></w:r>
+      <w:r><w:t> APIs</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr>
+      <w:r><w:t>Scaled FTS5 search</w:t></w:r>
+    </w:p>
+    <w:p><w:r><w:t>Summary paragraph</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+
+        let md = extract_text_from_word_xml(xml).unwrap();
+        assert_eq!(
+            md,
+            "# Jane Doe\n\n## Experience\n\n### Acme Corp\n**Senior Engineer** *2020-2024*   Remote\n- Built ***Rust*** APIs\n- Scaled FTS5 search\n\nSummary paragraph"
+        );
+        assert!(!md.contains("****"));
+        assert!(!md.contains("** **"));
+
+        let stripped = strip_markdown(&md);
+        assert_eq!(
+            stripped,
+            "Jane Doe\nExperience\nAcme Corp\nSenior Engineer 2020-2024   Remote\nBuilt Rust APIs\nScaled FTS5 search\nSummary paragraph"
+        );
+    }
+
+    #[test]
+    fn word_xml_tables_emit_gfm_and_join_multiparagraph_cells() {
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Education</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Degree</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Details</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>B.Tech | CS</w:t></w:r></w:p></w:tc>
+        <w:tc>
+          <w:p><w:r><w:t>IIT Delhi</w:t></w:r></w:p>
+          <w:p><w:r><w:t>2016 - 2020</w:t></w:r></w:p>
+        </w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p/></w:tc>
+        <w:tc><w:p/></w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:p><w:r><w:t>End</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+
+        let md = extract_text_from_word_xml(xml).unwrap();
+        assert_eq!(
+            md,
+            "## Education\n\n| **Degree** | **Details** |\n|---|---|\n| B.Tech \\| CS | IIT Delhi 2016 - 2020 |\n\nEnd"
+        );
+        let stripped = strip_markdown(&md);
+        assert_eq!(
+            stripped,
+            "Education\nDegree Details\nB.Tech | CS IIT Delhi 2016 - 2020\nEnd"
+        );
+    }
 }

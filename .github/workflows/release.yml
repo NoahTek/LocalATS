@@ -16,6 +16,7 @@ on:
           - msi
           - deb
           - rpm
+          - appimage
   push:
     tags:
       - 'v*'
@@ -39,6 +40,11 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -71,7 +77,7 @@ jobs:
             target/release/bundle/msi/*.msi.sig
 
   build-linux:
-    if: github.event_name == 'push' || contains(fromJSON('["all", "linux", "deb", "rpm"]'), inputs.target)
+    if: github.event_name == 'push' || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -89,6 +95,11 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -101,10 +112,10 @@ jobs:
         id: args
         shell: bash
         run: |
-          if [[ "${{ inputs.target }}" == "deb" || "${{ inputs.target }}" == "rpm" ]]; then
+          if [[ "${{ inputs.target }}" == "deb" || "${{ inputs.target }}" == "rpm" || "${{ inputs.target }}" == "appimage" ]]; then
             echo "value=--bundles ${{ inputs.target }}" >> "$GITHUB_OUTPUT"
           else
-            echo "value=--bundles deb,rpm" >> "$GITHUB_OUTPUT"
+            echo "value=--bundles deb,rpm,appimage" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build & sign Tauri app
@@ -123,6 +134,8 @@ jobs:
             target/release/bundle/deb/*.deb.sig
             target/release/bundle/rpm/*.rpm
             target/release/bundle/rpm/*.rpm.sig
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/appimage/*.AppImage.sig
 
   create-release:
     needs: [build-windows, build-linux]
@@ -217,10 +230,11 @@ jobs:
             }
             addPlatform("linux-x86_64-deb", ".deb");
             addPlatform("linux-x86_64-rpm", ".rpm");
+            addPlatform("linux-x86_64-appimage", ".AppImage");
 
             fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2));
             console.log("Generated latest.json:", JSON.stringify(manifest, null, 2));
           ' "$VERSION"
 
-          mapfile -t ASSETS < <(find dist-artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.sig" \))
+          mapfile -t ASSETS < <(find dist-artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.sig" \))
           gh release upload "$TAG" "${ASSETS[@]}" latest.json --clobber

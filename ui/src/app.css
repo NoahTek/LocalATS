@@ -52,6 +52,41 @@ input[type="checkbox"] {
   accent-color: var(--color-blue);
 }
 
+@layer base {
+  /* Standard rules only where ::-webkit-scrollbar is unsupported (Firefox),
+     so Chromium/WebView2 (121+) and Safari/WKWebView (18.2+) keep the pill + hover styles. */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--color-surface-2) transparent;
+    }
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--color-surface-2);
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-overlay-0);
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
 :where(button, a, [role="button"], [tabindex]:not([tabindex="-1"]), input[type="checkbox"], input[type="radio"]):focus-visible {
   outline: 1.5px solid color-mix(in srgb, var(--color-blue) 75%, transparent);
   outline-offset: 1px;

@@ -1,6 +1,6 @@
 import type { Update } from "@tauri-apps/plugin-updater";
-import { isTauri, tauriInvoke } from "./client";
-import type { UpdateCheckResult, UpdateProgress } from "./types";
+import { isTauri, tauriInvoke } from "./client.ts";
+import type { UpdateCheckResult, UpdateProgress } from "./types.ts";
 
 const RELEASES_PAGE_URL = "https://github.com/NoahTek/LocalATS/releases";
 const GITHUB_LATEST_API_URL = "https://api.github.com/repos/NoahTek/LocalATS/releases/latest";

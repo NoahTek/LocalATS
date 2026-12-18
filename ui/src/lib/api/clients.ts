@@ -1,5 +1,5 @@
-import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client";
-import type { Client, ClientNote, NewClient, UpdateClient } from "./types";
+import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client.ts";
+import type { Client, ClientNote, NewClient, UpdateClient } from "./types.ts";
 
 export const clientsApi = {
   listClients: () =>

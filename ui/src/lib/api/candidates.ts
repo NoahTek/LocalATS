@@ -1,4 +1,4 @@
-import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client";
+import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client.ts";
 import type {
   CandidateDetails,
   CandidateNote,
@@ -8,7 +8,7 @@ import type {
   NewCandidateProfile,
   TagRecord,
   UpdateCandidateProfile,
-} from "./types";
+} from "./types.ts";
 
 export const candidatesApi = {
   listCandidates: (sourceFilter?: string | null) => {

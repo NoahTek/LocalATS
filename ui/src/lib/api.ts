@@ -1,12 +1,12 @@
-import { calendarApi } from "./api/calendar";
-import { candidatesApi } from "./api/candidates";
-import { clientsApi } from "./api/clients";
-import { jobsApi } from "./api/jobs";
-import { resumesApi } from "./api/resumes";
-import { updaterApi } from "./api/updater";
+import { calendarApi } from "./api/calendar.ts";
+import { candidatesApi } from "./api/candidates.ts";
+import { clientsApi } from "./api/clients.ts";
+import { jobsApi } from "./api/jobs.ts";
+import { resumesApi } from "./api/resumes.ts";
+import { updaterApi } from "./api/updater.ts";
 
-export { isTauri } from "./api/client";
-export * from "./api/types";
+export { isTauri } from "./api/client.ts";
+export * from "./api/types.ts";
 
 export const api = {
   ...clientsApi,

@@ -1,4 +1,4 @@
-import { isTauri, tauriInvoke } from "./api/client";
+import { isTauri, tauriInvoke } from "./api/client.ts";
 
 export interface SaveTextFileOptions {
   contents: string;

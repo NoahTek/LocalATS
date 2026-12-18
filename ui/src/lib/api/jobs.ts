@@ -1,4 +1,4 @@
-import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client";
+import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client.ts";
 import type {
   Job,
   JobApplication,
@@ -10,7 +10,7 @@ import type {
   PipelineStage,
   UpdateJob,
   UpdateJobPipeline,
-} from "./types";
+} from "./types.ts";
 
 export const jobsApi = {
   listJobs: (clientId?: number | null) => {

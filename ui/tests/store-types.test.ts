@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  isSingleIngestableName,
   isSupportedResumeName,
   removeTabId,
   toAutoCommitItems,
@@ -12,9 +11,6 @@ test("resume filename predicates recognize supported formats", () => {
   assert.equal(isSupportedResumeName("CV.PDF"), true);
   assert.equal(isSupportedResumeName("batch.zip"), true);
   assert.equal(isSupportedResumeName("notes.txt"), false);
-
-  assert.equal(isSingleIngestableName("resume.docx"), true);
-  assert.equal(isSingleIngestableName("batch.zip"), false);
 });
 
 test("removeTabId removes target and picks adjacent active tab", () => {

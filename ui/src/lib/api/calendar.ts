@@ -1,11 +1,11 @@
-import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client";
+import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client.ts";
 import type {
   CalendarEventFilter,
   CalendarEventItem,
   EventNote,
   NewCalendarEvent,
   UpdateCalendarEvent,
-} from "./types";
+} from "./types.ts";
 
 export const calendarApi = {
   listCalendarEvents: (filter?: CalendarEventFilter) => {

@@ -1,4 +1,4 @@
-import { apiFetch, apiJson, isTauri, tauriInvoke, toResumeFormData } from "./client";
+import { apiFetch, apiJson, isTauri, tauriInvoke, toResumeFormData } from "./client.ts";
 import type {
   CandidateDetails,
   CandidateResume,
@@ -6,7 +6,7 @@ import type {
   CommitResumeItem,
   PreviewIngestResult,
   ResumePreviewItem,
-} from "./types";
+} from "./types.ts";
 
 export const resumesApi = {
   previewIngestResumes: (paths: string[]) => {

@@ -1,5 +1,5 @@
-import { isTauri, type CalendarEventItem } from "./api";
-import { saveTextFile } from "./download";
+import { isTauri, type CalendarEventItem } from "./api.ts";
+import { saveTextFile } from "./download.ts";
 
 function formatIcsUtc(iso: string): string {
   const d = new Date(iso);

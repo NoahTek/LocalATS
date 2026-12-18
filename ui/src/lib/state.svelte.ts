@@ -39,8 +39,10 @@ import * as calendarStore from "./store/calendar";
 import * as clientStore from "./store/clients";
 import * as ingestStore from "./store/ingest";
 import * as jobStore from "./store/jobs";
+import * as modalStore from "./store/modals";
 import * as tabStore from "./store/tabs";
 import * as talentStore from "./store/talent";
+import { readBoolPref, UI_PREF_KEYS, writeBoolPref } from "./store/uiPrefs";
 
 export type {
   AppTab,
@@ -145,25 +147,15 @@ class AtsStore {
   sidebarCollapsed = $state(typeof window !== "undefined" ? window.innerWidth < 1024 : false);
   inspectorCollapsed = $state(true);
   inspectorMaximized = $state(false);
-  showCollapsedInspectorTabs = $state(
-    typeof localStorage !== "undefined"
-      ? localStorage.getItem("localats.showCollapsedInspectorTabs") !== "false"
-      : true
-  );
-  clientsPanelCollapsed = $state(
-    typeof localStorage !== "undefined"
-      ? localStorage.getItem("localats.clientsPanelCollapsed") === "true"
-      : false
-  );
+  showCollapsedInspectorTabs = $state(readBoolPref(UI_PREF_KEYS.showCollapsedInspectorTabs, true));
+  clientsPanelCollapsed = $state(readBoolPref(UI_PREF_KEYS.clientsPanelCollapsed, false));
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   fileInputEl: HTMLInputElement | null = null;
 
   setShowCollapsedInspectorTabs(value: boolean) {
     this.showCollapsedInspectorTabs = value;
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem("localats.showCollapsedInspectorTabs", String(value));
-    }
+    writeBoolPref(UI_PREF_KEYS.showCollapsedInspectorTabs, value);
   }
 
   toggleSidebar() {
@@ -189,9 +181,7 @@ class AtsStore {
 
   toggleClientsPanel() {
     this.clientsPanelCollapsed = !this.clientsPanelCollapsed;
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem("localats.clientsPanelCollapsed", String(this.clientsPanelCollapsed));
-    }
+    writeBoolPref(UI_PREF_KEYS.clientsPanelCollapsed, this.clientsPanelCollapsed);
   }
 
   selectTab(tab: AppTab) {
@@ -606,53 +596,39 @@ class AtsStore {
 
   // Modals
   openCandidateModal(candidate?: CandidateProfile) {
-    this.candidateModal = { candidate };
+    modalStore.openCandidateModal(this, candidate);
   }
 
   async openCandidateEditModal(candidateId: number) {
-    const cached =
-      this.candidateDetailsCache[candidateId]?.profile ??
-      this.talentPool.find((c) => c.id === candidateId);
-    if (cached) {
-      this.openCandidateModal(cached);
-      return;
-    }
-    const details = await api.getCandidateDetails(candidateId);
-    if (details) {
-      this.candidateDetailsCache = {
-        ...this.candidateDetailsCache,
-        [candidateId]: details,
-      };
-      this.openCandidateModal(details.profile);
-    }
+    await modalStore.openCandidateEditModal(this, candidateId);
   }
 
   closeCandidateModal() {
-    this.candidateModal = null;
+    modalStore.closeCandidateModal(this);
   }
 
   openClientModal(client?: Client) {
-    this.clientModal = { client };
+    modalStore.openClientModal(this, client);
   }
 
   closeClientModal() {
-    this.clientModal = null;
+    modalStore.closeClientModal(this);
   }
 
   openJobModal(opts: { job?: Job; defaultClientId?: number } = {}) {
-    this.jobModal = opts;
+    modalStore.openJobModal(this, opts);
   }
 
   closeJobModal() {
-    this.jobModal = null;
+    modalStore.closeJobModal(this);
   }
 
   openCalendarEventModal(initial: CalendarModalState = {}) {
-    this.calendarModal = initial;
+    modalStore.openCalendarEventModal(this, initial);
   }
 
   closeCalendarEventModal() {
-    this.calendarModal = null;
+    modalStore.closeCalendarEventModal(this);
   }
 
   bumpCalendarRefresh() {

@@ -9,7 +9,6 @@
     Loader2,
     Pencil,
     RotateCw,
-    Save,
     Search,
     Trash2,
     X,
@@ -18,7 +17,13 @@
   import { marked } from "marked";
   import type { CandidateResume } from "../lib/api";
   import { ats } from "../lib/state.svelte";
+  import {
+    ACTIVE_MATCH_CLASS,
+    INACTIVE_MATCH_CLASS,
+    highlightSanitizedCvHtml,
+  } from "../lib/utils/cvHighlight";
   import Select from "./Select.svelte";
+  import TalentCvEditor from "./TalentCvEditor.svelte";
 
   interface Props {
     candidateId: number;
@@ -36,54 +41,11 @@
   let reparsingCv = $state(false);
   let reparseEngine = $state("ocria-nano");
   let isEditing = $state(false);
-  let draftText = $state("");
-  let savingCv = $state(false);
-
-  const INACTIVE_MATCH_CLASS = "rounded-xs px-0.5 bg-yellow/30 text-yellow";
-  const ACTIVE_MATCH_CLASS = "rounded-xs px-0.5 bg-peach font-bold text-on-accent";
 
   const activeResume = $derived(resumes[selectedResumeIndex] ?? resumes[0] ?? null);
   const effectiveCvQuery = $derived(
     cvSearchOverride !== null ? cvSearchOverride : ats.searchQuery
   );
-
-  function buildCvHighlightRegex(query: string): RegExp | null {
-    const patterns: string[] = [];
-    let rest = query.trim();
-
-    while (rest.length > 0) {
-      if (rest.startsWith('"')) {
-        const closeIdx = rest.indexOf('"', 1);
-        if (closeIdx !== -1) {
-          const phraseWords = rest
-            .slice(1, closeIdx)
-            .trim()
-            .split(/\s+/)
-            .filter((w) => w.length > 0)
-            .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-          if (phraseWords.length > 0) {
-            patterns.push(phraseWords.join("\\s+"));
-          }
-          rest = rest.slice(closeIdx + 1).trimStart();
-          continue;
-        }
-        rest = rest.slice(1).trimStart();
-        continue;
-      }
-
-      const nextQuote = rest.indexOf('"');
-      const unquoted = nextQuote === -1 ? rest : rest.slice(0, nextQuote);
-      for (const tok of unquoted.trim().split(/\s+/)) {
-        if (tok.length > 0) {
-          patterns.push(tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-        }
-      }
-      rest = nextQuote === -1 ? "" : rest.slice(nextQuote).trimStart();
-    }
-
-    if (patterns.length === 0) return null;
-    return new RegExp(`(${patterns.join("|")})`, "gi");
-  }
 
   const sanitizedCvHtml = $derived.by(() => {
     const raw = activeResume?.raw_text || "";
@@ -92,71 +54,9 @@
     return DOMPurify.sanitize(parsedHtml);
   });
 
-  const cvHighlightResult = $derived.by(() => {
-    if (!sanitizedCvHtml) {
-      return { html: "", total: 0 };
-    }
-    const re = buildCvHighlightRegex(effectiveCvQuery);
-    if (!re || typeof document === "undefined") {
-      return { html: sanitizedCvHtml, total: 0 };
-    }
-
-    const template = document.createElement("template");
-    template.innerHTML = sanitizedCvHtml;
-
-    const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const parentTag = node.parentElement?.tagName;
-        if (parentTag === "SCRIPT" || parentTag === "STYLE") {
-          return NodeFilter.FILTER_REJECT;
-        }
-        return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-      },
-    });
-
-    const textNodes: Text[] = [];
-    while (walker.nextNode()) {
-      textNodes.push(walker.currentNode as Text);
-    }
-
-    let count = 0;
-    for (const textNode of textNodes) {
-      const text = textNode.nodeValue ?? "";
-      re.lastIndex = 0;
-      let last = 0;
-      let m: RegExpExecArray | null;
-      let fragment: DocumentFragment | null = null;
-
-      while ((m = re.exec(text)) !== null) {
-        if (m[0].length === 0) {
-          re.lastIndex++;
-          continue;
-        }
-        if (!fragment) {
-          fragment = document.createDocumentFragment();
-        }
-        if (m.index > last) {
-          fragment.appendChild(document.createTextNode(text.slice(last, m.index)));
-        }
-        const mark = document.createElement("mark");
-        mark.dataset.cvMatchIdx = String(count);
-        mark.className = INACTIVE_MATCH_CLASS;
-        mark.textContent = m[0];
-        fragment.appendChild(mark);
-        count++;
-        last = re.lastIndex;
-      }
-
-      if (fragment) {
-        if (last < text.length) {
-          fragment.appendChild(document.createTextNode(text.slice(last)));
-        }
-        textNode.replaceWith(fragment);
-      }
-    }
-
-    return { html: template.innerHTML, total: count };
-  });
+  const cvHighlightResult = $derived(
+    highlightSanitizedCvHtml(sanitizedCvHtml, effectiveCvQuery)
+  );
 
   $effect(() => {
     void candidateId;
@@ -171,8 +71,6 @@
     void candidateId;
     void activeResume?.id;
     isEditing = false;
-    draftText = activeResume?.raw_text ?? "";
-    savingCv = false;
   });
 
   $effect(() => {
@@ -227,36 +125,8 @@
     }
   }
 
-  function enterEditMode() {
-    draftText = activeResume?.raw_text ?? "";
-    isEditing = true;
-  }
-
-  function cancelEdit() {
-    draftText = activeResume?.raw_text ?? "";
-    isEditing = false;
-  }
-
   function toggleEditMode() {
-    if (isEditing) {
-      cancelEdit();
-    } else {
-      enterEditMode();
-    }
-  }
-
-  async function saveCvText() {
-    if (!activeResume || savingCv) return;
-    savingCv = true;
-    try {
-      await ats.updateCandidateResumeText(candidateId, activeResume.id, draftText);
-      isEditing = false;
-      ats.showNotice("success", `Updated ${activeResume.file_name}.`);
-    } catch (e) {
-      ats.showNotice("error", `Failed to save CV text: ${String(e)}`);
-    } finally {
-      savingCv = false;
-    }
+    isEditing = !isEditing;
   }
 
   async function reparseActiveCv() {
@@ -414,38 +284,12 @@
     </div>
 
     {#if isEditing}
-      <div class="flex flex-col gap-2">
-        <textarea
-          bind:value={draftText}
-          rows={18}
-          placeholder="Enter resume markdown or plain text..."
-          class="max-h-[calc(100vh-360px)] min-h-[260px] w-full resize-y rounded-lg border border-surface-1 bg-base p-3 font-mono text-xs leading-relaxed text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        ></textarea>
-        <div class="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={savingCv}
-            onclick={cancelEdit}
-            class="inline-flex cursor-pointer items-center gap-1 rounded border border-surface-1 bg-base px-2.5 py-1 text-xs text-subtext-0 hover:text-text disabled:opacity-50"
-          >
-            <X class="size-3.5" />
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={savingCv}
-            onclick={() => void saveCvText()}
-            class="inline-flex cursor-pointer items-center gap-1 rounded bg-blue px-3 py-1 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
-          >
-            {#if savingCv}
-              <Loader2 class="size-3.5 animate-spin" />
-            {:else}
-              <Save class="size-3.5" />
-            {/if}
-            Save
-          </button>
-        </div>
-      </div>
+      <TalentCvEditor
+        {candidateId}
+        resume={activeResume}
+        onCancel={() => (isEditing = false)}
+        onSaved={() => (isEditing = false)}
+      />
     {:else}
       <!-- In-CV Keyword Search & Highlight Bar -->
       <div class="flex items-center gap-1.5 rounded-md border border-surface-0 bg-base px-2.5 py-1.5 text-xs">

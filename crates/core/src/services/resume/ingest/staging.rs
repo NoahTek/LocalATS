@@ -1,0 +1,298 @@
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Context, Result};
+use uuid::Uuid;
+
+use crate::db::Database;
+use crate::get_app_data_dir;
+
+use super::super::{
+    extract_texts_batch_with_method, has_usable_resume_text,
+    parse_candidate_metadata_with_aliases, resolve_ocr_engine, PreviewIngestResult,
+    ResumePreviewItem,
+};
+use super::preview_error_item;
+
+/// Directory where incoming resume uploads and extracted ZIP archives are staged
+pub fn get_resume_staging_dir() -> Result<PathBuf> {
+    let mut dir = get_app_data_dir();
+    dir.push("staging");
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create staging directory at {:?}", dir))?;
+    Ok(dir)
+}
+
+/// Remove staged files and empty batch directories older than `max_age`.
+pub fn cleanup_stale_staging_dirs(max_age: Duration) {
+    let Ok(staging_dir) = get_resume_staging_dir() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&staging_dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age >= max_age {
+            if meta.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+/// Returns `true` when `path` resolves inside the managed resume staging directory.
+pub fn is_in_staging_dir(path: &Path) -> bool {
+    let Ok(staging) = get_resume_staging_dir() else {
+        return false;
+    };
+    let canonical_staging = staging.canonicalize().unwrap_or(staging);
+    match path.canonicalize() {
+        Ok(canonical_src) => canonical_src.starts_with(&canonical_staging),
+        Err(_) => false,
+    }
+}
+
+pub(super) fn cleanup_staged_file_if_managed(src_path: &Path, canonical_staging: &Path) {
+    let Ok(canonical_src) = src_path.canonicalize() else {
+        return;
+    };
+    if canonical_src.starts_with(canonical_staging) {
+        let mut dir = canonical_src.parent().map(Path::to_path_buf);
+        let _ = fs::remove_file(&canonical_src);
+        while let Some(current) = dir {
+            if current == canonical_staging {
+                break;
+            }
+            if fs::remove_dir(&current).is_err() {
+                break;
+            }
+            dir = current.parent().map(Path::to_path_buf);
+        }
+    }
+}
+
+fn is_supported_resume_ext(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("pdf" | "docx" | "doc")
+    )
+}
+
+fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, Vec<String>) {
+    const MAX_ZIP_ENTRIES: usize = 100;
+    const MAX_ENTRY_BYTES: u64 = 25 * 1024 * 1024;
+
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+
+    for raw_path in paths {
+        let path = Path::new(raw_path);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        if ext == "zip" {
+            let file = match fs::File::open(path) {
+                Ok(f) => f,
+                Err(err) => {
+                    errors.push(format!("{raw_path}: {err}"));
+                    continue;
+                }
+            };
+            let mut archive = match zip::ZipArchive::new(file) {
+                Ok(a) => a,
+                Err(err) => {
+                    errors.push(format!("{raw_path}: invalid zip ({err})"));
+                    continue;
+                }
+            };
+            let staging_dir = match get_resume_staging_dir() {
+                Ok(d) => d.join(Uuid::new_v4().to_string()),
+                Err(err) => {
+                    errors.push(format!("{raw_path}: {err}"));
+                    continue;
+                }
+            };
+            if let Err(err) = fs::create_dir_all(&staging_dir) {
+                errors.push(format!("{raw_path}: {err}"));
+                continue;
+            }
+
+            let mut extracted_count = 0usize;
+            for idx in 0..archive.len() {
+                if extracted_count >= MAX_ZIP_ENTRIES {
+                    errors.push(format!(
+                        "{raw_path}: stopped after {MAX_ZIP_ENTRIES} resumes"
+                    ));
+                    break;
+                }
+                let entry = match archive.by_index(idx) {
+                    Ok(e) => e,
+                    Err(_) => continue,
+                };
+                if entry.is_dir() {
+                    continue;
+                }
+                let entry_name = entry.name().to_string();
+                if entry_name.starts_with("__MACOSX/")
+                    || entry_name.split('/').any(|part| part.starts_with('.'))
+                {
+                    continue;
+                }
+                let entry_path = Path::new(&entry_name);
+                if !is_supported_resume_ext(entry_path) {
+                    continue;
+                }
+                if entry.size() > MAX_ENTRY_BYTES {
+                    errors.push(format!("{entry_name}: exceeds 25 MB limit"));
+                    continue;
+                }
+                let base_name = entry_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("resume.pdf")
+                    .to_string();
+                let target = staging_dir.join(format!("{}_{}", idx, base_name));
+                let mut bytes = Vec::with_capacity(entry.size().min(MAX_ENTRY_BYTES) as usize);
+                let mut limited = entry.take(MAX_ENTRY_BYTES + 1);
+                if let Err(err) = limited.read_to_end(&mut bytes) {
+                    errors.push(format!("{entry_name}: {err}"));
+                    continue;
+                }
+                if bytes.len() as u64 > MAX_ENTRY_BYTES {
+                    errors.push(format!("{entry_name}: exceeds 25 MB limit"));
+                    continue;
+                }
+                if let Err(err) = fs::write(&target, &bytes) {
+                    errors.push(format!("{entry_name}: {err}"));
+                    continue;
+                }
+                out.push((target, base_name));
+                extracted_count += 1;
+            }
+        } else if is_supported_resume_ext(path) {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("resume.pdf")
+                .to_string();
+            out.push((path.to_path_buf(), name));
+        } else {
+            errors.push(format!("{raw_path}: unsupported file type (use PDF, DOCX, DOC, or ZIP)"));
+        }
+    }
+
+    (out, errors)
+}
+
+/// Preview and parse a batch of resumes (PDF, DOCX, DOC, or ZIP archives) without writing to DB.
+pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestResult {
+    let (files, mut errors) = expand_inputs_to_staged_files(paths);
+    let mut items = Vec::new();
+    let mut seen_emails: HashSet<String> = HashSet::new();
+
+    let path_refs: Vec<&Path> = files.iter().map(|(p, _)| p.as_path()).collect();
+    let extracted_results = extract_texts_batch_with_method(&path_refs, resolve_ocr_engine(db));
+
+    for ((file_path, display_name), extracted) in files.into_iter().zip(extracted_results) {
+        let id = Uuid::new_v4().to_string();
+        let staged_path = file_path.to_string_lossy().to_string();
+        match extracted {
+            Ok((raw_text, parse_method)) => {
+                if !has_usable_resume_text(&raw_text) {
+                    let msg = "No readable text extracted (possibly a scanned or image-only PDF)".to_string();
+                    errors.push(format!("{display_name}: {msg}"));
+                    items.push(preview_error_item(
+                        id,
+                        staged_path,
+                        display_name,
+                        raw_text,
+                        parse_method.to_string(),
+                        msg,
+                    ));
+                    continue;
+                }
+
+                let aliases = db.list_skill_aliases().unwrap_or_default();
+                let parsed = parse_candidate_metadata_with_aliases(&raw_text, &display_name, &aliases);
+                let mut status = "ready".to_string();
+                let mut duplicate_candidate_id = None;
+                let mut error_message = None;
+
+                if let Some(ref email) = parsed.email {
+                    let norm_email = email.trim().to_lowercase();
+                    if let Ok(Some(existing)) = db.get_candidate_by_email(&norm_email) {
+                        status = "duplicate".to_string();
+                        duplicate_candidate_id = Some(existing.id);
+                    } else if !seen_emails.insert(norm_email) {
+                        status = "duplicate".to_string();
+                        error_message = Some("Duplicate email in this upload batch".to_string());
+                    }
+                } else {
+                    status = "missing_email".to_string();
+                }
+
+                let highest_education = parsed.educations.first().map(|e| e.canonical.clone());
+                items.push(ResumePreviewItem {
+                    id,
+                    staged_path,
+                    file_name: display_name,
+                    first_name: parsed.first_name,
+                    last_name: parsed.last_name,
+                    email: parsed.email,
+                    phone: parsed.phone,
+                    linkedin_url: parsed.linkedin_url,
+                    current_title: parsed.current_title,
+                    current_company: parsed.current_company,
+                    location: parsed.location,
+                    highest_education,
+                    educations: parsed.educations,
+                    experiences: parsed.experiences,
+                    total_experience_years: parsed.total_experience_years,
+                    additional_links: parsed.additional_links,
+                    certifications: parsed.certifications,
+                    languages: parsed.languages,
+                    audit_flags: parsed.audit_flags,
+                    tags: parsed.tags.join(", "),
+                    raw_text_len: raw_text.len(),
+                    raw_text,
+                    parse_method: parse_method.to_string(),
+                    status,
+                    duplicate_candidate_id,
+                    error_message,
+                });
+            }
+            Err(err) => {
+                errors.push(format!("{display_name}: {err}"));
+                items.push(preview_error_item(
+                    id,
+                    staged_path,
+                    display_name,
+                    String::new(),
+                    "digital".to_string(),
+                    err.to_string(),
+                ));
+            }
+        }
+    }
+
+    PreviewIngestResult { items, errors }
+}

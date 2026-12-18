@@ -1,0 +1,387 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use uuid::Uuid;
+
+use crate::db::Database;
+use crate::get_app_data_dir;
+use crate::models::{
+    CandidateProfile, CandidateResume, NewCandidateProfile, NewJobApplication,
+    UpdateCandidateProfile,
+};
+
+use super::super::{
+    extract_text_from_file_with_ocr, has_usable_resume_text,
+    parse_candidate_metadata_with_aliases, resolve_ocr_engine, CommitIngestResult,
+    CommitResumeItem, IngestedCandidateRecord, ParsedResume,
+};
+use super::non_empty_json;
+use super::staging::{cleanup_staged_file_if_managed, get_resume_staging_dir, is_in_staging_dir};
+
+/// Directory where resumes are stored locally on the user's filesystem
+pub fn get_resume_storage_dir() -> Result<PathBuf> {
+    let mut dir = get_app_data_dir();
+    dir.push("resumes");
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create resume storage directory at {:?}", dir))?;
+    Ok(dir)
+}
+
+/// Commit reviewed resume items into SQLite, copying files into managed storage and optionally submitting to a job.
+pub fn commit_reviewed_resumes(
+    db: &Database,
+    items: &[CommitResumeItem],
+    source_override: Option<&str>,
+    job_id: Option<i64>,
+) -> CommitIngestResult {
+    commit_reviewed_resumes_checked(db, items, source_override, job_id, false)
+}
+
+/// Commit reviewed resume items, optionally requiring that every `staged_path` resides in the managed staging directory.
+pub fn commit_reviewed_resumes_checked(
+    db: &Database,
+    items: &[CommitResumeItem],
+    source_override: Option<&str>,
+    job_id: Option<i64>,
+    require_staged_dir: bool,
+) -> CommitIngestResult {
+    let mut created = 0usize;
+    let mut updated = 0usize;
+    let mut skipped = 0usize;
+    let mut submitted = 0usize;
+    let mut ingested = Vec::new();
+    let mut errors = Vec::new();
+
+    let canonical_staging = get_resume_staging_dir()
+        .ok()
+        .and_then(|d| d.canonicalize().ok().or(Some(d)));
+
+    let source_str = source_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bulk_sourcing")
+        .to_string();
+
+    for item in items {
+        let src_path = Path::new(&item.staged_path);
+        if require_staged_dir && !is_in_staging_dir(src_path) {
+            errors.push(format!(
+                "{}: invalid or expired staged file reference",
+                item.file_name
+            ));
+            continue;
+        }
+
+        let raw_text = match item
+            .raw_text
+            .as_ref()
+            .filter(|t| !t.trim().is_empty())
+            .cloned()
+        {
+            Some(cached) => cached,
+            None => match extract_text_from_file_with_ocr(src_path, resolve_ocr_engine(db)) {
+                Ok(t) => t,
+                Err(err) => {
+                    errors.push(format!("{}: {}", item.file_name, err));
+                    continue;
+                }
+            },
+        };
+
+        let storage_dir = match get_resume_storage_dir() {
+            Ok(d) => d,
+            Err(err) => {
+                errors.push(format!("{}: {}", item.file_name, err));
+                continue;
+            }
+        };
+
+        let unique_filename = format!("{}_{}", Uuid::new_v4(), item.file_name);
+        let target_path = storage_dir.join(&unique_filename);
+        if let Err(err) = fs::copy(src_path, &target_path) {
+            errors.push(format!("{}: failed to store file ({})", item.file_name, err));
+            continue;
+        }
+        let file_size = fs::metadata(&target_path).map(|m| m.len() as i64).ok();
+
+        let normalized_email = item
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(|e| e.to_lowercase());
+
+        let clean_tags = item
+            .tags
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+
+        let profile_res: Result<(CandidateProfile, bool, bool)> = (|| {
+            if let Some(ref email) = normalized_email {
+                if let Some(existing) = db.get_candidate_by_email(email)? {
+                    if !item.update_if_duplicate {
+                        return Ok((existing, false, true));
+                    }
+                    let highest_education = item
+                        .highest_education
+                        .clone()
+                        .or_else(|| item.educations.first().map(|e| e.canonical.clone()))
+                        .or_else(|| existing.highest_education.clone());
+                    let upd = db.update_candidate_profile(
+                        existing.id,
+                        &UpdateCandidateProfile {
+                            first_name: item.first_name.clone(),
+                            last_name: item.last_name.clone(),
+                            email: Some(email.clone()),
+                            phone: item.phone.clone().or(existing.phone.clone()),
+                            linkedin_url: item.linkedin_url.clone().or(existing.linkedin_url.clone()),
+                            current_company: item.current_company.clone().or(existing.current_company.clone()),
+                            current_title: item.current_title.clone().or(existing.current_title.clone()),
+                            location: item.location.clone().or(existing.location.clone()),
+                            highest_education,
+                            educations_json: non_empty_json(&item.educations)
+                                .or_else(|| existing.educations_json.clone()),
+                            total_experience_years: item
+                                .total_experience_years
+                                .or(existing.total_experience_years),
+                            experiences_json: non_empty_json(&item.experiences)
+                                .or_else(|| existing.experiences_json.clone()),
+                            additional_links_json: non_empty_json(&item.additional_links)
+                                .or_else(|| existing.additional_links_json.clone()),
+                            certifications_json: non_empty_json(&item.certifications)
+                                .or_else(|| existing.certifications_json.clone()),
+                            languages_json: non_empty_json(&item.languages)
+                                .or_else(|| existing.languages_json.clone()),
+                            source: Some(source_str.clone()),
+                            tags: clean_tags.clone().or(existing.tags.clone()),
+                            notes: existing.notes.clone(),
+                            status: None,
+                        },
+                    )?;
+                    return Ok((upd, false, false));
+                }
+            }
+
+            let highest_education = item
+                .highest_education
+                .clone()
+                .or_else(|| item.educations.first().map(|e| e.canonical.clone()));
+            let created_profile = db.create_candidate_profile(&NewCandidateProfile {
+                first_name: if item.first_name.trim().is_empty() {
+                    "Candidate".to_string()
+                } else {
+                    item.first_name.trim().to_string()
+                },
+                last_name: item.last_name.trim().to_string(),
+                email: normalized_email.clone(),
+                phone: item.phone.clone(),
+                linkedin_url: item.linkedin_url.clone(),
+                current_company: item.current_company.clone(),
+                current_title: item.current_title.clone(),
+                location: item.location.clone(),
+                highest_education,
+                educations_json: non_empty_json(&item.educations),
+                total_experience_years: item.total_experience_years,
+                experiences_json: non_empty_json(&item.experiences),
+                additional_links_json: non_empty_json(&item.additional_links),
+                certifications_json: non_empty_json(&item.certifications),
+                languages_json: non_empty_json(&item.languages),
+                source: Some(source_str.clone()),
+                tags: clean_tags.clone(),
+                notes: Some(format!("Ingested from {} ({} chars).", item.file_name, raw_text.len())),
+            })?;
+            Ok((created_profile, true, false))
+        })();
+
+        let (profile, was_created, was_skipped) = match profile_res {
+            Ok(v) => v,
+            Err(err) => {
+                let _ = fs::remove_file(&target_path);
+                errors.push(format!("{}: {}", item.file_name, err));
+                continue;
+            }
+        };
+
+        if was_skipped {
+            let _ = fs::remove_file(&target_path);
+            if let Some(ref staging) = canonical_staging {
+                cleanup_staged_file_if_managed(src_path, staging);
+            }
+            skipped += 1;
+            continue;
+        }
+
+        if was_created {
+            created += 1;
+        } else {
+            updated += 1;
+        }
+
+        let mut resume = match db.add_resume(
+            profile.id,
+            &item.file_name,
+            target_path.to_str().unwrap_or(""),
+            file_size,
+            Some(&raw_text),
+        ) {
+            Ok(r) => r,
+            Err(err) => {
+                errors.push(format!("{}: {}", item.file_name, err));
+                continue;
+            }
+        };
+        if let Some(ref method) = item.parse_method {
+            let _ = db.update_resume_parse_method(resume.id, method);
+            resume.parse_method = method.clone();
+        }
+
+        if let Some(ref staging) = canonical_staging {
+            cleanup_staged_file_if_managed(src_path, staging);
+        }
+
+        if let Some(jid) = job_id {
+            if db
+                .submit_candidate_to_job(&NewJobApplication {
+                    job_id: jid,
+                    candidate_profile_id: profile.id,
+                    current_stage_id: None,
+                    stage_position: Some(0),
+                    rating: Some(4),
+                    status: Some("active".to_string()),
+                })
+                .is_ok()
+            {
+                submitted += 1;
+            }
+        }
+
+        ingested.push(IngestedCandidateRecord { profile, resume });
+    }
+
+    CommitIngestResult {
+        created,
+        updated,
+        skipped,
+        submitted,
+        ingested,
+        errors,
+    }
+}
+
+/// Ingest a resume file (PDF, DOCX, or DOC): extracts text, parses metadata, copies file to
+/// persistent storage, creates or finds candidate profile, and inserts candidate resume record.
+pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateProfile, CandidateResume)> {
+    let original_name = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("resume.pdf");
+
+    let file_size = fs::metadata(file_path).map(|m| m.len() as i64).ok();
+
+    // 1. Extract text from PDF / DOCX / DOC
+    let raw_text = extract_text_from_file_with_ocr(file_path, resolve_ocr_engine(db))?;
+    if !has_usable_resume_text(&raw_text) {
+        anyhow::bail!("No readable text extracted (possibly a scanned or image-only PDF)");
+    }
+
+    // 2. Parse candidate metadata
+    let aliases = db.list_skill_aliases().unwrap_or_default();
+    let parsed = parse_candidate_metadata_with_aliases(&raw_text, original_name, &aliases);
+
+    // 3. Save copy to persistent resume directory
+    let storage_dir = get_resume_storage_dir()?;
+    let unique_filename = format!("{}_{}", Uuid::new_v4(), original_name);
+    let target_path = storage_dir.join(&unique_filename);
+    fs::copy(file_path, &target_path)
+        .with_context(|| format!("Failed to copy resume to {:?}", target_path))?;
+
+    // 4. Create or find Candidate Profile
+    let profile = if let Some(ref email) = parsed.email {
+        if let Some(existing) = db.get_candidate_by_email(email)? {
+            existing
+        } else {
+            create_profile_from_parsed(db, &parsed)?
+        }
+    } else {
+        create_profile_from_parsed(db, &parsed)?
+    };
+
+    // 5. Insert Candidate Resume Record
+    let resume = db.add_resume(
+        profile.id,
+        original_name,
+        target_path.to_str().unwrap_or(""),
+        file_size,
+        Some(&raw_text),
+    )?;
+
+    Ok((profile, resume))
+}
+
+fn create_profile_from_parsed(db: &Database, parsed: &ParsedResume) -> Result<CandidateProfile> {
+    let tags_str = if parsed.tags.is_empty() {
+        None
+    } else {
+        Some(parsed.tags.join(", "))
+    };
+
+    let highest_education = parsed.educations.first().map(|e| e.canonical.clone());
+
+    let new_profile = NewCandidateProfile {
+        first_name: parsed.first_name.clone(),
+        last_name: parsed.last_name.clone(),
+        email: parsed.email.clone(),
+        phone: parsed.phone.clone(),
+        linkedin_url: parsed.linkedin_url.clone(),
+        current_company: parsed.current_company.clone(),
+        current_title: parsed.current_title.clone(),
+        location: parsed.location.clone(),
+        highest_education,
+        educations_json: non_empty_json(&parsed.educations),
+        total_experience_years: parsed.total_experience_years,
+        experiences_json: non_empty_json(&parsed.experiences),
+        additional_links_json: non_empty_json(&parsed.additional_links),
+        certifications_json: non_empty_json(&parsed.certifications),
+        languages_json: non_empty_json(&parsed.languages),
+        source: Some("resume_ingestion".to_string()),
+        tags: tags_str,
+        notes: Some(format!("Auto-ingested from resume ({} characters extracted).", parsed.raw_text.len())),
+    };
+
+    db.create_candidate_profile(&new_profile)
+}
+
+/// Launch the external system PDF viewer (Chrome, Edge, Preview, Evince, etc.)
+pub fn open_resume_in_external_viewer(resume_path: &Path) -> Result<()> {
+    if !resume_path.exists() {
+        anyhow::bail!("Resume file does not exist at {:?}", resume_path);
+    }
+    open::that(resume_path)
+        .with_context(|| format!("Failed to launch external viewer for {:?}", resume_path))?;
+    Ok(())
+}
+
+/// Delete resume files that live inside LocalATS's managed resume storage directory.
+pub fn delete_stored_resume_files(paths: &[String]) {
+    let Ok(storage_dir) = get_resume_storage_dir() else {
+        return;
+    };
+    let canonical_storage = storage_dir.canonicalize().unwrap_or(storage_dir);
+
+    for raw in paths {
+        let path = Path::new(raw);
+        if !path.exists() {
+            continue;
+        }
+        let canonical = match path.canonicalize() {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        if canonical.starts_with(&canonical_storage) {
+            let _ = fs::remove_file(canonical);
+        }
+    }
+}

@@ -16,6 +16,7 @@ import type {
 } from "../api";
 import type {
   AppTab,
+  CalendarModalState,
   InspectorEntity,
   InspectorTab,
   NoticeState,
@@ -71,7 +72,10 @@ export interface AtsStoreContext {
 
   submitModal: SubmitModalState | null;
   candidateModal: { candidate?: CandidateProfile } | null;
+  clientModal: { client?: Client } | null;
+  jobModal: { job?: Job; defaultClientId?: number } | null;
   reviewModal: ReviewModalState | null;
+  calendarModal: CalendarModalState | null;
   skipReviewOnMultiIngest: boolean;
   fileInputEl: HTMLInputElement | null;
 

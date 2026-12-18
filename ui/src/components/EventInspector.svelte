@@ -183,60 +183,62 @@
       />
     </div>
 
-    <div class="mt-auto space-y-2 border-t border-surface-0 pt-4">
-      <div class="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onclick={() => void toggleStatus(ev)}
-          class={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition ${
-            ev.status === "completed"
-              ? "border border-surface-1 bg-base font-medium text-text hover:border-green hover:text-green"
-              : "bg-green font-bold text-on-accent hover:brightness-110"
-          }`}
-        >
-          {#if ev.status === "completed"}
-            <RotateCcw class="size-3.5" />
-            <span>Reopen</span>
-          {:else}
-            <CheckCircle2 class="size-3.5" />
-            <span>Mark Done</span>
-          {/if}
-        </button>
+    <div class="@container mt-auto space-y-2 border-t border-surface-0 pt-4 @[460px]:flex @[460px]:flex-wrap @[460px]:items-center @[460px]:justify-between @[460px]:gap-2 @[460px]:space-y-0">
+      <div class="contents @[460px]:order-2 @[460px]:flex @[460px]:flex-wrap @[460px]:items-center @[460px]:gap-2">
+        <div class="grid grid-cols-2 gap-2 @[460px]:contents">
+          <button
+            type="button"
+            onclick={() => void toggleStatus(ev)}
+            class={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition @[460px]:order-4 @[460px]:px-3 ${
+              ev.status === "completed"
+                ? "border border-surface-1 bg-base font-medium text-text hover:border-green hover:text-green"
+                : "bg-green font-bold text-on-accent hover:brightness-110"
+            }`}
+          >
+            {#if ev.status === "completed"}
+              <RotateCcw class="size-3.5" />
+              <span>Reopen</span>
+            {:else}
+              <CheckCircle2 class="size-3.5" />
+              <span>Mark Done</span>
+            {/if}
+          </button>
 
-        <button
-          type="button"
-          onclick={() => ats.openCalendarEventModal({ event: ev })}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
-        >
-          <Pencil class="size-3.5" />
-          <span>Edit</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onclick={() => ats.openCalendarEventModal({ event: ev })}
+            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:order-3 @[460px]:px-3"
+          >
+            <Pencil class="size-3.5" />
+            <span>Edit</span>
+          </button>
+        </div>
 
-      <div class="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onclick={() => downloadCalendarEventIcs(ev)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text"
-        >
-          <Download class="size-3.5" />
-          <span>.ics</span>
-        </button>
+        <div class="grid grid-cols-2 gap-2 @[460px]:contents">
+          <button
+            type="button"
+            onclick={() => downloadCalendarEventIcs(ev)}
+            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text @[460px]:order-1 @[460px]:px-3"
+          >
+            <Download class="size-3.5" />
+            <span>.ics</span>
+          </button>
 
-        <button
-          type="button"
-          onclick={() => void openExternalUrl(buildGoogleCalendarUrl(ev))}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text"
-        >
-          <ExternalLink class="size-3.5" />
-          <span>Add to Google</span>
-        </button>
+          <button
+            type="button"
+            onclick={() => void openExternalUrl(buildGoogleCalendarUrl(ev))}
+            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text @[460px]:order-2 @[460px]:px-3"
+          >
+            <ExternalLink class="size-3.5" />
+            <span>Add to Google</span>
+          </button>
+        </div>
       </div>
 
       <button
         type="button"
         onclick={() => void removeEvent(ev)}
-        class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20"
+        class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 @[460px]:order-1 @[460px]:w-auto @[460px]:px-3"
       >
         <Trash2 class="size-3.5" />
         <span>Delete</span>

@@ -137,20 +137,6 @@
         </div>
         <p class="truncate text-xs text-subtext-0">{headline()}</p>
       </div>
-      <button
-        type="button"
-        onclick={() =>
-          void ats.setCandidateStatus(
-            profile.id,
-            profile.status === "archived" ? "active" : "archived"
-          )
-        }
-        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 transition hover:border-yellow hover:text-yellow"
-        title={profile.status === "archived" ? "Unarchive candidate" : "Archive candidate"}
-      >
-        <Archive class="size-3" />
-        <span>{profile.status === "archived" ? "Unarchive" : "Archive"}</span>
-      </button>
     </div>
 
     <!-- Sub-tabs -->
@@ -454,70 +440,89 @@
   </div>
 
   <!-- Candidate Footer Actions -->
-  <div class="border-t border-surface-0 bg-base p-3">
-    <div class="grid grid-cols-2 gap-2">
-      <button
-        type="button"
-        onclick={() => {
-          ats.submitModal = {
-            candidateId: profile.id,
-            candidateName: fullName(),
-          };
-        }}
-        class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
-      >
-        <Send class="size-3.5" />
-        <span>Submit</span>
-      </button>
-
-      <button
-        type="button"
-        onclick={() =>
-          ats.openCalendarEventModal({
-            candidateProfileId: profile.id,
-            candidateName: fullName(),
-            jobId: ats.selectedJobId,
-            clientId: ats.selectedClientId,
-          })
-        }
-        class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
-        title="Schedule interview or follow-up"
-      >
-        <Calendar class="size-3.5" />
-        <span>Schedule</span>
-      </button>
-
-      <button
-        type="button"
-        onclick={() => ats.openCandidateModal(profile)}
-        class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
-        title="Edit candidate profile"
-      >
-        <Pencil class="size-3.5" />
-        <span>Edit</span>
-      </button>
-
-      {#if confirmDeleteCandidate}
+  <div class="@container border-t border-surface-0 bg-base p-3">
+    <div class="grid grid-cols-2 gap-2 @[460px]:flex @[460px]:items-center @[460px]:justify-between">
+      <div class="contents @[460px]:order-2 @[460px]:flex @[460px]:items-center @[460px]:gap-2">
         <button
           type="button"
-          onclick={() => void ats.deleteCandidate(profile.id)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-red px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
+          onclick={() => {
+            ats.submitModal = {
+              candidateId: profile.id,
+              candidateName: fullName(),
+            };
+          }}
+          class="col-span-2 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:order-3 @[460px]:px-3.5"
         >
-          <Trash2 class="size-3.5" />
-          <span>Confirm?</span>
+          <Send class="size-3.5" />
+          <span>Submit</span>
         </button>
-      {:else}
+
         <button
           type="button"
-          onclick={() => (confirmDeleteCandidate = true)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20"
-          title="Delete candidate"
-          aria-label="Delete candidate"
+          onclick={() =>
+            ats.openCalendarEventModal({
+              candidateProfileId: profile.id,
+              candidateName: fullName(),
+              jobId: ats.selectedJobId,
+              clientId: ats.selectedClientId,
+            })
+          }
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:order-2 @[460px]:px-3"
+          title="Schedule interview or follow-up"
         >
-          <Trash2 class="size-3.5" />
-          <span>Delete</span>
+          <Calendar class="size-3.5" />
+          <span>Schedule</span>
         </button>
-      {/if}
+
+        <button
+          type="button"
+          onclick={() => ats.openCandidateModal(profile)}
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:order-1 @[460px]:px-3"
+          title="Edit candidate profile"
+        >
+          <Pencil class="size-3.5" />
+          <span>Edit</span>
+        </button>
+      </div>
+
+      <div class="contents @[460px]:order-1 @[460px]:flex @[460px]:items-center @[460px]:gap-2">
+        <button
+          type="button"
+          onclick={() =>
+            void ats.setCandidateStatus(
+              profile.id,
+              profile.status === "archived" ? "active" : "archived"
+            )
+          }
+          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-subtext-1 transition hover:border-yellow hover:text-yellow @[460px]:px-3"
+          title={profile.status === "archived" ? "Unarchive candidate" : "Archive candidate"}
+        >
+          <Archive class="size-3.5" />
+          <span>{profile.status === "archived" ? "Unarchive" : "Archive"}</span>
+        </button>
+
+        {#if confirmDeleteCandidate}
+          <button
+            type="button"
+            onclick={() => void ats.deleteCandidate(profile.id)}
+            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-red px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:px-3"
+          >
+            <Trash2 class="size-3.5" />
+            <span>Confirm?</span>
+          </button>
+        {:else}
+          <button
+            type="button"
+            onclick={() => (confirmDeleteCandidate = true)}
+            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 @[460px]:px-3"
+            title="Delete candidate"
+            aria-label="Delete candidate"
+          >
+            <Trash2 class="size-3.5" />
+            <span>Delete</span>
+          </button>
+        {/if}
+      </div>
     </div>
   </div>
 {/if}

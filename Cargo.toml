@@ -15,4 +15,3 @@ debug = 0
 [profile.release]
 strip = true
 lto = "thin"
-codegen-units = 1

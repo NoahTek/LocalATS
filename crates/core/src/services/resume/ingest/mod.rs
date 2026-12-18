@@ -1,10 +1,15 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use serde::Serialize;
 
 use crate::db::Database;
+use crate::models::{CandidateProfile, UpdateCandidateProfile};
 
-use super::{has_usable_resume_text, parse_candidate_metadata_with_aliases, ResumePreviewItem};
+use super::{
+    has_usable_resume_text, parse_candidate_metadata_with_aliases, EducationEntry,
+    ExperienceEntry, ResumePreviewItem,
+};
 
 mod commit;
 mod reparse;
@@ -23,6 +28,89 @@ pub(super) fn non_empty_json<T: Serialize>(items: &[T]) -> Option<String> {
     (!items.is_empty())
         .then(|| serde_json::to_string(items).ok())
         .flatten()
+}
+
+pub(super) fn sanitize_resume_filename(name: &str, fallback: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(fallback);
+    let sanitized: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        fallback.to_string()
+    } else {
+        sanitized
+    }
+}
+
+pub(super) struct CandidateProfilePatch<'a> {
+    pub first_name: String,
+    pub last_name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub linkedin_url: Option<String>,
+    pub current_company: Option<String>,
+    pub current_title: Option<String>,
+    pub location: Option<String>,
+    pub highest_education: Option<String>,
+    pub educations: &'a [EducationEntry],
+    pub total_experience_years: Option<f32>,
+    pub experiences: &'a [ExperienceEntry],
+    pub additional_links: &'a [String],
+    pub certifications: &'a [String],
+    pub languages: &'a [String],
+    pub source: String,
+    pub tags: Option<String>,
+}
+
+pub(super) fn build_merged_profile_update(
+    existing: &CandidateProfile,
+    patch: CandidateProfilePatch<'_>,
+) -> UpdateCandidateProfile {
+    let highest_education = patch
+        .highest_education
+        .or_else(|| patch.educations.first().map(|e| e.canonical.clone()))
+        .or_else(|| existing.highest_education.clone());
+
+    UpdateCandidateProfile {
+        first_name: patch.first_name,
+        last_name: patch.last_name,
+        email: patch.email.or_else(|| existing.email.clone()),
+        phone: patch.phone.or_else(|| existing.phone.clone()),
+        linkedin_url: patch.linkedin_url.or_else(|| existing.linkedin_url.clone()),
+        current_company: patch
+            .current_company
+            .or_else(|| existing.current_company.clone()),
+        current_title: patch.current_title.or_else(|| existing.current_title.clone()),
+        location: patch.location.or_else(|| existing.location.clone()),
+        highest_education,
+        educations_json: non_empty_json(patch.educations)
+            .or_else(|| existing.educations_json.clone()),
+        total_experience_years: patch
+            .total_experience_years
+            .or(existing.total_experience_years),
+        experiences_json: non_empty_json(patch.experiences)
+            .or_else(|| existing.experiences_json.clone()),
+        additional_links_json: non_empty_json(patch.additional_links)
+            .or_else(|| existing.additional_links_json.clone()),
+        certifications_json: non_empty_json(patch.certifications)
+            .or_else(|| existing.certifications_json.clone()),
+        languages_json: non_empty_json(patch.languages)
+            .or_else(|| existing.languages_json.clone()),
+        source: Some(patch.source),
+        tags: patch.tags.or_else(|| existing.tags.clone()),
+        notes: existing.notes.clone(),
+        status: None,
+    }
 }
 
 pub(super) fn preview_error_item(
@@ -132,5 +220,26 @@ pub(super) fn build_preview_item_from_text(
         status,
         duplicate_candidate_id,
         error_message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_resume_filename_strips_traversal_and_unsafe_chars() {
+        assert_eq!(
+            sanitize_resume_filename("../../etc/passwd", "resume"),
+            "passwd"
+        );
+        assert_eq!(
+            sanitize_resume_filename("/tmp/sub/Jane Doe (2025).pdf", "resume"),
+            "Jane_Doe__2025_.pdf"
+        );
+        assert_eq!(sanitize_resume_filename("..", "resume"), "resume");
+        assert_eq!(sanitize_resume_filename(".", "resume"), "resume");
+        assert_eq!(sanitize_resume_filename("", "resume"), "resume");
+        assert_eq!(sanitize_resume_filename("/", "resume"), "resume");
     }
 }

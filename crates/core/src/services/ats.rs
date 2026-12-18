@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::path::Path;
 
 use serde::Serialize;
@@ -11,8 +12,33 @@ use crate::models::{
 };
 use crate::services::resume;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AtsError {
+    NotFound(String),
+    Validation(String),
+    Internal(String),
+}
+
+impl fmt::Display for AtsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(msg) | Self::Validation(msg) | Self::Internal(msg) => {
+                f.write_str(msg)
+            }
+        }
+    }
+}
+
+impl std::error::Error for AtsError {}
+
+impl From<AtsError> for String {
+    fn from(err: AtsError) -> Self {
+        err.to_string()
+    }
+}
+
 fn err_str(err: anyhow::Error) -> String {
-    err.to_string()
+    format!("{err:#}")
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,12 +100,30 @@ pub fn get_job_board(db: &Database, job_id: i64) -> Result<JobBoardData, String>
     Ok(JobBoardData { stages, cards })
 }
 
-/// Fetch all jobs and board data for up to 24 open jobs in a single call.
+/// Fetch all jobs and board data for up to 24 open jobs in a batched query.
 pub fn get_overview_data(db: &Database) -> Result<OverviewData, String> {
     let jobs = db.list_jobs(None).map_err(err_str)?;
-    let mut boards = HashMap::new();
-    for job in jobs.iter().filter(|j| j.status == JobStatus::Open).take(24) {
-        boards.insert(job.id, get_job_board(db, job.id)?);
+    let open_job_ids: Vec<i64> = jobs
+        .iter()
+        .filter(|j| j.status == JobStatus::Open)
+        .take(24)
+        .map(|j| j.id)
+        .collect();
+
+    let mut stages_by_job = db.list_stages_for_jobs(&open_job_ids).map_err(err_str)?;
+    let mut cards_by_job = db
+        .list_board_cards_for_jobs(&open_job_ids)
+        .map_err(err_str)?;
+
+    let mut boards = HashMap::with_capacity(open_job_ids.len());
+    for job_id in open_job_ids {
+        boards.insert(
+            job_id,
+            JobBoardData {
+                stages: stages_by_job.remove(&job_id).unwrap_or_default(),
+                cards: cards_by_job.remove(&job_id).unwrap_or_default(),
+            },
+        );
     }
     Ok(OverviewData { jobs, boards })
 }
@@ -279,6 +323,30 @@ pub fn delete_candidate_resume(db: &Database, resume_id: i64) -> Result<(), Stri
     Ok(())
 }
 
+/// Verify resume ownership, update its raw text as a manual edit, and return refreshed candidate details.
+pub fn update_candidate_resume_text(
+    db: &Database,
+    candidate_id: i64,
+    resume_id: i64,
+    raw_text: &str,
+) -> Result<CandidateDetails, AtsError> {
+    let details = get_candidate_details(db, candidate_id)
+        .map_err(AtsError::Internal)?
+        .ok_or_else(|| AtsError::NotFound("Candidate not found".to_string()))?;
+    if !details.resumes.iter().any(|r| r.id == resume_id) {
+        return Err(AtsError::NotFound(
+            "Resume not found for candidate".to_string(),
+        ));
+    }
+
+    db.update_resume_raw_text(resume_id, raw_text, "manual")
+        .map_err(|e| AtsError::Validation(err_str(e)))?;
+
+    get_candidate_details(db, candidate_id)
+        .map_err(AtsError::Internal)?
+        .ok_or_else(|| AtsError::NotFound("Candidate not found".to_string()))
+}
+
 /// Ingest a batch of resume files directly into the database.
 pub fn ingest_resumes(db: &Database, paths: &[String]) -> IngestBatchResult {
     let mut ingested = Vec::new();
@@ -287,9 +355,74 @@ pub fn ingest_resumes(db: &Database, paths: &[String]) -> IngestBatchResult {
     for path_str in paths {
         match resume::ingest_resume_file(db, Path::new(path_str)) {
             Ok((profile, resume)) => ingested.push(IngestedResumeItem { profile, resume }),
-            Err(err) => errors.push(format!("{path_str}: {err}")),
+            Err(err) => errors.push(format!("{path_str}: {err:#}")),
         }
     }
 
     IngestBatchResult { ingested, errors }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seed::seed_sample_data_if_empty;
+
+    #[test]
+    fn test_get_overview_data_matches_job_boards() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        seed_sample_data_if_empty(&db).expect("seed");
+
+        let overview = get_overview_data(&db).expect("overview");
+        assert_eq!(overview.jobs.len(), 2);
+        assert_eq!(overview.boards.len(), 2);
+
+        for job in &overview.jobs {
+            let expected = get_job_board(&db, job.id).expect("job board");
+            let actual = overview.boards.get(&job.id).expect("batched board");
+            assert_eq!(actual.stages.len(), expected.stages.len());
+            assert_eq!(actual.cards.len(), expected.cards.len());
+            for (a, e) in actual.cards.iter().zip(expected.cards.iter()) {
+                assert_eq!(a.application_id, e.application_id);
+                assert_eq!(a.notes.len(), e.notes.len());
+            }
+        }
+    }
+
+    #[test]
+    fn test_update_candidate_resume_text_ownership_and_not_found() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        seed_sample_data_if_empty(&db).expect("seed");
+
+        let candidates = db.list_candidate_profiles(None).expect("list candidates");
+        assert!(candidates.len() >= 2);
+        let cand_id = candidates[0].id;
+        let other_cand_id = candidates[1].id;
+
+        let details = get_candidate_details(&db, cand_id)
+            .expect("get details")
+            .expect("candidate exists");
+        let resume_id = details.resumes[0].id;
+
+        let updated = update_candidate_resume_text(&db, cand_id, resume_id, "Updated resume text")
+            .expect("update succeeds");
+        let updated_resume = updated
+            .resumes
+            .iter()
+            .find(|r| r.id == resume_id)
+            .expect("resume present");
+        assert_eq!(
+            updated_resume.raw_text.as_deref(),
+            Some("Updated resume text")
+        );
+        assert_eq!(updated_resume.parse_method, "manual");
+
+        assert!(matches!(
+            update_candidate_resume_text(&db, 999_999, resume_id, "x"),
+            Err(AtsError::NotFound(_))
+        ));
+        assert!(matches!(
+            update_candidate_resume_text(&db, other_cand_id, resume_id, "x"),
+            Err(AtsError::NotFound(_))
+        ));
+    }
 }

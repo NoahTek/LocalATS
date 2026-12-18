@@ -1,13 +1,15 @@
 <script lang="ts">
   import { ArrowRight, X } from "@lucide/svelte";
   import { api, type Job } from "../lib/api";
-  import { formatSalary } from "../lib/format";
+  import { formatError, formatSalary } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import Modal from "./Modal.svelte";
 
   let selectedClientId = $state<number>(0);
   let selectedJobId = $state<number>(0);
   let clientJobs = $state<Job[]>([]);
+  let loadingJobs = $state(false);
+  let jobsError = $state<string | null>(null);
   let submitting = $state(false);
 
   $effect(() => {
@@ -22,14 +24,26 @@
     if (!clientId) {
       clientJobs = [];
       selectedJobId = 0;
+      jobsError = null;
+      loadingJobs = false;
       return;
     }
-    const jobs = await api.listJobs(clientId);
-    clientJobs = jobs;
-    if (preferredJobId && jobs.some((j) => j.id === preferredJobId)) {
-      selectedJobId = preferredJobId;
-    } else {
-      selectedJobId = jobs[0]?.id ?? 0;
+    loadingJobs = true;
+    jobsError = null;
+    try {
+      const jobs = await api.listJobs(clientId);
+      clientJobs = jobs;
+      if (preferredJobId && jobs.some((j) => j.id === preferredJobId)) {
+        selectedJobId = preferredJobId;
+      } else {
+        selectedJobId = jobs[0]?.id ?? 0;
+      }
+    } catch (err) {
+      clientJobs = [];
+      selectedJobId = 0;
+      jobsError = `Failed to load requisitions: ${formatError(err)}`;
+    } finally {
+      loadingJobs = false;
     }
   }
 
@@ -101,7 +115,13 @@
           <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
             2. Select Open Requisition
           </div>
-          {#if clientJobs.length === 0}
+          {#if loadingJobs}
+            <p class="text-xs text-subtext-0">Loading requisitions...</p>
+          {:else if jobsError}
+            <p class="rounded border border-red/30 bg-red/10 px-2.5 py-2 text-xs text-red">
+              {jobsError}
+            </p>
+          {:else if clientJobs.length === 0}
             <p class="text-xs text-overlay-0">No open requisitions found for this client.</p>
           {:else}
             <div class="space-y-1.5">

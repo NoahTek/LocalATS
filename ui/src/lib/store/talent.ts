@@ -1,13 +1,21 @@
 import { api, type NewCandidateProfile, type UpdateCandidateProfile } from "../api";
-import type { AtsStoreContext } from "./context";
+import {
+  isCurrentRequest,
+  nextRequestId,
+  toUpdateCandidateProfile,
+  type AtsStoreContext,
+} from "./context";
 
 export async function refreshTalentPool(ctx: AtsStoreContext) {
-  ctx.talentPool = await api.queryTalentPool(
+  const reqId = nextRequestId(ctx, "talentPool");
+  const result = await api.queryTalentPool(
     ctx.searchQuery,
     ctx.sourceFilter,
     200,
     ctx.talentStatusFilter
   );
+  if (!isCurrentRequest(ctx, "talentPool", reqId)) return;
+  ctx.talentPool = result;
 }
 
 export async function setTalentStatusFilter(
@@ -207,27 +215,7 @@ export async function setCandidateStatus(
   await ctx.runAction(
     `Failed to ${status === "archived" ? "archive" : "unarchive"} candidate`,
     async () => {
-      await api.updateCandidate(candidateId, {
-        first_name: existing.first_name,
-        last_name: existing.last_name,
-        email: existing.email,
-        phone: existing.phone,
-        linkedin_url: existing.linkedin_url,
-        current_company: existing.current_company,
-        current_title: existing.current_title,
-        location: existing.location,
-        highest_education: existing.highest_education,
-        educations_json: existing.educations_json,
-        total_experience_years: existing.total_experience_years,
-        experiences_json: existing.experiences_json,
-        additional_links_json: existing.additional_links_json,
-        certifications_json: existing.certifications_json,
-        languages_json: existing.languages_json,
-        source: existing.source,
-        tags: existing.tags,
-        notes: existing.notes,
-        status,
-      });
+      await api.updateCandidate(candidateId, toUpdateCandidateProfile(existing, { status }));
       await Promise.all([
         ctx.refreshTalentPool(),
         ctx.refreshCachedCandidate(candidateId),
@@ -258,13 +246,19 @@ export async function reparseCandidateResume(
   resumeId: number,
   ocrEngine: string
 ) {
-  const updated = await api.reparseCandidateResume(candidateId, resumeId, ocrEngine);
-  ctx.candidateDetailsCache = {
-    ...ctx.candidateDetailsCache,
-    [candidateId]: updated,
-  };
-  await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
-  return updated;
+  return ctx.runAction(
+    "Re-parse failed",
+    async () => {
+      const updated = await api.reparseCandidateResume(candidateId, resumeId, ocrEngine);
+      ctx.candidateDetailsCache = {
+        ...ctx.candidateDetailsCache,
+        [candidateId]: updated,
+      };
+      await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
+      return updated;
+    },
+    { rethrow: true }
+  );
 }
 
 export async function updateCandidateResumeText(
@@ -273,11 +267,17 @@ export async function updateCandidateResumeText(
   resumeId: number,
   rawText: string
 ) {
-  const updated = await api.updateCandidateResumeText(candidateId, resumeId, rawText);
-  ctx.candidateDetailsCache = {
-    ...ctx.candidateDetailsCache,
-    [candidateId]: updated,
-  };
-  await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
-  return updated;
+  return ctx.runAction(
+    "Failed to save CV text",
+    async () => {
+      const updated = await api.updateCandidateResumeText(candidateId, resumeId, rawText);
+      ctx.candidateDetailsCache = {
+        ...ctx.candidateDetailsCache,
+        [candidateId]: updated,
+      };
+      await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
+      return updated;
+    },
+    { rethrow: true }
+  );
 }

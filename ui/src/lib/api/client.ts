@@ -23,6 +23,27 @@ function setStoredAuthToken(token: string | null) {
   }
 }
 
+let authPromptPromise: Promise<string | null> | null = null;
+
+function promptForAuthToken(): Promise<string | null> {
+  if (authPromptPromise) return authPromptPromise;
+  authPromptPromise = Promise.resolve().then(() => {
+    try {
+      const entered = window.prompt("LocalATS requires an access token (LOCALATS_TOKEN):");
+      const trimmed = entered?.trim();
+      if (trimmed) {
+        setStoredAuthToken(trimmed);
+        return trimmed;
+      }
+      setStoredAuthToken(null);
+      return null;
+    } finally {
+      authPromptPromise = null;
+    }
+  });
+  return authPromptPromise;
+}
+
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
@@ -36,12 +57,12 @@ export async function apiFetch<T>(
 
   const res = await fetch(path, { ...init, headers });
   if (res.status === 401 && allowAuthPrompt && typeof window !== "undefined") {
-    const entered = window.prompt("LocalATS requires an access token (LOCALATS_TOKEN):");
-    if (entered && entered.trim()) {
-      setStoredAuthToken(entered);
+    const currentToken = getStoredAuthToken();
+    const resolvedToken =
+      currentToken && currentToken !== token ? currentToken : await promptForAuthToken();
+    if (resolvedToken) {
       return apiFetch<T>(path, init, false);
     }
-    setStoredAuthToken(null);
   }
 
   if (!res.ok) {

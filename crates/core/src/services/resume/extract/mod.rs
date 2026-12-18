@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use super::{strip_markdown, OcrEngine};
+use super::{strip_markdown, AuditFlag, OcrEngine};
 use doc::DocKind;
 use ocr::{
-    read_combined_txt_dir, run_indra_ocr, run_lit_batch_parse_dir, run_lit_ocr,
-    screenshot_pdf_pages,
+    ocr_page_cap_audit_flag, read_combined_txt_dir, run_indra_ocr, run_lit_batch_parse_dir,
+    run_lit_ocr_with_audit, screenshot_pdf_pages,
 };
 use pdf::{extract_digital_pdf_text, finalize_pdf_with_digital_fallback};
 use process::{find_cli_binary, run_command_with_timeout};
@@ -28,7 +28,7 @@ pub(in crate::services::resume) use doc_convert::{
     normalize_doc_to_docx_path, normalize_docs_batch_to_dir, normalized_docx_display_name,
 };
 pub use docx::extract_text_from_docx;
-pub(super) use ocr::run_ocr_fallback_with_method;
+pub(super) use ocr::run_ocr_fallback_with_audit;
 pub use pdf::{
     extract_text_from_pdf, extract_text_from_pdf_with_method, extract_text_from_pdf_with_ocr,
 };
@@ -104,6 +104,18 @@ pub fn extract_texts_batch_with_method(
     paths: &[&Path],
     ocr: OcrEngine,
 ) -> Vec<Result<(String, &'static str)>> {
+    extract_texts_batch_with_audit(paths, ocr)
+        .into_iter()
+        .map(|res| res.map(|(text, method, _)| (text, method)))
+        .collect()
+}
+
+type ExtractedAuditResult = Result<(String, &'static str, Vec<AuditFlag>)>;
+
+pub(super) fn extract_texts_batch_with_audit(
+    paths: &[&Path],
+    ocr: OcrEngine,
+) -> Vec<ExtractedAuditResult> {
     struct PendingPdf<'a> {
         idx: usize,
         path: &'a Path,
@@ -124,8 +136,7 @@ pub fn extract_texts_batch_with_method(
     };
     let use_batch_ocr = ocr != OcrEngine::Off;
 
-    let mut results: Vec<Option<Result<(String, &'static str)>>> =
-        (0..paths.len()).map(|_| None).collect();
+    let mut results: Vec<Option<ExtractedAuditResult>> = (0..paths.len()).map(|_| None).collect();
     let mut pending_pdfs: Vec<PendingPdf<'_>> = Vec::new();
     let mut pending_docs: Vec<PendingDoc<'_>> = Vec::new();
 
@@ -133,7 +144,7 @@ pub fn extract_texts_batch_with_method(
         if use_batch_ocr && is_pdf_file(path) {
             let (digital_text, digital_err) = extract_digital_pdf_text(path);
             if is_text_quality_sufficient(&strip_markdown(&digital_text)) {
-                results[idx] = Some(Ok((digital_text, "digital")));
+                results[idx] = Some(Ok((digital_text, "digital", Vec::new())));
             } else {
                 pending_pdfs.push(PendingPdf {
                     idx,
@@ -145,7 +156,9 @@ pub fn extract_texts_batch_with_method(
         } else if let Ok(kind @ (DocKind::Ole2 | DocKind::Rtf)) = doc::sniff_doc_kind(path) {
             pending_docs.push(PendingDoc { idx, path, kind });
         } else {
-            results[idx] = Some(extract_text_from_file_with_method(path, ocr));
+            results[idx] = Some(
+                extract_text_from_file_with_method(path, ocr).map(|(t, m)| (t, m, Vec::new())),
+            );
         }
     }
 
@@ -160,22 +173,25 @@ pub fn extract_texts_batch_with_method(
                     pending.kind,
                     converted_opt.as_deref(),
                 )
-                .map(|t| (t, "digital")),
+                .map(|t| (t, "digital", Vec::new())),
             );
         }
     }
 
     if !pending_pdfs.is_empty() {
         let mut batch_texts: Vec<Option<String>> = vec![None; pending_pdfs.len()];
+        let mut batch_truncated: Vec<Option<usize>> = vec![None; pending_pdfs.len()];
         if let (Some(backend), Some(lit_bin)) = (lit_backend, find_cli_binary("lit")) {
             if let (Ok(in_tmp), Ok(out_tmp)) = (tempfile::tempdir(), tempfile::tempdir()) {
                 let mut any_pages = false;
                 for (b_idx, pending) in pending_pdfs.iter().enumerate() {
                     let sub_in = in_tmp.path().join(format!("doc_{b_idx}"));
-                    if fs::create_dir_all(&sub_in).is_ok()
-                        && !screenshot_pdf_pages(&lit_bin, pending.path, &sub_in).is_empty()
-                    {
-                        any_pages = true;
+                    if fs::create_dir_all(&sub_in).is_ok() {
+                        let shot = screenshot_pdf_pages(&lit_bin, pending.path, &sub_in);
+                        batch_truncated[b_idx] = shot.truncated_from;
+                        if !shot.pages.is_empty() {
+                            any_pages = true;
+                        }
                     }
                 }
                 if any_pages
@@ -233,20 +249,37 @@ pub fn extract_texts_batch_with_method(
             OcrEngine::Tesseract => "tesseract",
             OcrEngine::OcriaNano | OcrEngine::Off => "ocria-nano",
         };
-        for (pending, batch_txt) in pending_pdfs.into_iter().zip(batch_texts) {
-            let ocr_result = batch_txt
-                .map(|t| (t, primary_label))
-                .or_else(|| match ocr {
+        for ((pending, batch_txt), truncated_from) in pending_pdfs
+            .into_iter()
+            .zip(batch_texts)
+            .zip(batch_truncated)
+        {
+            let mut flags = Vec::new();
+            let ocr_result = match batch_txt {
+                Some(t) => {
+                    if let Some(total) = truncated_from {
+                        flags.push(ocr_page_cap_audit_flag(total));
+                    }
+                    Some((t, primary_label))
+                }
+                None => match ocr {
                     OcrEngine::IndraOcr => {
-                        run_lit_ocr(pending.path, "ocria-nano").map(|t| (t, "ocria-nano"))
+                        run_lit_ocr_with_audit(pending.path, "ocria-nano").map(|(t, f)| {
+                            flags.extend(f);
+                            (t, "ocria-nano")
+                        })
                     }
                     _ => run_indra_ocr(pending.path).map(|t| (t, "indra-ocr")),
-                });
-            results[pending.idx] = Some(finalize_pdf_with_digital_fallback(
-                ocr_result,
-                pending.digital_text,
-                pending.digital_err,
-            ));
+                },
+            };
+            results[pending.idx] = Some(
+                finalize_pdf_with_digital_fallback(
+                    ocr_result,
+                    pending.digital_text,
+                    pending.digital_err,
+                )
+                .map(|(t, m)| (t, m, flags)),
+            );
         }
     }
 

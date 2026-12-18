@@ -167,12 +167,7 @@
         <Select
           bind:value={source}
           ariaLabel="Candidate source"
-          options={[
-            { value: "direct", label: "Direct" },
-            { value: "naukri", label: "Naukri" },
-            { value: "linkedin", label: "LinkedIn" },
-            { value: "bulk_sourcing", label: "Bulk Sourcing" },
-          ]}
+          options={ats.sources.map((s) => ({ value: s.key, label: s.label }))}
         />
         <input
           bind:value={location}

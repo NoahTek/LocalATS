@@ -14,14 +14,16 @@ export async function openCandidateEditModal(ctx: AtsStoreContext, candidateId: 
     openCandidateModal(ctx, cached);
     return;
   }
-  const details = await api.getCandidateDetails(candidateId);
-  if (details) {
-    ctx.candidateDetailsCache = {
-      ...ctx.candidateDetailsCache,
-      [candidateId]: details,
-    };
-    openCandidateModal(ctx, details.profile);
-  }
+  await ctx.runAction("Failed to load candidate details", async () => {
+    const details = await api.getCandidateDetails(candidateId);
+    if (details) {
+      ctx.candidateDetailsCache = {
+        ...ctx.candidateDetailsCache,
+        [candidateId]: details,
+      };
+      openCandidateModal(ctx, details.profile);
+    }
+  });
 }
 
 export function closeCandidateModal(ctx: AtsStoreContext) {

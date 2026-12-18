@@ -52,11 +52,6 @@ export function isSupportedResumeName(name: string): boolean {
   );
 }
 
-export function isSingleIngestableName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".doc") || lower.endsWith(".rtf");
-}
-
 export function omitKey<T>(record: Record<number, T>, id: number): Record<number, T> {
   const { [id]: _, ...rest } = record;
   return rest;

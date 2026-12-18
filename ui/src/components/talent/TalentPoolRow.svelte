@@ -89,18 +89,9 @@
 </script>
 
 <div
-  role="button"
-  tabindex="0"
-  onclick={onRowClick}
-  ondblclick={onDoubleClick}
-  onkeydown={(e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onDoubleClick();
-    }
-  }}
+  role="group"
   oncontextmenu={onContextMenu}
-  class={`group grid cursor-pointer grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
+  class={`group relative grid cursor-pointer grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
     checked
       ? "bg-blue/15"
       : selected
@@ -108,7 +99,7 @@
         : "bg-base hover:bg-surface-0/50"
   }`}
 >
-  <div class="flex items-center">
+  <div class="relative z-10 flex items-center">
     <input
       type="checkbox"
       {checked}
@@ -124,9 +115,20 @@
   </div>
   <div class="min-w-0 pr-3">
     <div class="flex items-center gap-2">
-      <span class="truncate text-sm font-semibold text-text">
+      <button
+        type="button"
+        onclick={onRowClick}
+        ondblclick={onDoubleClick}
+        onkeydown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onDoubleClick();
+          }
+        }}
+        class="min-w-0 cursor-pointer truncate text-left text-sm font-semibold text-text outline-none after:absolute after:inset-0"
+      >
         {fullName(candidate)}
-      </span>
+      </button>
       {#if candidate.submission_count > 0}
         <button
           type="button"
@@ -135,7 +137,7 @@
             await ats.selectCandidate(candidate.id);
             ats.inspectorTab = "submissions";
           }}
-          class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-semibold text-blue hover:bg-surface-1"
+          class="relative z-10 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-surface-0 px-1.5 py-0.5 text-[0.625rem] font-semibold text-blue hover:bg-surface-1"
           title="View job submissions"
         >
           <BriefcaseBusiness class="size-2.5" />

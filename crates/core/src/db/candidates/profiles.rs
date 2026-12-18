@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::db::Database;
 use crate::models::{CandidateProfile, NewCandidateProfile, UpdateCandidateProfile};
 
-use super::map_candidate_profile_row;
+use super::{map_candidate_profile_row, CANDIDATE_PROFILE_COLS};
 
 fn normalize_optional_email(email: Option<&str>) -> Option<String> {
     email
@@ -14,12 +14,20 @@ fn normalize_optional_email(email: Option<&str>) -> Option<String> {
 }
 
 impl Database {
+    fn get_candidate_profile_conn(conn: &Connection, id: i64) -> Result<Option<CandidateProfile>> {
+        let sql = format!("SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE id = ?1");
+        let mut stmt = conn.prepare(&sql)?;
+        let profile = stmt.query_row(params![id], map_candidate_profile_row).optional()?;
+        Ok(profile)
+    }
+
     pub fn create_candidate_profile(&self, p: &NewCandidateProfile) -> Result<CandidateProfile> {
-        let conn = self.write_conn();
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
         let source = p.source.clone().unwrap_or_else(|| "direct".to_string());
         let normalized_email = normalize_optional_email(p.email.as_deref());
 
-        conn.execute(
+        tx.execute(
             r#"
             INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, tags, notes)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
@@ -46,12 +54,13 @@ impl Database {
             ],
         )?;
 
-        let id = conn.last_insert_rowid();
-        Self::sync_candidate_tags_from_profile_conn(&conn, id)?;
-        Self::sync_candidate_fts_conn(&conn, id)?;
-        drop(conn);
-        self.get_candidate_profile(id)?
-            .context("Newly created candidate profile not found")
+        let id = tx.last_insert_rowid();
+        Self::sync_candidate_tags_from_profile_conn(&tx, id)?;
+        Self::sync_candidate_fts_conn(&tx, id)?;
+        let profile = Self::get_candidate_profile_conn(&tx, id)?
+            .context("Newly created candidate profile not found")?;
+        tx.commit()?;
+        Ok(profile)
     }
 
     pub fn update_candidate_profile(
@@ -59,7 +68,8 @@ impl Database {
         id: i64,
         patch: &UpdateCandidateProfile,
     ) -> Result<CandidateProfile> {
-        let conn = self.write_conn();
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
         let source = patch
             .source
             .as_deref()
@@ -77,7 +87,7 @@ impl Database {
 
         let normalized_email = normalize_optional_email(patch.email.as_deref());
 
-        let affected = conn.execute(
+        let affected = tx.execute(
             r#"
             UPDATE candidate_profiles
             SET first_name = ?1,
@@ -130,56 +140,47 @@ impl Database {
             anyhow::bail!("Candidate profile {} not found", id);
         }
 
-        Self::sync_candidate_tags_from_profile_conn(&conn, id)?;
-        Self::sync_candidate_fts_conn(&conn, id)?;
-        drop(conn);
-        self.get_candidate_profile(id)?
-            .context("Updated candidate profile not found")
+        Self::sync_candidate_tags_from_profile_conn(&tx, id)?;
+        Self::sync_candidate_fts_conn(&tx, id)?;
+        let profile = Self::get_candidate_profile_conn(&tx, id)?
+            .context("Updated candidate profile not found")?;
+        tx.commit()?;
+        Ok(profile)
     }
 
     pub fn delete_candidate_profile(&self, id: i64) -> Result<Vec<String>> {
-        let conn = self.write_conn();
-        let mut stmt = conn.prepare(
-            "SELECT file_path FROM candidate_resumes WHERE candidate_profile_id = ?1",
-        )?;
-        let resume_paths = stmt
-            .query_map(params![id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        drop(stmt);
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let resume_paths = {
+            let mut stmt = tx.prepare(
+                "SELECT file_path FROM candidate_resumes WHERE candidate_profile_id = ?1",
+            )?;
+            let paths = stmt
+                .query_map(params![id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            paths
+        };
 
-        let affected = conn.execute("DELETE FROM candidate_profiles WHERE id = ?1", params![id])?;
+        let affected = tx.execute("DELETE FROM candidate_profiles WHERE id = ?1", params![id])?;
         if affected == 0 {
             anyhow::bail!("Candidate profile {} not found", id);
         }
 
+        tx.commit()?;
         Ok(resume_paths)
     }
 
     pub fn get_candidate_profile(&self, id: i64) -> Result<Option<CandidateProfile>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
-                   source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
-                   total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status
-            FROM candidate_profiles WHERE id = ?1
-            "#,
-        )?;
-
-        let profile = stmt.query_row(params![id], map_candidate_profile_row).optional()?;
-        Ok(profile)
+        Self::get_candidate_profile_conn(&conn, id)
     }
 
     pub fn get_candidate_by_email(&self, email: &str) -> Result<Option<CandidateProfile>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
-                   source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
-                   total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status
-            FROM candidate_profiles WHERE lower(email) = lower(?1)
-            "#,
-        )?;
+        let sql = format!(
+            "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE lower(email) = lower(?1)"
+        );
+        let mut stmt = conn.prepare(&sql)?;
 
         let profile = stmt
             .query_row(params![email], map_candidate_profile_row)
@@ -192,31 +193,19 @@ impl Database {
         let mut profiles = Vec::new();
 
         if let Some(src) = source_filter {
-            let mut stmt = conn.prepare(
-                r#"
-                SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
-                       source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
-                       total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status
-                FROM candidate_profiles
-                WHERE source = ?1 AND status = 'active'
-                ORDER BY created_at DESC
-                "#,
-            )?;
+            let sql = format!(
+                "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE source = ?1 AND status = 'active' ORDER BY created_at DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![src], map_candidate_profile_row)?;
             for p in rows {
                 profiles.push(p?);
             }
         } else {
-            let mut stmt = conn.prepare(
-                r#"
-                SELECT id, first_name, last_name, email, phone, linkedin_url, current_company, current_title,
-                       source, tags, notes, created_at, updated_at, location, highest_education, educations_json,
-                       total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status
-                FROM candidate_profiles
-                WHERE status = 'active'
-                ORDER BY created_at DESC
-                "#,
-            )?;
+            let sql = format!(
+                "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE status = 'active' ORDER BY created_at DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], map_candidate_profile_row)?;
             for p in rows {
                 profiles.push(p?);

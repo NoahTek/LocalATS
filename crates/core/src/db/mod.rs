@@ -5,6 +5,7 @@ mod jobs;
 mod notes;
 mod tags_sources;
 
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -18,6 +19,27 @@ use crate::services::skills::{
 };
 
 pub const DEFAULT_SCHEMA: &str = include_str!("schema.sql");
+const CURRENT_SCHEMA_VERSION: i64 = 2;
+
+const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("candidate_resumes", "parse_method", "TEXT NOT NULL DEFAULT 'digital'"),
+    ("clients", "default_pipeline_stages", "TEXT"),
+    ("jobs", "fee_percentage", "REAL"),
+    ("candidate_profiles", "source_id", "INTEGER REFERENCES candidate_sources(id)"),
+    ("candidate_profiles", "location", "TEXT"),
+    ("candidate_profiles", "highest_education", "TEXT"),
+    ("candidate_profiles", "educations_json", "TEXT"),
+    ("candidate_profiles", "total_experience_years", "REAL"),
+    ("candidate_profiles", "status", "TEXT NOT NULL DEFAULT 'active'"),
+    ("candidate_profiles", "experiences_json", "TEXT"),
+    ("candidate_profiles", "additional_links_json", "TEXT"),
+    ("candidate_profiles", "certifications_json", "TEXT"),
+    ("candidate_profiles", "languages_json", "TEXT"),
+    ("candidate_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("client_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("job_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("event_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+];
 
 #[derive(Clone)]
 pub struct Database {
@@ -26,7 +48,7 @@ pub struct Database {
 }
 impl Database {
     pub fn new(conn: Connection) -> Result<Self> {
-        let _ = conn.busy_timeout(Duration::from_secs(5));
+        conn.busy_timeout(Duration::from_secs(5))?;
         let writer = Arc::new(Mutex::new(conn));
         let db = Self {
             reader: Arc::clone(&writer),
@@ -77,100 +99,57 @@ impl Database {
     }
 
     pub(super) fn write_conn(&self) -> MutexGuard<'_, Connection> {
-        self.writer.lock().unwrap_or_else(|e| e.into_inner())
+        self.writer
+            .lock()
+            .expect("Database writer mutex poisoned: a previous thread panicked while holding the write lock")
     }
 
     pub(super) fn read_conn(&self) -> MutexGuard<'_, Connection> {
-        self.reader.lock().unwrap_or_else(|e| e.into_inner())
+        self.reader
+            .lock()
+            .expect("Database reader mutex poisoned: a previous thread panicked while holding the read lock")
     }
 
-    pub fn init_schema(&self) -> Result<()> {
-        let conn = self.write_conn();
-        // PRAGMA journal_mode returns a row (e.g. "wal" or "memory"), so consume via query_row.
-        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
-        conn.execute("PRAGMA foreign_keys = ON", [])?;
-        conn.execute("PRAGMA synchronous = NORMAL", [])?;
+    fn get_table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
+        let sql = format!("PRAGMA table_info(\"{table}\")");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut cols = HashSet::new();
+        for col in rows {
+            cols.insert(col?.to_ascii_lowercase());
+        }
+        Ok(cols)
+    }
 
-        conn.execute_batch(DEFAULT_SCHEMA)
-            .context("Failed to execute initial database schema")?;
+    fn ensure_schema_columns(tx: &Connection) -> Result<()> {
+        let cal_cols = Self::get_table_columns(tx, "calendar_events")?;
+        if cal_cols.contains("notes") && !cal_cols.contains("description") {
+            tx.execute(
+                "ALTER TABLE calendar_events RENAME COLUMN notes TO description",
+                [],
+            )
+            .context("Failed to rename calendar_events.notes to description")?;
+        }
 
-        // Safe migration for existing databases created before parse_method existed
-        let _ = conn.execute(
-            "ALTER TABLE candidate_resumes ADD COLUMN parse_method TEXT NOT NULL DEFAULT 'digital'",
-            [],
-        );
+        let mut table_cols: HashMap<&'static str, HashSet<String>> = HashMap::new();
+        for &(table, column, col_def) in COLUMN_MIGRATIONS {
+            let cols = match table_cols.entry(table) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(Self::get_table_columns(tx, table)?),
+            };
+            let col_lower = column.to_ascii_lowercase();
+            if !cols.contains(&col_lower) {
+                let sql = format!("ALTER TABLE {table} ADD COLUMN {column} {col_def}");
+                tx.execute(&sql, [])
+                    .with_context(|| format!("Failed to add column {table}.{column}"))?;
+                cols.insert(col_lower);
+            }
+        }
+        Ok(())
+    }
 
-        // Safe migration for calendar_events.notes -> description
-        let _ = conn.execute(
-            "ALTER TABLE calendar_events RENAME COLUMN notes TO description",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE clients ADD COLUMN default_pipeline_stages TEXT",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE jobs ADD COLUMN fee_percentage REAL",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN source_id INTEGER REFERENCES candidate_sources(id)",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE client_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE job_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE event_notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN location TEXT",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN highest_education TEXT",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN educations_json TEXT",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN total_experience_years REAL",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN experiences_json TEXT",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN additional_links_json TEXT",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN certifications_json TEXT",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE candidate_profiles ADD COLUMN languages_json TEXT",
-            [],
-        );
-        // Backfill any existing candidate_profiles.source strings into candidate_sources and link source_id
-        let _ = conn.execute(
+    fn backfill_sources_and_emails(tx: &Connection) -> Result<()> {
+        tx.execute(
             r#"
             INSERT OR IGNORE INTO candidate_sources (key, label, is_default)
             SELECT DISTINCT source, source, 0
@@ -178,13 +157,16 @@ impl Database {
             WHERE source IS NOT NULL AND TRIM(source) != ''
             "#,
             [],
-        );
-        let _ = conn.execute(
+        )
+        .context("Failed to backfill candidate_sources from candidate_profiles")?;
+
+        tx.execute(
             "UPDATE candidate_profiles SET email = NULL WHERE email IS NOT NULL AND trim(email) = ''",
             [],
-        );
+        )
+        .context("Failed to normalize blank candidate_profiles.email values")?;
 
-        let _ = conn.execute(
+        tx.execute(
             r#"
             UPDATE candidate_profiles
             SET source_id = (
@@ -193,36 +175,65 @@ impl Database {
             WHERE source_id IS NULL
             "#,
             [],
-        );
+        )
+        .context("Failed to backfill candidate_profiles.source_id")?;
 
-        // Drop legacy FTS insert/update triggers that wrote un-normalized tokens
-        // (Rust sync_candidate_fts_conn handles normalized FTS5 indexing directly).
-        conn.execute_batch(
-            r#"
-            DROP TRIGGER IF EXISTS trg_candidate_profiles_insert;
-            DROP TRIGGER IF EXISTS trg_candidate_profiles_update;
-            DROP TRIGGER IF EXISTS trg_candidate_resumes_insert;
-            DROP TRIGGER IF EXISTS trg_candidate_resumes_update;
-            "#,
-        )?;
+        Ok(())
+    }
 
-        // One-time backfill for existing databases before user_version = 1
+    fn backfill_candidate_fts_and_tags(tx: &Connection) -> Result<()> {
+        let ids: Vec<i64> = {
+            let mut stmt = tx.prepare("SELECT id FROM candidate_profiles")?;
+            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for cid in ids {
+            Self::sync_candidate_fts_conn(tx, cid)?;
+            Self::sync_candidate_tags_from_profile_conn(tx, cid)?;
+        }
+        Ok(())
+    }
+
+    pub fn init_schema(&self) -> Result<()> {
+        let mut conn = self.write_conn();
+        // PRAGMA journal_mode returns a row (e.g. "wal" or "memory"), so consume via query_row.
+        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
+        conn.execute("PRAGMA foreign_keys = ON", [])?;
+        conn.execute("PRAGMA synchronous = NORMAL", [])?;
+
+        conn.execute_batch(DEFAULT_SCHEMA)
+            .context("Failed to execute initial database schema")?;
+
         let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if user_version < 1 {
-            let ids: Vec<i64> = {
-                let mut stmt = conn.prepare("SELECT id FROM candidate_profiles")?;
-                let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            if !ids.is_empty() {
-                conn.execute_batch("BEGIN")?;
-                for cid in ids {
-                    Self::sync_candidate_fts_conn(&conn, cid)?;
-                    Self::sync_candidate_tags_from_profile_conn(&conn, cid)?;
-                }
-                conn.execute_batch("COMMIT")?;
+        if user_version < CURRENT_SCHEMA_VERSION {
+            let tx = conn
+                .transaction()
+                .context("Failed to begin schema migration transaction")?;
+
+            Self::ensure_schema_columns(&tx)?;
+
+            // Drop legacy FTS insert/update triggers that wrote un-normalized tokens
+            // (Rust sync_candidate_fts_conn handles normalized FTS5 indexing directly).
+            tx.execute_batch(
+                r#"
+                DROP TRIGGER IF EXISTS trg_candidate_profiles_insert;
+                DROP TRIGGER IF EXISTS trg_candidate_profiles_update;
+                DROP TRIGGER IF EXISTS trg_candidate_resumes_insert;
+                DROP TRIGGER IF EXISTS trg_candidate_resumes_update;
+                "#,
+            )
+            .context("Failed to drop legacy FTS triggers")?;
+
+            Self::backfill_sources_and_emails(&tx)?;
+
+            if user_version < 1 {
+                Self::backfill_candidate_fts_and_tags(&tx)?;
             }
-            conn.execute_batch("PRAGMA user_version = 1")?;
+
+            tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))
+                .context("Failed to update PRAGMA user_version")?;
+            tx.commit()
+                .context("Failed to commit schema migration transaction")?;
         }
         Ok(())
     }
@@ -316,17 +327,19 @@ impl Database {
         raw_text: &str,
         parse_method: &str,
     ) -> Result<()> {
-        let conn = self.write_conn();
-        let candidate_profile_id: i64 = conn.query_row(
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let candidate_profile_id: i64 = tx.query_row(
             "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1",
             params![resume_id],
             |row| row.get(0),
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE candidate_resumes SET raw_text = ?1, parse_method = ?2 WHERE id = ?3",
             params![raw_text, parse_method, resume_id],
         )?;
-        Self::sync_candidate_fts_conn(&conn, candidate_profile_id)?;
+        Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -340,27 +353,31 @@ impl Database {
         raw_text: &str,
         parse_method: &str,
     ) -> Result<()> {
-        let conn = self.write_conn();
-        let candidate_profile_id: i64 = conn.query_row(
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let candidate_profile_id: i64 = tx.query_row(
             "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1",
             params![resume_id],
             |row| row.get(0),
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE candidate_resumes SET file_name = ?1, file_path = ?2, file_size = ?3, raw_text = ?4, parse_method = ?5 WHERE id = ?6",
             params![file_name, file_path, file_size, raw_text, parse_method, resume_id],
         )?;
-        Self::sync_candidate_fts_conn(&conn, candidate_profile_id)?;
+        Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Update parse_method for a stored resume.
     pub fn update_resume_parse_method(&self, resume_id: i64, parse_method: &str) -> Result<()> {
-        let conn = self.write_conn();
-        conn.execute(
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE candidate_resumes SET parse_method = ?1 WHERE id = ?2",
             params![parse_method, resume_id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -518,5 +535,274 @@ impl Database {
 
         tx.commit()?;
         Ok(updated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::NewCandidateProfile;
+
+    #[test]
+    fn schema_alignment_email_index_and_user_version() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        {
+            let conn = db.write_conn();
+            let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            assert_eq!(user_version, CURRENT_SCHEMA_VERSION);
+
+            let event_note_cols = Database::get_table_columns(&conn, "event_notes")?;
+            assert!(event_note_cols.contains("pinned"));
+
+            let profile_cols = Database::get_table_columns(&conn, "candidate_profiles")?;
+            assert!(profile_cols.contains("source_id"));
+
+            let mut stmt = conn.prepare("PRAGMA index_list('candidate_profiles')")?;
+            let index_names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert!(index_names.iter().any(|n| n == "idx_candidate_profiles_email_lower"));
+            assert!(
+                !index_names.iter().any(|n| n.starts_with("sqlite_autoindex_candidate_profiles_")),
+                "unexpected redundant autoindex on candidate_profiles: {index_names:?}"
+            );
+        }
+
+        // Case-insensitive uniqueness still enforced by idx_candidate_profiles_email_lower
+        db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "Ada".to_string(),
+            last_name: "Lovelace".to_string(),
+            email: Some("Ada@Example.com".to_string()),
+            ..Default::default()
+        })?;
+        let dup = db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "Ada2".to_string(),
+            last_name: "Lovelace2".to_string(),
+            email: Some("ada@example.com".to_string()),
+            ..Default::default()
+        });
+        assert!(dup.is_err(), "expected case-insensitive email uniqueness error");
+
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_legacy_v0_database_transactionally() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            r#"
+            CREATE TABLE clients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                title TEXT NOT NULL
+            );
+            CREATE TABLE candidate_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                first_name TEXT NOT NULL,
+                last_name TEXT NOT NULL,
+                email TEXT,
+                phone TEXT,
+                linkedin_url TEXT,
+                current_company TEXT,
+                current_title TEXT,
+                source TEXT NOT NULL DEFAULT 'direct',
+                tags TEXT,
+                notes TEXT,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE candidate_resumes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER,
+                raw_text TEXT,
+                uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE candidate_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_profile_id INTEGER NOT NULL,
+                content TEXT NOT NULL
+            );
+            CREATE TABLE client_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id INTEGER NOT NULL,
+                content TEXT NOT NULL
+            );
+            CREATE TABLE job_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL,
+                content TEXT NOT NULL
+            );
+            CREATE TABLE job_applications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT
+            );
+            CREATE TABLE calendar_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                starts_at DATETIME NOT NULL,
+                notes TEXT,
+                candidate_profile_id INTEGER REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+                job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
+                client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE
+            );
+            CREATE TABLE event_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                calendar_event_id INTEGER NOT NULL,
+                content TEXT NOT NULL
+            );
+            CREATE TRIGGER trg_candidate_profiles_insert AFTER INSERT ON candidate_profiles BEGIN
+                SELECT 1;
+            END;
+
+            INSERT INTO candidate_profiles (first_name, last_name, email, current_title, source, tags)
+            VALUES ('Grace', 'Hopper', '   ', 'Compiler Architect', 'headhunter', 'Rust, Compilers');
+            INSERT INTO candidate_resumes (candidate_profile_id, file_name, file_path, raw_text)
+            VALUES (1, 'grace.pdf', '/tmp/grace.pdf', 'Designed COBOL and compilers');
+            INSERT INTO calendar_events (title, starts_at, notes)
+            VALUES ('Intro Call', '2026-01-01T10:00:00Z', 'Initial screen');
+            "#,
+        )?;
+
+        let db = Database::new(conn)?;
+        let c = db.write_conn();
+
+        let user_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(user_version, CURRENT_SCHEMA_VERSION);
+
+        // Verify renamed & added columns
+        let cal_cols = Database::get_table_columns(&c, "calendar_events")?;
+        assert!(cal_cols.contains("description"));
+        assert!(!cal_cols.contains("notes"));
+        let desc: Option<String> =
+            c.query_row("SELECT description FROM calendar_events WHERE id = 1", [], |r| r.get(0))?;
+        assert_eq!(desc.as_deref(), Some("Initial screen"));
+
+        for (table, col, _) in COLUMN_MIGRATIONS {
+            let cols = Database::get_table_columns(&c, table)?;
+            assert!(cols.contains(&col.to_ascii_lowercase()), "missing {table}.{col}");
+        }
+
+        // Verify backfills: blank email -> NULL, custom source -> candidate_sources + source_id
+        let (email, source_id): (Option<String>, Option<i64>) = c.query_row(
+            "SELECT email, source_id FROM candidate_profiles WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(email, None);
+        assert!(source_id.is_some());
+
+        let source_key: String = c.query_row(
+            "SELECT key FROM candidate_sources WHERE id = ?1",
+            params![source_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(source_key, "headhunter");
+
+        // Verify legacy trigger was dropped
+        let trigger_count: i64 = c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_candidate_profiles_insert'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(trigger_count, 0);
+
+        // Verify FTS and normalized candidate_tags were backfilled
+        let fts_count: i64 = c.query_row(
+            "SELECT COUNT(*) FROM candidate_search_fts WHERE candidate_profile_id = 1 AND resume_text MATCH 'compilers'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(fts_count, 1);
+
+        let tag_count: i64 = c.query_row(
+            "SELECT COUNT(*) FROM candidate_tags WHERE candidate_profile_id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(tag_count, 2);
+
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_v1_database_to_current_version() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(DEFAULT_SCHEMA)?;
+        conn.execute_batch("PRAGMA user_version = 1;")?;
+
+        let db = Database::new(conn)?;
+        let c = db.read_conn();
+        let user_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(user_version, CURRENT_SCHEMA_VERSION);
+        Ok(())
+    }
+
+    #[test]
+    fn update_resume_methods_are_transactional() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        let candidate = db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "Linus".to_string(),
+            last_name: "Torvalds".to_string(),
+            ..Default::default()
+        })?;
+        let resume = db.add_resume(
+            candidate.id,
+            "linus.pdf",
+            "/tmp/linus.pdf",
+            Some(100),
+            Some("Original text"),
+        )?;
+
+        db.update_resume_raw_text(resume.id, "Kernel maintainer in C", "ocr")?;
+        let updated = db.get_resume_by_id(resume.id)?.expect("resume exists");
+        assert_eq!(updated.raw_text.as_deref(), Some("Kernel maintainer in C"));
+        assert_eq!(updated.parse_method, "ocr");
+
+        let hits = db.search_candidates_fts("Kernel", 10)?;
+        assert_eq!(hits.len(), 1);
+
+        db.update_resume_file_and_text(
+            resume.id,
+            "linus_v2.docx",
+            "/tmp/linus_v2.docx",
+            Some(250),
+            "Git creator and systems engineer",
+            "digital",
+        )?;
+        let updated2 = db.get_resume_by_id(resume.id)?.expect("resume exists");
+        assert_eq!(updated2.file_name, "linus_v2.docx");
+        assert_eq!(updated2.file_size, Some(250));
+        assert_eq!(updated2.parse_method, "digital");
+
+        let hits2 = db.search_candidates_fts("Git", 10)?;
+        assert_eq!(hits2.len(), 1);
+
+        db.update_resume_parse_method(resume.id, "ocr")?;
+        let updated3 = db.get_resume_by_id(resume.id)?.expect("resume exists");
+        assert_eq!(updated3.parse_method, "ocr");
+
+        assert!(db.update_resume_raw_text(999_999, "missing", "ocr").is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[should_panic(expected = "Database writer mutex poisoned")]
+    fn write_conn_fails_fast_when_mutex_poisoned() {
+        let db = Database::open_in_memory().expect("open db");
+        let poisoned_db = db.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_db.write_conn();
+            panic!("intentional panic to poison writer mutex");
+        })
+        .join();
+
+        drop(db.write_conn());
     }
 }

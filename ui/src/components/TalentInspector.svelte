@@ -43,6 +43,15 @@
 
   const educations = $derived(parseJsonArray<EducationEntry>(profile?.educations_json));
   const experiences = $derived(parseJsonArray<ExperienceEntry>(profile?.experiences_json));
+  function isSafeHttpUrl(url: string): boolean {
+    try {
+      const parsed = new URL(url.trim());
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
   const additionalLinks = $derived(parseJsonArray<string>(profile?.additional_links_json));
   const certifications = $derived(parseJsonArray<string>(profile?.certifications_json));
   const languages = $derived(parseJsonArray<string>(profile?.languages_json));
@@ -291,14 +300,18 @@
                   </div>
                   <div class="flex flex-col gap-1">
                     {#each additionalLinks as url}
-                      <a
-                        href={url}
-                        target="_blank"
-                        rel="noreferrer"
-                        class="truncate text-blue hover:underline"
-                      >
-                        {url}
-                      </a>
+                      {#if isSafeHttpUrl(url)}
+                        <a
+                          href={url.trim()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="truncate text-blue hover:underline"
+                        >
+                          {url}
+                        </a>
+                      {:else}
+                        <span class="truncate text-subtext-1">{url}</span>
+                      {/if}
                     {/each}
                   </div>
                 </div>

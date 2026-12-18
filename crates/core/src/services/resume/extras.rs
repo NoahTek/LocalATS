@@ -5,20 +5,13 @@ use std::sync::OnceLock;
 use super::ResumeSections;
 use crate::services::skills::{CustomSkillAlias, SkillCategory, SkillTaxonomy};
 
-/// Extract non-LinkedIn profile and portfolio URLs (GitHub, GitLab, personal sites, etc.).
-pub fn extract_links(raw_text: &str, sections: &ResumeSections) -> Vec<String> {
-    static URL_RE: OnceLock<Regex> = OnceLock::new();
-    let url_re = URL_RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)(?:https?://[^\s<>()\[\],;]+|(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|stackoverflow\.com/users|kaggle\.com|behance\.net|dribbble\.com)/[a-zA-Z0-9_./-]+)",
-        )
-        .expect("valid url regex")
-    });
-
-    let mut seen = HashSet::new();
-    let mut links = Vec::new();
-
-    let mut collect_from = |line: &str| {
+fn collect_urls<'a>(
+    url_re: &Regex,
+    lines: impl Iterator<Item = &'a str>,
+    seen: &mut HashSet<String>,
+    links: &mut Vec<String>,
+) {
+    for line in lines {
         for m in url_re.find_iter(line) {
             let raw = m
                 .as_str()
@@ -46,42 +39,34 @@ pub fn extract_links(raw_text: &str, sections: &ResumeSections) -> Vec<String> {
                 links.push(normalized);
             }
         }
-    };
-
-    for line in sections.header.iter().chain(sections.personal.iter()) {
-        collect_from(line);
     }
-    drop(collect_from);
+}
+
+/// Extract non-LinkedIn profile and portfolio URLs (GitHub, GitLab, personal sites, etc.).
+pub fn extract_links(raw_text: &str, sections: &ResumeSections) -> Vec<String> {
+    static URL_RE: OnceLock<Regex> = OnceLock::new();
+    let url_re = URL_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:https?://[^\s<>()\[\],;]+|(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|stackoverflow\.com/users|kaggle\.com|behance\.net|dribbble\.com)/[a-zA-Z0-9_./-]+)",
+        )
+        .expect("valid url regex")
+    });
+
+    let mut seen = HashSet::new();
+    let mut links = Vec::new();
+
+    collect_urls(
+        url_re,
+        sections
+            .header
+            .iter()
+            .chain(sections.personal.iter())
+            .map(String::as_str),
+        &mut seen,
+        &mut links,
+    );
     if links.is_empty() {
-        let mut collect_fallback = |line: &str| {
-            for m in url_re.find_iter(line) {
-                let raw = m
-                    .as_str()
-                    .trim_end_matches(['.', ',', ';', ')', ']', '>']);
-                let lower = raw.to_lowercase();
-                if lower.contains("linkedin.com")
-                    || lower.contains("w3.org")
-                    || lower.contains("schema.org")
-                    || lower.ends_with(".png")
-                    || lower.ends_with(".jpg")
-                    || lower.ends_with(".jpeg")
-                    || lower.ends_with(".svg")
-                {
-                    continue;
-                }
-                let normalized = if lower.starts_with("http://") || lower.starts_with("https://") {
-                    raw.to_string()
-                } else {
-                    format!("https://{raw}")
-                };
-                if seen.insert(normalized.to_lowercase()) {
-                    links.push(normalized);
-                }
-            }
-        };
-        for line in raw_text.lines() {
-            collect_fallback(line);
-        }
+        collect_urls(url_re, raw_text.lines(), &mut seen, &mut links);
     }
 
     links

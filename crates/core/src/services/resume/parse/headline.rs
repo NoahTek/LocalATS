@@ -15,17 +15,14 @@ pub(super) fn extract_experience_headline(
 ) -> (Option<String>, Option<String>) {
     let (mut found_title, mut found_company) = extract_experience_headline_raw(text, sections);
     if let Some(ref mut c) = found_company {
-        if let Some(idx) = find_ascii_ci(c, " as an ") {
-            let role = c[idx + 7..].trim().to_string();
-            *c = c[..idx].trim().to_string();
-            if found_title.as_deref() == Some("Working") || found_title.is_none() {
-                found_title = Some(role);
-            }
-        } else if let Some(idx) = find_ascii_ci(c, " as a ") {
-            let role = c[idx + 6..].trim().to_string();
-            *c = c[..idx].trim().to_string();
-            if found_title.as_deref() == Some("Working") || found_title.is_none() {
-                found_title = Some(role);
+        for needle in [" as an ", " as a "] {
+            if let Some(idx) = find_ascii_ci(c, needle) {
+                let role = c[idx + needle.len()..].trim().to_string();
+                *c = c[..idx].trim().to_string();
+                if found_title.as_deref() == Some("Working") || found_title.is_none() {
+                    found_title = Some(role);
+                }
+                break;
             }
         }
     }
@@ -274,23 +271,6 @@ fn extract_experience_headline_raw(
             if lower.contains(title) {
                 found_title = Some(to_title_case(title));
                 break;
-            }
-        }
-    }
-
-    if let (Some(ref t), Some(ref mut c)) = (&found_title, &mut found_company) {
-        let _ = t;
-        if let Some(idx) = find_ascii_ci(c, " as an ") {
-            let role = c[idx + 7..].trim().to_string();
-            *c = c[..idx].trim().to_string();
-            if found_title.as_deref() == Some("Working") || found_title.is_none() {
-                found_title = Some(role);
-            }
-        } else if let Some(idx) = find_ascii_ci(c, " as a ") {
-            let role = c[idx + 6..].trim().to_string();
-            *c = c[..idx].trim().to_string();
-            if found_title.as_deref() == Some("Working") || found_title.is_none() {
-                found_title = Some(role);
             }
         }
     }

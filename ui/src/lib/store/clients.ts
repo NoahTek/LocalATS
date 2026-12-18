@@ -42,12 +42,17 @@ export async function archiveClient(ctx: AtsStoreContext, clientId: number) {
 }
 
 export async function createClient(ctx: AtsStoreContext, payload: NewClient) {
-  const client = await api.createClient(payload);
-  await ctx.refreshClients();
-  await ctx.selectClient(client.id);
-  await ctx.openClientTab(client.id, { focus: true });
-  ctx.showNotice("success", `Client "${client.name}" created.`);
-  return client;
+  return ctx.runAction(
+    "Failed to create client",
+    async () => {
+      const client = await api.createClient(payload);
+      await ctx.refreshClients();
+      await ctx.selectClient(client.id);
+      await ctx.openClientTab(client.id, { focus: true });
+      return client;
+    },
+    { successMessage: (c) => `Client "${c.name}" created.`, rethrow: true }
+  );
 }
 
 export async function updateClient(

@@ -2,11 +2,10 @@ import {
   api,
   isTauri,
   type CommitResumeItem,
-  type IngestBatchResult,
   type PreviewIngestResult,
 } from "../api";
+import { formatError } from "../format";
 import {
-  isSingleIngestableName,
   isSupportedResumeName,
   toAutoCommitItems,
   toEditablePreviewItems,
@@ -51,29 +50,6 @@ async function handlePreviewResult(ctx: AtsStoreContext, preview: PreviewIngestR
   };
 }
 
-async function finalizeBatchIngest(
-  ctx: AtsStoreContext,
-  res: IngestBatchResult
-): Promise<IngestBatchResult> {
-  await ctx.refreshTalentPool();
-  if (res.ingested.length > 0) {
-    await ctx.selectCandidate(res.ingested[0].profile.id);
-    ctx.currentTab = "talent_pool";
-  }
-
-  if (res.errors.length > 0 && res.ingested.length === 0) {
-    ctx.showNotice("error", `Failed to ingest resume: ${res.errors[0]}`);
-  } else if (res.errors.length > 0) {
-    ctx.showNotice(
-      "info",
-      `Ingested ${res.ingested.length} resume(s) with ${res.errors.length} error(s).`
-    );
-  } else {
-    ctx.showNotice("success", `Ingested ${res.ingested.length} resume(s) into Talent Pool.`);
-  }
-  return res;
-}
-
 async function previewIngest<T>(
   ctx: AtsStoreContext,
   items: T[],
@@ -93,27 +69,6 @@ async function previewIngest<T>(
       ctx.runAction("Resume preview failed", async () => {
         await handlePreviewResult(ctx, await previewFn(supported));
       })
-  );
-}
-
-async function ingestBatch<T>(
-  ctx: AtsStoreContext,
-  items: T[],
-  getName: (item: T) => string,
-  ingestFn: (supported: T[]) => Promise<IngestBatchResult>
-): Promise<IngestBatchResult | null> {
-  const supported = items.filter((item) => isSingleIngestableName(getName(item)));
-  if (supported.length === 0) {
-    ctx.showNotice("info", "No supported resume files selected.");
-    return null;
-  }
-  return withIngestProgress(
-    ctx,
-    `Ingesting ${supported.length} resume${supported.length === 1 ? "" : "s"}...`,
-    () =>
-      ctx.runAction("Resume ingestion failed", async () =>
-        finalizeBatchIngest(ctx, await ingestFn(supported))
-      )
   );
 }
 
@@ -172,20 +127,6 @@ export async function commitReviewedIngest(
   );
 }
 
-export async function ingestResumes(
-  ctx: AtsStoreContext,
-  paths: string[]
-): Promise<IngestBatchResult | null> {
-  return ingestBatch(ctx, paths, (p) => p, (s) => api.ingestResumes(s));
-}
-
-export async function ingestResumeFiles(
-  ctx: AtsStoreContext,
-  files: File[]
-): Promise<IngestBatchResult | null> {
-  return ingestBatch(ctx, files, (f) => f.name, (s) => api.ingestResumeFiles(s));
-}
-
 export async function openResumeDialog(ctx: AtsStoreContext) {
   try {
     if (isTauri) {
@@ -224,6 +165,6 @@ export async function openResumeDialog(ctx: AtsStoreContext) {
     document.body.appendChild(input);
     input.click();
   } catch (e) {
-    ctx.showNotice("error", `Could not open file picker: ${String(e)}`);
+    ctx.showNotice("error", `Could not open file picker: ${formatError(e)}`);
   }
 }

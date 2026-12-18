@@ -1,3 +1,4 @@
+import { formatError } from "./format";
 import {
   api,
   type CalendarEventItem,
@@ -29,7 +30,12 @@ import {
 import * as bulkStore from "./store/bulk";
 import * as calendarStore from "./store/calendar";
 import * as clientStore from "./store/clients";
-import { bindActions, type AtsStoreContext } from "./store/context";
+import {
+  bindActions,
+  isCurrentRequest,
+  nextRequestId,
+  type AtsStoreContext,
+} from "./store/context";
 import * as ingestStore from "./store/ingest";
 import * as jobStore from "./store/jobs";
 import * as modalStore from "./store/modals";
@@ -236,7 +242,7 @@ class AtsStoreState {
       }
       return result;
     } catch (e) {
-      this.showNotice("error", `${errorPrefix}: ${String(e)}`);
+      this.showNotice("error", `${errorPrefix}: ${formatError(e)}`);
       if (opts?.rethrow) throw e;
       return null;
     }
@@ -246,7 +252,12 @@ class AtsStoreState {
     if (!this.openTalentIds.includes(candidateId) && this.selectedCandidateId !== candidateId) {
       return;
     }
+    const reqId = nextRequestId(this, `candidate:${candidateId}`);
     const details = await api.getCandidateDetails(candidateId);
+    if (!isCurrentRequest(this, `candidate:${candidateId}`, reqId)) return;
+    if (!this.openTalentIds.includes(candidateId) && this.selectedCandidateId !== candidateId) {
+      return;
+    }
     if (details) {
       this.candidateDetailsCache = {
         ...this.candidateDetailsCache,
@@ -257,10 +268,14 @@ class AtsStoreState {
 
   async refreshCachedJob(jobId: number) {
     if (!this.openJobIds.includes(jobId)) return;
+    const reqId = nextRequestId(this, `job:${jobId}`);
     const [board, notes] = await Promise.all([
       api.getJobBoard(jobId),
       api.listJobNotes(jobId),
     ]);
+    if (!isCurrentRequest(this, `job:${jobId}`, reqId) || !this.openJobIds.includes(jobId)) {
+      return;
+    }
     this.jobBoardsCache = { ...this.jobBoardsCache, [jobId]: board };
     this.jobNotesCache = { ...this.jobNotesCache, [jobId]: notes };
   }
@@ -276,48 +291,53 @@ class AtsStoreState {
 
 export function createAtsStore() {
   const state = new AtsStoreState();
-  const ctx = state as unknown as AtsStoreContext;
-  return Object.assign(
-    Object.assign(
-      state,
-      bindActions(ctx, tabStore),
-      bindActions(ctx, clientStore),
-      bindActions(ctx, jobStore)
-    ),
-    Object.assign(
-      bindActions(ctx, talentStore),
-      bindActions(ctx, bulkStore),
-      bindActions(ctx, ingestStore)
-    ),
-    Object.assign(
-      bindActions(ctx, modalStore),
-      bindActions(ctx, calendarStore),
-      {
-        selectCandidate(
-          candidateId: number,
-          opts?: { focus?: boolean; expand?: boolean }
-        ): Promise<void> {
-          return tabStore.openCandidateTab(ctx, candidateId, { focus: true, ...opts });
-        },
-        async init() {
-          state.loading = true;
-          try {
-            await Promise.all([
-              ctx.refreshClients(true),
-              ctx.refreshTalentPool(),
-              ctx.refreshSources(),
-              ctx.refreshTags(),
-            ]);
-          } catch (e) {
-            state.showNotice("error", `Failed to initialize database: ${String(e)}`, 0);
-          } finally {
-            state.loading = false;
-          }
-        },
+  let ctx: AtsStoreContext | undefined;
+  const getCtx = (): AtsStoreContext => {
+    if (!ctx) {
+      throw new Error("AtsStoreContext accessed before initialization");
+    }
+    return ctx;
+  };
+  const store = Object.assign(state, {
+    ...bindActions(getCtx, tabStore),
+    ...bindActions(getCtx, clientStore),
+    ...bindActions(getCtx, jobStore),
+    ...bindActions(getCtx, talentStore),
+    ...bindActions(getCtx, bulkStore),
+    ...bindActions(getCtx, ingestStore),
+    ...bindActions(getCtx, modalStore),
+    ...bindActions(getCtx, calendarStore),
+    selectCandidate(
+      candidateId: number,
+      opts?: { focus?: boolean; expand?: boolean }
+    ): Promise<void> {
+      return tabStore.openCandidateTab(getCtx(), candidateId, { focus: true, ...opts });
+    },
+    async init() {
+      state.loading = true;
+      try {
+        const c = getCtx();
+        await Promise.all([
+          c.refreshClients(true),
+          c.refreshTalentPool(),
+          c.refreshSources(),
+          c.refreshTags(),
+        ]);
+      } catch (e) {
+        state.showNotice("error", `Failed to initialize database: ${formatError(e)}`, 0);
+      } finally {
+        state.loading = false;
       }
-    )
-  );
+    },
+  });
+  ctx = store;
+  return store;
 }
 
 export const ats = createAtsStore();
 const _ctx: AtsStoreContext = ats;
+const _missingFromContext: Exclude<keyof typeof ats, keyof AtsStoreContext> extends never
+  ? true
+  : never = true;
+void _ctx;
+void _missingFromContext;

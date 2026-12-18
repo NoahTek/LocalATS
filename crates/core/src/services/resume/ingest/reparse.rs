@@ -4,27 +4,30 @@ use anyhow::Result;
 use uuid::Uuid;
 
 use crate::db::Database;
-use crate::models::UpdateCandidateProfile;
 
+use super::super::extract::run_ocr_fallback_with_audit;
 use super::super::{
-    extract_text_from_file_with_method, parse_candidate_metadata_with_aliases,
-    run_ocr_fallback_with_method, OcrEngine, ResumePreviewItem,
+    extract_text_from_file_with_method, parse_candidate_metadata_with_aliases, AuditFlag,
+    OcrEngine, ResumePreviewItem,
 };
-use super::{build_preview_item_from_text, non_empty_json, preview_error_item};
+use super::{
+    build_merged_profile_update, build_preview_item_from_text, preview_error_item,
+    CandidateProfilePatch,
+};
 
 /// Extract text for an explicit re-parse request, forcing PDF OCR when a non-off engine is requested.
-fn extract_for_reparse(path: &Path, engine: OcrEngine) -> Result<(String, &'static str)> {
+fn extract_for_reparse(path: &Path, engine: OcrEngine) -> Result<(String, &'static str, Vec<AuditFlag>)> {
     let is_pdf = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
 
     if is_pdf && engine != OcrEngine::Off {
-        if let Some(pair) = run_ocr_fallback_with_method(path, engine) {
-            return Ok(pair);
+        if let Some(triple) = run_ocr_fallback_with_audit(path, engine) {
+            return Ok(triple);
         }
     }
-    extract_text_from_file_with_method(path, engine)
+    extract_text_from_file_with_method(path, engine).map(|(t, m)| (t, m, Vec::new()))
 }
 
 /// Re-extract and re-parse a single staged resume using the requested OCR engine.
@@ -40,15 +43,19 @@ pub fn reparse_staged_resume(
 
     let id = Uuid::new_v4().to_string();
     match extracted {
-        Ok((raw_text, parse_method)) => build_preview_item_from_text(
-            db,
-            id,
-            staged_path.to_string(),
-            file_name.to_string(),
-            raw_text,
-            parse_method.to_string(),
-            None,
-        ),
+        Ok((raw_text, parse_method, extra_audit_flags)) => {
+            let mut item = build_preview_item_from_text(
+                db,
+                id,
+                staged_path.to_string(),
+                file_name.to_string(),
+                raw_text,
+                parse_method.to_string(),
+                None,
+            );
+            item.audit_flags.extend(extra_audit_flags);
+            item
+        }
         Err(err) => preview_error_item(
             id,
             staged_path.to_string(),
@@ -95,7 +102,13 @@ pub fn reparse_candidate_resume(
                 }
             };
             let file_size = std::fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
-            let docx_path_str = docx_target.to_string_lossy().to_string();
+            let docx_path_str = docx_target
+                .to_str()
+                .ok_or_else(|| {
+                    let _ = std::fs::remove_file(&docx_target);
+                    anyhow::anyhow!("Target DOCX path is not valid UTF-8: {:?}", docx_target)
+                })?
+                .to_string();
             if let Err(err) = db.update_resume_file_and_text(
                 resume_id,
                 &docx_name,
@@ -112,7 +125,7 @@ pub fn reparse_candidate_resume(
             }
             (text, docx_name)
         } else {
-            let (raw_text, parse_method) = extract_for_reparse(path, engine)?;
+            let (raw_text, parse_method, _) = extract_for_reparse(path, engine)?;
             db.update_resume_raw_text(resume_id, &raw_text, parse_method)?;
             (raw_text, target_resume.file_name.clone())
         };
@@ -121,51 +134,33 @@ pub fn reparse_candidate_resume(
     let parsed = parse_candidate_metadata_with_aliases(&raw_text, &effective_file_name, &aliases);
     let existing = &details.profile;
 
-    let highest_education = parsed
-        .educations
-        .first()
-        .map(|e| e.canonical.clone())
-        .or_else(|| existing.highest_education.clone());
-
-    db.update_candidate_profile(
-        candidate_id,
-        &UpdateCandidateProfile {
+    let update = build_merged_profile_update(
+        existing,
+        CandidateProfilePatch {
             first_name: if parsed.first_name.trim().is_empty() {
                 existing.first_name.clone()
             } else {
                 parsed.first_name
             },
             last_name: parsed.last_name,
-            email: parsed.email.or_else(|| existing.email.clone()),
-            phone: parsed.phone.or_else(|| existing.phone.clone()),
-            linkedin_url: parsed.linkedin_url.or_else(|| existing.linkedin_url.clone()),
-            current_company: parsed.current_company.or_else(|| existing.current_company.clone()),
-            current_title: parsed.current_title.or_else(|| existing.current_title.clone()),
-            location: parsed.location.or_else(|| existing.location.clone()),
-            highest_education,
-            educations_json: non_empty_json(&parsed.educations)
-                .or_else(|| existing.educations_json.clone()),
-            total_experience_years: parsed
-                .total_experience_years
-                .or(existing.total_experience_years),
-            experiences_json: non_empty_json(&parsed.experiences)
-                .or_else(|| existing.experiences_json.clone()),
-            additional_links_json: non_empty_json(&parsed.additional_links)
-                .or_else(|| existing.additional_links_json.clone()),
-            certifications_json: non_empty_json(&parsed.certifications)
-                .or_else(|| existing.certifications_json.clone()),
-            languages_json: non_empty_json(&parsed.languages)
-                .or_else(|| existing.languages_json.clone()),
-            source: Some(existing.source.clone()),
-            tags: if parsed.tags.is_empty() {
-                existing.tags.clone()
-            } else {
-                Some(parsed.tags.join(", "))
-            },
-            notes: existing.notes.clone(),
-            status: None,
+            email: parsed.email,
+            phone: parsed.phone,
+            linkedin_url: parsed.linkedin_url,
+            current_company: parsed.current_company,
+            current_title: parsed.current_title,
+            location: parsed.location,
+            highest_education: None,
+            educations: &parsed.educations,
+            total_experience_years: parsed.total_experience_years,
+            experiences: &parsed.experiences,
+            additional_links: &parsed.additional_links,
+            certifications: &parsed.certifications,
+            languages: &parsed.languages,
+            source: existing.source.clone(),
+            tags: (!parsed.tags.is_empty()).then(|| parsed.tags.join(", ")),
         },
-    )?;
+    );
+    db.update_candidate_profile(candidate_id, &update)?;
 
     crate::services::ats::get_candidate_details(db, candidate_id)
         .map_err(anyhow::Error::msg)?

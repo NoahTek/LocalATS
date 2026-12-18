@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use rusqlite::{params, types::Value, Row};
+use rusqlite::{params, types::Value, Connection, Row};
 
 use crate::models::{
     CalendarEventFilter, CalendarEventItem, CalendarEventStatus, CalendarEventType, EventNote,
@@ -73,12 +73,28 @@ fn clean_opt_text(v: Option<String>) -> Option<String> {
     })
 }
 
+const EVENT_NOTE_COLS: &str = "id, calendar_event_id, content, pinned, created_at";
+
+fn map_event_note_row(row: &Row<'_>) -> rusqlite::Result<EventNote> {
+    Ok(EventNote {
+        id: row.get(0)?,
+        calendar_event_id: row.get(1)?,
+        content: row.get(2)?,
+        pinned: row.get::<_, i64>(3)? != 0,
+        created_at: row.get(4)?,
+    })
+}
+
 impl Database {
-    pub fn get_calendar_event(&self, id: i64) -> Result<CalendarEventItem> {
-        let conn = self.read_conn();
+    fn get_calendar_event_conn(conn: &Connection, id: i64) -> Result<CalendarEventItem> {
         let sql = format!("{SELECT_CALENDAR_EVENT_SQL} WHERE e.id = ?1");
         conn.query_row(&sql, params![id], map_calendar_event_row)
             .with_context(|| format!("Calendar event {} not found", id))
+    }
+
+    pub fn get_calendar_event(&self, id: i64) -> Result<CalendarEventItem> {
+        let conn = self.read_conn();
+        Self::get_calendar_event_conn(&conn, id)
     }
 
     pub fn list_calendar_events(&self, filter: &CalendarEventFilter) -> Result<Vec<CalendarEventItem>> {
@@ -184,7 +200,10 @@ impl Database {
         id: i64,
         patch: &UpdateCalendarEvent,
     ) -> Result<CalendarEventItem> {
-        let existing = self.get_calendar_event(id)?;
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+
+        let existing = Self::get_calendar_event_conn(&tx, id)?;
 
         let title = match &patch.title {
             Some(t) => {
@@ -234,48 +253,47 @@ impl Database {
             None => existing.client_id,
         };
 
-        {
-            let conn = self.write_conn();
-            let affected = conn.execute(
-                r#"
-                UPDATE calendar_events
-                SET title = ?1,
-                    event_type = ?2,
-                    status = ?3,
-                    starts_at = ?4,
-                    ends_at = ?5,
-                    all_day = ?6,
-                    location = ?7,
-                    description = ?8,
-                    candidate_profile_id = ?9,
-                    job_id = ?10,
-                    job_application_id = ?11,
-                    client_id = ?12,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?13
-                "#,
-                params![
-                    title,
-                    event_type.as_str(),
-                    status.as_str(),
-                    starts_at,
-                    ends_at,
-                    all_day as i64,
-                    location,
-                    description,
-                    candidate_profile_id,
-                    job_id,
-                    job_application_id,
-                    client_id,
-                    id,
-                ],
-            )?;
-            if affected == 0 {
-                anyhow::bail!("Calendar event {} not found", id);
-            }
+        let affected = tx.execute(
+            r#"
+            UPDATE calendar_events
+            SET title = ?1,
+                event_type = ?2,
+                status = ?3,
+                starts_at = ?4,
+                ends_at = ?5,
+                all_day = ?6,
+                location = ?7,
+                description = ?8,
+                candidate_profile_id = ?9,
+                job_id = ?10,
+                job_application_id = ?11,
+                client_id = ?12,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?13
+            "#,
+            params![
+                title,
+                event_type.as_str(),
+                status.as_str(),
+                starts_at,
+                ends_at,
+                all_day as i64,
+                location,
+                description,
+                candidate_profile_id,
+                job_id,
+                job_application_id,
+                client_id,
+                id,
+            ],
+        )?;
+        if affected == 0 {
+            anyhow::bail!("Calendar event {} not found", id);
         }
 
-        self.get_calendar_event(id)
+        let updated = Self::get_calendar_event_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     pub fn delete_calendar_event(&self, id: i64) -> Result<()> {
@@ -289,18 +307,11 @@ impl Database {
 
     pub fn list_event_notes(&self, calendar_event_id: i64) -> Result<Vec<EventNote>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, calendar_event_id, content, pinned, created_at FROM event_notes WHERE calendar_event_id = ?1 ORDER BY pinned DESC, created_at DESC, id DESC",
-        )?;
-        let rows = stmt.query_map(params![calendar_event_id], |row| {
-            Ok(EventNote {
-                id: row.get(0)?,
-                calendar_event_id: row.get(1)?,
-                content: row.get(2)?,
-                pinned: row.get::<_, i64>(3)? != 0,
-                created_at: row.get(4)?,
-            })
-        })?;
+        let sql = format!(
+            "SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE calendar_event_id = ?1 ORDER BY pinned DESC, created_at DESC, id DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![calendar_event_id], map_event_note_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -319,19 +330,8 @@ impl Database {
             params![calendar_event_id, trimmed, pinned as i64],
         )?;
         let id = conn.last_insert_rowid();
-        let note = conn.query_row(
-            "SELECT id, calendar_event_id, content, pinned, created_at FROM event_notes WHERE id = ?1",
-            params![id],
-            |row| {
-                Ok(EventNote {
-                    id: row.get(0)?,
-                    calendar_event_id: row.get(1)?,
-                    content: row.get(2)?,
-                    pinned: row.get::<_, i64>(3)? != 0,
-                    created_at: row.get(4)?,
-                })
-            },
-        )?;
+        let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1");
+        let note = conn.query_row(&sql, params![id], map_event_note_row)?;
         Ok(note)
     }
 
@@ -348,19 +348,8 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Event note {} not found", note_id);
         }
-        let note = conn.query_row(
-            "SELECT id, calendar_event_id, content, pinned, created_at FROM event_notes WHERE id = ?1",
-            params![note_id],
-            |row| {
-                Ok(EventNote {
-                    id: row.get(0)?,
-                    calendar_event_id: row.get(1)?,
-                    content: row.get(2)?,
-                    pinned: row.get::<_, i64>(3)? != 0,
-                    created_at: row.get(4)?,
-                })
-            },
-        )?;
+        let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1");
+        let note = conn.query_row(&sql, params![note_id], map_event_note_row)?;
         Ok(note)
     }
 

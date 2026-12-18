@@ -33,6 +33,7 @@
   let activeIndex = $state(0);
   let containerEl: HTMLDivElement | null = null;
   let searchInputEl = $state<HTMLInputElement | null>(null);
+  let listboxEl = $state<HTMLDivElement | null>(null);
 
   const selectedOption = $derived(options.find((o) => o.value === value) ?? null);
 
@@ -64,6 +65,11 @@
     }
   });
 
+  function scrollActiveIntoView() {
+    const optionsEls = listboxEl?.querySelectorAll<HTMLElement>('[role="option"]');
+    optionsEls?.[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }
+
   $effect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -73,16 +79,20 @@
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         open = false;
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         if (filteredOptions.length > 0) {
           activeIndex = (activeIndex + 1) % filteredOptions.length;
+          scrollActiveIntoView();
         }
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         if (filteredOptions.length > 0) {
           activeIndex = (activeIndex - 1 + filteredOptions.length) % filteredOptions.length;
+          scrollActiveIntoView();
         }
       } else if (e.key === "Enter" && open) {
         e.preventDefault();
@@ -91,10 +101,10 @@
       }
     };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   });
 </script>
@@ -105,6 +115,7 @@
     type="button"
     onclick={toggleOpen}
     aria-label={ariaLabel}
+    aria-haspopup="listbox"
     aria-expanded={open}
     class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition outline-none ${
       open ? "border-blue" : "border-surface-1 hover:border-surface-2"
@@ -131,7 +142,12 @@
         </div>
       {/if}
 
-      <div class="max-h-52 overflow-y-auto p-1">
+      <div
+        bind:this={listboxEl}
+        role="listbox"
+        aria-label={ariaLabel}
+        class="max-h-52 overflow-y-auto p-1"
+      >
         {#if filteredOptions.length === 0}
           <div class="px-2.5 py-2 text-center text-[0.6875rem] text-overlay-0">
             No matches
@@ -142,6 +158,8 @@
             {@const isActive = idx === activeIndex}
             <button
               type="button"
+              role="option"
+              aria-selected={isSelected}
               onclick={() => pickOption(opt)}
               onmouseenter={() => (activeIndex = idx)}
               class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition ${

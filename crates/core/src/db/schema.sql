@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     first_name TEXT NOT NULL,
     last_name TEXT NOT NULL,
-    email TEXT UNIQUE,
+    email TEXT,
     phone TEXT,
     linkedin_url TEXT,
     current_company TEXT,
@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     certifications_json TEXT,
     languages_json TEXT,
     source TEXT NOT NULL DEFAULT 'direct',             -- 'naukri', 'linkedin', 'direct', 'bulk_sourcing', 'referral'
+    source_id INTEGER REFERENCES candidate_sources(id),
     tags TEXT,                                         -- Comma-separated or JSON list of skills/tags
     notes TEXT,
     status TEXT NOT NULL DEFAULT 'active',             -- 'active', 'archived'
@@ -214,6 +215,7 @@ CREATE TABLE IF NOT EXISTS event_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     calendar_event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
     content TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

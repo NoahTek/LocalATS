@@ -81,14 +81,7 @@
             <Select
               ariaLabel="Bulk update source"
               bind:value={editSource}
-              options={[
-                { value: "naukri", label: "Naukri" },
-                { value: "direct", label: "Direct" },
-                { value: "bulk_sourcing", label: "Bulk Sourcing" },
-                { value: "resume_ingestion", label: "CV Ingest" },
-                { value: "linkedin", label: "LinkedIn" },
-                { value: "referral", label: "Referral" },
-              ]}
+              options={ats.sources.map((s) => ({ value: s.key, label: s.label }))}
             />
           </div>
         {/if}

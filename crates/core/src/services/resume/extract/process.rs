@@ -109,8 +109,8 @@ pub(super) fn run_command_with_timeout(
                 let _ = child.kill();
             }
             let _ = child.wait();
-            drop(stdout_handle);
-            drop(stderr_handle);
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
             return Err(anyhow::anyhow!("Command timed out after {:?}", timeout));
         }
         let remaining = deadline - now;

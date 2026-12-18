@@ -57,8 +57,25 @@
 
   let menuEl: HTMLDivElement | undefined = $state();
   let confirmingIndex = $state<number | null>(null);
+  let clampedPos = $state<{ x: number; y: number } | null>(null);
 
   $effect(() => {
+    void x;
+    void y;
+    void resolvedItems.length;
+    if (!menuEl) return;
+    const rect = menuEl.getBoundingClientRect();
+    const pad = 8;
+    const maxX = Math.max(pad, window.innerWidth - rect.width - pad);
+    const maxY = Math.max(pad, window.innerHeight - rect.height - pad);
+    clampedPos = {
+      x: Math.min(Math.max(pad, x), maxX),
+      y: Math.min(Math.max(pad, y), maxY),
+    };
+  });
+
+  $effect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
     const firstItem = menuEl?.querySelector<HTMLElement>('[role="menuitem"]');
     firstItem?.focus();
 
@@ -66,18 +83,32 @@
       onClose();
     }
     function handleKeydown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     }
     window.addEventListener("click", handleWindowClick);
-    window.addEventListener("keydown", handleKeydown);
+    window.addEventListener("keydown", handleKeydown, true);
     return () => {
       window.removeEventListener("click", handleWindowClick);
-      window.removeEventListener("keydown", handleKeydown);
+      window.removeEventListener("keydown", handleKeydown, true);
+      if (
+        previouslyFocused &&
+        document.contains(previouslyFocused) &&
+        (!document.activeElement ||
+          document.activeElement === document.body ||
+          menuEl?.contains(document.activeElement))
+      ) {
+        previouslyFocused.focus();
+      }
     };
   });
 
   function handleMenuKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
+      e.preventDefault();
       e.stopPropagation();
       onClose();
       return;
@@ -98,7 +129,7 @@
 <div
   bind:this={menuEl}
   class="fixed z-50 min-w-[160px] rounded-md border border-surface-1 bg-base p-1 shadow-xl focus:outline-none"
-  style="left: {x}px; top: {y}px;"
+  style="left: {clampedPos?.x ?? x}px; top: {clampedPos?.y ?? y}px;"
   onclick={(e) => e.stopPropagation()}
   onkeydown={handleMenuKeydown}
   oncontextmenu={(e) => e.preventDefault()}

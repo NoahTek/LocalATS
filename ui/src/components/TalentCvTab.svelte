@@ -15,6 +15,7 @@
   } from "@lucide/svelte";
   import { renderMarkdownHtml } from "../lib/utils/markdown";
   import type { CandidateResume } from "../lib/api";
+  import { formatParseMethod } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import {
     ACTIVE_MATCH_CLASS,
@@ -100,23 +101,6 @@
       const target = cvContainerRef?.querySelector("[data-cv-match-active='true']");
       target?.scrollIntoView({ block: "center", behavior: "smooth" });
     });
-  }
-
-  function formatParseMethod(method: string | undefined): string {
-    switch (method) {
-      case "ocria-nano":
-        return "OCRia-nano";
-      case "tesseract":
-        return "Tesseract";
-      case "indra-ocr":
-        return "Indra OCR";
-      case "manual":
-        return "Edited";
-      case "digital":
-      case "off":
-      default:
-        return "Digital";
-    }
   }
 
   function toggleEditMode() {

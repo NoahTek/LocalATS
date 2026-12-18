@@ -299,3 +299,151 @@ fn test_update_multiple_candidates_without_email() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_pipeline_update_application_status_and_delete() -> Result<()> {
+    let db = Database::open_in_memory()?;
+
+    let client = db.create_client(&NewClient {
+        name: "Pipeline Corp".to_string(),
+        website: None,
+        contact_name: None,
+        contact_email: None,
+        contact_phone: None,
+        fee_percentage: None,
+        notes: None,
+    })?;
+
+    let job = db.create_job(&NewJob {
+        client_id: client.id,
+        title: "Rust Engineer".to_string(),
+        department: None,
+        location: None,
+        employment_type: None,
+        salary_min: None,
+        salary_max: None,
+        currency: None,
+        fee_percentage: None,
+        save_fee_as_client_default: None,
+        status: None,
+        description: None,
+        pipeline_stages: None,
+        save_as_client_default: None,
+    })?;
+
+    let stages = db.list_stages_for_job(job.id)?;
+    let screening_stage = &stages[1];
+
+    let candidate = db.create_candidate_profile(&NewCandidateProfile {
+        first_name: "Maya".to_string(),
+        last_name: "Rao".to_string(),
+        email: Some("maya.rao@example.com".to_string()),
+        ..Default::default()
+    })?;
+
+    let app = db.submit_candidate_to_job(&NewJobApplication {
+        job_id: job.id,
+        candidate_profile_id: candidate.id,
+        current_stage_id: Some(screening_stage.id),
+        stage_position: Some(0),
+        rating: None,
+        status: Some("active".to_string()),
+    })?;
+
+    // 1. Update pipeline removing "Screening" -> candidate should migrate to "Applied"
+    let applied_stage = &stages[0];
+    let req = localats_core::models::UpdateJobPipeline {
+        stages: vec![
+            localats_core::models::UpdatePipelineStageInput {
+                id: Some(applied_stage.id),
+                name: "Applied".to_string(),
+                stage_type: localats_core::models::StageType::default(),
+            },
+            localats_core::models::UpdatePipelineStageInput {
+                id: None,
+                name: "Technical".to_string(),
+                stage_type: localats_core::models::StageType::default(),
+            },
+            localats_core::models::UpdatePipelineStageInput {
+                id: None,
+                name: "Offer".to_string(),
+                stage_type: localats_core::models::StageType::default(),
+            },
+        ],
+        delete_stage_migrations: vec![localats_core::models::StageDeleteMigration {
+            stage_id: screening_stage.id,
+            move_to_stage_id: Some(applied_stage.id),
+        }],
+        save_as_client_default: false,
+    };
+    let updated_stages = db.update_job_pipeline(job.id, &req)?;
+    assert!(!updated_stages.iter().any(|s| s.id == screening_stage.id));
+    assert!(updated_stages.iter().any(|s| s.name == "Technical"));
+    assert_eq!(updated_stages[0].name, "Applied");
+
+    let cards = db.list_board_cards_for_job(job.id)?;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].stage_id, updated_stages[0].id);
+
+    // 2. Update application status
+    db.update_application_status(app.id, "rejected")?;
+    let submissions = db.list_submissions_for_candidate(candidate.id)?;
+    assert_eq!(submissions[0].status, "rejected");
+
+    // 3. Delete job application
+    db.delete_job_application(app.id)?;
+    let cards_after_delete = db.list_board_cards_for_job(job.id)?;
+    assert!(cards_after_delete.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn test_tags_and_sources_crud_and_ats_delete_candidate_cleanup() -> Result<()> {
+    let db = Database::open_in_memory()?;
+
+    // 1. Candidate sources CRUD
+    let src = db.create_candidate_source("Referral Portal")?;
+    let updated_src = db.update_candidate_source(src.id, "Employee Referral")?;
+    assert_eq!(updated_src.label, "Employee Referral");
+    db.delete_candidate_source(src.id)?;
+    let sources = db.list_candidate_sources()?;
+    assert!(!sources.iter().any(|s| s.id == src.id));
+
+    // 2. Tags CRUD
+    let tag = db.create_tag("Rustlang")?;
+    let updated_tag = db.update_tag(tag.id, "Rust")?;
+    assert_eq!(updated_tag.name, "Rust");
+    db.delete_tag(tag.id)?;
+    let tags = db.list_tags()?;
+    assert!(!tags.iter().any(|t| t.id == tag.id));
+
+    // 3. services::ats::delete_candidate cleans up stored resume files
+    let candidate = db.create_candidate_profile(&NewCandidateProfile {
+        first_name: "Kiran".to_string(),
+        last_name: "Patel".to_string(),
+        email: Some("kiran.patel@example.com".to_string()),
+        ..Default::default()
+    })?;
+
+    let storage_dir = localats_core::services::resume::get_resume_storage_dir()?;
+    let temp_resume = storage_dir.join(format!("kiran_cv_{}.txt", uuid::Uuid::new_v4()));
+    std::fs::write(&temp_resume, "Kiran Patel Resume")?;
+    assert!(temp_resume.exists());
+
+    db.add_resume(
+        candidate.id,
+        "kiran_cv.txt",
+        &temp_resume.to_string_lossy(),
+        Some(18),
+        Some("Kiran Patel Resume"),
+    )?;
+
+    localats_core::services::ats::delete_candidate(&db, candidate.id)
+        .map_err(|e| anyhow::anyhow!(e))?;
+
+    assert!(!temp_resume.exists(), "resume file should be deleted from disk");
+    assert!(db.get_candidate_profile(candidate.id)?.is_none());
+
+    Ok(())
+}

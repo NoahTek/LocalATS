@@ -30,23 +30,28 @@ fn detect_linux_package_format(
 /// so `.deb` and `.rpm` installations resolve to their respective packages in `latest.json`.
 /// Returns `None` on other platforms so Tauri uses its default target.
 #[tauri::command]
-pub fn get_updater_target() -> Option<String> {
+pub async fn get_updater_target() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        use std::path::Path;
+        tauri::async_runtime::spawn_blocking(|| {
+            use std::path::Path;
 
-        let has_debian = Path::new("/etc/debian_version").exists();
-        let has_rpm_release = Path::new("/etc/redhat-release").exists()
-            || Path::new("/etc/fedora-release").exists();
-        let os_release = std::fs::read_to_string("/etc/os-release").ok();
+            let has_debian = Path::new("/etc/debian_version").exists();
+            let has_rpm_release = Path::new("/etc/redhat-release").exists()
+                || Path::new("/etc/fedora-release").exists();
+            let os_release = std::fs::read_to_string("/etc/os-release").ok();
 
-        let pkg = detect_linux_package_format(
-            has_debian,
-            has_rpm_release,
-            os_release.as_deref(),
-        )?;
+            let pkg = detect_linux_package_format(
+                has_debian,
+                has_rpm_release,
+                os_release.as_deref(),
+            )?;
 
-        Some(format!("linux-{}-{pkg}", std::env::consts::ARCH))
+            Some(format!("linux-{}-{pkg}", std::env::consts::ARCH))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     #[cfg(not(target_os = "linux"))]

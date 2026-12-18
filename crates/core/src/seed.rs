@@ -1,8 +1,7 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 
 use crate::db::Database;
 use crate::models::{NewCandidateProfile, NewClient, NewJob, NewJobApplication};
-use crate::services::resume;
 
 /// Seed demo recruiter data on first launch when the database is empty.
 pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
@@ -12,39 +11,31 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         return Ok(());
     }
 
-    let itc = clients
-        .iter()
-        .find(|c| c.name == "ITC Limited")
-        .cloned()
-        .unwrap_or_else(|| {
-            db.create_client(&NewClient {
-                name: "ITC Limited".to_string(),
-                website: Some("https://www.itcportal.com".to_string()),
-                contact_name: Some("Ramesh Kumar".to_string()),
-                contact_email: Some("ramesh.kumar@itc.in".to_string()),
-                contact_phone: Some("+91 98765 43210".to_string()),
-                fee_percentage: Some(15.0),
-                notes: Some("Prefers FMCG and supply chain experience.".to_string()),
-            })
-            .expect("failed to seed ITC Limited client")
-        });
+    let itc = match clients.iter().find(|c| c.name == "ITC Limited").cloned() {
+        Some(client) => client,
+        None => db.create_client(&NewClient {
+            name: "ITC Limited".to_string(),
+            website: Some("https://www.itcportal.com".to_string()),
+            contact_name: Some("Ramesh Kumar".to_string()),
+            contact_email: Some("ramesh.kumar@itc.in".to_string()),
+            contact_phone: Some("+91 98765 43210".to_string()),
+            fee_percentage: Some(15.0),
+            notes: Some("Prefers FMCG and supply chain experience.".to_string()),
+        })?,
+    };
 
-    let acme = clients
-        .iter()
-        .find(|c| c.name == "Acme Corp")
-        .cloned()
-        .unwrap_or_else(|| {
-            db.create_client(&NewClient {
-                name: "Acme Corp".to_string(),
-                website: Some("https://acme.example.com".to_string()),
-                contact_name: Some("Jane Smith".to_string()),
-                contact_email: Some("jane@acme.example.com".to_string()),
-                contact_phone: Some("+91 98111 22334".to_string()),
-                fee_percentage: Some(20.0),
-                notes: Some("Fast 2-week turnaround on candidates.".to_string()),
-            })
-            .expect("failed to seed Acme Corp client")
-        });
+    let acme = match clients.iter().find(|c| c.name == "Acme Corp").cloned() {
+        Some(client) => client,
+        None => db.create_client(&NewClient {
+            name: "Acme Corp".to_string(),
+            website: Some("https://acme.example.com".to_string()),
+            contact_name: Some("Jane Smith".to_string()),
+            contact_email: Some("jane@acme.example.com".to_string()),
+            contact_phone: Some("+91 98111 22334".to_string()),
+            fee_percentage: Some(20.0),
+            notes: Some("Fast 2-week turnaround on candidates.".to_string()),
+        })?,
+    };
 
     let job1 = db.create_job(&NewJob {
         client_id: itc.id,
@@ -154,43 +145,48 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         ..Default::default()
     })?;
 
-    let pdf1 = std::path::Path::new("/home/manu/Projects/ats-parser/testdata/Hardik Sheth.pdf");
-    if pdf1.exists() {
-        if let Ok(txt) = resume::extract_text_from_pdf(pdf1) {
-            let _ = db.add_resume(
-                c1.id,
-                "Hardik_Sheth_CV.pdf",
-                pdf1.to_str().unwrap_or(""),
-                Some(52300),
-                Some(&txt),
-            );
-        }
-    }
+    let hardik_sample_cv = "\
+Hardik Sheth
+Senior Marketing Lead | Retail Brands Ltd | Mumbai
+Email: hardiksh12@gmail.com | Phone: +91 90330 42842
 
-    let pdf2 = std::path::Path::new(
-        "/home/manu/Projects/ats-parser/testdata/Naukri_BankarSaurabh[2y_6m].pdf",
+Summary:
+7 years of experience in FMCG brand strategy, ATL/BTL trade marketing, and national product launches.";
+    let _ = db.add_resume(
+        c1.id,
+        "Hardik_Sheth_CV.pdf",
+        "",
+        Some(hardik_sample_cv.len() as i64),
+        Some(hardik_sample_cv),
     );
-    if pdf2.exists() {
-        if let Ok(txt) = resume::extract_text_from_pdf(pdf2) {
-            let _ = db.add_resume(
-                c4.id,
-                "Naukri_BankarSaurabh.pdf",
-                pdf2.to_str().unwrap_or(""),
-                Some(68400),
-                Some(&txt),
-            );
-        }
-    }
+
+    let saurabh_sample_cv = "\
+Saurabh Bankar
+Backend Developer | Tech Cloud Corp | Bangalore
+Email: bankarsaurabh1712@gmail.com | Phone: +91 95185 05749
+
+Summary:
+Distributed systems engineer specializing in Rust, Python, AWS, and PostgreSQL.";
+    let _ = db.add_resume(
+        c4.id,
+        "Naukri_BankarSaurabh.pdf",
+        "",
+        Some(saurabh_sample_cv.len() as i64),
+        Some(saurabh_sample_cv),
+    );
 
     let stages1 = db.list_stages_for_job(job1.id)?;
+    let default_stage1 = stages1
+        .first()
+        .ok_or_else(|| anyhow!("job {} has no pipeline stages", job1.id))?;
     let screening1 = stages1
         .iter()
         .find(|s| s.name == "Screening")
-        .unwrap_or(&stages1[0]);
+        .unwrap_or(default_stage1);
     let interview1 = stages1
         .iter()
         .find(|s| s.name == "Interview")
-        .unwrap_or(&stages1[0]);
+        .unwrap_or(default_stage1);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
         job_id: job1.id,
@@ -220,14 +216,17 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
     });
 
     let stages2 = db.list_stages_for_job(job2.id)?;
+    let default_stage2 = stages2
+        .first()
+        .ok_or_else(|| anyhow!("job {} has no pipeline stages", job2.id))?;
     let screening2 = stages2
         .iter()
         .find(|s| s.name == "Screening")
-        .unwrap_or(&stages2[0]);
+        .unwrap_or(default_stage2);
     let interview2 = stages2
         .iter()
         .find(|s| s.name == "Interview")
-        .unwrap_or(&stages2[0]);
+        .unwrap_or(default_stage2);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
         job_id: job2.id,

@@ -21,14 +21,6 @@ export const candidatesApi = {
     return apiFetch<CandidateProfile[]>(`/api/candidates${qs}`);
   },
 
-  searchCandidates: (query: string, limit = 50) => {
-    if (isTauri) {
-      return tauriInvoke<CandidateProfile[]>("search_candidates", { query, limit });
-    }
-    const params = new URLSearchParams({ q: query, limit: String(limit) });
-    return apiFetch<CandidateProfile[]>(`/api/candidates/search?${params.toString()}`);
-  },
-
   queryTalentPool: (
     query: string,
     sourceFilter?: string | null,

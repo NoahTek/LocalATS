@@ -603,4 +603,125 @@ async fn test_update_candidate_resume_text_endpoint() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let err_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(err_json["error"].is_string());
+}
+
+#[tokio::test]
+async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
+    // 1. OPTIONS preflight allowed when Bearer auth is enabled
+    let (auth_app, _db, _dir, _guard) = setup_test_app(Some("secret-token"), true).await;
+    let res = auth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Missing candidate / job board / calendar event / event note return 404 JSON
+    let res = auth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/candidates/999999")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let err_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(err_json["error"].is_string());
+
+    let res = auth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/jobs/999999/board")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let err_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(err_json["error"].is_string());
+
+    let res = auth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/api/calendar-events/999999")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = auth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/api/event-notes/999999")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // 3. OCR engine get/set via run_blocking
+    let res = auth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/settings/ocr")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"engine":"off"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = auth_app
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings/ocr")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let ocr_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(ocr_json["engine"], "off");
 }

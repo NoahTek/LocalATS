@@ -5,6 +5,16 @@ mod search;
 
 use crate::models::{CandidateProfile, CandidateResume};
 
+pub(super) const CANDIDATE_PROFILE_COLS: &str = "\
+    id, first_name, last_name, email, phone, linkedin_url, current_company, current_title, \
+    source, tags, notes, created_at, updated_at, location, highest_education, educations_json, \
+    total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, status";
+
+pub(super) const CANDIDATE_PROFILE_P_COLS: &str = "\
+    p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url, p.current_company, p.current_title, \
+    p.source, p.tags, p.notes, p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json, \
+    p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status";
+
 pub(super) fn map_candidate_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CandidateProfile> {
     Ok(CandidateProfile {
         id: row.get(0)?,

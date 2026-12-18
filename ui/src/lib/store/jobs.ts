@@ -1,9 +1,12 @@
 import { api, type NewJob, type UpdateJob } from "../api";
+import { formatError } from "../format";
 import { omitKey } from "../store-types";
-import type { AtsStoreContext } from "./context";
+import { isCurrentRequest, nextRequestId, type AtsStoreContext } from "./context";
 
 export async function refreshJobs(ctx: AtsStoreContext) {
+  const reqId = nextRequestId(ctx, "jobs");
   const jobs = await api.listJobs(ctx.selectedClientId);
+  if (!isCurrentRequest(ctx, "jobs", reqId)) return;
   ctx.jobs = jobs;
   const nextCache = { ...ctx.allJobsCache };
   for (const j of jobs) {
@@ -42,18 +45,21 @@ export async function jumpToBoard(
 }
 
 export async function refreshBoard(ctx: AtsStoreContext) {
-  if (ctx.selectedJobId === null) {
+  const reqId = nextRequestId(ctx, "board");
+  const jobId = ctx.selectedJobId;
+  if (jobId === null) {
     ctx.stages = [];
     ctx.boardCards = [];
     return;
   }
-  const board = await api.getJobBoard(ctx.selectedJobId);
+  const board = await api.getJobBoard(jobId);
+  if (!isCurrentRequest(ctx, "board", reqId) || ctx.selectedJobId !== jobId) return;
   ctx.stages = board.stages;
   ctx.boardCards = board.cards;
-  if (ctx.openJobIds.includes(ctx.selectedJobId)) {
+  if (ctx.openJobIds.includes(jobId)) {
     ctx.jobBoardsCache = {
       ...ctx.jobBoardsCache,
-      [ctx.selectedJobId]: board,
+      [jobId]: board,
     };
   }
 }
@@ -108,34 +114,46 @@ export async function submitCandidates(
   candidateIds: number[],
   jobId: number
 ) {
-  let submitted = 0;
-  let failed = 0;
-  for (const candidateId of candidateIds) {
-    try {
-      await api.submitCandidateToJob({
-        job_id: jobId,
-        candidate_profile_id: candidateId,
-        stage_position: 0,
-        rating: 4,
-        status: "active",
-      });
-      submitted += 1;
-    } catch {
-      failed += 1;
+  await ctx.runAction("Failed to submit candidates", async () => {
+    let submitted = 0;
+    let failed = 0;
+    let lastError: unknown = null;
+    for (const candidateId of candidateIds) {
+      try {
+        await api.submitCandidateToJob({
+          job_id: jobId,
+          candidate_profile_id: candidateId,
+          stage_position: 0,
+          rating: 4,
+          status: "active",
+        });
+        submitted += 1;
+      } catch (e) {
+        failed += 1;
+        lastError = e;
+      }
     }
-  }
-  ctx.submitModal = null;
-  await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshCachedJob(jobId)]);
-  if (failed === 0) {
-    ctx.showNotice(
-      "success",
-      `Submitted ${submitted} candidate${submitted === 1 ? "" : "s"} to requisition.`
-    );
-  } else if (submitted > 0) {
-    ctx.showNotice("info", `Submitted ${submitted} candidate(s); ${failed} skipped or failed.`);
-  } else {
-    ctx.showNotice("error", "Failed to submit selected candidates.");
-  }
+    ctx.submitModal = null;
+    await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshCachedJob(jobId)]);
+    if (failed === 0) {
+      ctx.showNotice(
+        "success",
+        `Submitted ${submitted} candidate${submitted === 1 ? "" : "s"} to requisition.`
+      );
+    } else if (submitted > 0) {
+      ctx.showNotice(
+        "info",
+        `Submitted ${submitted} candidate(s); ${failed} skipped or failed (${formatError(lastError)}).`
+      );
+    } else {
+      ctx.showNotice(
+        "error",
+        lastError
+          ? `Failed to submit selected candidates: ${formatError(lastError)}`
+          : "Failed to submit selected candidates."
+      );
+    }
+  });
 }
 
 export async function deleteSubmission(

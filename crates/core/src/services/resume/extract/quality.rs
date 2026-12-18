@@ -20,12 +20,13 @@ pub fn is_text_quality_sufficient(text: &str) -> bool {
     if trimmed.len() < 150 {
         return false;
     }
-    if !trimmed.contains('@') {
-        return false;
-    }
+    let has_email_at = trimmed.contains('@');
 
     let words: Vec<&str> = trimmed.split_whitespace().collect();
     if words.len() < 30 {
+        return false;
+    }
+    if !has_email_at && (trimmed.len() < 300 || words.len() < 45) {
         return false;
     }
 
@@ -74,6 +75,14 @@ pub fn is_text_quality_sufficient(text: &str) -> bool {
     }
     if total_alpha >= 25 && (valid_alpha as f64 / total_alpha as f64) < 0.70 {
         return false;
+    }
+    if !has_email_at {
+        if total_alpha < 25 || total_lower < 20 {
+            return false;
+        }
+        if (valid_alpha as f64 / total_alpha as f64) < 0.75 {
+            return false;
+        }
     }
 
     let lower_text = trimmed.to_ascii_lowercase();
@@ -157,4 +166,29 @@ pub(in crate::services::resume) fn has_usable_resume_text(text: &str) -> bool {
     }
     let alnum: usize = text.chars().filter(|c| c.is_alphanumeric()).count();
     alnum >= 40 && (alnum * 100 / visible) >= 50
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_digital_text_without_email_passes_when_metrics_are_strong() {
+        let clean_no_email = "\
+Objectives To be an asset to the organization through continuous learning and hard work in \
+financial markets, equity research, and portfolio management. \
+Objectives To be an asset to the organization through continuous learning and hard work in \
+financial markets, equity research, and portfolio management. \
+Objectives To be an asset to the organization through continuous learning and hard work in \
+financial markets, equity research, and portfolio management.";
+        assert!(is_text_quality_sufficient(clean_no_email));
+    }
+
+    #[test]
+    fn garbled_text_without_email_still_fails() {
+        let garbled = "xqzwk jvbnm plkjh qwert yuiop asdfg hjklz xcvbn mnbvc lkjhg fdsap oiuyt rewqz \
+                       xqzwk jvbnm plkjh qwert yuiop asdfg hjklz xcvbn mnbvc lkjhg fdsap oiuyt rewqz \
+                       xqzwk jvbnm plkjh qwert yuiop asdfg hjklz xcvbn mnbvc lkjhg fdsap oiuyt rewqz";
+        assert!(!is_text_quality_sufficient(garbled));
+    }
 }

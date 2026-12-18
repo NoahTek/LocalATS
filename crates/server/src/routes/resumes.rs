@@ -5,7 +5,7 @@ use axum::extract::{Multipart, Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use localats_core::services::ats::{self, IngestBatchResult};
+use localats_core::services::ats::{self, CandidateDetails, IngestBatchResult};
 use localats_core::services::resume::{
     self, resolve_ocr_engine, CommitIngestResult, CommitResumeItem, OcrEngine, PreviewIngestResult,
 };
@@ -14,7 +14,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::common::{run_blocking, ApiError, ServerState};
+use crate::common::{map_ats_err, run_blocking, ApiError, ServerState};
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
 const MAX_UPLOAD_FILE_BYTES: usize = 25 * 1024 * 1024;
@@ -52,8 +52,7 @@ pub(crate) async fn reparse_staged_resume_handler(
     State(state): State<ServerState>,
     Json(body): Json<ReparseStagedBody>,
 ) -> Result<Json<resume::ResumePreviewItem>, ApiError> {
-    let db = state.db.clone();
-    let res = run_blocking(move || {
+    let res = run_blocking(&state.db, move |db| {
         if !resume::is_in_staging_dir(Path::new(&body.staged_path)) {
             return Err(ApiError::bad_request(
                 "Invalid or expired staged file reference",
@@ -74,14 +73,12 @@ pub(crate) async fn reparse_candidate_resume_handler(
     State(state): State<ServerState>,
     AxumPath((candidate_id, resume_id)): AxumPath<(i64, i64)>,
     Json(body): Json<ReparseCandidateBody>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let db = state.db.clone();
-    let res = tokio::task::spawn_blocking(move || {
+) -> Result<Json<CandidateDetails>, ApiError> {
+    let res = run_blocking(&state.db, move |db| {
         resume::reparse_candidate_resume(&db, candidate_id, resume_id, &body.ocr_engine)
+            .map_err(|e| map_ats_err(e.to_string()))
     })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    .await?;
     Ok(Json(res))
 }
 
@@ -89,56 +86,46 @@ pub(crate) async fn update_candidate_resume_text_handler(
     State(state): State<ServerState>,
     AxumPath((candidate_id, resume_id)): AxumPath<(i64, i64)>,
     Json(body): Json<UpdateResumeTextRequest>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let db = state.db.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<ats::CandidateDetails, (StatusCode, String)> {
-        let details = ats::get_candidate_details(&db, candidate_id)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .ok_or_else(|| (StatusCode::NOT_FOUND, "Candidate not found".to_string()))?;
-        if !details.resumes.iter().any(|r| r.id == resume_id) {
-            return Err((
-                StatusCode::NOT_FOUND,
-                "Resume not found for candidate".to_string(),
-            ));
-        }
-
-        db.update_resume_raw_text(resume_id, &body.raw_text, "manual")
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-
-        let updated = ats::get_candidate_details(&db, candidate_id)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .ok_or_else(|| (StatusCode::NOT_FOUND, "Candidate not found".to_string()))?;
-        Ok(updated)
+) -> Result<Json<CandidateDetails>, ApiError> {
+    let res = run_blocking(&state.db, move |db| {
+        ats::update_candidate_resume_text(&db, candidate_id, resume_id, &body.raw_text)
+            .map_err(ApiError::from)
     })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    .await?;
 
     Ok(Json(res))
 }
 
-pub(crate) async fn get_ocr_engine(State(state): State<ServerState>) -> impl IntoResponse {
-    let engine = resolve_ocr_engine(&state.db).as_str().to_string();
-    Json(serde_json::json!({ "engine": engine }))
+pub(crate) async fn get_ocr_engine(
+    State(state): State<ServerState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let engine = run_blocking(&state.db, move |db| {
+        Ok(resolve_ocr_engine(&db).as_str().to_string())
+    })
+    .await?;
+    Ok(Json(serde_json::json!({ "engine": engine })))
 }
 
 pub(crate) async fn set_ocr_engine(
     State(state): State<ServerState>,
     Json(body): Json<SetOcrEngineBody>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let parsed = OcrEngine::from_str_lossy(&body.engine);
-    state
-        .db
-        .set_setting("ocr_engine", parsed.as_str())
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(serde_json::json!({ "engine": parsed.as_str() })))
+    let engine = parsed.as_str().to_string();
+    let engine_for_db = engine.clone();
+    run_blocking(&state.db, move |db| {
+        db.set_setting("ocr_engine", &engine_for_db)
+            .map_err(|e| ApiError::internal(e.to_string()))
+    })
+    .await?;
+    Ok(Json(serde_json::json!({ "engine": engine })))
 }
 
 pub(crate) async fn delete_candidate_resume(
     State(state): State<ServerState>,
     AxumPath(resume_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
-    let db = state.db.clone();
-    run_blocking(move || {
+    run_blocking(&state.db, move |db| {
         ats::delete_candidate_resume(&db, resume_id).map_err(ApiError::bad_request)
     })
     .await?;
@@ -168,6 +155,28 @@ fn sanitize_upload_filename(raw: &str) -> String {
     }
 }
 
+struct StagingDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl StagingDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) -> PathBuf {
+        self.path.take().expect("staging dir already disarmed")
+    }
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
 async fn stage_multipart_uploads(
     mut multipart: Multipart,
 ) -> Result<(PathBuf, Vec<String>), ApiError> {
@@ -177,6 +186,7 @@ async fn stage_multipart_uploads(
     tokio::fs::create_dir_all(&batch_dir)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to create staging dir: {e}")))?;
+    let mut guard = StagingDirGuard::new(batch_dir.clone());
 
     let mut staged_paths = Vec::new();
     let mut index = 0usize;
@@ -209,8 +219,6 @@ async fn stage_multipart_uploads(
         {
             written += chunk.len();
             if written > MAX_UPLOAD_FILE_BYTES {
-                drop(file);
-                let _ = tokio::fs::remove_dir_all(&batch_dir).await;
                 return Err(ApiError::bad_request(format!(
                     "{safe_name} exceeds the 25 MB per-file limit"
                 )));
@@ -227,11 +235,10 @@ async fn stage_multipart_uploads(
     }
 
     if staged_paths.is_empty() {
-        let _ = tokio::fs::remove_dir_all(&batch_dir).await;
         return Err(ApiError::bad_request("No files uploaded."));
     }
 
-    Ok((batch_dir, staged_paths))
+    Ok((guard.disarm(), staged_paths))
 }
 
 pub(crate) async fn ingest_resumes_multipart(
@@ -239,8 +246,7 @@ pub(crate) async fn ingest_resumes_multipart(
     multipart: Multipart,
 ) -> Result<Json<IngestBatchResult>, ApiError> {
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
-    let db = state.db.clone();
-    let res = run_blocking(move || {
+    let res = run_blocking(&state.db, move |db| {
         let out = ats::ingest_resumes(&db, &staged_paths);
         let _ = std::fs::remove_dir_all(&batch_dir);
         Ok(out)
@@ -257,8 +263,7 @@ pub(crate) async fn preview_ingest_resumes_multipart(
     let has_zip = staged_paths
         .iter()
         .any(|p| p.to_ascii_lowercase().ends_with(".zip"));
-    let db = state.db.clone();
-    let res = run_blocking(move || {
+    let res = run_blocking(&state.db, move |db| {
         let out = resume::preview_resume_files(&db, &staged_paths);
         if has_zip && out.items.is_empty() {
             let _ = std::fs::remove_dir_all(&batch_dir);
@@ -285,8 +290,7 @@ pub(crate) async fn commit_ingest_resumes(
     State(state): State<ServerState>,
     Json(body): Json<CommitResumesBody>,
 ) -> Result<Json<CommitIngestResult>, ApiError> {
-    let db = state.db.clone();
-    let res = run_blocking(move || {
+    let res = run_blocking(&state.db, move |db| {
         Ok(resume::commit_reviewed_resumes_checked(
             &db,
             &body.items,
@@ -320,8 +324,7 @@ pub(crate) async fn serve_resume_file(
     State(state): State<ServerState>,
     AxumPath(resume_id): AxumPath<i64>,
 ) -> Result<Response, ApiError> {
-    let db = state.db.clone();
-    let record = run_blocking(move || {
+    let record = run_blocking(&state.db, move |db| {
         db.get_resume_by_id(resume_id)
             .map_err(|e| ApiError::internal(e.to_string()))
     })

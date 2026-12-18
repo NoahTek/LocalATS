@@ -18,8 +18,9 @@ pub(crate) async fn health() -> impl IntoResponse {
 pub(crate) async fn get_overview_data(
     State(state): State<ServerState>,
 ) -> Result<Json<OverviewData>, ApiError> {
-    let db = state.db.clone();
-    let res = run_blocking(move || ats::get_overview_data(&db).map_err(ApiError::internal)).await?;
+    let res =
+        run_blocking(&state.db, move |db| ats::get_overview_data(&db).map_err(ApiError::internal))
+            .await?;
     Ok(Json(res))
 }
 

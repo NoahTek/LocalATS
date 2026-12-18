@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import type { CandidateProfile } from "../lib/api";
   import { exportCandidatesCsv } from "../lib/csv-export";
   import { parseTags } from "../lib/format";
@@ -42,6 +43,10 @@
     ats.searchQuery = "";
     void ats.refreshTalentPool();
   }
+
+  onDestroy(() => {
+    if (talentSearchTimer) clearTimeout(talentSearchTimer);
+  });
 
   const displayedCandidates = $derived(
     tagFilter

@@ -1,9 +1,7 @@
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use localats_core::db::Database;
-use localats_core::seed::seed_sample_data_if_empty;
-use localats_core::services::resume::cleanup_stale_staging_dirs;
+use localats_core::run_startup_maintenance;
 use localats_server::{build_router, ServerState};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -23,15 +21,8 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    cleanup_stale_staging_dirs(Duration::ZERO);
-
     let db = Database::open_default()?;
-    let should_seed = std::env::var("LOCALATS_SEED")
-        .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no"))
-        .unwrap_or(true);
-    if should_seed {
-        seed_sample_data_if_empty(&db)?;
-    }
+    run_startup_maintenance(&db)?;
 
     let state = ServerState {
         db,

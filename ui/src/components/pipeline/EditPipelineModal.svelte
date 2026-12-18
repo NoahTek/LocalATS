@@ -1,17 +1,22 @@
 <script lang="ts">
   import { X } from "@lucide/svelte";
-  import { api, type Job } from "../../lib/api";
+  import { api, type CandidateBoardCard, type Job, type PipelineStage } from "../../lib/api";
   import { ats } from "../../lib/state.svelte";
+  import Modal from "../Modal.svelte";
   import PipelineStageEditor, { type EditableStage } from "../PipelineStageEditor.svelte";
   import Select from "../Select.svelte";
 
   interface Props {
     job: Job;
+    stages?: PipelineStage[];
+    cards?: CandidateBoardCard[];
     onClose: () => void;
+    onSaved?: () => Promise<void> | void;
   }
 
-  let { job, onClose }: Props = $props();
+  let { job, stages, cards, onClose, onSaved }: Props = $props();
 
+  const sourceStages = $derived(stages ?? ats.stages);
   let editStages = $state<EditableStage[]>(buildInitialStages());
   let saveAsClientDefault = $state(false);
   let savingPipeline = $state(false);
@@ -25,11 +30,13 @@
   const boardClient = $derived(ats.clients.find((c) => c.id === job.client_id));
 
   function buildInitialStages(): EditableStage[] {
+    const initialStages = stages ?? ats.stages;
+    const initialCards = cards ?? ats.boardCards;
     const cardCounts = new Map<number, number>();
-    for (const card of ats.boardCards) {
+    for (const card of initialCards) {
       cardCounts.set(card.stage_id, (cardCounts.get(card.stage_id) ?? 0) + 1);
     }
-    return ats.stages
+    return initialStages
       .filter(
         (s) => s.stage_type !== "applied" && s.stage_type !== "hired" && s.stage_type !== "rejected"
       )
@@ -42,9 +49,9 @@
   }
 
   function handleRemoveWithCandidates(stage: EditableStage, index: number) {
-    const appliedStage = ats.stages.find((s) => s.stage_type === "applied");
+    const appliedStage = sourceStages.find((s) => s.stage_type === "applied");
     const prevStage = index > 0 ? editStages[index - 1] : null;
-    const defaultTargetId = (prevStage?.id ?? appliedStage?.id ?? ats.stages[0]?.id) || 0;
+    const defaultTargetId = (prevStage?.id ?? appliedStage?.id ?? sourceStages[0]?.id) || 0;
     pendingDeleteStage = {
       stage,
       index,
@@ -77,7 +84,11 @@
         delete_stage_migrations: deleteMigrations,
         save_as_client_default: saveAsClientDefault,
       });
-      await ats.selectJob(job.id);
+      if (onSaved) {
+        await onSaved();
+      } else {
+        await ats.selectJob(job.id);
+      }
       if (saveAsClientDefault) {
         await ats.refreshClients();
       }
@@ -90,8 +101,8 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-  <div class="w-full max-w-lg rounded-lg border border-surface-1 bg-base p-5 shadow-xl">
+<Modal {onClose} ariaLabel="Edit Pipeline Stages" class="max-w-lg">
+  <div class="bg-base p-5">
     <div class="mb-4 flex items-center justify-between">
       <div>
         <h3 class="text-sm font-semibold text-text">Edit Pipeline Stages</h3>
@@ -100,6 +111,7 @@
       <button
         type="button"
         onclick={onClose}
+        aria-label="Close"
         class="rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-text"
       >
         <X class="h-4 w-4" />
@@ -120,7 +132,7 @@
             onchange={(v) => {
               if (pendingDeleteStage && v) pendingDeleteStage.moveToStageId = Number(v);
             }}
-            options={ats.stages
+            options={sourceStages
               .filter((s) => s.id !== pendingDeleteStage?.stage.id)
               .map((s) => ({ value: String(s.id), label: s.name }))}
           />
@@ -167,4 +179,4 @@
       </button>
     </div>
   </div>
-</div>
+</Modal>

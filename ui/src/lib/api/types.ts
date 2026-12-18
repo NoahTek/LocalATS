@@ -281,6 +281,18 @@ export interface CandidateResume {
   uploaded_at: string;
 }
 
+export interface JobApplication {
+  id: number;
+  job_id: number;
+  candidate_profile_id: number;
+  current_stage_id: number | null;
+  stage_position: number;
+  rating: number | null;
+  status: string;
+  applied_at: string;
+  updated_at: string;
+}
+
 export interface NewJobApplication {
   job_id: number;
   candidate_profile_id: number;

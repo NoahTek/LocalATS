@@ -4,6 +4,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use localats_core::db::Database;
+use localats_core::services::ats::AtsError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone)]
@@ -52,6 +53,16 @@ impl IntoResponse for ApiError {
     }
 }
 
+impl From<AtsError> for ApiError {
+    fn from(err: AtsError) -> Self {
+        match err {
+            AtsError::NotFound(msg) => Self::not_found(msg),
+            AtsError::Validation(msg) => Self::bad_request(msg),
+            AtsError::Internal(msg) => Self::internal(msg),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct UpdateNoteBody {
     pub content: String,
@@ -59,20 +70,27 @@ pub(crate) struct UpdateNoteBody {
     pub pinned: Option<bool>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ClientJobNoteBody {
+    pub content: String,
+    pub pinned: Option<bool>,
+}
+
 pub(crate) fn map_ats_err(msg: String) -> ApiError {
-    if msg.contains("not found") {
+    if msg.to_ascii_lowercase().contains("not found") {
         ApiError::not_found(msg)
     } else {
         ApiError::bad_request(msg)
     }
 }
 
-pub(crate) async fn run_blocking<F, T>(f: F) -> Result<T, ApiError>
+pub(crate) async fn run_blocking<F, T>(db: &Database, f: F) -> Result<T, ApiError>
 where
-    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+    F: FnOnce(Database) -> Result<T, ApiError> + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(f)
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || f(db))
         .await
         .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))?
 }
@@ -94,6 +112,17 @@ fn extract_origin_host(origin: &str) -> Option<&str> {
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"))?;
     Some(rest.split('/').next().unwrap_or(rest))
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
 }
 
 pub(crate) async fn security_guard(
@@ -127,14 +156,16 @@ pub(crate) async fn security_guard(
     }
 
     if let Some(ref expected) = state.auth_token {
-        let authorized = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .map(|token| token == expected)
-            .unwrap_or(false);
-        if !authorized {
-            return Err(StatusCode::UNAUTHORIZED);
+        if *req.method() != Method::OPTIONS {
+            let authorized = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.strip_prefix("Bearer "))
+                .map(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
+                .unwrap_or(false);
+            if !authorized {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
         }
     }
 

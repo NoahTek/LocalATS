@@ -6,6 +6,7 @@
     selected?: boolean;
     dragging?: boolean;
     draggable?: boolean;
+    ariaLabel?: string;
     class?: string;
     onclick?: (e: MouseEvent) => void;
     ondblclick?: (e: MouseEvent) => void;
@@ -22,6 +23,7 @@
     selected = false,
     dragging = false,
     draggable = false,
+    ariaLabel = "Select item",
     class: extraClass = "",
     onclick,
     ondblclick,
@@ -34,26 +36,16 @@
   }: Props = $props();
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <div
   {id}
-  role="button"
-  tabindex="0"
+  role="group"
   {draggable}
-  {onclick}
-  {ondblclick}
   {oncontextmenu}
   {ondragstart}
   {ondragend}
   {ondragover}
   {ondrop}
-  onkeydown={(e) => {
-    if ((e.key === "Enter" || e.key === " ") && onclick && e.target === e.currentTarget) {
-      e.preventDefault();
-      onclick(e as unknown as MouseEvent);
-    }
-  }}
-  class={`cursor-pointer rounded-lg border p-3 text-left transition ${
+  class={`relative rounded-lg border p-3 text-left transition [&_a]:relative [&_a]:z-10 [&_button]:relative [&_button]:z-10 ${
     dragging ? "opacity-45" : ""
   } ${
     selected
@@ -61,5 +53,14 @@
       : "border-surface-0 bg-base hover:border-surface-2"
   } ${extraClass}`}
 >
+  {#if onclick || ondblclick}
+    <button
+      type="button"
+      {onclick}
+      {ondblclick}
+      aria-label={ariaLabel}
+      class="!absolute inset-0 !z-0 cursor-pointer rounded-lg bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-blue"
+    ></button>
+  {/if}
   {@render children()}
 </div>

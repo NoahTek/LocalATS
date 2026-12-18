@@ -4,7 +4,26 @@ use std::time::Duration;
 
 use super::process::{find_cli_binary, run_command_with_timeout};
 use super::quality::clean_extracted_text;
-use crate::services::resume::OcrEngine;
+use crate::services::resume::{AuditFlag, AuditSeverity, OcrEngine};
+
+pub(super) const MAX_OCR_PDF_PAGES: usize = 8;
+
+pub(super) struct ScreenshotOutcome {
+    pub pages: Vec<PathBuf>,
+    pub truncated_from: Option<usize>,
+}
+
+pub(super) fn ocr_page_cap_audit_flag(total_pages: usize) -> AuditFlag {
+    AuditFlag {
+        code: "ocr_page_limit".to_string(),
+        field: "raw_text".to_string(),
+        severity: AuditSeverity::Warning,
+        message: format!(
+            "PDF had {} pages; OCR was capped at the first {} pages",
+            total_pages, MAX_OCR_PDF_PAGES
+        ),
+    }
+}
 
 fn collect_sorted_files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -18,7 +37,11 @@ fn collect_sorted_files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
     files
 }
 
-pub(super) fn screenshot_pdf_pages(lit_bin: &Path, path: &Path, out_dir: &Path) -> Vec<PathBuf> {
+pub(super) fn screenshot_pdf_pages(
+    lit_bin: &Path,
+    path: &Path,
+    out_dir: &Path,
+) -> ScreenshotOutcome {
     let mut shot_cmd = std::process::Command::new(lit_bin);
     shot_cmd
         .arg("screenshot")
@@ -29,19 +52,36 @@ pub(super) fn screenshot_pdf_pages(lit_bin: &Path, path: &Path, out_dir: &Path) 
         .arg("250")
         .arg("-q");
     let Ok(shot_out) = run_command_with_timeout(&mut shot_cmd, Duration::from_secs(60)) else {
-        return Vec::new();
+        return ScreenshotOutcome {
+            pages: Vec::new(),
+            truncated_from: None,
+        };
     };
     if !shot_out.status.success() {
-        return Vec::new();
+        return ScreenshotOutcome {
+            pages: Vec::new(),
+            truncated_from: None,
+        };
     }
 
     let mut pages = collect_sorted_files_with_ext(out_dir, "png");
-    if pages.len() > 8 {
-        for extra in pages.drain(8..) {
+    let total_pages = pages.len();
+    let truncated_from = if total_pages > MAX_OCR_PDF_PAGES {
+        eprintln!(
+            "Warning: PDF {:?} has {} pages; capping OCR at {} pages",
+            path, total_pages, MAX_OCR_PDF_PAGES
+        );
+        for extra in pages.drain(MAX_OCR_PDF_PAGES..) {
             let _ = fs::remove_file(extra);
         }
+        Some(total_pages)
+    } else {
+        None
+    };
+    ScreenshotOutcome {
+        pages,
+        truncated_from,
     }
-    pages
 }
 
 pub(super) fn run_lit_batch_parse_dir(
@@ -96,17 +136,27 @@ pub(super) fn read_combined_txt_dir(dir: &Path) -> Option<String> {
     }
 }
 
-pub(super) fn run_lit_ocr(path: &Path, backend: &str) -> Option<String> {
+pub(super) fn run_lit_ocr_with_audit(
+    path: &Path,
+    backend: &str,
+) -> Option<(String, Vec<AuditFlag>)> {
     let lit_bin = find_cli_binary("lit")?;
     let in_tmp = tempfile::tempdir().ok()?;
     let out_tmp = tempfile::tempdir().ok()?;
-    if screenshot_pdf_pages(&lit_bin, path, in_tmp.path()).is_empty() {
+    let shot = screenshot_pdf_pages(&lit_bin, path, in_tmp.path());
+    if shot.pages.is_empty() {
         return None;
     }
     if !run_lit_batch_parse_dir(&lit_bin, in_tmp.path(), out_tmp.path(), backend, false) {
         return None;
     }
-    read_combined_txt_dir(out_tmp.path())
+    let text = read_combined_txt_dir(out_tmp.path())?;
+    let flags = shot
+        .truncated_from
+        .map(ocr_page_cap_audit_flag)
+        .into_iter()
+        .collect();
+    Some((text, flags))
 }
 
 pub(super) fn run_indra_ocr(path: &Path) -> Option<String> {
@@ -131,20 +181,30 @@ pub(super) fn run_indra_ocr(path: &Path) -> Option<String> {
     }
 }
 
+pub(in crate::services::resume) fn run_ocr_fallback_with_audit(
+    path: &Path,
+    engine: OcrEngine,
+) -> Option<(String, &'static str, Vec<AuditFlag>)> {
+    match engine {
+        OcrEngine::Off => None,
+        OcrEngine::OcriaNano => run_lit_ocr_with_audit(path, "ocria-nano")
+            .map(|(t, flags)| (t, "ocria-nano", flags))
+            .or_else(|| run_indra_ocr(path).map(|t| (t, "indra-ocr", Vec::new()))),
+        OcrEngine::Tesseract => run_lit_ocr_with_audit(path, "tesseract")
+            .map(|(t, flags)| (t, "tesseract", flags))
+            .or_else(|| run_indra_ocr(path).map(|t| (t, "indra-ocr", Vec::new()))),
+        OcrEngine::IndraOcr => run_indra_ocr(path)
+            .map(|t| (t, "indra-ocr", Vec::new()))
+            .or_else(|| {
+                run_lit_ocr_with_audit(path, "ocria-nano")
+                    .map(|(t, flags)| (t, "ocria-nano", flags))
+            }),
+    }
+}
+
 pub(in crate::services::resume) fn run_ocr_fallback_with_method(
     path: &Path,
     engine: OcrEngine,
 ) -> Option<(String, &'static str)> {
-    match engine {
-        OcrEngine::Off => None,
-        OcrEngine::OcriaNano => run_lit_ocr(path, "ocria-nano")
-            .map(|t| (t, "ocria-nano"))
-            .or_else(|| run_indra_ocr(path).map(|t| (t, "indra-ocr"))),
-        OcrEngine::Tesseract => run_lit_ocr(path, "tesseract")
-            .map(|t| (t, "tesseract"))
-            .or_else(|| run_indra_ocr(path).map(|t| (t, "indra-ocr"))),
-        OcrEngine::IndraOcr => run_indra_ocr(path)
-            .map(|t| (t, "indra-ocr"))
-            .or_else(|| run_lit_ocr(path, "ocria-nano").map(|t| (t, "ocria-nano"))),
-    }
+    run_ocr_fallback_with_audit(path, engine).map(|(t, m, _)| (t, m))
 }

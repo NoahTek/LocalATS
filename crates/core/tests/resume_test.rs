@@ -34,19 +34,20 @@ Experienced backend developer specializing in distributed systems, Rust, Go, Pos
 
 #[test]
 fn test_real_pdf_ingestion_and_fts_search() {
-    let sample_pdf_path = Path::new("/home/manu/Projects/OpenATS/backend/storage/private/resumes/a3bfb96d-cd8e-418a-8a9e-2dc6cfcf5a61.pdf");
+    let sample_pdf_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/T Umesh.pdf");
     if !sample_pdf_path.exists() {
         eprintln!("Sample PDF not found, skipping real PDF test.");
         return;
     }
 
     // 1. Verify text extraction works on real PDF
-    let text = extract_text_from_pdf(sample_pdf_path).expect("PDF text extraction should succeed");
+    let text = extract_text_from_pdf(&sample_pdf_path).expect("PDF text extraction should succeed");
     assert!(!text.trim().is_empty(), "Extracted text should not be empty");
 
     // 2. Ingest into database
     let db = Database::open_in_memory().expect("In-memory DB should initialize");
-    let (profile, resume) = ingest_resume_file(&db, sample_pdf_path).expect("Ingestion should succeed");
+    let (profile, resume) = ingest_resume_file(&db, &sample_pdf_path).expect("Ingestion should succeed");
 
     assert!(profile.id > 0);
     assert_eq!(resume.candidate_profile_id, profile.id);
@@ -124,24 +125,36 @@ fn test_search_token_normalization_and_fts() {
 
 #[test]
 fn test_real_docx_doc_and_zip_extraction() {
-    let docx_path = Path::new("/home/manu/Projects/ats-ai/testdata/Jayabharathi.docx");
+    let docx_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/Jayabharathi.docx");
     if docx_path.exists() {
-        let text = extract_text_from_file(docx_path).expect("DOCX extraction should succeed");
+        let text = extract_text_from_file(&docx_path).expect("DOCX extraction should succeed");
         assert!(text.trim().len() > 50, "DOCX text should not be empty");
     }
 
-    let doc_path = Path::new("/home/manu/Projects/ats-ai/testdata/Naukri_BalaKumar[5y_0m].doc");
+    let doc_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/Naukri_BalaKumar[5y_0m].doc");
     if doc_path.exists() {
-        let text = extract_text_from_file(doc_path).expect("OLE2 DOC extraction should succeed");
+        let text = extract_text_from_file(&doc_path).expect("OLE2 DOC extraction should succeed");
         assert!(text.trim().len() > 50, "DOC text should not be empty");
     }
 
-    let zip_path = Path::new("/home/manu/Projects/OpenATS/resumes_batch_48.zip");
-    if zip_path.exists() {
+    let temp_zip = std::env::temp_dir().join(format!("localats_test_{}.zip", uuid::Uuid::new_v4()));
+    {
+        let file = std::fs::File::create(&temp_zip).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("sample_resume.rtf", options).unwrap();
+        use std::io::Write;
+        zip.write_all(br"{\rtf1\ansi Jane Doe \par jane.doe@example.com \par Senior Rust Engineer}").unwrap();
+        zip.finish().unwrap();
+    }
+    {
         let db = Database::open_in_memory().expect("in-memory db");
-        let preview = preview_resume_files(&db, &[zip_path.to_string_lossy().to_string()]);
+        let preview = preview_resume_files(&db, &[temp_zip.to_string_lossy().to_string()]);
         assert!(!preview.items.is_empty(), "ZIP preview should extract resume entries");
     }
+    let _ = std::fs::remove_file(&temp_zip);
 }
 
 #[test]
@@ -180,17 +193,19 @@ ajay_tn16@yahoo.com
     assert_eq!(parsed2.phone.as_deref(), Some("7096675217"));
 
     // 3. Real testdata files if present
-    let jay_docx = Path::new("/home/manu/Projects/LocalATS/testdata/Jayabharathi.docx");
+    let jay_docx = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/Jayabharathi.docx");
     if jay_docx.exists() {
-        let txt = extract_text_from_file(jay_docx).unwrap();
+        let txt = extract_text_from_file(&jay_docx).unwrap();
         let p = parse_candidate_metadata(&txt, "Jayabharathi.docx");
         assert_ne!(p.first_name, "Professional");
         assert!(p.first_name.to_lowercase().contains("jayabharathi"));
     }
 
-    let bala_doc = Path::new("/home/manu/Projects/LocalATS/testdata/Naukri_BalaKumar[5y_0m].doc");
+    let bala_doc = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/Naukri_BalaKumar[5y_0m].doc");
     if bala_doc.exists() {
-        let txt = extract_text_from_file(bala_doc).unwrap();
+        let txt = extract_text_from_file(&bala_doc).unwrap();
         let p = parse_candidate_metadata(&txt, "Naukri_BalaKumar[5y_0m].doc");
         assert_ne!(p.first_name, "WORKING");
         assert!(p.first_name.to_lowercase().contains("bala"));
@@ -220,7 +235,9 @@ fn test_leading_initials_moved_to_last_name() {
         "Naukri_SathishKumar[1y_1m].pdf",
         "Naukri_Shenbgavalli[5y_6m].pdf",
     ] {
-        let path = Path::new("/home/manu/Projects/LocalATS/testdata").join(file_name);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata")
+            .join(file_name);
         if path.exists() {
             let txt = extract_text_from_file(&path).unwrap();
             let parsed = parse_candidate_metadata(&txt, file_name);
@@ -243,7 +260,9 @@ fn test_noisy_layout_pdf_names_from_testdata() {
     ];
 
     for (file_name, expected_first, expected_last) in cases {
-        let path = Path::new("/home/manu/Projects/LocalATS/testdata").join(file_name);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata")
+            .join(file_name);
         if path.exists() {
             let txt = extract_text_from_file(&path).unwrap();
             let parsed = parse_candidate_metadata(&txt, file_name);
@@ -275,16 +294,18 @@ fn test_text_quality_gate_and_ocr_fallback() {
     assert!(is_text_quality_sufficient(clean));
 
     // Integration: scanned & corrupted-CMap PDFs in testdata when `lit` is installed
-    let mahendra = Path::new("/home/manu/Projects/LocalATS/testdata/Naukri_mahendrachauhan[5y_0m].pdf");
+    let mahendra = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/Naukri_mahendrachauhan[5y_0m].pdf");
     if mahendra.exists() {
-        let txt = extract_text_from_file_with_ocr(mahendra, OcrEngine::OcriaNano).unwrap();
+        let txt = extract_text_from_file_with_ocr(&mahendra, OcrEngine::OcriaNano).unwrap();
         let parsed = parse_candidate_metadata(&txt, "Naukri_mahendrachauhan[5y_0m].pdf");
         assert!(parsed.email.is_some(), "expected OCR to extract email for Mahendra");
     }
 
-    let chandan = Path::new("/home/manu/Projects/LocalATS/testdata/Naukri_ChandanManojZulya[2y_8m].pdf");
+    let chandan = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/Naukri_ChandanManojZulya[2y_8m].pdf");
     if chandan.exists() {
-        let txt = extract_text_from_file_with_ocr(chandan, OcrEngine::OcriaNano).unwrap();
+        let txt = extract_text_from_file_with_ocr(&chandan, OcrEngine::OcriaNano).unwrap();
         assert!(
             txt.to_lowercase().contains("organization"),
             "expected OCR to fix corrupted CMap text for Chandan"
@@ -682,4 +703,119 @@ fn test_ocr_engine_comparison() {
             batch_elapsed / targets.len() as f32,
         );
     }
+}
+
+#[test]
+fn test_commit_reviewed_resumes_checked_staging_and_duplicates() {
+    use localats_core::services::resume::{
+        commit_reviewed_resumes_checked, get_resume_staging_dir, CommitResumeItem,
+    };
+
+    let db = Database::open_in_memory().expect("in-memory db");
+
+    // 1. require_staged_dir = true rejects paths outside the staging directory and path traversal
+    let outside_file = std::env::temp_dir().join(format!("outside_{}.txt", uuid::Uuid::new_v4()));
+    std::fs::write(&outside_file, "John Doe\njohn@example.com\n").unwrap();
+
+    let staging_dir = get_resume_staging_dir().expect("staging dir");
+    let traversal_path = staging_dir.join("..").join(outside_file.file_name().unwrap());
+
+    let make_item = |path: &Path, email: &str, update_if_duplicate: bool| CommitResumeItem {
+        staged_path: path.to_string_lossy().to_string(),
+        file_name: "john_doe.txt".to_string(),
+        first_name: "John".to_string(),
+        last_name: "Doe".to_string(),
+        email: Some(email.to_string()),
+        phone: None,
+        linkedin_url: None,
+        current_title: Some("Backend Engineer".to_string()),
+        current_company: None,
+        location: None,
+        highest_education: None,
+        educations: vec![],
+        experiences: vec![],
+        total_experience_years: None,
+        additional_links: vec![],
+        certifications: vec![],
+        languages: vec![],
+        tags: Some("Rust".to_string()),
+        update_if_duplicate,
+        raw_text: Some("John Doe\njohn@example.com\nRust Backend Engineer".to_string()),
+        parse_method: Some("text".to_string()),
+    };
+
+    let res_outside = commit_reviewed_resumes_checked(
+        &db,
+        &[make_item(&outside_file, "john@example.com", false)],
+        None,
+        None,
+        true,
+    );
+    assert_eq!(res_outside.created, 0);
+    assert_eq!(res_outside.errors.len(), 1);
+    assert!(
+        res_outside.errors[0].contains("invalid or expired staged file reference"),
+        "unexpected error: {:?}",
+        res_outside.errors
+    );
+
+    let res_traversal = commit_reviewed_resumes_checked(
+        &db,
+        &[make_item(&traversal_path, "john@example.com", false)],
+        None,
+        None,
+        true,
+    );
+    assert_eq!(res_traversal.created, 0);
+    assert_eq!(res_traversal.errors.len(), 1);
+    assert!(
+        res_traversal.errors[0].contains("invalid or expired staged file reference"),
+        "unexpected traversal error: {:?}",
+        res_traversal.errors
+    );
+
+    // 2. Duplicate skip vs update when require_staged_dir = false
+    let email = format!("john.{}@example.com", uuid::Uuid::new_v4());
+    let first = commit_reviewed_resumes_checked(
+        &db,
+        &[make_item(&outside_file, &email, false)],
+        Some("direct"),
+        None,
+        false,
+    );
+    assert_eq!(first.created, 1, "errors: {:?}", first.errors);
+    assert_eq!(first.updated, 0);
+    assert_eq!(first.skipped, 0);
+
+    let second_skip = commit_reviewed_resumes_checked(
+        &db,
+        &[make_item(&outside_file, &email, false)],
+        Some("direct"),
+        None,
+        false,
+    );
+    assert_eq!(second_skip.created, 0);
+    assert_eq!(second_skip.updated, 0);
+    assert_eq!(second_skip.skipped, 1);
+
+    let mut update_item = make_item(&outside_file, &email, true);
+    update_item.current_title = Some("Staff Backend Engineer".to_string());
+    let third_update = commit_reviewed_resumes_checked(
+        &db,
+        &[update_item],
+        Some("direct"),
+        None,
+        false,
+    );
+    assert_eq!(third_update.created, 0);
+    assert_eq!(third_update.updated, 1);
+    assert_eq!(third_update.skipped, 0);
+
+    let updated_profile = db.get_candidate_by_email(&email).unwrap().unwrap();
+    assert_eq!(
+        updated_profile.current_title.as_deref(),
+        Some("Staff Backend Engineer")
+    );
+
+    let _ = std::fs::remove_file(&outside_file);
 }

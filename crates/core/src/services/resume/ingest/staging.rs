@@ -10,7 +10,8 @@ use uuid::Uuid;
 use crate::db::Database;
 use crate::get_app_data_dir;
 
-use super::super::{extract_texts_batch_with_method, resolve_ocr_engine, PreviewIngestResult};
+use super::super::extract::extract_texts_batch_with_audit;
+use super::super::{resolve_ocr_engine, PreviewIngestResult};
 use super::{build_preview_item_from_text, preview_error_item};
 
 /// Directory where incoming resume uploads and extracted ZIP archives are staged
@@ -219,14 +220,14 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
 
     let engine = resolve_ocr_engine(db);
     let path_refs: Vec<&Path> = files.iter().map(|(p, _)| p.as_path()).collect();
-    let extracted_results = extract_texts_batch_with_method(&path_refs, engine);
+    let extracted_results = extract_texts_batch_with_audit(&path_refs, engine);
 
     for ((file_path, display_name), extracted) in files.into_iter().zip(extracted_results) {
         let id = Uuid::new_v4().to_string();
         let staged_path = file_path.to_string_lossy().to_string();
         match extracted {
-            Ok((raw_text, parse_method)) => {
-                let item = build_preview_item_from_text(
+            Ok((raw_text, parse_method, extra_audit_flags)) => {
+                let mut item = build_preview_item_from_text(
                     db,
                     id,
                     staged_path,
@@ -235,6 +236,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     parse_method.to_string(),
                     Some(&mut seen_emails),
                 );
+                item.audit_flags.extend(extra_audit_flags);
                 if item.status == "error" {
                     if let Some(ref msg) = item.error_message {
                         errors.push(format!("{}: {msg}", item.file_name));

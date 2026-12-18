@@ -5,7 +5,7 @@ use crate::db::Database;
 use crate::models::{CandidatePoolEntry, CandidateProfile};
 use crate::services::resume::normalize_for_search;
 
-use super::map_candidate_profile_row;
+use super::{map_candidate_profile_row, CANDIDATE_PROFILE_P_COLS};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FtsToken {
@@ -257,20 +257,18 @@ impl Database {
         };
 
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
+        let sql = format!(
             r#"
-            SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
-                   p.current_company, p.current_title, p.source, p.tags, p.notes,
-                   p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
-                   p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status
+            SELECT {CANDIDATE_PROFILE_P_COLS}
             FROM candidate_search_fts f
             JOIN candidate_profiles p ON f.candidate_profile_id = p.id
             WHERE candidate_search_fts MATCH ?1
               AND p.status = 'active'
             ORDER BY rank
             LIMIT ?2
-            "#,
-        )?;
+            "#
+        );
+        let mut stmt = conn.prepare(&sql)?;
 
         let profiles = stmt
             .query_map(params![fts_query, limit as i64], map_candidate_profile_row)?
@@ -297,19 +295,17 @@ impl Database {
         let Some(fts_query) = fts_query_opt else {
             let mut entries = Vec::new();
             if let Some(src) = source_filter {
-                let mut stmt = conn.prepare(
+                let sql = format!(
                     r#"
-                    SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
-                           p.current_company, p.current_title, p.source, p.tags, p.notes,
-                           p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
-                           p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status,
+                    SELECT {CANDIDATE_PROFILE_P_COLS},
                            (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
                     FROM candidate_profiles p
                     WHERE p.source = ?1 AND p.status = ?2
                     ORDER BY p.created_at DESC
                     LIMIT ?3
-                    "#,
-                )?;
+                    "#
+                );
+                let mut stmt = conn.prepare(&sql)?;
                 let rows = stmt.query_map(params![src, target_status, limit as i64], |row| {
                     Ok(CandidatePoolEntry {
                         profile: map_candidate_profile_row(row)?,
@@ -321,19 +317,17 @@ impl Database {
                     entries.push(r?);
                 }
             } else {
-                let mut stmt = conn.prepare(
+                let sql = format!(
                     r#"
-                    SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
-                           p.current_company, p.current_title, p.source, p.tags, p.notes,
-                           p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
-                           p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status,
+                    SELECT {CANDIDATE_PROFILE_P_COLS},
                            (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
                     FROM candidate_profiles p
                     WHERE p.status = ?1
                     ORDER BY p.created_at DESC
                     LIMIT ?2
-                    "#,
-                )?;
+                    "#
+                );
+                let mut stmt = conn.prepare(&sql)?;
                 let rows = stmt.query_map(params![target_status, limit as i64], |row| {
                     Ok(CandidatePoolEntry {
                         profile: map_candidate_profile_row(row)?,
@@ -348,12 +342,9 @@ impl Database {
             return Ok(entries);
         };
 
-        let mut stmt = conn.prepare(
+        let sql = format!(
             r#"
-            SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.linkedin_url,
-                   p.current_company, p.current_title, p.source, p.tags, p.notes,
-                   p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json,
-                   p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status,
+            SELECT {CANDIDATE_PROFILE_P_COLS},
                    snippet(candidate_search_fts, 5, '[[', ']]', '...', 16) AS cv_snippet,
                    (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
             FROM candidate_search_fts f
@@ -363,8 +354,9 @@ impl Database {
               AND p.status = ?3
             ORDER BY rank
             LIMIT ?4
-            "#,
-        )?;
+            "#
+        );
+        let mut stmt = conn.prepare(&sql)?;
 
         let entries = stmt
             .query_map(params![fts_query, source_filter, target_status, limit as i64], |row| {

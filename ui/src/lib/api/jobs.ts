@@ -1,6 +1,7 @@
 import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client";
 import type {
   Job,
+  JobApplication,
   JobBoardData,
   JobNote,
   NewJob,
@@ -66,8 +67,8 @@ export const jobsApi = {
 
   submitCandidateToJob: (application: NewJobApplication) =>
     isTauri
-      ? tauriInvoke<unknown>("submit_candidate_to_job", { application })
-      : apiJson<unknown>("/api/applications", "POST", application),
+      ? tauriInvoke<JobApplication>("submit_candidate_to_job", { application })
+      : apiJson<JobApplication>("/api/applications", "POST", application),
 
   listJobNotes: (jobId: number) =>
     isTauri

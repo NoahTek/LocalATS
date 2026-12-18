@@ -10,7 +10,7 @@ export function formatSalary(
   if (cur === "INR") {
     const fmt = (v: number) => `₹${(v / 100000).toFixed(1).replace(/\.0$/, "")}L`;
     if (min !== null && max !== null) return `${fmt(min)} - ${fmt(max)}`;
-    return min !== null ? `${fmt(min)}+` : `Up to ${fmt(max!)}`;
+    return min !== null ? `${fmt(min)}+` : `Up to ${fmt(max ?? 0)}`;
   }
   if (min !== null && max !== null) {
     return `${cur} ${min.toLocaleString()} - ${max.toLocaleString()}`;
@@ -69,4 +69,29 @@ export function parseTags(tags: string | null, limit?: number): string[] {
     .map((t) => t.trim())
     .filter(Boolean);
   return limit !== undefined ? parsed.slice(0, limit) : parsed;
+}
+
+export function formatError(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export function formatParseMethod(method: string | null | undefined): string {
+  switch (method) {
+    case "ocria-nano":
+      return "OCRia-nano";
+    case "tesseract":
+      return "Tesseract";
+    case "indra-ocr":
+      return "Indra OCR";
+    case "manual":
+      return "Edited";
+    case "digital":
+    case "off":
+    case undefined:
+    case null:
+    case "":
+      return "Digital";
+    default:
+      return method;
+  }
 }

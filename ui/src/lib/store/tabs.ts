@@ -1,6 +1,6 @@
 import { api, type CalendarEventItem } from "../api";
 import { omitKey, removeTabId, type InspectorEntity } from "../store-types";
-import type { AtsStoreContext } from "./context";
+import { isCurrentRequest, nextRequestId, type AtsStoreContext } from "./context";
 
 function ensureValidInspectorEntity(ctx: AtsStoreContext) {
   const counts: Record<InspectorEntity, number> = {
@@ -57,10 +57,17 @@ export async function openCandidateTab(
   }
   ctx.selectedCandidateId = candidateId;
   prepareInspectorTab(ctx, "talent", candidateId, opts);
-  const details = await api.getCandidateDetails(candidateId);
-  if (details) {
-    ctx.candidateDetailsCache = { ...ctx.candidateDetailsCache, [candidateId]: details };
-  }
+  const reqId = nextRequestId(ctx, `candidate:${candidateId}`);
+  await ctx.runAction("Failed to load candidate", async () => {
+    const details = await api.getCandidateDetails(candidateId);
+    if (!isCurrentRequest(ctx, `candidate:${candidateId}`, reqId)) return;
+    if (!ctx.openTalentIds.includes(candidateId) && ctx.selectedCandidateId !== candidateId) {
+      return;
+    }
+    if (details) {
+      ctx.candidateDetailsCache = { ...ctx.candidateDetailsCache, [candidateId]: details };
+    }
+  });
 }
 
 export function closeCandidateTab(ctx: AtsStoreContext, candidateId: number) {
@@ -85,15 +92,20 @@ export async function openJobTab(
   }
   ctx.inspectedJobId = jobId;
   prepareInspectorTab(ctx, "job", jobId, opts);
-  if (!(jobId in ctx.allJobsCache)) {
-    const all = await api.listJobs(null);
-    const nextCache = { ...ctx.allJobsCache };
-    for (const j of all) nextCache[j.id] = j;
-    ctx.allJobsCache = nextCache;
-  }
-  const [board, notes] = await Promise.all([api.getJobBoard(jobId), api.listJobNotes(jobId)]);
-  ctx.jobBoardsCache = { ...ctx.jobBoardsCache, [jobId]: board };
-  ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: notes };
+  const reqId = nextRequestId(ctx, `job:${jobId}`);
+  await ctx.runAction("Failed to load requisition", async () => {
+    if (!(jobId in ctx.allJobsCache)) {
+      const all = await api.listJobs(null);
+      if (!isCurrentRequest(ctx, `job:${jobId}`, reqId) || !ctx.openJobIds.includes(jobId)) return;
+      const nextCache = { ...ctx.allJobsCache };
+      for (const j of all) nextCache[j.id] = j;
+      ctx.allJobsCache = nextCache;
+    }
+    const [board, notes] = await Promise.all([api.getJobBoard(jobId), api.listJobNotes(jobId)]);
+    if (!isCurrentRequest(ctx, `job:${jobId}`, reqId) || !ctx.openJobIds.includes(jobId)) return;
+    ctx.jobBoardsCache = { ...ctx.jobBoardsCache, [jobId]: board };
+    ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: notes };
+  });
 }
 
 export function closeJobTab(ctx: AtsStoreContext, jobId: number) {
@@ -115,9 +127,15 @@ export async function openClientTab(
   }
   ctx.inspectedClientId = clientId;
   prepareInspectorTab(ctx, "client", clientId, opts);
-  const [jobs, notes] = await Promise.all([api.listJobs(clientId), api.listClientNotes(clientId)]);
-  ctx.clientJobsCache = { ...ctx.clientJobsCache, [clientId]: jobs };
-  ctx.clientNotesCache = { ...ctx.clientNotesCache, [clientId]: notes };
+  const reqId = nextRequestId(ctx, `client:${clientId}`);
+  await ctx.runAction("Failed to load client", async () => {
+    const [jobs, notes] = await Promise.all([api.listJobs(clientId), api.listClientNotes(clientId)]);
+    if (!isCurrentRequest(ctx, `client:${clientId}`, reqId) || !ctx.openClientIds.includes(clientId)) {
+      return;
+    }
+    ctx.clientJobsCache = { ...ctx.clientJobsCache, [clientId]: jobs };
+    ctx.clientNotesCache = { ...ctx.clientNotesCache, [clientId]: notes };
+  });
 }
 
 export function closeClientTab(ctx: AtsStoreContext, clientId: number) {
@@ -171,7 +189,14 @@ export function openEventTab(
   if (opts?.focus ?? true) {
     ctx.inspectorCollapsed = false;
   }
-  void ctx.loadEventNotes(event.id);
+  const reqId = nextRequestId(ctx, `event:${event.id}`);
+  void ctx.runAction("Failed to load event notes", async () => {
+    const notes = await api.listEventNotes(event.id);
+    if (!isCurrentRequest(ctx, `event:${event.id}`, reqId) || !ctx.openEventIds.includes(event.id)) {
+      return;
+    }
+    ctx.eventNotesCache = { ...ctx.eventNotesCache, [event.id]: notes };
+  });
 }
 
 export function closeEventTab(ctx: AtsStoreContext, eventId: number) {
@@ -182,5 +207,7 @@ export function closeEventTab(ctx: AtsStoreContext, eventId: number) {
   );
   ctx.openEventIds = nextIds;
   ctx.inspectedEventId = nextActive;
+  ctx.eventCache = omitKey(ctx.eventCache, eventId);
+  ctx.eventNotesCache = omitKey(ctx.eventNotesCache, eventId);
   ensureValidInspectorEntity(ctx);
 }

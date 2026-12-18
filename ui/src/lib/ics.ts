@@ -1,4 +1,5 @@
 import { isTauri, type CalendarEventItem } from "./api";
+import { saveTextFile } from "./download";
 
 function formatIcsUtc(iso: string): string {
   const d = new Date(iso);
@@ -80,27 +81,12 @@ export async function openExternalUrl(url: string): Promise<void> {
 }
 
 async function triggerIcsDownload(content: string, filename: string): Promise<void> {
-  if (isTauri) {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const { invoke } = await import("@tauri-apps/api/core");
-    const path = await save({
-      defaultPath: filename,
-      filters: [{ name: "iCalendar", extensions: ["ics"] }],
-    });
-    if (!path) return;
-    await invoke("save_text_file", { path, contents: content });
-    return;
-  }
-
-  const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  await saveTextFile({
+    contents: content,
+    filename,
+    mimeType: "text/calendar;charset=utf-8",
+    tauriFilter: { name: "iCalendar", extensions: ["ics"] },
+  });
 }
 
 export function buildCalendarEventsIcs(events: CalendarEventItem[]): string {

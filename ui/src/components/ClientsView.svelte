@@ -238,9 +238,8 @@
 
       {#each ats.clients as client (client.id)}
         {@const active = ats.selectedClientId === client.id}
-        <div
-          role="button"
-          tabindex="0"
+        <button
+          type="button"
           onclick={() => void ats.selectClient(client.id)}
           ondblclick={() => void ats.openClientTab(client.id, { focus: true })}
           onkeydown={(e) => {
@@ -273,7 +272,7 @@
           {#if client.notes}
             <p class="line-clamp-2 text-[0.6875rem] text-overlay-0">{client.notes}</p>
           {/if}
-        </div>
+        </button>
       {/each}
     </div>
       </div>
@@ -375,17 +374,8 @@
           {@const client = ats.clients.find((c) => c.id === job.client_id)}
           {@const jobActive = ats.inspectorEntity === "job" && ats.inspectedJobId === job.id}
           <div
-            role="button"
-            tabindex="0"
-            onclick={() => (ats.inspectedJobId = job.id)}
-            ondblclick={() => void ats.openJobTab(job.id, { focus: true })}
-            onkeydown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                void ats.openJobTab(job.id, { focus: true });
-              }
-            }}
-            class={`flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-lg border p-4 transition ${
+            role="group"
+            class={`relative flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4 transition ${
               jobActive
                 ? "border-blue bg-blue/10"
                 : "border-surface-0 bg-base hover:border-surface-1"
@@ -395,7 +385,18 @@
               contextMenu = { x: e.clientX, y: e.clientY, kind: "job", id: job.id };
             }}
           >
-            <div class="min-w-0 flex-1">
+            <button
+              type="button"
+              onclick={() => (ats.inspectedJobId = job.id)}
+              ondblclick={() => void ats.openJobTab(job.id, { focus: true })}
+              onkeydown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  void ats.openJobTab(job.id, { focus: true });
+                }
+              }}
+              class="min-w-0 flex-1 cursor-pointer text-left outline-none after:absolute after:inset-0"
+            >
               <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-sm font-bold text-rosewater">{job.title}</h3>
                 <span
@@ -425,9 +426,9 @@
               {#if job.description}
                 <p class="mt-1.5 line-clamp-2 text-xs text-overlay-0">{job.description}</p>
               {/if}
-            </div>
+            </button>
 
-            <div class="flex shrink-0 items-center gap-1.5">
+            <div class="relative z-10 flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onclick={(e) => {

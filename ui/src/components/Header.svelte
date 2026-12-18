@@ -182,6 +182,7 @@
     window.addEventListener("keydown", onGlobalKeydown);
     window.addEventListener("pointerdown", onPointerDown);
     return () => {
+      if (searchTimer) clearTimeout(searchTimer);
       window.removeEventListener("keydown", onGlobalKeydown);
       window.removeEventListener("pointerdown", onPointerDown);
     };

@@ -8,7 +8,6 @@ use crate::db::Database;
 use crate::get_app_data_dir;
 use crate::models::{
     CandidateProfile, CandidateResume, NewCandidateProfile, NewJobApplication,
-    UpdateCandidateProfile,
 };
 
 use super::super::{
@@ -16,8 +15,55 @@ use super::super::{
     parse_candidate_metadata_with_aliases, resolve_ocr_engine, CommitIngestResult,
     CommitResumeItem, IngestedCandidateRecord, ParsedResume,
 };
-use super::non_empty_json;
 use super::staging::{cleanup_staged_file_if_managed, get_resume_staging_dir, is_in_staging_dir};
+use super::{
+    build_merged_profile_update, non_empty_json, sanitize_resume_filename, CandidateProfilePatch,
+};
+
+fn is_unique_constraint_error(err: &anyhow::Error) -> bool {
+    if let Some(rusqlite::Error::SqliteFailure(sqlite_err, _)) =
+        err.downcast_ref::<rusqlite::Error>()
+    {
+        return matches!(
+            sqlite_err.extended_code,
+            rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+        ) || sqlite_err.code == rusqlite::ErrorCode::ConstraintViolation;
+    }
+    err.to_string().contains("UNIQUE constraint failed")
+}
+
+fn update_existing_from_commit_item(
+    db: &Database,
+    existing: &CandidateProfile,
+    item: &CommitResumeItem,
+    email: &str,
+    source_str: &str,
+    clean_tags: Option<String>,
+) -> Result<CandidateProfile> {
+    let update = build_merged_profile_update(
+        existing,
+        CandidateProfilePatch {
+            first_name: item.first_name.clone(),
+            last_name: item.last_name.clone(),
+            email: Some(email.to_string()),
+            phone: item.phone.clone(),
+            linkedin_url: item.linkedin_url.clone(),
+            current_company: item.current_company.clone(),
+            current_title: item.current_title.clone(),
+            location: item.location.clone(),
+            highest_education: item.highest_education.clone(),
+            educations: &item.educations,
+            total_experience_years: item.total_experience_years,
+            experiences: &item.experiences,
+            additional_links: &item.additional_links,
+            certifications: &item.certifications,
+            languages: &item.languages,
+            source: source_str.to_string(),
+            tags: clean_tags,
+        },
+    );
+    db.update_candidate_profile(existing.id, &update)
+}
 
 /// Directory where resumes are stored locally on the user's filesystem
 pub fn get_resume_storage_dir() -> Result<PathBuf> {
@@ -97,7 +143,8 @@ pub fn commit_reviewed_resumes_checked(
             }
         };
 
-        let unique_filename = format!("{}_{}", Uuid::new_v4(), item.file_name);
+        let safe_file_name = sanitize_resume_filename(&item.file_name, "resume");
+        let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_file_name);
         let target_path = storage_dir.join(&unique_filename);
         if let Err(err) = fs::copy(src_path, &target_path) {
             errors.push(format!("{}: failed to store file ({})", item.file_name, err));
@@ -125,41 +172,13 @@ pub fn commit_reviewed_resumes_checked(
                     if !item.update_if_duplicate {
                         return Ok((existing, false, true));
                     }
-                    let highest_education = item
-                        .highest_education
-                        .clone()
-                        .or_else(|| item.educations.first().map(|e| e.canonical.clone()))
-                        .or_else(|| existing.highest_education.clone());
-                    let upd = db.update_candidate_profile(
-                        existing.id,
-                        &UpdateCandidateProfile {
-                            first_name: item.first_name.clone(),
-                            last_name: item.last_name.clone(),
-                            email: Some(email.clone()),
-                            phone: item.phone.clone().or(existing.phone.clone()),
-                            linkedin_url: item.linkedin_url.clone().or(existing.linkedin_url.clone()),
-                            current_company: item.current_company.clone().or(existing.current_company.clone()),
-                            current_title: item.current_title.clone().or(existing.current_title.clone()),
-                            location: item.location.clone().or(existing.location.clone()),
-                            highest_education,
-                            educations_json: non_empty_json(&item.educations)
-                                .or_else(|| existing.educations_json.clone()),
-                            total_experience_years: item
-                                .total_experience_years
-                                .or(existing.total_experience_years),
-                            experiences_json: non_empty_json(&item.experiences)
-                                .or_else(|| existing.experiences_json.clone()),
-                            additional_links_json: non_empty_json(&item.additional_links)
-                                .or_else(|| existing.additional_links_json.clone()),
-                            certifications_json: non_empty_json(&item.certifications)
-                                .or_else(|| existing.certifications_json.clone()),
-                            languages_json: non_empty_json(&item.languages)
-                                .or_else(|| existing.languages_json.clone()),
-                            source: Some(source_str.clone()),
-                            tags: clean_tags.clone().or(existing.tags.clone()),
-                            notes: existing.notes.clone(),
-                            status: None,
-                        },
+                    let upd = update_existing_from_commit_item(
+                        db,
+                        &existing,
+                        item,
+                        email,
+                        &source_str,
+                        clean_tags.clone(),
                     )?;
                     return Ok((upd, false, false));
                 }
@@ -169,7 +188,7 @@ pub fn commit_reviewed_resumes_checked(
                 .highest_education
                 .clone()
                 .or_else(|| item.educations.first().map(|e| e.canonical.clone()));
-            let created_profile = db.create_candidate_profile(&NewCandidateProfile {
+            let new_profile = NewCandidateProfile {
                 first_name: if item.first_name.trim().is_empty() {
                     "Candidate".to_string()
                 } else {
@@ -192,8 +211,31 @@ pub fn commit_reviewed_resumes_checked(
                 source: Some(source_str.clone()),
                 tags: clean_tags.clone(),
                 notes: Some(format!("Ingested from {} ({} chars).", item.file_name, raw_text.len())),
-            })?;
-            Ok((created_profile, true, false))
+            };
+
+            match db.create_candidate_profile(&new_profile) {
+                Ok(created_profile) => Ok((created_profile, true, false)),
+                Err(err) if is_unique_constraint_error(&err) => {
+                    if let Some(ref email) = normalized_email {
+                        if let Some(existing) = db.get_candidate_by_email(email)? {
+                            if !item.update_if_duplicate {
+                                return Ok((existing, false, true));
+                            }
+                            let upd = update_existing_from_commit_item(
+                                db,
+                                &existing,
+                                item,
+                                email,
+                                &source_str,
+                                clean_tags.clone(),
+                            )?;
+                            return Ok((upd, false, false));
+                        }
+                    }
+                    Err(err)
+                }
+                Err(err) => Err(err),
+            }
         })();
 
         let (profile, was_created, was_skipped) = match profile_res {
@@ -220,10 +262,19 @@ pub fn commit_reviewed_resumes_checked(
             updated += 1;
         }
 
+        let target_path_str = match target_path.to_str() {
+            Some(s) => s,
+            None => {
+                let _ = fs::remove_file(&target_path);
+                errors.push(format!("{}: stored file path is not valid UTF-8", item.file_name));
+                continue;
+            }
+        };
+
         let mut resume = match db.add_resume(
             profile.id,
             &item.file_name,
-            target_path.to_str().unwrap_or(""),
+            target_path_str,
             file_size,
             Some(&raw_text),
         ) {
@@ -317,7 +368,8 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
             let parsed = parse_candidate_metadata_with_aliases(&raw_text, original_name, &aliases);
 
             // 3. Save copy to persistent resume directory
-            let unique_filename = format!("{}_{}", Uuid::new_v4(), original_name);
+            let safe_name = sanitize_resume_filename(original_name, "resume.pdf");
+            let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_name);
             let target_path = storage_dir.join(&unique_filename);
             fs::copy(file_path, &target_path)
                 .with_context(|| format!("Failed to copy resume to {:?}", target_path))?;
@@ -337,17 +389,30 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
             if let Some(existing) = db.get_candidate_by_email(email)? {
                 existing
             } else {
-                create_profile_from_parsed(db, &parsed)?
+                match create_profile_from_parsed(db, &parsed) {
+                    Ok(created) => created,
+                    Err(err) if is_unique_constraint_error(&err) => {
+                        if let Some(existing) = db.get_candidate_by_email(email)? {
+                            existing
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         } else {
             create_profile_from_parsed(db, &parsed)?
         };
 
         // 5. Insert Candidate Resume Record
+        let target_path_str = target_path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Stored resume path is not valid UTF-8: {:?}", target_path))?;
         let resume = db.add_resume(
             profile.id,
             &stored_name,
-            target_path.to_str().unwrap_or(""),
+            target_path_str,
             file_size,
             Some(&raw_text),
         )?;

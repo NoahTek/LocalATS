@@ -94,13 +94,22 @@
     }
   }
 
-  const collapsedTabs = $derived.by(() => {
+  interface InspectorTabItem {
+    id: number;
+    label: string;
+    active: boolean;
+    open: () => void;
+    close: () => void;
+  }
+
+  const activeEntityTabs = $derived.by((): InspectorTabItem[] => {
     if (ats.inspectorEntity === "talent") {
       return ats.openTalentIds.map((id) => ({
         id,
         label: candidateTabLabel(id),
         active: ats.selectedCandidateId === id,
         open: () => void ats.openCandidateTab(id, { focus: true }),
+        close: () => ats.closeCandidateTab(id),
       }));
     }
     if (ats.inspectorEntity === "job") {
@@ -109,6 +118,7 @@
         label: jobTabLabel(id),
         active: ats.inspectedJobId === id,
         open: () => void ats.openJobTab(id, { focus: true }),
+        close: () => ats.closeJobTab(id),
       }));
     }
     if (ats.inspectorEntity === "client") {
@@ -117,6 +127,7 @@
         label: clientTabLabel(id),
         active: ats.inspectedClientId === id,
         open: () => void ats.openClientTab(id, { focus: true }),
+        close: () => ats.closeClientTab(id),
       }));
     }
     if (ats.inspectorEntity === "event") {
@@ -128,6 +139,7 @@
           const ev = ats.eventCache[id];
           if (ev) ats.openEventTab(ev, { focus: true });
         },
+        close: () => ats.closeEventTab(id),
       }));
     }
     return [];
@@ -178,10 +190,10 @@
       </div>
     {/if}
 
-    {#if ats.showCollapsedInspectorTabs && collapsedTabs.length > 0}
+    {#if ats.showCollapsedInspectorTabs && activeEntityTabs.length > 0}
       <div class="my-2.5 h-px w-5 shrink-0 bg-surface-0"></div>
       <div class="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {#each collapsedTabs as tab (tab.id)}
+        {#each activeEntityTabs as tab (tab.id)}
           <button
             type="button"
             onclick={() => tab.open()}
@@ -320,139 +332,33 @@
       </div>
 
       <!-- Tier 2: Open-Record Tab Strip -->
-      {#if ats.inspectorEntity === "talent" && ats.openTalentIds.length > 0}
+      {#if activeEntityTabs.length > 0}
         <div
           onwheel={handleHorizontalWheel}
           class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {#each ats.openTalentIds as cid (cid)}
-            {@const active = ats.selectedCandidateId === cid}
+          {#each activeEntityTabs as tab (tab.id)}
             <div
               class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
-                active
-                  ? "border-blue/70 bg-base font-semibold text-rosewater"
+                tab.active
+                  ? `${ats.inspectorEntity === "job" ? "border-green/70" : "border-blue/70"} bg-base font-semibold text-rosewater`
                   : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"
               }`}
             >
               <button
                 type="button"
-                onclick={() => void ats.openCandidateTab(cid, { focus: true })}
+                onclick={() => tab.open()}
                 class="min-w-0 cursor-pointer truncate text-left"
-                title={candidateTabLabel(cid)}
+                title={tab.label}
               >
-                {candidateTabLabel(cid)}
+                {tab.label}
               </button>
               <button
                 type="button"
-                onclick={() => ats.closeCandidateTab(cid)}
+                onclick={() => tab.close()}
                 class="shrink-0 cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-0 hover:text-red"
                 title="Close tab"
-                aria-label={`Close ${candidateTabLabel(cid)}`}
-              >
-                <X class="size-3" />
-              </button>
-            </div>
-          {/each}
-        </div>
-      {:else if ats.inspectorEntity === "job" && ats.openJobIds.length > 0}
-        <div
-          onwheel={handleHorizontalWheel}
-          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {#each ats.openJobIds as jid (jid)}
-            {@const active = ats.inspectedJobId === jid}
-            <div
-              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
-                active
-                  ? "border-green/70 bg-base font-semibold text-rosewater"
-                  : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"
-              }`}
-            >
-              <button
-                type="button"
-                onclick={() => void ats.openJobTab(jid, { focus: true })}
-                class="min-w-0 cursor-pointer truncate text-left"
-                title={jobTabLabel(jid)}
-              >
-                {jobTabLabel(jid)}
-              </button>
-              <button
-                type="button"
-                onclick={() => ats.closeJobTab(jid)}
-                class="shrink-0 cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-0 hover:text-red"
-                title="Close tab"
-                aria-label={`Close ${jobTabLabel(jid)}`}
-              >
-                <X class="size-3" />
-              </button>
-            </div>
-          {/each}
-        </div>
-      {:else if ats.inspectorEntity === "client" && ats.openClientIds.length > 0}
-        <div
-          onwheel={handleHorizontalWheel}
-          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {#each ats.openClientIds as clid (clid)}
-            {@const active = ats.inspectedClientId === clid}
-            <div
-              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
-                active
-                  ? "border-blue/70 bg-base font-semibold text-rosewater"
-                  : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"
-              }`}
-            >
-              <button
-                type="button"
-                onclick={() => void ats.openClientTab(clid, { focus: true })}
-                class="min-w-0 cursor-pointer truncate text-left"
-                title={clientTabLabel(clid)}
-              >
-                {clientTabLabel(clid)}
-              </button>
-              <button
-                type="button"
-                onclick={() => ats.closeClientTab(clid)}
-                class="shrink-0 cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-0 hover:text-red"
-                title="Close tab"
-                aria-label={`Close ${clientTabLabel(clid)}`}
-              >
-                <X class="size-3" />
-              </button>
-            </div>
-          {/each}
-        </div>
-      {:else if ats.inspectorEntity === "event" && ats.openEventIds.length > 0}
-        <div
-          onwheel={handleHorizontalWheel}
-          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {#each ats.openEventIds as evid (evid)}
-            {@const active = ats.inspectedEventId === evid}
-            <div
-              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
-                active
-                  ? "border-blue/70 bg-base font-semibold text-rosewater"
-                  : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"
-              }`}
-            >
-              <button
-                type="button"
-                onclick={() => {
-                  const ev = ats.eventCache[evid];
-                  if (ev) ats.openEventTab(ev, { focus: true });
-                }}
-                class="min-w-0 cursor-pointer truncate text-left"
-                title={eventTabLabel(evid)}
-              >
-                {eventTabLabel(evid)}
-              </button>
-              <button
-                type="button"
-                onclick={() => ats.closeEventTab(evid)}
-                class="shrink-0 cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-0 hover:text-red"
-                title="Close tab"
-                aria-label={`Close ${eventTabLabel(evid)}`}
+                aria-label={`Close ${tab.label}`}
               >
                 <X class="size-3" />
               </button>

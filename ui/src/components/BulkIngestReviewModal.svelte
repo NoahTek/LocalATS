@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ArrowRight, FileText, FolderUp, Loader2, RotateCw, X } from "@lucide/svelte";
   import { api, type CommitResumeItem, type Job } from "../lib/api";
+  import { formatError, formatParseMethod } from "../lib/format";
   import { ats, type EditablePreviewItem } from "../lib/state.svelte";
   import { renderMarkdownHtml } from "../lib/utils/markdown";
   import Modal from "./Modal.svelte";
@@ -11,6 +12,8 @@
   let selectedClientId = $state<string>("all");
   let selectedJobId = $state<string>("");
   let clientJobs = $state<Job[]>([]);
+  let loadingJobs = $state(false);
+  let jobsError = $state<string | null>(null);
   let committing = $state(false);
   let viewingItemId = $state<string | null>(null);
   let cvViewMode = $state<"markdown" | "raw">("markdown");
@@ -38,8 +41,17 @@
   });
 
   async function loadJobs(clientFilter: string) {
-    const cid = clientFilter === "all" ? null : Number(clientFilter);
-    clientJobs = await api.listJobs(cid);
+    loadingJobs = true;
+    jobsError = null;
+    try {
+      const cid = clientFilter === "all" ? null : Number(clientFilter);
+      clientJobs = await api.listJobs(cid);
+    } catch (err) {
+      clientJobs = [];
+      jobsError = `Failed to load jobs: ${formatError(err)}`;
+    } finally {
+      loadingJobs = false;
+    }
   }
 
   function toggleAll(checked: boolean) {
@@ -57,22 +69,6 @@
 
   function getRowEngine(id: string): string {
     return rowOcrEngine[id] ?? "indra-ocr";
-  }
-
-  function formatMethod(method: string): string {
-    switch (method) {
-      case "ocria-nano":
-        return "OCRia-nano";
-      case "tesseract":
-        return "Tesseract";
-      case "indra-ocr":
-        return "Indra OCR";
-      case "digital":
-      case "off":
-        return "Digital";
-      default:
-        return method;
-    }
   }
 
   async function reparseRow(item: EditablePreviewItem, engine?: string) {
@@ -231,7 +227,12 @@
             searchable={clientJobs.length > 6}
             bind:value={selectedJobId}
             options={[
-              { value: "", label: "Talent Pool only (no job submission)" },
+              {
+                value: "",
+                label: loadingJobs
+                  ? "Loading jobs..."
+                  : "Talent Pool only (no job submission)",
+              },
               ...clientJobs.map((job) => {
                 const cl = ats.clients.find((c) => c.id === job.client_id);
                 return {
@@ -241,6 +242,9 @@
               }),
             ]}
           />
+          {#if jobsError}
+            <p class="text-[0.6875rem] text-red">{jobsError}</p>
+          {/if}
         </div>
       </div>
 
@@ -445,7 +449,7 @@
         <div class="min-w-0">
           <h3 class="truncate text-sm font-bold text-text">{viewingItem.file_name}</h3>
           <p class="text-[0.6875rem] text-subtext-0">
-            {viewingItem.first_name} {viewingItem.last_name} • {viewingItem.email || "No email"} • {viewingItem.phone || "No phone"} • Parsed with: <span class="font-semibold text-text">{formatMethod(viewingItem.parse_method)}</span>
+            {viewingItem.first_name} {viewingItem.last_name} • {viewingItem.email || "No email"} • {viewingItem.phone || "No phone"} • Parsed with: <span class="font-semibold text-text">{formatParseMethod(viewingItem.parse_method)}</span>
           </p>
         </div>
         <div class="flex items-center gap-2">

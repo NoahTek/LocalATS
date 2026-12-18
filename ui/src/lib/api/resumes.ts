@@ -4,23 +4,19 @@ import type {
   CandidateResume,
   CommitIngestResult,
   CommitResumeItem,
-  IngestBatchResult,
   PreviewIngestResult,
   ResumePreviewItem,
 } from "./types";
 
 export const resumesApi = {
-  ingestResumes: (paths: string[]) =>
-    tauriInvoke<IngestBatchResult>("ingest_resumes", { paths }),
-
-  ingestResumeFiles: (files: File[]) =>
-    apiFetch<IngestBatchResult>("/api/resumes/ingest", {
-      method: "POST",
-      body: toResumeFormData(files),
-    }),
-
-  previewIngestResumes: (paths: string[]) =>
-    tauriInvoke<PreviewIngestResult>("preview_ingest_resumes", { paths }),
+  previewIngestResumes: (paths: string[]) => {
+    if (!isTauri) {
+      return Promise.reject(
+        new Error("Path-based resume preview is only available in the desktop app.")
+      );
+    }
+    return tauriInvoke<PreviewIngestResult>("preview_ingest_resumes", { paths });
+  },
 
   previewIngestResumeFiles: (files: File[]) =>
     apiFetch<PreviewIngestResult>("/api/resumes/preview", {

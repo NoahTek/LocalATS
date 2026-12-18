@@ -217,7 +217,7 @@
       bind:this={browserFileInput}
       type="file"
       multiple
-      accept=".pdf,.docx,.doc,.zip"
+      accept=".pdf,.docx,.doc,.rtf,.zip"
       class="hidden"
       onchange={(e) => {
         const input = e.currentTarget as HTMLInputElement;

@@ -9,6 +9,7 @@ mod quality;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Result;
 
@@ -19,11 +20,10 @@ use ocr::{
     screenshot_pdf_pages,
 };
 use pdf::{extract_digital_pdf_text, finalize_pdf_with_digital_fallback};
-use process::{find_cli_binary, no_window};
+use process::{find_cli_binary, run_command_with_timeout};
 use quality::clean_extracted_text;
 
 pub use doc::extract_text_from_doc;
-#[allow(unused_imports)]
 pub(in crate::services::resume) use doc_convert::{
     normalize_doc_to_docx_path, normalize_docs_batch_to_dir, normalized_docx_display_name,
 };
@@ -153,7 +153,7 @@ pub fn extract_texts_batch_with_method(
         let pending_inputs: Vec<(&Path, DocKind)> =
             pending_docs.iter().map(|p| (p.path, p.kind)).collect();
         let converted = doc_convert::convert_docs_batch_to_docx(&pending_inputs);
-        for (pending, converted_opt) in pending_docs.into_iter().zip(converted.paths.into_iter()) {
+        for (pending, converted_opt) in pending_docs.into_iter().zip(converted.paths) {
             results[pending.idx] = Some(
                 doc::extract_text_from_doc_with_converted(
                     pending.path,
@@ -199,7 +199,7 @@ pub fn extract_texts_batch_with_method(
                     }
                     if !staged_inputs.is_empty() {
                         let mut indra_cmd = std::process::Command::new(&indra_bin);
-                        let status = no_window(&mut indra_cmd)
+                        indra_cmd
                             .args(&staged_inputs)
                             .arg("--out")
                             .arg(out_tmp.path())
@@ -207,9 +207,12 @@ pub fn extract_texts_batch_with_method(
                             .arg("md")
                             .arg("--mode")
                             .arg("ocr")
-                            .arg("--keep-furniture")
-                            .status();
-                        if status.map(|s| s.success()).unwrap_or(false) {
+                            .arg("--keep-furniture");
+                        let output = run_command_with_timeout(
+                            &mut indra_cmd,
+                            Duration::from_secs(300),
+                        );
+                        if output.map(|o| o.status.success()).unwrap_or(false) {
                             for (b_idx, slot) in batch_texts.iter_mut().enumerate() {
                                 let md_path = out_tmp.path().join(format!("doc_{b_idx}.md"));
                                 if let Ok(raw) = fs::read_to_string(&md_path) {

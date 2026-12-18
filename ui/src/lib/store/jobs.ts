@@ -1,6 +1,6 @@
 import { api, type NewJob, type UpdateJob } from "../api";
+import { omitKey } from "../store-types";
 import type { AtsStoreContext } from "./context";
-import { omitKey } from "./tabs";
 
 export async function refreshJobs(ctx: AtsStoreContext) {
   const jobs = await api.listJobs(ctx.selectedClientId);

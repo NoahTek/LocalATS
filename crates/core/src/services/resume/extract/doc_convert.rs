@@ -186,7 +186,6 @@ fn sanitize_docx_filename(name: &str) -> String {
     }
 }
 
-#[allow(dead_code)]
 pub(in crate::services::resume) fn normalize_docs_batch_to_dir(
     entries: &mut [(PathBuf, String)],
     out_dir: &Path,
@@ -208,7 +207,7 @@ pub(in crate::services::resume) fn normalize_docs_batch_to_dir(
     let converted = convert_docs_batch_to_docx(&pending_inputs);
 
     let mut out_dir_created = false;
-    for ((idx, _kind), converted_opt) in pending.into_iter().zip(converted.paths.into_iter()) {
+    for ((idx, _kind), converted_opt) in pending.into_iter().zip(converted.paths) {
         let Some(converted_path) = converted_opt else {
             continue;
         };
@@ -236,7 +235,6 @@ pub(in crate::services::resume) fn normalize_docs_batch_to_dir(
     }
 }
 
-#[allow(dead_code)]
 pub(in crate::services::resume) fn normalize_doc_to_docx_path(src: &Path, dest_docx: &Path) -> bool {
     let Ok(kind @ (DocKind::Ole2 | DocKind::Rtf)) = super::doc::sniff_doc_kind(src) else {
         return false;

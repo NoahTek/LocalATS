@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use super::process::{find_cli_binary, no_window};
+use super::process::{find_cli_binary, run_command_with_timeout};
 use super::quality::clean_extracted_text;
 use crate::services::resume::OcrEngine;
 
@@ -19,19 +20,18 @@ fn collect_sorted_files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
 
 pub(super) fn screenshot_pdf_pages(lit_bin: &Path, path: &Path, out_dir: &Path) -> Vec<PathBuf> {
     let mut shot_cmd = std::process::Command::new(lit_bin);
-    let Ok(shot_status) = no_window(&mut shot_cmd)
+    shot_cmd
         .arg("screenshot")
         .arg(path)
         .arg("-o")
         .arg(out_dir)
         .arg("--dpi")
         .arg("250")
-        .arg("-q")
-        .status()
-    else {
+        .arg("-q");
+    let Ok(shot_out) = run_command_with_timeout(&mut shot_cmd, Duration::from_secs(60)) else {
         return Vec::new();
     };
-    if !shot_status.success() {
+    if !shot_out.status.success() {
         return Vec::new();
     }
 
@@ -52,8 +52,7 @@ pub(super) fn run_lit_batch_parse_dir(
     recursive: bool,
 ) -> bool {
     let mut cmd = std::process::Command::new(lit_bin);
-    let cmd = no_window(&mut cmd)
-        .arg("batch-parse")
+    cmd.arg("batch-parse")
         .arg(in_dir)
         .arg(out_dir)
         .arg("--format")
@@ -64,7 +63,10 @@ pub(super) fn run_lit_batch_parse_dir(
     if recursive {
         cmd.arg("--recursive");
     }
-    cmd.status().map(|s| s.success()).unwrap_or(false)
+    let timeout = Duration::from_secs(if recursive { 300 } else { 180 });
+    run_command_with_timeout(&mut cmd, timeout)
+        .map(|out| out.status.success())
+        .unwrap_or(false)
 }
 
 pub(super) fn read_combined_txt_dir(dir: &Path) -> Option<String> {
@@ -110,15 +112,14 @@ pub(super) fn run_lit_ocr(path: &Path, backend: &str) -> Option<String> {
 pub(super) fn run_indra_ocr(path: &Path) -> Option<String> {
     let indra_bin = find_cli_binary("indra-ocr")?;
     let mut indra_cmd = std::process::Command::new(&indra_bin);
-    let out = no_window(&mut indra_cmd)
+    indra_cmd
         .arg(path)
         .arg("--format")
         .arg("md")
         .arg("--mode")
         .arg("ocr")
-        .arg("--keep-furniture")
-        .output()
-        .ok()?;
+        .arg("--keep-furniture");
+    let out = run_command_with_timeout(&mut indra_cmd, Duration::from_secs(60)).ok()?;
     if !out.status.success() {
         return None;
     }

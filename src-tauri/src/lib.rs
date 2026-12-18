@@ -76,6 +76,7 @@ pub fn run() {
             commands::preview_ingest_resumes,
             commands::reparse_staged_resume,
             commands::reparse_candidate_resume,
+            commands::update_candidate_resume_text,
             commands::commit_ingest_resumes,
             commands::open_resume_external,
             commands::get_ocr_engine,

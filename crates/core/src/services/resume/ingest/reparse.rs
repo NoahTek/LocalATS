@@ -7,11 +7,10 @@ use crate::db::Database;
 use crate::models::UpdateCandidateProfile;
 
 use super::super::{
-    extract_text_from_file_with_method, has_usable_resume_text,
-    parse_candidate_metadata_with_aliases, run_ocr_fallback_with_method, OcrEngine,
-    ResumePreviewItem,
+    extract_text_from_file_with_method, parse_candidate_metadata_with_aliases,
+    run_ocr_fallback_with_method, OcrEngine, ResumePreviewItem,
 };
-use super::{non_empty_json, preview_error_item};
+use super::{build_preview_item_from_text, non_empty_json, preview_error_item};
 
 /// Extract text for an explicit re-parse request, forcing PDF OCR when a non-off engine is requested.
 fn extract_for_reparse(path: &Path, engine: OcrEngine) -> Result<(String, &'static str)> {
@@ -41,62 +40,15 @@ pub fn reparse_staged_resume(
 
     let id = Uuid::new_v4().to_string();
     match extracted {
-        Ok((raw_text, parse_method)) => {
-            if !has_usable_resume_text(&raw_text) {
-                return preview_error_item(
-                    id,
-                    staged_path.to_string(),
-                    file_name.to_string(),
-                    raw_text,
-                    parse_method.to_string(),
-                    "No readable text extracted (possibly a scanned or image-only PDF)".to_string(),
-                );
-            }
-
-            let aliases = db.list_skill_aliases().unwrap_or_default();
-            let parsed = parse_candidate_metadata_with_aliases(&raw_text, file_name, &aliases);
-            let mut status = "ready".to_string();
-            let mut duplicate_candidate_id = None;
-            if let Some(ref email) = parsed.email {
-                let norm = email.trim().to_lowercase();
-                if let Ok(Some(existing)) = db.get_candidate_by_email(&norm) {
-                    status = "duplicate".to_string();
-                    duplicate_candidate_id = Some(existing.id);
-                }
-            } else {
-                status = "missing_email".to_string();
-            }
-
-            let highest_education = parsed.educations.first().map(|e| e.canonical.clone());
-            ResumePreviewItem {
-                id,
-                staged_path: staged_path.to_string(),
-                file_name: file_name.to_string(),
-                first_name: parsed.first_name,
-                last_name: parsed.last_name,
-                email: parsed.email,
-                phone: parsed.phone,
-                linkedin_url: parsed.linkedin_url,
-                current_title: parsed.current_title,
-                current_company: parsed.current_company,
-                location: parsed.location,
-                highest_education,
-                educations: parsed.educations,
-                experiences: parsed.experiences,
-                total_experience_years: parsed.total_experience_years,
-                additional_links: parsed.additional_links,
-                certifications: parsed.certifications,
-                languages: parsed.languages,
-                audit_flags: parsed.audit_flags,
-                tags: parsed.tags.join(", "),
-                raw_text_len: raw_text.len(),
-                raw_text,
-                parse_method: parse_method.to_string(),
-                status,
-                duplicate_candidate_id,
-                error_message: None,
-            }
-        }
+        Ok((raw_text, parse_method)) => build_preview_item_from_text(
+            db,
+            id,
+            staged_path.to_string(),
+            file_name.to_string(),
+            raw_text,
+            parse_method.to_string(),
+            None,
+        ),
         Err(err) => preview_error_item(
             id,
             staged_path.to_string(),

@@ -7,22 +7,14 @@ import {
   type CandidateProfile,
   type CandidateResume,
   type CandidateSource,
-  type TagRecord,
   type Client,
   type ClientNote,
-  type CommitResumeItem,
   type EventNote,
-  type IngestBatchResult,
   type Job,
   type JobBoardData,
   type JobNote,
-  type NewCandidateProfile,
-  type NewClient,
-  type NewJob,
   type PipelineStage,
-  type UpdateCandidateProfile,
-  type UpdateClient,
-  type UpdateJob,
+  type TagRecord,
 } from "./api";
 import {
   type AppTab,
@@ -37,6 +29,7 @@ import {
 import * as bulkStore from "./store/bulk";
 import * as calendarStore from "./store/calendar";
 import * as clientStore from "./store/clients";
+import { bindActions, type AtsStoreContext } from "./store/context";
 import * as ingestStore from "./store/ingest";
 import * as jobStore from "./store/jobs";
 import * as modalStore from "./store/modals";
@@ -55,7 +48,7 @@ export type {
   SubmitModalState,
 };
 
-class AtsStore {
+class AtsStoreState {
   currentTab = $state<AppTab>("overview");
   inspectorEntity = $state<InspectorEntity>("talent");
   inspectorTab = $state<InspectorTab>("summary");
@@ -217,22 +210,6 @@ class AtsStore {
     this.notice = null;
   }
 
-  async init() {
-    this.loading = true;
-    try {
-      await Promise.all([
-        this.refreshClients(true),
-        this.refreshTalentPool(),
-        this.refreshSources(),
-        this.refreshTags(),
-      ]);
-    } catch (e) {
-      this.showNotice("error", `Failed to initialize database: ${String(e)}`, 0);
-    } finally {
-      this.loading = false;
-    }
-  }
-
   async runAction<T>(
     errorPrefix: string,
     fn: () => Promise<T>,
@@ -265,52 +242,6 @@ class AtsStore {
     }
   }
 
-  // Tabs
-  openCandidateTab(
-    candidateId: number,
-    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
-  ) {
-    return tabStore.openCandidateTab(this, candidateId, opts);
-  }
-
-  closeCandidateTab(candidateId: number) {
-    tabStore.closeCandidateTab(this, candidateId);
-  }
-
-  openJobTab(
-    jobId: number,
-    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
-  ) {
-    return tabStore.openJobTab(this, jobId, opts);
-  }
-
-  closeJobTab(jobId: number) {
-    tabStore.closeJobTab(this, jobId);
-  }
-
-  openClientTab(
-    clientId: number,
-    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
-  ) {
-    return tabStore.openClientTab(this, clientId, opts);
-  }
-
-  closeClientTab(clientId: number) {
-    tabStore.closeClientTab(this, clientId);
-  }
-
-  openEventTab(event: CalendarEventItem, opts?: { focus?: boolean }) {
-    tabStore.openEventTab(this, event, opts);
-  }
-
-  closeEventTab(eventId: number) {
-    tabStore.closeEventTab(this, eventId);
-  }
-
-  closeAllTabs(entity: InspectorEntity) {
-    tabStore.closeAllTabs(this, entity);
-  }
-
   async refreshCachedCandidate(candidateId: number) {
     if (!this.openTalentIds.includes(candidateId) && this.selectedCandidateId !== candidateId) {
       return;
@@ -334,323 +265,59 @@ class AtsStore {
     this.jobNotesCache = { ...this.jobNotesCache, [jobId]: notes };
   }
 
-  // Clients
-  refreshClients(autoSelectFirst = false) {
-    return clientStore.refreshClients(this, autoSelectFirst);
-  }
-
-  selectClient(clientId: number | null) {
-    return clientStore.selectClient(this, clientId);
-  }
-
-  archiveClient(clientId: number) {
-    return clientStore.archiveClient(this, clientId);
-  }
-
-  createClient(payload: NewClient) {
-    return clientStore.createClient(this, payload);
-  }
-
-  updateClient(clientId: number, payload: UpdateClient) {
-    return clientStore.updateClient(this, clientId, payload);
-  }
-
-  deleteClient(clientId: number) {
-    return clientStore.deleteClient(this, clientId);
-  }
-
-  addClientNote(clientId: number, content: string, pinned = false) {
-    return clientStore.addClientNote(this, clientId, content, pinned);
-  }
-
-  updateClientNote(clientId: number, noteId: number, content: string, pinned = false) {
-    return clientStore.updateClientNote(this, clientId, noteId, content, pinned);
-  }
-
-  deleteClientNote(clientId: number, noteId: number) {
-    return clientStore.deleteClientNote(this, clientId, noteId);
-  }
-
-  // Jobs & Pipeline
-  refreshJobs() {
-    return jobStore.refreshJobs(this);
-  }
-
-  selectJob(jobId: number) {
-    return jobStore.selectJob(this, jobId);
-  }
-
-  jumpToBoard(clientId: number, jobId: number, candidateId?: number, stageId?: number) {
-    return jobStore.jumpToBoard(this, clientId, jobId, candidateId, stageId);
-  }
-
-  refreshBoard() {
-    return jobStore.refreshBoard(this);
-  }
-
-  moveCardToStage(applicationId: number, targetStageId: number, position = 0) {
-    return jobStore.moveCardToStage(this, applicationId, targetStageId, position);
-  }
-
-  submitCandidate(candidateId: number, jobId: number) {
-    return jobStore.submitCandidate(this, candidateId, jobId);
-  }
-
-  submitCandidates(candidateIds: number[], jobId: number) {
-    return jobStore.submitCandidates(this, candidateIds, jobId);
-  }
-
-  deleteSubmission(applicationId: number, candidateId: number, jobId: number) {
-    return jobStore.deleteSubmission(this, applicationId, candidateId, jobId);
-  }
-
-  updateApplicationRating(applicationId: number, rating: number | null) {
-    return jobStore.updateApplicationRating(this, applicationId, rating);
-  }
-
-  updateApplicationStatus(applicationId: number, status: string) {
-    return jobStore.updateApplicationStatus(this, applicationId, status);
-  }
-
-  createJob(payload: NewJob) {
-    return jobStore.createJob(this, payload);
-  }
-
-  updateJob(jobId: number, payload: UpdateJob) {
-    return jobStore.updateJob(this, jobId, payload);
-  }
-
-  archiveJob(jobId: number) {
-    return jobStore.archiveJob(this, jobId);
-  }
-
-  deleteJob(jobId: number) {
-    return jobStore.deleteJob(this, jobId);
-  }
-
-  addJobNote(jobId: number, content: string, pinned = false) {
-    return jobStore.addJobNote(this, jobId, content, pinned);
-  }
-
-  updateJobNote(jobId: number, noteId: number, content: string, pinned = false) {
-    return jobStore.updateJobNote(this, jobId, noteId, content, pinned);
-  }
-
-  deleteJobNote(jobId: number, noteId: number) {
-    return jobStore.deleteJobNote(this, jobId, noteId);
-  }
-
-  // Talent, Sources & Tags
-  refreshTalentPool() {
-    return talentStore.refreshTalentPool(this);
-  }
-
-  refreshSources() {
-    return talentStore.refreshSources(this);
-  }
-
-  createSource(label: string) {
-    return talentStore.createSource(this, label);
-  }
-
-  updateSource(sourceId: number, label: string) {
-    return talentStore.updateSource(this, sourceId, label);
-  }
-
-  deleteSource(sourceId: number) {
-    return talentStore.deleteSource(this, sourceId);
-  }
-
-  refreshTags() {
-    return talentStore.refreshTags(this);
-  }
-
-  createTag(name: string) {
-    return talentStore.createTag(this, name);
-  }
-
-  updateTag(tagId: number, name: string) {
-    return talentStore.updateTag(this, tagId, name);
-  }
-
-  deleteTag(tagId: number) {
-    return talentStore.deleteTag(this, tagId);
-  }
-
-  setSourceFilter(source: string | null) {
-    return talentStore.setSourceFilter(this, source);
-  }
-
-  setTalentStatusFilter(status: "active" | "archived") {
-    return talentStore.setTalentStatusFilter(this, status);
-  }
-
-  setCandidateStatus(candidateId: number, status: "active" | "archived") {
-    return talentStore.setCandidateStatus(this, candidateId, status);
-  }
-
-  selectCandidate(candidateId: number, opts?: { focus?: boolean; expand?: boolean }) {
-    return this.openCandidateTab(candidateId, { focus: true, ...opts });
-  }
-
-  deleteResume(resumeId: number, candidateId: number) {
-    return talentStore.deleteResume(this, resumeId, candidateId);
-  }
-
-  addQuickNote(
-    candidateId: number,
-    content: string,
-    jobApplicationId?: number | null,
-    pinned = false
-  ) {
-    return talentStore.addQuickNote(this, candidateId, content, jobApplicationId, pinned);
-  }
-
-  updateNote(
-    candidateId: number,
-    noteId: number,
-    content: string,
-    jobApplicationId?: number | null,
-    pinned = false
-  ) {
-    return talentStore.updateNote(this, candidateId, noteId, content, jobApplicationId, pinned);
-  }
-
-  deleteNote(candidateId: number, noteId: number) {
-    return talentStore.deleteNote(this, candidateId, noteId);
-  }
-
-  createCandidate(payload: NewCandidateProfile) {
-    return talentStore.createCandidate(this, payload);
-  }
-
-  updateCandidate(candidateId: number, payload: UpdateCandidateProfile) {
-    return talentStore.updateCandidate(this, candidateId, payload);
-  }
-
-  deleteCandidate(candidateId: number) {
-    return talentStore.deleteCandidate(this, candidateId);
-  }
-
-  reparseCandidateResume(candidateId: number, resumeId: number, ocrEngine: string) {
-    return talentStore.reparseCandidateResume(this, candidateId, resumeId, ocrEngine);
-  }
-
-  updateCandidateResumeText(candidateId: number, resumeId: number, rawText: string) {
-    return talentStore.updateCandidateResumeText(this, candidateId, resumeId, rawText);
-  }
-
-  // Bulk & Ingest
-  bulkUpdateCandidates(
-    candidateIds: number[],
-    patch: {
-      source?: string;
-      current_company?: string | null;
-      current_title?: string | null;
-      tags?: string | null;
-      tagMode?: "append" | "replace";
-    }
-  ) {
-    return bulkStore.bulkUpdateCandidates(this, candidateIds, patch);
-  }
-
-  bulkSetCandidateStatus(candidateIds: number[], status: "active" | "archived") {
-    return bulkStore.bulkSetCandidateStatus(this, candidateIds, status);
-  }
-
-  bulkDeleteCandidates(candidateIds: number[]) {
-    return bulkStore.bulkDeleteCandidates(this, candidateIds);
-  }
-
-  handleResumeFiles(paths: string[]) {
-    return ingestStore.handleResumeFiles(this, paths);
-  }
-
-  handleResumeFileObjects(files: File[]) {
-    return ingestStore.handleResumeFileObjects(this, files);
-  }
-
-  commitReviewedIngest(
-    items: CommitResumeItem[],
-    source: string | null,
-    jobId: number | null
-  ) {
-    return ingestStore.commitReviewedIngest(this, items, source, jobId);
-  }
-
-  ingestResumes(paths: string[]): Promise<IngestBatchResult | null> {
-    return ingestStore.ingestResumes(this, paths);
-  }
-
-  ingestResumeFiles(files: File[]): Promise<IngestBatchResult | null> {
-    return ingestStore.ingestResumeFiles(this, files);
-  }
-
-  openResumeDialog() {
-    return ingestStore.openResumeDialog(this);
-  }
-
   async openResumeExternal(resume: Pick<CandidateResume, "id" | "file_path" | "file_name">) {
     await this.runAction("Failed to open resume", () => api.openResumeExternal(resume));
-  }
-
-  // Modals
-  openCandidateModal(candidate?: CandidateProfile) {
-    modalStore.openCandidateModal(this, candidate);
-  }
-
-  async openCandidateEditModal(candidateId: number) {
-    await modalStore.openCandidateEditModal(this, candidateId);
-  }
-
-  closeCandidateModal() {
-    modalStore.closeCandidateModal(this);
-  }
-
-  openClientModal(client?: Client) {
-    modalStore.openClientModal(this, client);
-  }
-
-  closeClientModal() {
-    modalStore.closeClientModal(this);
-  }
-
-  openJobModal(opts: { job?: Job; defaultClientId?: number } = {}) {
-    modalStore.openJobModal(this, opts);
-  }
-
-  closeJobModal() {
-    modalStore.closeJobModal(this);
-  }
-
-  openCalendarEventModal(initial: CalendarModalState = {}) {
-    modalStore.openCalendarEventModal(this, initial);
-  }
-
-  closeCalendarEventModal() {
-    modalStore.closeCalendarEventModal(this);
   }
 
   bumpCalendarRefresh() {
     this.calendarRefreshTick += 1;
   }
-
-  // Calendar Notes
-  loadEventNotes(eventId: number) {
-    return calendarStore.loadEventNotes(this, eventId);
-  }
-
-  addEventNote(eventId: number, content: string, pinned = false) {
-    return calendarStore.addEventNote(this, eventId, content, pinned);
-  }
-
-  updateEventNote(eventId: number, noteId: number, content: string, pinned = false) {
-    return calendarStore.updateEventNote(this, eventId, noteId, content, pinned);
-  }
-
-  deleteEventNote(eventId: number, noteId: number) {
-    return calendarStore.deleteEventNote(this, eventId, noteId);
-  }
 }
 
-export const ats = new AtsStore();
+export function createAtsStore() {
+  const state = new AtsStoreState();
+  const ctx = state as unknown as AtsStoreContext;
+  return Object.assign(
+    Object.assign(
+      state,
+      bindActions(ctx, tabStore),
+      bindActions(ctx, clientStore),
+      bindActions(ctx, jobStore)
+    ),
+    Object.assign(
+      bindActions(ctx, talentStore),
+      bindActions(ctx, bulkStore),
+      bindActions(ctx, ingestStore)
+    ),
+    Object.assign(
+      bindActions(ctx, modalStore),
+      bindActions(ctx, calendarStore),
+      {
+        selectCandidate(
+          candidateId: number,
+          opts?: { focus?: boolean; expand?: boolean }
+        ): Promise<void> {
+          return tabStore.openCandidateTab(ctx, candidateId, { focus: true, ...opts });
+        },
+        async init() {
+          state.loading = true;
+          try {
+            await Promise.all([
+              ctx.refreshClients(true),
+              ctx.refreshTalentPool(),
+              ctx.refreshSources(),
+              ctx.refreshTags(),
+            ]);
+          } catch (e) {
+            state.showNotice("error", `Failed to initialize database: ${String(e)}`, 0);
+          } finally {
+            state.loading = false;
+          }
+        },
+      }
+    )
+  );
+}
+
+export const ats = createAtsStore();
+const _ctx: AtsStoreContext = ats;

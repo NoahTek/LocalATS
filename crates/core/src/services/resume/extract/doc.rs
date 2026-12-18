@@ -186,12 +186,12 @@ pub(super) fn html_to_markdown(html: &str) -> String {
     // 3. Convert inline emphasis before headings/blocks so headings can contain or strip them cleanly.
     let re_strong = re!(r"(?is)<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>");
     let s = re_strong.replace_all(&s, |caps: &regex::Captures| {
-        wrap_inline_marker(caps.get(1).map(|m| m.as_str()).unwrap_or(""), "**", &re_tags)
+        wrap_inline_marker(caps.get(1).map(|m| m.as_str()).unwrap_or(""), "**", re_tags)
     });
 
     let re_em = re!(r"(?is)<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>");
     let s = re_em.replace_all(&s, |caps: &regex::Captures| {
-        wrap_inline_marker(caps.get(1).map(|m| m.as_str()).unwrap_or(""), "*", &re_tags)
+        wrap_inline_marker(caps.get(1).map(|m| m.as_str()).unwrap_or(""), "*", re_tags)
     });
 
     // 4. Convert headings <h1>..<h6> -> `# `..`### `

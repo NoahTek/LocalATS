@@ -106,14 +106,34 @@ export interface AtsStoreContext {
 
   openClientTab(
     clientId: number,
-    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+    opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
   ): Promise<void>;
   closeClientTab(clientId: number): void;
   openJobTab(
     jobId: number,
-    opts?: { focus?: boolean; expand?: boolean; edit?: boolean; focusNote?: boolean }
+    opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
   ): Promise<void>;
   closeJobTab(jobId: number): void;
   closeCandidateTab(candidateId: number): void;
   loadEventNotes(eventId: number): Promise<void>;
+}
+
+export type BoundActions<M extends Record<string, unknown>> = {
+  [K in keyof M]: M[K] extends (ctx: AtsStoreContext, ...args: infer A) => infer R
+    ? (...args: A) => R
+    : never;
+};
+
+export function bindActions<M extends Record<string, unknown>>(
+  ctx: AtsStoreContext,
+  mod: M
+): BoundActions<M> {
+  const out: Record<string, (...args: unknown[]) => unknown> = {};
+  for (const [key, fn] of Object.entries(mod)) {
+    if (typeof fn === "function") {
+      out[key] = (...args: unknown[]) =>
+        (fn as (c: AtsStoreContext, ...a: unknown[]) => unknown)(ctx, ...args);
+    }
+  }
+  return out as BoundActions<M>;
 }

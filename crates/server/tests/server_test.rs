@@ -535,3 +535,72 @@ async fn test_overview_and_retag_endpoints() {
     let retag: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert!(retag["updated"].is_number());
 }
+
+#[tokio::test]
+async fn test_update_candidate_resume_text_endpoint() {
+    let db = Database::open_in_memory().expect("in-memory db");
+    localats_core::seed::seed_sample_data_if_empty(&db).expect("seed");
+
+    let candidates = db.list_candidate_profiles(None).expect("list candidates");
+    assert!(candidates.len() >= 2);
+    let candidate_id = candidates[0].id;
+    let other_candidate_id = candidates[1].id;
+    let details = localats_core::services::ats::get_candidate_details(&db, candidate_id)
+        .expect("get details")
+        .expect("candidate exists");
+    let resume_id = details.resumes[0].id;
+
+    let app = localats_server::build_router(ServerState {
+        db,
+        auth_token: None,
+        loopback_only: true,
+    });
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/candidates/{candidate_id}/resumes/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "raw_text": "Updated resume text" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let updated: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let updated_resume = updated["resumes"]
+        .as_array()
+        .expect("resumes array")
+        .iter()
+        .find(|r| r["id"].as_i64() == Some(resume_id))
+        .expect("resume in details");
+    assert_eq!(
+        updated_resume["raw_text"].as_str(),
+        Some("Updated resume text")
+    );
+    assert_eq!(updated_resume["parse_method"].as_str(), Some("manual"));
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!(
+                    "/api/candidates/{other_candidate_id}/resumes/{resume_id}"
+                ))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "raw_text": "Should fail" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}

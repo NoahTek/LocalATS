@@ -57,6 +57,29 @@ pub async fn reparse_candidate_resume(
 }
 
 #[tauri::command]
+pub async fn update_candidate_resume_text(
+    db: State<'_, Database>,
+    candidate_id: i64,
+    resume_id: i64,
+    raw_text: String,
+) -> Result<CandidateDetails, String> {
+    run_db(db, move |db| {
+        let details = ats::get_candidate_details(db, candidate_id)?
+            .ok_or_else(|| "Candidate not found".to_string())?;
+        if !details.resumes.iter().any(|r| r.id == resume_id) {
+            return Err("Resume not found for candidate".to_string());
+        }
+
+        db.update_resume_raw_text(resume_id, &raw_text, "manual")
+            .map_err(err_str)?;
+
+        ats::get_candidate_details(db, candidate_id)?
+            .ok_or_else(|| "Candidate not found".to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn commit_ingest_resumes(
     db: State<'_, Database>,
     items: Vec<CommitResumeItem>,

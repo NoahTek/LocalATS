@@ -1,13 +1,8 @@
 import { api, type CalendarEventItem } from "../api";
-import { removeTabId, type InspectorEntity } from "../store-types";
+import { omitKey, removeTabId, type InspectorEntity } from "../store-types";
 import type { AtsStoreContext } from "./context";
 
-export function omitKey<T>(record: Record<number, T>, id: number): Record<number, T> {
-  const { [id]: _, ...rest } = record;
-  return rest;
-}
-
-export function ensureValidInspectorEntity(ctx: AtsStoreContext) {
+function ensureValidInspectorEntity(ctx: AtsStoreContext) {
   const counts: Record<InspectorEntity, number> = {
     talent: ctx.openTalentIds.length,
     job: ctx.openJobIds.length,

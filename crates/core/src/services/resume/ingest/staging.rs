@@ -10,12 +10,8 @@ use uuid::Uuid;
 use crate::db::Database;
 use crate::get_app_data_dir;
 
-use super::super::{
-    extract_texts_batch_with_method, has_usable_resume_text,
-    parse_candidate_metadata_with_aliases, resolve_ocr_engine, PreviewIngestResult,
-    ResumePreviewItem,
-};
-use super::preview_error_item;
+use super::super::{extract_texts_batch_with_method, resolve_ocr_engine, PreviewIngestResult};
+use super::{build_preview_item_from_text, preview_error_item};
 
 /// Directory where incoming resume uploads and extracted ZIP archives are staged
 pub fn get_resume_staging_dir() -> Result<PathBuf> {
@@ -90,7 +86,7 @@ pub(super) fn cleanup_staged_file_if_managed(src_path: &Path, canonical_staging:
 fn is_supported_resume_ext(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
-        Some("pdf" | "docx" | "doc")
+        Some("pdf" | "docx" | "doc" | "rtf")
     )
 }
 
@@ -196,7 +192,7 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
                 .to_string();
             out.push((path.to_path_buf(), name));
         } else {
-            errors.push(format!("{raw_path}: unsupported file type (use PDF, DOCX, DOC, or ZIP)"));
+            errors.push(format!("{raw_path}: unsupported file type (use PDF, DOCX, DOC, RTF, or ZIP)"));
         }
     }
 
@@ -221,76 +217,30 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
     let mut items = Vec::new();
     let mut seen_emails: HashSet<String> = HashSet::new();
 
+    let engine = resolve_ocr_engine(db);
     let path_refs: Vec<&Path> = files.iter().map(|(p, _)| p.as_path()).collect();
-    let extracted_results = extract_texts_batch_with_method(&path_refs, resolve_ocr_engine(db));
+    let extracted_results = extract_texts_batch_with_method(&path_refs, engine);
 
     for ((file_path, display_name), extracted) in files.into_iter().zip(extracted_results) {
         let id = Uuid::new_v4().to_string();
         let staged_path = file_path.to_string_lossy().to_string();
         match extracted {
             Ok((raw_text, parse_method)) => {
-                if !has_usable_resume_text(&raw_text) {
-                    let msg = "No readable text extracted (possibly a scanned or image-only PDF)".to_string();
-                    errors.push(format!("{display_name}: {msg}"));
-                    items.push(preview_error_item(
-                        id,
-                        staged_path,
-                        display_name,
-                        raw_text,
-                        parse_method.to_string(),
-                        msg,
-                    ));
-                    continue;
-                }
-
-                let aliases = db.list_skill_aliases().unwrap_or_default();
-                let parsed = parse_candidate_metadata_with_aliases(&raw_text, &display_name, &aliases);
-                let mut status = "ready".to_string();
-                let mut duplicate_candidate_id = None;
-                let mut error_message = None;
-
-                if let Some(ref email) = parsed.email {
-                    let norm_email = email.trim().to_lowercase();
-                    if let Ok(Some(existing)) = db.get_candidate_by_email(&norm_email) {
-                        status = "duplicate".to_string();
-                        duplicate_candidate_id = Some(existing.id);
-                    } else if !seen_emails.insert(norm_email) {
-                        status = "duplicate".to_string();
-                        error_message = Some("Duplicate email in this upload batch".to_string());
-                    }
-                } else {
-                    status = "missing_email".to_string();
-                }
-
-                let highest_education = parsed.educations.first().map(|e| e.canonical.clone());
-                items.push(ResumePreviewItem {
+                let item = build_preview_item_from_text(
+                    db,
                     id,
                     staged_path,
-                    file_name: display_name,
-                    first_name: parsed.first_name,
-                    last_name: parsed.last_name,
-                    email: parsed.email,
-                    phone: parsed.phone,
-                    linkedin_url: parsed.linkedin_url,
-                    current_title: parsed.current_title,
-                    current_company: parsed.current_company,
-                    location: parsed.location,
-                    highest_education,
-                    educations: parsed.educations,
-                    experiences: parsed.experiences,
-                    total_experience_years: parsed.total_experience_years,
-                    additional_links: parsed.additional_links,
-                    certifications: parsed.certifications,
-                    languages: parsed.languages,
-                    audit_flags: parsed.audit_flags,
-                    tags: parsed.tags.join(", "),
-                    raw_text_len: raw_text.len(),
+                    display_name,
                     raw_text,
-                    parse_method: parse_method.to_string(),
-                    status,
-                    duplicate_candidate_id,
-                    error_message,
-                });
+                    parse_method.to_string(),
+                    Some(&mut seen_emails),
+                );
+                if item.status == "error" {
+                    if let Some(ref msg) = item.error_message {
+                        errors.push(format!("{}: {msg}", item.file_name));
+                    }
+                }
+                items.push(item);
             }
             Err(err) => {
                 errors.push(format!("{display_name}: {err}"));
@@ -299,7 +249,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
                     staged_path,
                     display_name,
                     String::new(),
-                    "digital".to_string(),
+                    engine.as_str().to_string(),
                     err.to_string(),
                 ));
             }
@@ -307,4 +257,75 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
     }
 
     PreviewIngestResult { items, errors }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    #[test]
+    fn test_is_supported_resume_ext() {
+        assert!(is_supported_resume_ext(Path::new("resume.rtf")));
+        assert!(is_supported_resume_ext(Path::new("resume.RTF")));
+        assert!(is_supported_resume_ext(Path::new("resume.pdf")));
+        assert!(is_supported_resume_ext(Path::new("resume.docx")));
+        assert!(is_supported_resume_ext(Path::new("resume.doc")));
+
+        assert!(!is_supported_resume_ext(Path::new("resume.txt")));
+        assert!(!is_supported_resume_ext(Path::new("resume.zip")));
+        assert!(!is_supported_resume_ext(Path::new("resume")));
+    }
+
+    #[test]
+    fn test_expand_inputs_to_staged_files_rtf_and_zip() {
+        let temp_dir = std::env::temp_dir().join(format!("localats_staging_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let rtf_path = temp_dir.join("candidate.rtf");
+        fs::write(&rtf_path, b"{\\rtf1\\ansi Hello}").unwrap();
+
+        let txt_path = temp_dir.join("notes.txt");
+        fs::write(&txt_path, b"plain text").unwrap();
+
+        let zip_path = temp_dir.join("batch.zip");
+        {
+            let zip_file = fs::File::create(&zip_path).unwrap();
+            let mut writer = ZipWriter::new(zip_file);
+            writer
+                .start_file("nested/archived_resume.rtf", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"{\\rtf1\\ansi Archived}").unwrap();
+            writer
+                .start_file("ignored.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"ignored").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let inputs = vec![
+            rtf_path.to_string_lossy().to_string(),
+            zip_path.to_string_lossy().to_string(),
+            txt_path.to_string_lossy().to_string(),
+        ];
+
+        let (staged, errors) = expand_inputs_to_staged_files(&inputs);
+
+        assert_eq!(staged.len(), 2);
+        assert_eq!(staged[0].0, rtf_path);
+        assert_eq!(staged[0].1, "candidate.rtf");
+        assert_eq!(staged[1].1, "archived_resume.rtf");
+        assert!(staged[1].0.exists());
+
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("unsupported file type"));
+
+        if let Ok(staging_dir) = get_resume_staging_dir() {
+            let canonical_staging = staging_dir.canonicalize().unwrap_or(staging_dir);
+            cleanup_staged_file_if_managed(&staged[1].0, &canonical_staging);
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 }

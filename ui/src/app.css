@@ -56,3 +56,148 @@ input[type="checkbox"] {
   outline: 1.5px solid color-mix(in srgb, var(--color-blue) 75%, transparent);
   outline-offset: 1px;
 }
+
+.cv-markdown h1,
+.cv-markdown h2,
+.cv-markdown h3,
+.cv-markdown h4 {
+  color: var(--color-text);
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 0.9em;
+  margin-bottom: 0.35em;
+}
+
+.cv-markdown h1 {
+  font-size: 1.05rem;
+  border-bottom: 1px solid var(--color-surface-0);
+  padding-bottom: 0.25rem;
+}
+
+.cv-markdown h2 {
+  font-size: 0.9375rem;
+  border-bottom: 1px solid var(--color-surface-0);
+  padding-bottom: 0.2rem;
+}
+
+.cv-markdown h3 {
+  font-size: 0.85rem;
+}
+
+.cv-markdown h4 {
+  font-size: 0.78rem;
+  color: var(--color-rosewater);
+}
+
+.cv-markdown h1:first-child,
+.cv-markdown h2:first-child,
+.cv-markdown h3:first-child,
+.cv-markdown h4:first-child,
+.cv-markdown p:first-child {
+  margin-top: 0;
+}
+
+.cv-markdown p {
+  margin: 0.45em 0;
+}
+
+.cv-markdown ul,
+.cv-markdown ol {
+  margin: 0.45em 0;
+  padding-left: 1.35em;
+}
+
+.cv-markdown ul {
+  list-style-type: disc;
+}
+
+.cv-markdown ol {
+  list-style-type: decimal;
+}
+
+.cv-markdown li {
+  margin: 0.2em 0;
+}
+
+.cv-markdown li > p {
+  margin: 0.15em 0;
+}
+
+.cv-markdown strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.cv-markdown em {
+  font-style: italic;
+}
+
+.cv-markdown a {
+  color: var(--color-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cv-markdown a:hover {
+  filter: brightness(1.15);
+}
+
+.cv-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+  background-color: var(--color-surface-0);
+  color: var(--color-text);
+  padding: 0.1em 0.3em;
+  border-radius: 0.25rem;
+}
+
+.cv-markdown pre {
+  background-color: var(--color-mantle);
+  border: 1px solid var(--color-surface-0);
+  border-radius: 0.375rem;
+  padding: 0.65rem 0.75rem;
+  margin: 0.55em 0;
+  overflow-x: auto;
+}
+
+.cv-markdown pre code {
+  background-color: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  color: var(--color-subtext-1);
+}
+
+.cv-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--color-surface-0);
+  margin: 0.75em 0;
+}
+
+.cv-markdown blockquote {
+  border-left: 3px solid var(--color-surface-1);
+  padding-left: 0.75rem;
+  margin: 0.5em 0;
+  color: var(--color-subtext-0);
+}
+
+.cv-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6em 0;
+  font-size: 0.72rem;
+}
+
+.cv-markdown th,
+.cv-markdown td {
+  border: 1px solid var(--color-surface-0);
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}
+
+.cv-markdown th {
+  background-color: var(--color-mantle);
+  color: var(--color-text);
+  font-weight: 600;
+}

@@ -194,7 +194,7 @@ export async function openResumeDialog(ctx: AtsStoreContext) {
         title: "Select Resumes (PDF, DOCX, DOC, ZIP)",
         multiple: true,
         filters: [
-          { name: "Resumes & Archives", extensions: ["pdf", "docx", "doc", "zip"] },
+          { name: "Resumes & Archives", extensions: ["pdf", "docx", "doc", "rtf", "zip"] },
         ],
       });
       if (!selected) return;
@@ -212,7 +212,7 @@ export async function openResumeDialog(ctx: AtsStoreContext) {
     const input = document.createElement("input");
     input.type = "file";
     input.multiple = true;
-    input.accept = ".pdf,.docx,.doc,.zip";
+    input.accept = ".pdf,.docx,.doc,.rtf,.zip";
     input.className = "hidden";
     input.onchange = () => {
       const picked = Array.from(input.files ?? []);

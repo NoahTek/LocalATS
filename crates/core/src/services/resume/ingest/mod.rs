@@ -1,6 +1,10 @@
+use std::collections::HashSet;
+
 use serde::Serialize;
 
-use super::ResumePreviewItem;
+use crate::db::Database;
+
+use super::{has_usable_resume_text, parse_candidate_metadata_with_aliases, ResumePreviewItem};
 
 mod commit;
 mod reparse;
@@ -56,5 +60,77 @@ pub(super) fn preview_error_item(
         status: "error".to_string(),
         duplicate_candidate_id: None,
         error_message: Some(error_message),
+    }
+}
+
+pub(super) fn build_preview_item_from_text(
+    db: &Database,
+    id: String,
+    staged_path: String,
+    file_name: String,
+    raw_text: String,
+    parse_method: String,
+    seen_emails: Option<&mut HashSet<String>>,
+) -> ResumePreviewItem {
+    if !has_usable_resume_text(&raw_text) {
+        return preview_error_item(
+            id,
+            staged_path,
+            file_name,
+            raw_text,
+            parse_method,
+            "No readable text extracted (possibly a scanned or image-only PDF)".to_string(),
+        );
+    }
+
+    let aliases = db.list_skill_aliases().unwrap_or_default();
+    let parsed = parse_candidate_metadata_with_aliases(&raw_text, &file_name, &aliases);
+    let mut status = "ready".to_string();
+    let mut duplicate_candidate_id = None;
+    let mut error_message = None;
+
+    if let Some(ref email) = parsed.email {
+        let norm_email = email.trim().to_lowercase();
+        if let Ok(Some(existing)) = db.get_candidate_by_email(&norm_email) {
+            status = "duplicate".to_string();
+            duplicate_candidate_id = Some(existing.id);
+        } else if let Some(seen) = seen_emails {
+            if !seen.insert(norm_email) {
+                status = "duplicate".to_string();
+                error_message = Some("Duplicate email in this upload batch".to_string());
+            }
+        }
+    } else {
+        status = "missing_email".to_string();
+    }
+
+    let highest_education = parsed.educations.first().map(|e| e.canonical.clone());
+    ResumePreviewItem {
+        id,
+        staged_path,
+        file_name,
+        first_name: parsed.first_name,
+        last_name: parsed.last_name,
+        email: parsed.email,
+        phone: parsed.phone,
+        linkedin_url: parsed.linkedin_url,
+        current_title: parsed.current_title,
+        current_company: parsed.current_company,
+        location: parsed.location,
+        highest_education,
+        educations: parsed.educations,
+        experiences: parsed.experiences,
+        total_experience_years: parsed.total_experience_years,
+        additional_links: parsed.additional_links,
+        certifications: parsed.certifications,
+        languages: parsed.languages,
+        audit_flags: parsed.audit_flags,
+        tags: parsed.tags.join(", "),
+        raw_text_len: raw_text.len(),
+        raw_text,
+        parse_method,
+        status,
+        duplicate_candidate_id,
+        error_message,
     }
 }

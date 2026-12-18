@@ -283,4 +283,36 @@ mod tests {
         ats::delete_client(&db, client.id).unwrap();
         assert!(db.list_client_notes(client.id).unwrap().is_empty());
     }
+
+    #[test]
+    fn test_update_candidate_resume_text_logic() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        seed_sample_data_if_empty(&db).expect("seed");
+
+        let candidates = db.list_candidate_profiles(None).unwrap();
+        assert!(candidates.len() >= 2);
+        let cand_id = candidates[0].id;
+        let other_cand_id = candidates[1].id;
+
+        let details = ats::get_candidate_details(&db, cand_id).unwrap().unwrap();
+        let resume_id = details.resumes[0].id;
+
+        // Verify ownership check passes for matching candidate and updates raw_text + parse_method
+        assert!(details.resumes.iter().any(|r| r.id == resume_id));
+        db.update_resume_raw_text(resume_id, "Manually edited text", "manual")
+            .unwrap();
+        let updated = ats::get_candidate_details(&db, cand_id).unwrap().unwrap();
+        let updated_resume = updated.resumes.iter().find(|r| r.id == resume_id).unwrap();
+        assert_eq!(
+            updated_resume.raw_text.as_deref(),
+            Some("Manually edited text")
+        );
+        assert_eq!(updated_resume.parse_method, "manual");
+
+        // Verify ownership check fails for mismatched candidate/resume IDs
+        let other_details = ats::get_candidate_details(&db, other_cand_id)
+            .unwrap()
+            .unwrap();
+        assert!(!other_details.resumes.iter().any(|r| r.id == resume_id));
+    }
 }

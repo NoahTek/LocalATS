@@ -3,27 +3,25 @@
     Archive,
     BriefcaseBusiness,
     Calendar,
-    ExternalLink,
     FileText,
-    Mail,
     Pencil,
-    Phone,
-    Plus,
     Send,
-    Tag,
     Trash2,
     UserRound,
-    X,
   } from "@lucide/svelte";
   import type { EducationEntry, ExperienceEntry } from "../lib/api";
-  import { formatDate, formatSize, parseTags } from "../lib/format";
   import { ats, type InspectorTab } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
   import TalentCvTab from "./TalentCvTab.svelte";
   import TalentSubmissionsTab from "./TalentSubmissionsTab.svelte";
+  import TalentContactCard from "./talent/TalentContactCard.svelte";
+  import TalentCredentialsSection from "./talent/TalentCredentialsSection.svelte";
+  import TalentEducationSection from "./talent/TalentEducationSection.svelte";
+  import TalentExperienceSection from "./talent/TalentExperienceSection.svelte";
+  import TalentResumesSection from "./talent/TalentResumesSection.svelte";
+  import TalentTagsSection from "./talent/TalentTagsSection.svelte";
 
   let confirmDeleteCandidate = $state(false);
-  let tagDraft = $state("");
 
   const details = $derived(ats.selectedDetails);
   const profile = $derived(details?.profile ?? null);
@@ -43,15 +41,6 @@
 
   const educations = $derived(parseJsonArray<EducationEntry>(profile?.educations_json));
   const experiences = $derived(parseJsonArray<ExperienceEntry>(profile?.experiences_json));
-  function isSafeHttpUrl(url: string): boolean {
-    try {
-      const parsed = new URL(url.trim());
-      return parsed.protocol === "http:" || parsed.protocol === "https:";
-    } catch {
-      return false;
-    }
-  }
-
   const additionalLinks = $derived(parseJsonArray<string>(profile?.additional_links_json));
   const certifications = $derived(parseJsonArray<string>(profile?.certifications_json));
   const languages = $derived(parseJsonArray<string>(profile?.languages_json));
@@ -59,47 +48,7 @@
   $effect(() => {
     void ats.selectedCandidateId;
     confirmDeleteCandidate = false;
-    tagDraft = "";
   });
-
-  async function saveTagsList(nextTags: string[]) {
-    if (!profile) return;
-    await ats.updateCandidate(profile.id, {
-      first_name: profile.first_name,
-      last_name: profile.last_name,
-      email: profile.email,
-      phone: profile.phone,
-      linkedin_url: profile.linkedin_url,
-      current_company: profile.current_company,
-      current_title: profile.current_title,
-      source: profile.source,
-      tags: nextTags.length > 0 ? nextTags.join(", ") : null,
-      notes: profile.notes,
-    });
-  }
-
-  async function addTag(e: SubmitEvent) {
-    e.preventDefault();
-    const raw = tagDraft.trim();
-    if (!raw || !profile) return;
-    const existing = parseTags(profile.tags);
-    const additions = raw
-      .split(",")
-      .map((t) => t.trim())
-      .filter((t) => t && !existing.some((x) => x.toLowerCase() === t.toLowerCase()));
-    if (additions.length === 0) {
-      tagDraft = "";
-      return;
-    }
-    tagDraft = "";
-    await saveTagsList([...existing, ...additions]);
-  }
-
-  async function removeTag(tagToRemove: string) {
-    if (!profile) return;
-    const next = parseTags(profile.tags).filter((t) => t !== tagToRemove);
-    await saveTagsList(next);
-  }
 
   function fullName(): string {
     if (!profile) return "";
@@ -184,235 +133,17 @@
   <div class="flex-1 overflow-y-auto p-4">
     {#if ats.inspectorTab === "summary"}
       <div class="flex flex-col gap-4">
-          <!-- Contact Info -->
-          <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
-            <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-              Contact & Source
-            </div>
-            <dl class="space-y-1.5">
-              <div class="flex items-center justify-between gap-2">
-                <dt class="inline-flex items-center gap-1.5 text-overlay-0">
-                  <Mail class="size-3" />
-                  <span>Email</span>
-                </dt>
-                <dd class="select-all truncate text-subtext-1">{profile.email ?? "—"}</dd>
-              </div>
-              <div class="flex items-center justify-between gap-2">
-                <dt class="inline-flex items-center gap-1.5 text-overlay-0">
-                  <Phone class="size-3" />
-                  <span>Phone</span>
-                </dt>
-                <dd class="select-all truncate text-subtext-1">{profile.phone ?? "—"}</dd>
-              </div>
-              <div class="flex items-center justify-between gap-2">
-                <dt class="inline-flex items-center gap-1.5 text-overlay-0">
-                  <ExternalLink class="size-3" />
-                  <span>LinkedIn</span>
-                </dt>
-                <dd class="truncate text-blue">{profile.linkedin_url ?? "—"}</dd>
-              </div>
-              <div class="flex items-center justify-between gap-2">
-                <dt class="text-overlay-0">Location</dt>
-                <dd class="truncate text-subtext-1">{profile.location ?? "—"}</dd>
-              </div>
-              <div class="flex items-center justify-between gap-2">
-                <dt class="text-overlay-0">Experience</dt>
-                <dd class="text-subtext-1">
-                  {profile.total_experience_years != null
-                    ? `${profile.total_experience_years} yrs`
-                    : "—"}
-                </dd>
-              </div>
-              <div class="flex items-center justify-between gap-2">
-                <dt class="inline-flex items-center gap-1.5 text-overlay-0">
-                  <Tag class="size-3" />
-                  <span>Source</span>
-                </dt>
-                <dd class="font-medium text-sky">{profile.source}</dd>
-              </div>
-              <div class="flex items-center justify-between gap-2">
-                <dt class="text-overlay-0">Date Added</dt>
-                <dd class="text-subtext-0">{formatDate(profile.created_at)}</dd>
-              </div>
-            </dl>
-          </div>
+        <TalentContactCard {profile} />
 
-          {#if educations.length > 0 || profile.highest_education}
-            <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
-              <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-                Education
-              </div>
-              {#if educations.length > 0}
-                <ul class="space-y-1.5">
-                  {#each educations as edu}
-                    <li class="flex items-start justify-between gap-2">
-                      <div class="min-w-0">
-                        <div class="font-medium text-text">{edu.canonical}</div>
-                        {#if edu.institution}
-                          <div class="truncate text-[0.6875rem] text-subtext-0">{edu.institution}</div>
-                        {/if}
-                      </div>
-                      {#if edu.graduation_year}
-                        <span class="shrink-0 text-[0.6875rem] text-overlay-0">{edu.graduation_year}</span>
-                      {/if}
-                    </li>
-                  {/each}
-                </ul>
-              {:else}
-                <div class="text-text">{profile.highest_education}</div>
-              {/if}
-            </div>
-          {/if}
+        <TalentEducationSection {educations} highestEducation={profile.highest_education} />
 
-          {#if experiences.length > 0}
-            <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs">
-              <div class="mb-2 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-                Work History
-              </div>
-              <ul class="space-y-1.5">
-                {#each experiences as exp}
-                  <li class="flex items-start justify-between gap-2">
-                    <div class="min-w-0">
-                      <div class="font-medium text-text">
-                        {exp.title ?? exp.company ?? "Role"}
-                      </div>
-                      {#if exp.title && exp.company}
-                        <div class="truncate text-[0.6875rem] text-subtext-0">{exp.company}</div>
-                      {/if}
-                    </div>
-                    {#if exp.start_date || exp.end_date}
-                      <span class="shrink-0 text-[0.6875rem] text-overlay-0">
-                        {exp.start_date ?? "?"} – {exp.end_date ?? (exp.is_current ? "Present" : "?")}
-                      </span>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            </div>
-          {/if}
+        <TalentExperienceSection {experiences} />
 
-          {#if additionalLinks.length > 0 || certifications.length > 0 || languages.length > 0}
-            <div class="rounded-lg border border-surface-0 bg-base p-3 text-xs space-y-2">
-              {#if additionalLinks.length > 0}
-                <div>
-                  <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-                    Links
-                  </div>
-                  <div class="flex flex-col gap-1">
-                    {#each additionalLinks as url}
-                      {#if isSafeHttpUrl(url)}
-                        <a
-                          href={url.trim()}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="truncate text-blue hover:underline"
-                        >
-                          {url}
-                        </a>
-                      {:else}
-                        <span class="truncate text-subtext-1">{url}</span>
-                      {/if}
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-              {#if certifications.length > 0}
-                <div>
-                  <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-                    Certifications
-                  </div>
-                  <div class="flex flex-wrap gap-1">
-                    {#each certifications as cert}
-                      <span class="rounded bg-surface-0 px-1.5 py-0.5 text-[0.6875rem] text-subtext-1">
-                        {cert}
-                      </span>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-              {#if languages.length > 0}
-                <div>
-                  <div class="mb-1 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-                    Languages
-                  </div>
-                  <div class="text-subtext-1">{languages.join(", ")}</div>
-                </div>
-              {/if}
-            </div>
-          {/if}
+        <TalentCredentialsSection {additionalLinks} {certifications} {languages} />
 
-        <!-- Skills -->
-        <div>
-          <div class="mb-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-            Skills & Tags
-          </div>
-          <div class="flex flex-wrap gap-1.5">
-            {#each parseTags(profile.tags) as tag}
-              <span class="inline-flex items-center gap-1 rounded bg-surface-0 px-2 py-0.5 text-xs text-blue">
-                <span>{tag}</span>
-                <button
-                  type="button"
-                  onclick={() => void removeTag(tag)}
-                  class="cursor-pointer text-overlay-0 hover:text-red"
-                  aria-label={`Remove ${tag}`}
-                >
-                  <X class="size-3" />
-                </button>
-              </span>
-            {/each}
-          </div>
-          <form onsubmit={addTag} class="mt-2 flex gap-1.5">
-            <input
-              bind:value={tagDraft}
-              placeholder="Add skill tags (comma-separated)..."
-              class="flex-1 rounded border border-surface-1 bg-base px-2.5 py-1 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!tagDraft.trim()}
-              class="inline-flex cursor-pointer items-center gap-1 rounded bg-surface-0 px-2.5 py-1 text-xs font-semibold text-blue hover:bg-surface-1 disabled:opacity-40"
-            >
-              <Plus class="size-3" />
-              <span>Tag</span>
-            </button>
-          </form>
-        </div>
+        <TalentTagsSection {profile} />
 
-        <!-- Resumes -->
-        <div>
-          <div class="mb-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-            Resumes ({resumes.length})
-          </div>
-          {#if resumes.length === 0}
-            <p class="text-xs text-overlay-0">No resumes attached yet.</p>
-          {:else}
-            <div class="space-y-1.5">
-              {#each resumes as resume (resume.id)}
-                <div class="flex items-center justify-between gap-2 rounded-md border border-surface-0 bg-base px-3 py-2 text-xs">
-                  <div class="flex min-w-0 items-center gap-2">
-                    <FileText class="size-4 shrink-0 text-blue" />
-                    <div class="min-w-0">
-                      <div class="truncate font-medium text-text">{resume.file_name}</div>
-                      <div class="text-[0.6875rem] text-overlay-0">
-                        {formatSize(resume.file_size)}
-                        {resume.file_size ? "•" : ""}
-                        {formatDate(resume.uploaded_at)}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onclick={() => void ats.openResumeExternal(resume)}
-                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-surface-0 px-2 py-1 text-[0.6875rem] font-semibold text-blue hover:bg-surface-1"
-                  >
-                    <span>Open</span>
-                    <ExternalLink class="size-3" />
-                  </button>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
+        <TalentResumesSection {resumes} />
 
         <!-- Profile Summary Note -->
         {#if profile.notes}

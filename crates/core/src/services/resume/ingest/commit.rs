@@ -285,7 +285,12 @@ pub fn commit_reviewed_resumes_checked(
             }
         };
         if let Some(ref method) = item.parse_method {
-            let _ = db.update_resume_parse_method(resume.id, method);
+            if let Err(err) = db.update_resume_parse_method(resume.id, method) {
+                eprintln!(
+                    "[localats] warning: failed to update resume parse method for {}: {err:#}",
+                    resume.id
+                );
+            }
             resume.parse_method = method.clone();
         }
 

@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   employmentLabel,
+  formatError,
+  formatParseMethod,
   formatSalary,
   formatSize,
   jobStatusBadgeClass,
@@ -32,4 +34,24 @@ test("employmentLabel, jobStatusBadgeClass, and formatSize return expected strin
   assert.equal(jobStatusBadgeClass("closed"), "bg-red/15 text-red");
   assert.equal(formatSize(512), "512 B");
   assert.equal(formatSize(2048), "2 KB");
+});
+
+test("formatError extracts Error messages and stringifies non-Error values", () => {
+  assert.equal(formatError(new Error("Request failed")), "Request failed");
+  assert.equal(formatError("plain error"), "plain error");
+  assert.equal(formatError(404), "404");
+  assert.equal(formatError(null), "null");
+});
+
+test("formatParseMethod maps known methods, fallbacks, and unknown values", () => {
+  assert.equal(formatParseMethod("ocria-nano"), "OCRia-nano");
+  assert.equal(formatParseMethod("tesseract"), "Tesseract");
+  assert.equal(formatParseMethod("indra-ocr"), "Indra OCR");
+  assert.equal(formatParseMethod("manual"), "Edited");
+  assert.equal(formatParseMethod("digital"), "Digital");
+  assert.equal(formatParseMethod("off"), "Digital");
+  assert.equal(formatParseMethod(undefined), "Digital");
+  assert.equal(formatParseMethod(null), "Digital");
+  assert.equal(formatParseMethod(""), "Digital");
+  assert.equal(formatParseMethod("custom-engine"), "custom-engine");
 });

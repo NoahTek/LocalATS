@@ -85,7 +85,8 @@ export async function moveCardToStage(
 export async function submitCandidate(
   ctx: AtsStoreContext,
   candidateId: number,
-  jobId: number
+  jobId: number,
+  rating: number | null = null
 ) {
   await ctx.runAction(
     "Submission failed",
@@ -94,7 +95,7 @@ export async function submitCandidate(
         job_id: jobId,
         candidate_profile_id: candidateId,
         stage_position: 0,
-        rating: 4,
+        rating,
         status: "active",
       });
       ctx.submitModal = null;
@@ -112,7 +113,8 @@ export async function submitCandidate(
 export async function submitCandidates(
   ctx: AtsStoreContext,
   candidateIds: number[],
-  jobId: number
+  jobId: number,
+  rating: number | null = null
 ) {
   await ctx.runAction("Failed to submit candidates", async () => {
     let submitted = 0;
@@ -124,7 +126,7 @@ export async function submitCandidates(
           job_id: jobId,
           candidate_profile_id: candidateId,
           stage_position: 0,
-          rating: 4,
+          rating,
           status: "active",
         });
         submitted += 1;

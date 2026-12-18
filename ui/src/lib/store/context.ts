@@ -174,8 +174,8 @@ export interface AtsStoreContext {
   ): Promise<void>;
   refreshBoard(): Promise<void>;
   moveCardToStage(applicationId: number, targetStageId: number, position?: number): Promise<void>;
-  submitCandidate(candidateId: number, jobId: number): Promise<void>;
-  submitCandidates(candidateIds: number[], jobId: number): Promise<void>;
+  submitCandidate(candidateId: number, jobId: number, rating?: number | null): Promise<void>;
+  submitCandidates(candidateIds: number[], jobId: number, rating?: number | null): Promise<void>;
   deleteSubmission(applicationId: number, candidateId: number, jobId: number): Promise<void>;
   updateApplicationRating(applicationId: number, rating: number | null): Promise<void>;
   updateApplicationStatus(applicationId: number, status: string): Promise<void>;

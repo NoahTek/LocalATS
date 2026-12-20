@@ -1,4 +1,6 @@
-import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client.ts";
+import { apiFetch, apiFetchBlob, apiJson, isTauri, tauriInvoke } from "./client.ts";
+import { openOrDownloadBlob } from "../download.ts";
+import { isInlinePreviewable } from "../utils/jobAttachments.ts";
 import type {
   Job,
   JobApplication,
@@ -12,33 +14,6 @@ import type {
   UpdateJob,
   UpdateJobPipeline,
 } from "./types.ts";
-
-const INLINE_PREVIEW_EXTENSIONS = new Set([
-  ".pdf",
-  ".txt",
-  ".md",
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".webp",
-]);
-
-function isInlinePreviewable(fileName: string): boolean {
-  const lower = fileName.toLowerCase();
-  const dot = lower.lastIndexOf(".");
-  return dot !== -1 && INLINE_PREVIEW_EXTENSIONS.has(lower.slice(dot));
-}
-
-function triggerWebAttachmentDownload(
-  attachment: Pick<JobAttachment, "id" | "file_name">
-): void {
-  const link = document.createElement("a");
-  link.href = `/api/job-attachments/${attachment.id}/file`;
-  link.download = attachment.file_name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
 
 export const jobsApi = {
   listJobs: (clientId?: number | null) => {
@@ -156,15 +131,8 @@ export const jobsApi = {
         filePath: attachment.file_path,
       });
     }
-    if (isInlinePreviewable(attachment.file_name)) {
-      window.open(
-        `/api/job-attachments/${attachment.id}/file`,
-        "_blank",
-        "noopener,noreferrer"
-      );
-      return;
-    }
-    triggerWebAttachmentDownload(attachment);
+    const blob = await apiFetchBlob(`/api/job-attachments/${attachment.id}/file`);
+    openOrDownloadBlob(blob, attachment.file_name, isInlinePreviewable(attachment.file_name));
   },
 
   downloadJobAttachment: async (
@@ -175,6 +143,7 @@ export const jobsApi = {
         filePath: attachment.file_path,
       });
     }
-    triggerWebAttachmentDownload(attachment);
+    const blob = await apiFetchBlob(`/api/job-attachments/${attachment.id}/file`);
+    openOrDownloadBlob(blob, attachment.file_name, false);
   },
 };

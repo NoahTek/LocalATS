@@ -193,6 +193,7 @@ jobs:
             echo "" >> release-notes.md
           }
 
+          # RELEASE_NOTES.md is an optional manual override file; release-notes.md is generated from git log.
           NOTES_ARGS=()
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             generate_git_notes
@@ -268,7 +269,19 @@ jobs:
                 if (prev && typeof prev.platforms === "object") {
                   manifest.platforms = { ...prev.platforms };
                 }
+                if (prev && typeof prev.notes === "string" && prev.notes.trim()) {
+                  manifest.notes = prev.notes.trim();
+                }
               } catch {}
+            }
+            for (const candidate of ["RELEASE_NOTES.md", "release-notes.md"]) {
+              if (fs.existsSync(candidate)) {
+                const content = fs.readFileSync(candidate, "utf8").trim();
+                if (content) {
+                  manifest.notes = content;
+                  break;
+                }
+              }
             }
             manifest.version = version;
             manifest.pub_date = new Date().toISOString();

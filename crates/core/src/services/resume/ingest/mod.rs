@@ -1,10 +1,10 @@
 use std::collections::HashSet;
-use std::path::Path;
 
 use serde::Serialize;
 
 use crate::db::Database;
 use crate::models::{CandidateProfile, UpdateCandidateProfile};
+use crate::services::files;
 
 use super::{
     has_usable_resume_text, parse_candidate_metadata_with_aliases, EducationEntry,
@@ -17,7 +17,8 @@ mod staging;
 
 pub use commit::{
     commit_reviewed_resumes, commit_reviewed_resumes_checked, delete_stored_resume_files,
-    get_resume_storage_dir, ingest_resume_file, open_resume_in_external_viewer,
+    get_resume_storage_dir, ingest_resume_file, is_in_resume_storage_dir,
+    open_resume_in_external_viewer,
 };
 pub use reparse::{reparse_candidate_resume, reparse_staged_resume};
 pub use staging::{
@@ -31,25 +32,7 @@ pub(super) fn non_empty_json<T: Serialize>(items: &[T]) -> Option<String> {
 }
 
 pub(super) fn sanitize_resume_filename(name: &str, fallback: &str) -> String {
-    let base = Path::new(name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(fallback);
-    let sanitized: String = base
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
-        fallback.to_string()
-    } else {
-        sanitized
-    }
+    files::sanitize_filename(name, fallback, false)
 }
 
 pub(super) struct CandidateProfilePatch<'a> {

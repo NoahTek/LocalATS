@@ -9,6 +9,7 @@ use crate::get_app_data_dir;
 use crate::models::{
     CandidateProfile, CandidateResume, NewCandidateProfile, NewJobApplication,
 };
+use crate::services::files;
 
 use super::super::{
     extract_text_from_file_with_ocr, has_usable_resume_text,
@@ -72,6 +73,14 @@ pub fn get_resume_storage_dir() -> Result<PathBuf> {
     fs::create_dir_all(&dir)
         .with_context(|| format!("Failed to create resume storage directory at {:?}", dir))?;
     Ok(dir)
+}
+
+/// Return `true` if `path` canonicalizes to a location inside the managed resume storage directory.
+pub fn is_in_resume_storage_dir(path: &Path) -> bool {
+    let Ok(storage_dir) = get_resume_storage_dir() else {
+        return false;
+    };
+    files::is_in_dir(path, &storage_dir)
 }
 
 /// Commit reviewed resume items into SQLite, copying files into managed storage and optionally submitting to a job.

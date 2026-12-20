@@ -23,6 +23,7 @@
     jobStatusBadgeClass,
   } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import { JD_ACCEPT, pickJdPathsTauri } from "../lib/utils/jobAttachments";
   import NotesLog from "./NotesLog.svelte";
   import EditPipelineModal from "./pipeline/EditPipelineModal.svelte";
 
@@ -35,9 +36,6 @@
     hired: "border-green/60",
     rejected: "border-red/60",
   };
-
-  const JD_EXTENSIONS = ["pdf", "docx", "doc", "txt", "md", "png", "jpg", "jpeg", "webp"];
-  const JD_ACCEPT = JD_EXTENSIONS.map((ext) => `.${ext}`).join(",");
 
   let confirmDelete = $state(false);
   let confirmDeleteAttachmentId = $state<number | null>(null);
@@ -63,14 +61,7 @@
     if (!job || uploadingAttachments) return;
     if (isTauri) {
       try {
-        const { open } = await import("@tauri-apps/plugin-dialog");
-        const selected = await open({
-          title: "Attach Job Description File(s)",
-          multiple: true,
-          filters: [{ name: "Job Description Files", extensions: JD_EXTENSIONS }],
-        });
-        if (!selected) return;
-        const paths = Array.isArray(selected) ? selected : [selected];
+        const paths = await pickJdPathsTauri();
         if (paths.length === 0) return;
         uploadingAttachments = true;
         try {

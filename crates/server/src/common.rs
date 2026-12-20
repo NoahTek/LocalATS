@@ -1,11 +1,13 @@
+use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use localats_core::db::Database;
 use localats_core::services::ats::AtsError;
 use serde::{Deserialize, Serialize};
+use tokio_util::io::ReaderStream;
 
 #[derive(Clone)]
 pub struct ServerState {
@@ -93,6 +95,35 @@ where
     tokio::task::spawn_blocking(move || f(db))
         .await
         .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))?
+}
+
+pub(crate) async fn serve_file_response(
+    path: &std::path::Path,
+    content_type: &'static str,
+    disposition_type: &'static str,
+    safe_name: &str,
+) -> Result<Response, ApiError> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| ApiError::not_found("File is missing from disk"))?;
+
+    let disposition = format!("{disposition_type}; filename=\"{safe_name}\"");
+    let stream = ReaderStream::new(file);
+    let body = Body::from_stream(stream);
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition)
+            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+
+    Ok((headers, body).into_response())
 }
 
 fn is_loopback_host(host_header: &str) -> bool {

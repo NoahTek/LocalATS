@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use localats_core::db::Database;
-use localats_core::models::{NewClient, NewJob};
+use localats_core::models::{NewClient, NewJob, NewJobApplication};
 use localats_core::services::ats;
 use localats_core::services::job_attachments::{
     attach_job_file_from_path, content_disposition_for_job_attachment, delete_stored_job_files,
@@ -290,6 +290,31 @@ fn test_delete_stored_job_files_refuses_outside_storage_dir() -> Result<()> {
         outside_file.exists(),
         "delete_stored_job_files must not delete files outside managed storage"
     );
+
+    Ok(())
+}
+
+#[test]
+fn test_submit_candidate_to_job_rejects_invalid_ratings() -> Result<()> {
+    let db = Database::open_in_memory()?;
+    let (_client_id, job_id) = create_test_client_and_job(&db, "Rating Corp", "Backend Eng")?;
+
+    for invalid_rating in [Some(0), Some(6)] {
+        let err = db
+            .submit_candidate_to_job(&NewJobApplication {
+                job_id,
+                candidate_profile_id: 1,
+                current_stage_id: None,
+                stage_position: None,
+                rating: invalid_rating,
+                status: None,
+            })
+            .expect_err("expected invalid rating to be rejected");
+        assert!(
+            err.to_string().contains("Rating must be between 1 and 5"),
+            "unexpected error for rating {invalid_rating:?}: {err}"
+        );
+    }
 
     Ok(())
 }

@@ -1,9 +1,8 @@
 use std::path::PathBuf;
 
-use axum::body::Body;
 use axum::extract::{Multipart, Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::Response;
 use axum::Json;
 use localats_core::models::{
     Job, JobAttachment, JobNote, NewJob, PipelineStage, UpdateJob, UpdateJobPipeline,
@@ -12,10 +11,11 @@ use localats_core::services::ats::{self, JobBoardData};
 use localats_core::services::job_attachments;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
-use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::common::{map_ats_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
+use crate::common::{
+    map_ats_err, run_blocking, serve_file_response, ApiError, ClientJobNoteBody, ServerState,
+};
 
 #[derive(Deserialize)]
 pub(crate) struct ListJobsQuery {
@@ -194,7 +194,9 @@ pub(crate) async fn upload_job_attachments(
     AxumPath(job_id): AxumPath<i64>,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<JobAttachment>>, ApiError> {
-    let batch_dir = std::env::temp_dir().join(format!("localats-jd-{}", Uuid::new_v4()));
+    let batch_dir = localats_core::get_app_data_dir()
+        .join("tmp")
+        .join(format!("localats-jd-{}", Uuid::new_v4()));
     tokio::fs::create_dir_all(&batch_dir)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to create temp dir: {e}")))?;
@@ -254,16 +256,29 @@ pub(crate) async fn upload_job_attachments(
     }
 
     let attachments = run_blocking(&state.db, move |db| {
-        let mut out = Vec::with_capacity(staged.len());
+        let job = db
+            .get_job(job_id)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        if job.is_none() {
+            return Err(ApiError::not_found(format!("Job #{job_id} not found")));
+        }
+
+        let mut out: Vec<JobAttachment> = Vec::with_capacity(staged.len());
         for (temp_path, original_name) in staged {
-            let record = job_attachments::attach_job_file_from_path(
+            match job_attachments::attach_job_file_from_path(
                 &db,
                 job_id,
                 &temp_path,
                 Some(&original_name),
-            )
-            .map_err(|e| map_ats_err(e.to_string()))?;
-            out.push(record);
+            ) {
+                Ok(record) => out.push(record),
+                Err(e) => {
+                    for inserted in out {
+                        let _ = ats::delete_job_attachment(&db, inserted.id);
+                    }
+                    return Err(map_ats_err(e.to_string()));
+                }
+            }
         }
         Ok(out)
     })
@@ -290,31 +305,11 @@ pub(crate) async fn serve_job_attachment_file(
         ));
     }
 
-    let file = tokio::fs::File::open(&path)
-        .await
-        .map_err(|_| ApiError::not_found("Job attachment file is missing from disk"))?;
-
     let (content_type, disposition_type) =
         job_attachments::content_disposition_for_job_attachment(&record.file_name);
     let safe_name = job_attachments::sanitize_job_filename(&record.file_name).replace('"', "");
-    let disposition = format!("{disposition_type}; filename=\"{safe_name}\"");
 
-    let stream = ReaderStream::new(file);
-    let body = Body::from_stream(stream);
-
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&disposition)
-            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-
-    Ok((headers, body).into_response())
+    serve_file_response(&path, content_type, disposition_type, &safe_name).await
 }
 
 pub(crate) async fn delete_job_attachment(

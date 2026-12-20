@@ -3,23 +3,14 @@
   import { isTauri, type EmploymentType, type JobStatus } from "../lib/api";
   import { formatError, formatSize } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import {
+    JD_ACCEPT,
+    isAllowedJdFileName,
+    pickJdPathsTauri,
+  } from "../lib/utils/jobAttachments";
   import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
   import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
-
-  const ALLOWED_EXTENSIONS = [
-    "pdf",
-    "docx",
-    "doc",
-    "txt",
-    "md",
-    "png",
-    "jpg",
-    "jpeg",
-    "webp",
-  ] as const;
-  const ALLOWED_EXT_SET = new Set<string>(ALLOWED_EXTENSIONS);
-  const ACCEPT_ATTR = ALLOWED_EXTENSIONS.map((ext) => `.${ext}`).join(",");
 
   let clientIdStr = $state("");
   let title = $state("");
@@ -113,12 +104,6 @@
     return Number.isFinite(n) ? n : null;
   }
 
-  function isAllowedFileName(name: string): boolean {
-    const dot = name.lastIndexOf(".");
-    if (dot === -1) return false;
-    return ALLOWED_EXT_SET.has(name.slice(dot + 1).toLowerCase());
-  }
-
   function getBaseName(filePath: string): string {
     return filePath.split(/[\\/]/).pop() ?? filePath;
   }
@@ -128,7 +113,7 @@
     const valid: File[] = [];
     let skipped = 0;
     for (const file of files) {
-      if (!isAllowedFileName(file.name)) {
+      if (!isAllowedJdFileName(file.name)) {
         skipped += 1;
         continue;
       }
@@ -156,7 +141,7 @@
     const valid: string[] = [];
     let skipped = 0;
     for (const filePath of paths) {
-      if (!isAllowedFileName(filePath)) {
+      if (!isAllowedJdFileName(filePath)) {
         skipped += 1;
         continue;
       }
@@ -187,19 +172,8 @@
     fileError = null;
     if (isTauri) {
       try {
-        const { open } = await import("@tauri-apps/plugin-dialog");
-        const selected = await open({
-          title: "Attach Job Description File(s)",
-          multiple: true,
-          filters: [
-            {
-              name: "Job Description Files",
-              extensions: [...ALLOWED_EXTENSIONS],
-            },
-          ],
-        });
-        if (!selected) return;
-        const paths = Array.isArray(selected) ? selected : [selected];
+        const paths = await pickJdPathsTauri();
+        if (paths.length === 0) return;
         addTauriPaths(paths);
       } catch (err) {
         fileError = `Could not open file picker: ${formatError(err)}`;
@@ -220,6 +194,8 @@
     input.value = "";
   }
 
+  // Intentional: Tauri desktop uses path-based attachment via the native dialog
+  // because webview HTML5 File drops do not expose filesystem paths.
   function handleDragOver(e: DragEvent) {
     if (isTauri) return;
     e.preventDefault();
@@ -445,7 +421,7 @@
               bind:this={fileInputEl}
               type="file"
               multiple
-              accept={ACCEPT_ATTR}
+              accept={JD_ACCEPT}
               onchange={handleFileInputChange}
               class="hidden"
               tabindex="-1"

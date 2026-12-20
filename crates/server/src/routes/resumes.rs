@@ -1,20 +1,19 @@
 use std::path::{Path, PathBuf};
 
-use axum::body::Body;
 use axum::extract::{Multipart, Path as AxumPath, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::Response;
 use axum::Json;
 use localats_core::services::ats::{self, CandidateDetails, IngestBatchResult};
+use localats_core::services::files::sanitize_filename;
 use localats_core::services::resume::{
     self, resolve_ocr_engine, CommitIngestResult, CommitResumeItem, OcrEngine, PreviewIngestResult,
 };
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
-use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::common::{map_ats_err, run_blocking, ApiError, ServerState};
+use crate::common::{map_ats_err, run_blocking, serve_file_response, ApiError, ServerState};
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
 const MAX_UPLOAD_FILE_BYTES: usize = 25 * 1024 * 1024;
@@ -132,29 +131,6 @@ pub(crate) async fn delete_candidate_resume(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn sanitize_upload_filename(raw: &str) -> String {
-    let base = Path::new(raw)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("resume.pdf");
-    let cleaned: String = base
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ' | '[' | ']') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_start_matches('.');
-    if trimmed.is_empty() {
-        "resume.pdf".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
 struct StagingDirGuard {
     path: Option<PathBuf>,
 }
@@ -199,7 +175,7 @@ async fn stage_multipart_uploads(
         let Some(raw_name) = field.file_name().map(str::to_string) else {
             continue;
         };
-        let safe_name = sanitize_upload_filename(&raw_name);
+        let safe_name = sanitize_filename(&raw_name, "resume.pdf", false);
         let item_dir = batch_dir.join(index.to_string());
         tokio::fs::create_dir_all(&item_dir)
             .await
@@ -332,28 +308,14 @@ pub(crate) async fn serve_resume_file(
     .ok_or_else(|| ApiError::not_found(format!("Resume #{resume_id} not found")))?;
 
     let path = PathBuf::from(&record.file_path);
-    let file = tokio::fs::File::open(&path)
-        .await
-        .map_err(|_| ApiError::not_found("Resume file is missing from disk"))?;
+    if !resume::is_in_resume_storage_dir(&path) {
+        return Err(ApiError::not_found(
+            "Resume file is outside managed storage",
+        ));
+    }
 
     let (content_type, disposition_type) = content_disposition_for_resume(&record.file_name);
-    let safe_name = sanitize_upload_filename(&record.file_name).replace('"', "");
-    let disposition = format!("{disposition_type}; filename=\"{safe_name}\"");
+    let safe_name = sanitize_filename(&record.file_name, "resume.pdf", false).replace('"', "");
 
-    let stream = ReaderStream::new(file);
-    let body = Body::from_stream(stream);
-
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&disposition)
-            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-
-    Ok((headers, body).into_response())
+    serve_file_response(&path, content_type, disposition_type, &safe_name).await
 }

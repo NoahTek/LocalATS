@@ -9,6 +9,7 @@ use super::doc::DocKind;
 use super::process::{find_cli_binary, run_command_with_timeout};
 #[cfg(windows)]
 use super::process::no_window;
+use crate::services::files;
 
 pub(super) struct ConvertedDocx {
     _temp_dir: tempfile::TempDir,
@@ -165,25 +166,7 @@ pub(in crate::services::resume) fn normalized_docx_display_name(original: &str) 
 }
 
 fn sanitize_docx_filename(name: &str) -> String {
-    let base = Path::new(name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("resume.docx");
-    let sanitized: String = base
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if sanitized.is_empty() {
-        "resume.docx".to_string()
-    } else {
-        sanitized
-    }
+    files::sanitize_filename(name, "resume.docx", false)
 }
 
 pub(in crate::services::resume) fn normalize_docs_batch_to_dir(

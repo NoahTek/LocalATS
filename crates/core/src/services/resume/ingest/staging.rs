@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::db::Database;
 use crate::get_app_data_dir;
+use crate::services::files;
 
 use super::super::extract::extract_texts_batch_with_audit;
 use super::super::{resolve_ocr_engine, PreviewIngestResult};
@@ -58,11 +59,7 @@ pub fn is_in_staging_dir(path: &Path) -> bool {
     let Ok(staging) = get_resume_staging_dir() else {
         return false;
     };
-    let canonical_staging = staging.canonicalize().unwrap_or(staging);
-    match path.canonicalize() {
-        Ok(canonical_src) => canonical_src.starts_with(&canonical_staging),
-        Err(_) => false,
-    }
+    files::is_in_dir(path, &staging)
 }
 
 pub(super) fn cleanup_staged_file_if_managed(src_path: &Path, canonical_staging: &Path) {

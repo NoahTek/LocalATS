@@ -352,7 +352,9 @@ export async function deleteJobNote(ctx: AtsStoreContext, jobId: number, noteId:
 }
 
 export async function refreshJobAttachments(ctx: AtsStoreContext, jobId: number) {
+  const reqId = nextRequestId(ctx, `job-attachments:${jobId}`);
   const attachments = await api.listJobAttachments(jobId);
+  if (!isCurrentRequest(ctx, `job-attachments:${jobId}`, reqId)) return;
   ctx.jobAttachmentsCache = { ...ctx.jobAttachmentsCache, [jobId]: attachments };
 }
 
@@ -394,9 +396,12 @@ export async function uploadJobAttachmentFiles(
   await ctx.runAction(
     "Failed to upload attachment",
     async () => {
-      const uploaded = await api.uploadJobAttachments(jobId, files);
-      await refreshJobAttachments(ctx, jobId);
-      return uploaded.length;
+      try {
+        const uploaded = await api.uploadJobAttachments(jobId, files);
+        return uploaded.length;
+      } finally {
+        await refreshJobAttachments(ctx, jobId);
+      }
     },
     {
       successMessage: (count) =>

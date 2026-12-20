@@ -8,6 +8,15 @@ use crate::models::{
     CandidateBoardCard, CandidateNote, JobApplication, NewJobApplication, SubmissionDetail,
 };
 
+fn validate_rating(rating: Option<i32>) -> Result<()> {
+    if let Some(r) = rating {
+        if !(1..=5).contains(&r) {
+            anyhow::bail!("Rating must be between 1 and 5");
+        }
+    }
+    Ok(())
+}
+
 impl Database {
     pub fn delete_job_application(&self, id: i64) -> Result<()> {
         let mut conn = self.write_conn();
@@ -79,6 +88,7 @@ impl Database {
     }
 
     pub fn submit_candidate_to_job(&self, app: &NewJobApplication) -> Result<JobApplication> {
+        validate_rating(app.rating)?;
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
@@ -242,11 +252,7 @@ impl Database {
     }
 
     pub fn update_application_rating(&self, application_id: i64, rating: Option<i32>) -> Result<()> {
-        if let Some(r) = rating {
-            if !(1..=5).contains(&r) {
-                anyhow::bail!("Rating must be between 1 and 5");
-            }
-        }
+        validate_rating(rating)?;
         let conn = self.write_conn();
         let affected = conn.execute(
             r#"

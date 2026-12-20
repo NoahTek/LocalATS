@@ -44,11 +44,11 @@ function promptForAuthToken(): Promise<string | null> {
   return authPromptPromise;
 }
 
-export async function apiFetch<T>(
+async function apiFetchRaw(
   path: string,
   init?: RequestInit,
   allowAuthPrompt = true
-): Promise<T> {
+): Promise<Response> {
   const headers = new Headers(init?.headers);
   const token = getStoredAuthToken();
   if (token && !headers.has("Authorization")) {
@@ -61,7 +61,7 @@ export async function apiFetch<T>(
     const resolvedToken =
       currentToken && currentToken !== token ? currentToken : await promptForAuthToken();
     if (resolvedToken) {
-      return apiFetch<T>(path, init, false);
+      return apiFetchRaw(path, init, false);
     }
   }
 
@@ -76,6 +76,16 @@ export async function apiFetch<T>(
     }
     throw new Error(msg);
   }
+
+  return res;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init?: RequestInit,
+  allowAuthPrompt = true
+): Promise<T> {
+  const res = await apiFetchRaw(path, init, allowAuthPrompt);
   if (res.status === 204) {
     return undefined as T;
   }
@@ -84,6 +94,11 @@ export async function apiFetch<T>(
     return undefined as T;
   }
   return JSON.parse(text) as T;
+}
+
+export async function apiFetchBlob(path: string, init?: RequestInit): Promise<Blob> {
+  const res = await apiFetchRaw(path, init);
+  return res.blob();
 }
 
 export function apiJson<T>(path: string, method: string, body?: unknown): Promise<T> {

@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::db::Database;
 use crate::get_app_data_dir;
 use crate::models::JobAttachment;
+use crate::services::files;
 
 /// Maximum allowed size for a job description attachment (25 MiB).
 pub const MAX_JOB_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
@@ -36,29 +37,7 @@ pub fn get_job_description_storage_dir() -> Result<PathBuf> {
 /// `_`, spaces, and parentheses), collapse whitespace, and fall back to
 /// `"job_description"` if empty.
 pub fn sanitize_job_filename(raw: &str) -> String {
-    let base = raw
-        .rsplit(['/', '\\'])
-        .find(|s| !s.is_empty())
-        .unwrap_or(FALLBACK_FILENAME);
-
-    let without_traversal = base.replace("..", "");
-
-    let filtered: String = without_traversal
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && (c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '(' | ')'))
-        })
-        .collect();
-
-    let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim_matches(|c: char| c == '.' || c.is_whitespace());
-
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        FALLBACK_FILENAME.to_string()
-    } else {
-        trimmed.to_string()
-    }
+    files::sanitize_filename(raw, FALLBACK_FILENAME, true)
 }
 
 /// Map a lowercase or mixed-case file extension (with or without leading dot) to a MIME type.
@@ -108,13 +87,7 @@ pub fn is_in_job_description_storage_dir(path: &Path) -> bool {
     let Ok(storage_dir) = get_job_description_storage_dir() else {
         return false;
     };
-    let Ok(canonical_storage) = storage_dir.canonicalize() else {
-        return false;
-    };
-    let Ok(canonical_path) = path.canonicalize() else {
-        return false;
-    };
-    canonical_path.starts_with(&canonical_storage)
+    files::is_in_dir(path, &storage_dir)
 }
 
 /// Copy a local file into managed job description storage and record it in SQLite.

@@ -69,3 +69,23 @@ export async function saveTextFile(opts: SaveTextFileOptions): Promise<boolean> 
   URL.revokeObjectURL(url);
   return true;
 }
+
+/**
+ * Open a Blob in a new browser tab (`inline = true`) or trigger a download
+ * (`inline = false`), revoking the temporary object URL afterward.
+ */
+export function openOrDownloadBlob(blob: Blob, fileName: string, inline: boolean): void {
+  const url = URL.createObjectURL(blob);
+  if (inline) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}

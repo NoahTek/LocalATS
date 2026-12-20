@@ -14,6 +14,7 @@
   let loadingJobs = $state(false);
   let jobsError = $state<string | null>(null);
   let submitting = $state(false);
+  let loadJobsReqId = 0;
 
   const filteredClients = $derived.by(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -31,6 +32,10 @@
     );
   });
 
+  const visibleSelectedJobId = $derived(
+    filteredJobs.some((j) => j.id === selectedJobId) ? selectedJobId : 0
+  );
+
   $effect(() => {
     const modal = ats.submitModal;
     if (!modal) return;
@@ -43,6 +48,7 @@
   });
 
   async function loadJobsForClient(clientId: number, preferredJobId: number | null = null) {
+    const reqId = ++loadJobsReqId;
     if (!clientId) {
       clientJobs = [];
       selectedJobId = 0;
@@ -54,6 +60,7 @@
     jobsError = null;
     try {
       const jobs = await api.listJobs(clientId);
+      if (reqId !== loadJobsReqId) return;
       clientJobs = jobs;
       if (preferredJobId && jobs.some((j) => j.id === preferredJobId)) {
         selectedJobId = preferredJobId;
@@ -61,22 +68,31 @@
         selectedJobId = jobs[0]?.id ?? 0;
       }
     } catch (err) {
+      if (reqId !== loadJobsReqId) return;
       clientJobs = [];
       selectedJobId = 0;
       jobsError = `Failed to load requisitions: ${formatError(err)}`;
     } finally {
-      loadingJobs = false;
+      if (reqId === loadJobsReqId) loadingJobs = false;
     }
   }
 
   async function confirm() {
-    if (!ats.submitModal || !selectedJobId) return;
+    if (!ats.submitModal || !visibleSelectedJobId) return;
     submitting = true;
     try {
       if (ats.submitModal.candidateIds && ats.submitModal.candidateIds.length > 0) {
-        await ats.submitCandidates(ats.submitModal.candidateIds, selectedJobId, selectedRating);
+        await ats.submitCandidates(
+          ats.submitModal.candidateIds,
+          visibleSelectedJobId,
+          selectedRating
+        );
       } else {
-        await ats.submitCandidate(ats.submitModal.candidateId, selectedJobId, selectedRating);
+        await ats.submitCandidate(
+          ats.submitModal.candidateId,
+          visibleSelectedJobId,
+          selectedRating
+        );
       }
     } finally {
       submitting = false;
@@ -116,6 +132,12 @@
             <input
               type="text"
               bind:value={clientSearch}
+              onkeydown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  clientSearch = "";
+                }
+              }}
               placeholder="Search clients..."
               aria-label="Search clients"
               class="w-full rounded-md border border-surface-0 bg-base py-1.5 pr-3 pl-8 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -166,6 +188,12 @@
               <input
                 type="text"
                 bind:value={jobSearch}
+                onkeydown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    jobSearch = "";
+                  }
+                }}
                 placeholder="Search requisitions by title, department, or location..."
                 aria-label="Search requisitions"
                 class="w-full rounded-md border border-surface-0 bg-base py-1.5 pr-3 pl-8 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -259,7 +287,7 @@
         </button>
         <button
           type="button"
-          disabled={!selectedJobId || submitting}
+          disabled={!visibleSelectedJobId || submitting}
           onclick={() => void confirm()}
           class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-green px-4 py-1.5 text-xs font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
         >

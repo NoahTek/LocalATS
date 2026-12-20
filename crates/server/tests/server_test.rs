@@ -991,3 +991,36 @@ async fn test_job_delete_cascades_attachment_file_cleanup() {
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     assert!(!stored_path.exists());
 }
+
+#[tokio::test]
+async fn test_resume_file_endpoint_rejects_path_outside_storage_dir() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    let outside_file = outside_dir.path().join("outside_secret.txt");
+    std::fs::write(&outside_file, b"outside data").expect("write outside file");
+
+    let candidates = db.list_candidate_profiles(None).expect("list candidates");
+    let candidate_id = candidates[0].id;
+    let resume = db
+        .add_resume(
+            candidate_id,
+            "outside_secret.txt",
+            outside_file.to_str().unwrap(),
+            Some(12),
+            Some("outside data"),
+        )
+        .expect("add resume");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/resumes/{}/file", resume.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}

@@ -21,22 +21,31 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-windows:
     if: github.event_name == 'push' || contains(fromJSON('["all", "windows", "nsis", "msi"]'), inputs.target)
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
-
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
           version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -49,27 +58,43 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Determine bundle args
+      - name: Determine bundle args & version override
         id: args
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ inputs.target }}
         run: |
-          if [[ "${{ inputs.target }}" == "nsis" || "${{ inputs.target }}" == "msi" ]]; then
-            echo "value=--bundles ${{ inputs.target }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=" >> "$GITHUB_OUTPUT"
+          BUNDLE_ARGS=""
+          if [[ "$TARGET" == "nsis" || "$TARGET" == "msi" ]]; then
+            BUNDLE_ARGS="--bundles $TARGET"
+          elif [[ "$EVENT_NAME" == "push" && "$REF_NAME" == *-* ]]; then
+            # MSI (WiX) rejects prerelease semver suffixes like -alpha.1
+            BUNDLE_ARGS="--bundles nsis"
           fi
+          echo "value=$BUNDLE_ARGS" >> "$GITHUB_OUTPUT"
+
+          CONFIG_ARG=""
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG_VERSION="${REF_NAME#v}"
+            node -e 'require("fs").writeFileSync("tauri-version-override.json", JSON.stringify({ version: process.argv[1] }))' "$TAG_VERSION"
+            CONFIG_ARG="--config tauri-version-override.json"
+          fi
+          echo "config=$CONFIG_ARG" >> "$GITHUB_OUTPUT"
 
       - name: Build & sign Tauri app
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build ${{ steps.args.outputs.value }}
+        run: pnpm tauri build ${{ steps.args.outputs.value }} ${{ steps.args.outputs.config }}
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
         with:
           name: localats-windows-${{ inputs.target || 'all' }}
+          if-no-files-found: error
           path: |
             target/release/bundle/nsis/*.exe
             target/release/bundle/nsis/*.exe.sig
@@ -79,18 +104,20 @@ jobs:
   build-linux:
     if: (github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target)
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
-
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
           version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -108,27 +135,40 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Determine bundle args
+      - name: Determine bundle args & version override
         id: args
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ inputs.target }}
         run: |
-          if [[ "${{ inputs.target }}" == "deb" || "${{ inputs.target }}" == "rpm" || "${{ inputs.target }}" == "appimage" ]]; then
-            echo "value=--bundles ${{ inputs.target }}" >> "$GITHUB_OUTPUT"
+          if [[ "$TARGET" == "deb" || "$TARGET" == "rpm" || "$TARGET" == "appimage" ]]; then
+            echo "value=--bundles $TARGET" >> "$GITHUB_OUTPUT"
           else
             echo "value=--bundles deb,rpm,appimage" >> "$GITHUB_OUTPUT"
           fi
+
+          CONFIG_ARG=""
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG_VERSION="${REF_NAME#v}"
+            node -e 'require("fs").writeFileSync("tauri-version-override.json", JSON.stringify({ version: process.argv[1] }))' "$TAG_VERSION"
+            CONFIG_ARG="--config tauri-version-override.json"
+          fi
+          echo "config=$CONFIG_ARG" >> "$GITHUB_OUTPUT"
 
       - name: Build & sign Tauri app
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build ${{ steps.args.outputs.value }}
+        run: pnpm tauri build ${{ steps.args.outputs.value }} ${{ steps.args.outputs.config }}
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v7
         with:
           name: localats-linux-${{ inputs.target || 'all' }}
+          if-no-files-found: error
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/deb/*.deb.sig
@@ -169,6 +209,7 @@ jobs:
           VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")
           if [[ "$EVENT_NAME" == "push" ]]; then
             TAG="$REF_NAME"
+            VERSION="${TAG#v}"
           else
             TAG="v${VERSION}"
           fi
@@ -180,46 +221,60 @@ jobs:
 
           generate_git_notes() {
             local prev_tag
+            local log_output
             prev_tag=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || git tag --sort=-creatordate | grep -vxF "$TAG" | head -n1 || true)
             if [[ -n "$prev_tag" ]]; then
               echo "## Changes since ${prev_tag}" > release-notes.md
               echo "" >> release-notes.md
-              git log "${prev_tag}..HEAD" --no-merges --pretty=format:"- %s (%h)" >> release-notes.md
+              log_output=$(git log "${prev_tag}..HEAD" --no-merges --pretty=format:"- %s (%h)")
+              if [[ -n "$log_output" ]]; then
+                printf '%s\n' "$log_output" >> release-notes.md
+              else
+                echo "- No commit changes since ${prev_tag}." >> release-notes.md
+              fi
             else
               echo "## Changes" > release-notes.md
               echo "" >> release-notes.md
-              git log -n 30 --no-merges --pretty=format:"- %s (%h)" >> release-notes.md
+              log_output=$(git log -n 30 --no-merges --pretty=format:"- %s (%h)")
+              if [[ -n "$log_output" ]]; then
+                printf '%s\n' "$log_output" >> release-notes.md
+              else
+                echo "- No commit changes." >> release-notes.md
+              fi
             fi
-            echo "" >> release-notes.md
           }
+
+          # Probe release existence first so we don't generate/clobber notes unnecessarily.
+          RELEASE_EXISTS=false
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            RELEASE_EXISTS=true
+          fi
 
           # RELEASE_NOTES.md is an optional manual override file; release-notes.md is generated from git log.
           NOTES_ARGS=()
-          if [[ "$IS_PRERELEASE" == "true" ]]; then
-            generate_git_notes
-            if [[ -s release-notes.md ]]; then
-              NOTES_ARGS=(--notes-file release-notes.md)
-            else
-              NOTES_ARGS=(--generate-notes)
-            fi
-          elif [[ -s RELEASE_NOTES.md ]]; then
-            NOTES_ARGS=(--notes-file RELEASE_NOTES.md)
-          else
-            generate_git_notes
-            if [[ -s release-notes.md ]]; then
-              NOTES_ARGS=(--notes-file release-notes.md)
-            else
-              NOTES_ARGS=(--generate-notes)
-            fi
-          fi
-
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
+          if [[ "$RELEASE_EXISTS" == "false" ]]; then
             if [[ "$IS_PRERELEASE" == "true" ]]; then
+              generate_git_notes
+              if [[ -s release-notes.md ]]; then
+                NOTES_ARGS=(--notes-file release-notes.md)
+              else
+                NOTES_ARGS=(--generate-notes)
+              fi
               gh release create "$TAG" \
                 --prerelease \
                 --title "LocalATS ${TAG}" \
                 "${NOTES_ARGS[@]}"
             else
+              if [[ -s RELEASE_NOTES.md ]]; then
+                NOTES_ARGS=(--notes-file RELEASE_NOTES.md)
+              else
+                generate_git_notes
+                if [[ -s release-notes.md ]]; then
+                  NOTES_ARGS=(--notes-file release-notes.md)
+                else
+                  NOTES_ARGS=(--generate-notes)
+                fi
+              fi
               gh release create "$TAG" \
                 --draft \
                 --title "LocalATS ${TAG}" \
@@ -227,9 +282,22 @@ jobs:
             fi
           elif [[ "$IS_PRERELEASE" == "false" ]]; then
             gh release download "$TAG" -p "latest.json" -D existing-manifest >/dev/null 2>&1 || true
+            HAS_EXISTING_NOTES=false
+            if [[ -f existing-manifest/latest.json ]]; then
+              if node -e 'try { const p = JSON.parse(require("fs").readFileSync("existing-manifest/latest.json","utf8")); process.exit(p && typeof p.notes === "string" && p.notes.trim() ? 0 : 1); } catch { process.exit(1); }'; then
+                HAS_EXISTING_NOTES=true
+              fi
+            fi
+            if [[ ! -s RELEASE_NOTES.md && "$HAS_EXISTING_NOTES" == "false" ]]; then
+              generate_git_notes
+            fi
           fi
 
           mapfile -t ASSETS < <(find dist-artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.sig" \))
+          if [[ ${#ASSETS[@]} -eq 0 ]]; then
+            echo "::error::No release assets found in dist-artifacts"
+            exit 1
+          fi
 
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
@@ -256,12 +324,18 @@ jobs:
             }
             walk(rootDir);
 
+            function readNonEmpty(filePath) {
+              if (!fs.existsSync(filePath)) return "";
+              return fs.readFileSync(filePath, "utf8").trim();
+            }
+
             let manifest = {
               version,
               notes: "See the assets to download and install this version.",
               pub_date: new Date().toISOString(),
               platforms: {},
             };
+            let existingNotes = "";
             const existingPath = "existing-manifest/latest.json";
             if (fs.existsSync(existingPath)) {
               try {
@@ -270,19 +344,15 @@ jobs:
                   manifest.platforms = { ...prev.platforms };
                 }
                 if (prev && typeof prev.notes === "string" && prev.notes.trim()) {
-                  manifest.notes = prev.notes.trim();
+                  existingNotes = prev.notes.trim();
                 }
               } catch {}
             }
-            for (const candidate of ["RELEASE_NOTES.md", "release-notes.md"]) {
-              if (fs.existsSync(candidate)) {
-                const content = fs.readFileSync(candidate, "utf8").trim();
-                if (content) {
-                  manifest.notes = content;
-                  break;
-                }
-              }
-            }
+            manifest.notes =
+              readNonEmpty("RELEASE_NOTES.md") ||
+              existingNotes ||
+              readNonEmpty("release-notes.md") ||
+              "See the assets to download and install this version.";
             manifest.version = version;
             manifest.pub_date = new Date().toISOString();
 

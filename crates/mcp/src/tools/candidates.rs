@@ -63,8 +63,7 @@ pub async fn get_candidate_details(
 
     state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, candidate_id)
-                .map_err(|e| McpAppError::from(ats::map_ats_err_str(&e)))?
+            let details = ats::get_candidate_details(&db, candidate_id)?
                 .ok_or_else(|| {
                     McpAppError::not_found(format!("Candidate {candidate_id} not found"))
                 })?;
@@ -126,8 +125,7 @@ pub async fn delete_candidate(
 
     state
         .run_blocking(move |db| {
-            ats::delete_candidate(&db, candidate_id)
-                .map_err(|e| McpAppError::from(ats::map_ats_err_str(&e)))?;
+            ats::delete_candidate(&db, candidate_id)?;
             Ok(DeleteCandidateResponse {
                 deleted_candidate_id: candidate_id,
                 status: "deleted".to_string(),

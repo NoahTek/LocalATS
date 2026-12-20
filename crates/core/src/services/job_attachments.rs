@@ -83,14 +83,6 @@ pub fn validate_job_attachment_extension(file_name: &str) -> Result<String> {
     Ok(ext)
 }
 
-/// Return true if `path` canonicalizes to a location inside the managed job description storage directory.
-pub fn is_in_job_description_storage_dir(path: &Path) -> bool {
-    let Ok(storage_dir) = get_job_description_storage_dir() else {
-        return false;
-    };
-    files::is_in_dir(path, &storage_dir)
-}
-
 /// Copy a local file into managed job description storage and record it in SQLite.
 /// If the database insert fails, the copied file is removed before returning the error.
 pub fn attach_job_file_from_path(

@@ -4,7 +4,7 @@ use axum::Json;
 use localats_core::models::{Client, ClientNote, NewClient, UpdateClient};
 use localats_core::services::ats;
 
-use crate::common::{map_ats_err, map_db_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
+use crate::common::{map_db_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
 
 pub(crate) async fn list_clients(
     State(state): State<ServerState>,
@@ -43,7 +43,7 @@ pub(crate) async fn update_client(
     Json(client): Json<UpdateClient>,
 ) -> Result<Json<Client>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_client(&db, client_id, client).map_err(map_ats_err)
+        ats::update_client(&db, client_id, client).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -54,7 +54,7 @@ pub(crate) async fn delete_client(
     AxumPath(client_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_client(&db, client_id).map_err(map_ats_err)
+        ats::delete_client(&db, client_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -78,7 +78,7 @@ pub(crate) async fn add_client_note(
 ) -> Result<Json<ClientNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
         ats::add_client_note(&db, client_id, &body.content, body.pinned.unwrap_or(false))
-            .map_err(map_ats_err)
+            .map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))

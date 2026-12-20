@@ -110,7 +110,7 @@ pub async fn delete_client(
 
     state
         .run_blocking(move |db| {
-            ats::delete_client(&db, client_id).map_err(|e| ats::map_ats_err_str(&e))?;
+            ats::delete_client(&db, client_id)?;
             Ok(DeleteClientResponse {
                 deleted_client_id: client_id,
                 status: "deleted".to_string(),

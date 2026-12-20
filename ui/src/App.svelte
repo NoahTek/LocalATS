@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { FileUp, Loader2, X } from "@lucide/svelte";
   import AddCandidateModal from "./components/AddCandidateModal.svelte";
+  import AuthTokenModal from "./components/AuthTokenModal.svelte";
   import BulkIngestReviewModal from "./components/BulkIngestReviewModal.svelte";
   import CalendarEventModal from "./components/CalendarEventModal.svelte";
   import ClientModal from "./components/ClientModal.svelte";
@@ -189,6 +190,7 @@
   <JobModal />
   <BulkIngestReviewModal />
   <CalendarEventModal />
+  <AuthTokenModal />
 
   {#if ats.ingesting}
     <div

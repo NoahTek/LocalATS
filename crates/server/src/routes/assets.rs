@@ -18,9 +18,10 @@ pub(crate) async fn health() -> impl IntoResponse {
 pub(crate) async fn get_overview_data(
     State(state): State<ServerState>,
 ) -> Result<Json<OverviewData>, ApiError> {
-    let res =
-        run_blocking(&state.db, move |db| ats::get_overview_data(&db).map_err(ApiError::internal))
-            .await?;
+    let res = run_blocking(&state.db, move |db| {
+        ats::get_overview_data(&db).map_err(ApiError::from)
+    })
+    .await?;
     Ok(Json(res))
 }
 
@@ -86,8 +87,9 @@ fn has_static_extension(path: &str) -> bool {
 
 // Keep CSP minimal while supporting the built Vite/Svelte SPA:
 // - `object-src 'self'` allows inline PDF preview via `<object>`/`<embed>` from same-origin `/api/*/file` endpoints.
-// - `'unsafe-inline'` on script/style is required for Svelte/Vite inline styles and hydration snippets.
-const SPA_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+// - `script-src 'self'` has no `'unsafe-inline'` (theme bootstrap lives in `/theme-init.js`).
+// - `'unsafe-inline'` on `style-src` is required for Svelte/Vite dynamic inline styles.
+const SPA_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
     let mime = mime_guess::from_path(path).first_or_octet_stream();

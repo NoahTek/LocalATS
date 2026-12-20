@@ -341,7 +341,7 @@ async fn prompt_screen_candidates(
             let job = ats::get_job(&db, job_id)?;
             let client = ats::get_client(&db, job.client_id)?;
             let notes = ats::list_job_notes(&db, job_id)?;
-            let board = ats::get_job_board(&db, job_id).map_err(|e| ats::map_ats_err_str(&e))?;
+            let board = ats::get_job_board(&db, job_id)?;
 
             let pool_matches = if let Some(ref query) = search_query_for_db {
                 let submitted_ids: HashSet<i64> = board
@@ -501,8 +501,7 @@ async fn prompt_interview_prep(
 
     let ctx = state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, candidate_id)
-                .map_err(|e| ats::map_ats_err_str(&e))?
+            let details = ats::get_candidate_details(&db, candidate_id)?
                 .ok_or_else(|| {
                     McpAppError::not_found(format!("Candidate {candidate_id} not found"))
                 })?;
@@ -750,11 +749,11 @@ async fn prompt_pipeline_digest(
                 None
             };
 
-            let overview = ats::get_overview_data(&db).map_err(|e| ats::map_ats_err_str(&e))?;
+            let overview = ats::get_overview_data(&db)?;
             let jobs: Vec<Job> = overview
                 .jobs
                 .into_iter()
-                .filter(|j| client_id.map_or(true, |cid| j.client_id == cid))
+                .filter(|j| client_id.is_none_or(|cid| j.client_id == cid))
                 .collect();
 
             let now = Utc::now();
@@ -825,7 +824,7 @@ async fn prompt_pipeline_digest(
                 .iter()
                 .filter(|c| c.days_in_stage >= 7)
                 .collect();
-            aging.sort_by(|a, b| b.days_in_stage.cmp(&a.days_in_stage));
+            aging.sort_by_key(|a| std::cmp::Reverse(a.days_in_stage));
             if !aging.is_empty() {
                 let _ = writeln!(text, "- **Aging Candidates (>= 7 days in stage):**");
                 for card in aging.into_iter().take(10) {
@@ -920,7 +919,7 @@ async fn prompt_client_shortlist(
         .run_blocking(move |db| {
             let job = ats::get_job(&db, job_id)?;
             let client = ats::get_client(&db, job.client_id)?;
-            let board = ats::get_job_board(&db, job_id).map_err(|e| ats::map_ats_err_str(&e))?;
+            let board = ats::get_job_board(&db, job_id)?;
 
             let stage_map: HashMap<i64, PipelineStage> =
                 board.stages.into_iter().map(|s| (s.id, s)).collect();

@@ -188,7 +188,7 @@ pub async fn read_resource(
 async fn read_overview(state: &McpState, uri: &str) -> Result<ReadResourceResult, McpAppError> {
     let response = state
         .run_blocking(|db| {
-            let overview = ats::get_overview_data(&db).map_err(|e| ats::map_ats_err_str(&e))?;
+            let overview = ats::get_overview_data(&db)?;
             let open_jobs_with_boards = overview
                 .jobs
                 .iter()
@@ -388,7 +388,7 @@ async fn read_job_board(
     let response = state
         .run_blocking(move |db| {
             let job = ats::get_job(&db, job_id)?;
-            let board = ats::get_job_board(&db, job_id).map_err(|e| ats::map_ats_err_str(&e))?;
+            let board = ats::get_job_board(&db, job_id)?;
             Ok(GetJobBoardResponse {
                 job: JobSummaryDto::from_job(&job, false),
                 stages: board.stages.into_iter().map(Into::into).collect(),
@@ -428,8 +428,7 @@ async fn read_candidate(
 ) -> Result<ReadResourceResult, McpAppError> {
     let response = state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, candidate_id)
-                .map_err(|e| ats::map_ats_err_str(&e))?
+            let details = ats::get_candidate_details(&db, candidate_id)?
                 .ok_or_else(|| {
                     McpAppError::not_found(format!("Candidate {candidate_id} not found"))
                 })?;

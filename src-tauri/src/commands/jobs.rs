@@ -35,22 +35,28 @@ pub async fn update_job(
     job_id: i64,
     job: UpdateJob,
 ) -> Result<Job, String> {
-    run_db(db, move |db| ats::update_job(db, job_id, job)).await
+    run_db(db, move |db| {
+        ats::update_job(db, job_id, job).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn delete_job(db: State<'_, Database>, job_id: i64) -> Result<(), String> {
-    run_db(db, move |db| ats::delete_job(db, job_id)).await
+    run_db(db, move |db| ats::delete_job(db, job_id).map_err(String::from)).await
 }
 
 #[tauri::command]
 pub async fn get_job_board(db: State<'_, Database>, job_id: i64) -> Result<JobBoardData, String> {
-    run_db(db, move |db| ats::get_job_board(db, job_id)).await
+    run_db(db, move |db| {
+        ats::get_job_board(db, job_id).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn get_overview_data(db: State<'_, Database>) -> Result<OverviewData, String> {
-    run_db(db, ats::get_overview_data).await
+    run_db(db, |db| ats::get_overview_data(db).map_err(String::from)).await
 }
 
 #[tauri::command]
@@ -103,7 +109,7 @@ pub async fn add_job_note(
     pinned: Option<bool>,
 ) -> Result<JobNote, String> {
     run_db(db, move |db| {
-        ats::add_job_note(db, job_id, &content, pinned.unwrap_or(false))
+        ats::add_job_note(db, job_id, &content, pinned.unwrap_or(false)).map_err(String::from)
     })
     .await
 }
@@ -156,7 +162,10 @@ pub async fn delete_job_attachment(
     db: State<'_, Database>,
     attachment_id: i64,
 ) -> Result<(), String> {
-    run_db(db, move |db| ats::delete_job_attachment(db, attachment_id)).await
+    run_db(db, move |db| {
+        ats::delete_job_attachment(db, attachment_id).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]

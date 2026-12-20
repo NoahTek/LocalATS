@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const store = new Map<string, string>();
-(globalThis as unknown as { localStorage: Storage }).localStorage = {
+(globalThis as unknown as { sessionStorage: Storage }).sessionStorage = {
   getItem: (k: string) => store.get(k) ?? null,
   setItem: (k: string, v: string) => {
     store.set(k, v);
@@ -17,8 +17,10 @@ const store = new Map<string, string>();
   },
 };
 
-test("api.ts sends stored Bearer token and retries once on 401 prompt", async () => {
+test("api.ts sends stored Bearer token from sessionStorage and falls back to window.prompt on 401", async () => {
   const { api } = await import("../src/lib/api.ts");
+  const { registerAuthTokenPrompt } = await import("../src/lib/api/client.ts");
+  registerAuthTokenPrompt(null);
 
   const calls: Array<{ url: string; auth: string | null }> = [];
   let attempt = 0;
@@ -53,8 +55,9 @@ test("api.ts sends stored Bearer token and retries once on 401 prompt", async ()
   assert.equal(store.get("localats.authToken"), "secret-token-123");
 });
 
-test("apiFetchBlob sends stored Bearer token and retries once on 401 prompt", async () => {
-  const { apiFetchBlob } = await import("../src/lib/api/client.ts");
+test("apiFetchBlob sends stored Bearer token from sessionStorage and retries once on 401 prompt", async () => {
+  const { apiFetchBlob, registerAuthTokenPrompt } = await import("../src/lib/api/client.ts");
+  registerAuthTokenPrompt(null);
 
   const calls: Array<{ url: string; auth: string | null }> = [];
   let attempt = 0;
@@ -89,4 +92,90 @@ test("apiFetchBlob sends stored Bearer token and retries once on 401 prompt", as
   assert.equal(calls[0].auth, "Bearer stale-token");
   assert.equal(calls[1].auth, "Bearer blob-token-456");
   assert.equal(store.get("localats.authToken"), "blob-token-456");
+});
+
+test("registered auth prompt handler is used instead of window.prompt and stores trimmed token in sessionStorage", async () => {
+  const { apiFetch, registerAuthTokenPrompt } = await import("../src/lib/api/client.ts");
+
+  let windowPromptCalled = false;
+  let handlerCalls = 0;
+  let attempt = 0;
+  const calls: Array<{ auth: string | null }> = [];
+
+  (globalThis as unknown as { window: { prompt: () => string } }).window = {
+    prompt: () => {
+      windowPromptCalled = true;
+      return "should-not-be-used";
+    },
+  };
+
+  registerAuthTokenPrompt(async () => {
+    handlerCalls++;
+    return "  modal-token-789  ";
+  });
+
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    _input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    attempt++;
+    const headers = new Headers(init?.headers);
+    calls.push({ auth: headers.get("Authorization") });
+
+    if (attempt === 1) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    store.clear();
+    const res = await apiFetch<{ ok: boolean }>("/api/clients");
+    assert.deepEqual(res, { ok: true });
+    assert.equal(windowPromptCalled, false);
+    assert.equal(handlerCalls, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].auth, null);
+    assert.equal(calls[1].auth, "Bearer modal-token-789");
+    assert.equal(store.get("localats.authToken"), "modal-token-789");
+  } finally {
+    registerAuthTokenPrompt(null);
+  }
+});
+
+test("cancelled custom auth prompt handler does not retry and clears sessionStorage token", async () => {
+  const { apiFetch, registerAuthTokenPrompt } = await import("../src/lib/api/client.ts");
+
+  let handlerCalls = 0;
+  let fetchCalls = 0;
+
+  (globalThis as unknown as { window: { prompt: () => string } }).window = {
+    prompt: () => {
+      throw new Error("window.prompt should not be called");
+    },
+  };
+
+  registerAuthTokenPrompt(async () => {
+    handlerCalls++;
+    return null;
+  });
+
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async () => {
+    fetchCalls++;
+    return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+  }) as typeof fetch;
+
+  try {
+    store.clear();
+    store.set("localats.authToken", "expired-token");
+    await assert.rejects(() => apiFetch("/api/clients"), /Unauthorized/);
+    assert.equal(handlerCalls, 1);
+    assert.equal(fetchCalls, 1);
+    assert.equal(store.has("localats.authToken"), false);
+  } finally {
+    registerAuthTokenPrompt(null);
+  }
 });

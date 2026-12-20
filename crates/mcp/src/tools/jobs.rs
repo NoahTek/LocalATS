@@ -23,7 +23,7 @@ pub async fn get_overview(
 
     state
         .run_blocking(move |db| {
-            let overview = ats::get_overview_data(&db).map_err(|e| ats::map_ats_err_str(&e))?;
+            let overview = ats::get_overview_data(&db)?;
 
             let mut jobs = overview.jobs;
             if let Some(cid) = client_id_filter {
@@ -198,7 +198,7 @@ pub async fn delete_job(
 
     state
         .run_blocking(move |db| {
-            ats::delete_job(&db, job_id).map_err(|e| ats::map_ats_err_str(&e))?;
+            ats::delete_job(&db, job_id)?;
             Ok(DeleteJobResponse {
                 deleted_job_id: job_id,
                 status: "deleted".to_string(),

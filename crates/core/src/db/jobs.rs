@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::models::{
-    EmploymentType, Job, JobAttachment, JobStatus, NewJob, NewPipelineStage, PipelineStage,
+    EmploymentType, Job, JobAttachment, JobStatus, NewJob, PipelineStage,
     PipelineStageTemplate, StageType, UpdateJob, UpdateJobPipeline, UpdatePipelineStageInput,
 };
 
@@ -642,28 +642,5 @@ impl Database {
         tx.commit()?;
         drop(conn);
         self.list_stages_for_job(job_id)
-    }
-
-    pub fn create_stage(&self, stage: &NewPipelineStage) -> Result<PipelineStage> {
-        let conn = self.write_conn();
-        conn.execute(
-            r#"
-            INSERT INTO pipeline_stages (job_id, name, position, stage_type)
-            VALUES (?1, ?2, ?3, ?4)
-            "#,
-            params![
-                stage.job_id,
-                stage.name,
-                stage.position,
-                stage.stage_type.to_string(),
-            ],
-        )?;
-
-        let id = conn.last_insert_rowid();
-        let sql = format!("SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE id = ?1");
-        let mut stmt = conn.prepare(&sql)?;
-        let s = stmt.query_row(params![id], Self::map_pipeline_stage_row)?;
-
-        Ok(s)
     }
 }

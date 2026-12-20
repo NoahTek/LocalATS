@@ -54,14 +54,6 @@ pub struct PipelineStage {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewPipelineStage {
-    pub job_id: i64,
-    pub name: String,
-    pub position: i32,
-    pub stage_type: StageType,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PipelineStageTemplate {
     pub name: String,

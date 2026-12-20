@@ -9,10 +9,6 @@ use crate::dto::{
 use crate::error::McpAppError;
 use crate::state::McpState;
 
-fn map_str_err<T>(res: Result<T, String>) -> Result<T, McpAppError> {
-    res.map_err(|msg| McpAppError::from(ats::map_ats_err_str(&msg)))
-}
-
 fn deleted_note_response(note_id: i64) -> DeleteNoteResponse {
     DeleteNoteResponse {
         deleted_note_id: note_id,
@@ -42,13 +38,13 @@ pub async fn add_candidate_note(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = map_str_err(ats::add_note(
+            let note = ats::add_note(
                 &db,
                 req.candidate_id,
                 req.job_application_id,
                 &req.content,
                 req.pinned.unwrap_or(false),
-            ))?;
+            )?;
             Ok(CandidateNoteDto::from(note))
         })
         .await
@@ -108,12 +104,12 @@ pub async fn add_client_note(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = map_str_err(ats::add_client_note(
+            let note = ats::add_client_note(
                 &db,
                 req.client_id,
                 &req.content,
                 req.pinned.unwrap_or(false),
-            ))?;
+            )?;
             Ok(ClientNoteDto::from(note))
         })
         .await
@@ -172,12 +168,12 @@ pub async fn add_job_note(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = map_str_err(ats::add_job_note(
+            let note = ats::add_job_note(
                 &db,
                 req.job_id,
                 &req.content,
                 req.pinned.unwrap_or(false),
-            ))?;
+            )?;
             Ok(JobNoteDto::from(note))
         })
         .await

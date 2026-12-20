@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{err_str, map_db_err, merge_opt_copy, merge_opt_text, AtsError};
+use super::{map_db_err, merge_opt_copy, merge_opt_text, AtsError};
 use crate::db::Database;
 use crate::models::calendar::deserialize_double_option;
 use crate::models::{
@@ -65,10 +65,10 @@ pub fn search_candidates(
     db: &Database,
     query: &str,
     limit: Option<usize>,
-) -> Result<Vec<CandidateProfile>, String> {
+) -> Result<Vec<CandidateProfile>, AtsError> {
     let clean_query = sanitize_fts_query(query);
     if clean_query.is_empty() {
-        let mut profiles = db.list_candidate_profiles(None).map_err(err_str)?;
+        let mut profiles = db.list_candidate_profiles(None).map_err(map_db_err)?;
         if let Some(lim) = limit {
             profiles.truncate(lim);
         }
@@ -76,27 +76,27 @@ pub fn search_candidates(
     }
 
     db.search_candidates_fts(&clean_query, limit.unwrap_or(50))
-        .map_err(err_str)
+        .map_err(map_db_err)
 }
 
 /// Fetch a candidate's profile, submissions, notes, and attached resumes.
 pub fn get_candidate_details(
     db: &Database,
     candidate_id: i64,
-) -> Result<Option<CandidateDetails>, String> {
-    let Some(profile) = db.get_candidate_profile(candidate_id).map_err(err_str)? else {
+) -> Result<Option<CandidateDetails>, AtsError> {
+    let Some(profile) = db.get_candidate_profile(candidate_id).map_err(map_db_err)? else {
         return Ok(None);
     };
 
     let submissions = db
         .list_submissions_for_candidate(candidate_id)
-        .map_err(err_str)?;
+        .map_err(map_db_err)?;
     let notes = db
         .list_notes_for_candidate(candidate_id)
-        .map_err(err_str)?;
+        .map_err(map_db_err)?;
     let resumes = db
         .list_resumes_for_candidate(candidate_id)
-        .map_err(err_str)?;
+        .map_err(map_db_err)?;
 
     Ok(Some(CandidateDetails {
         profile,
@@ -111,35 +111,42 @@ pub fn update_candidate(
     db: &Database,
     candidate_id: i64,
     mut profile: UpdateCandidateProfile,
-) -> Result<CandidateProfile, String> {
+) -> Result<CandidateProfile, AtsError> {
     profile.first_name = profile.first_name.trim().to_string();
     profile.last_name = profile.last_name.trim().to_string();
     if profile.first_name.is_empty() {
-        return Err("First name cannot be empty.".to_string());
+        return Err(AtsError::Validation(
+            "First name cannot be empty.".to_string(),
+        ));
     }
     if let Some(status) = profile.status.take() {
         let trimmed = status.trim().to_ascii_lowercase();
         if !trimmed.is_empty() {
             if !matches!(trimmed.as_str(), "active" | "archived") {
-                return Err(format!("Invalid candidate status: {status}"));
+                return Err(AtsError::Validation(format!(
+                    "Invalid candidate status: {status}"
+                )));
             }
             profile.status = Some(trimmed);
         }
     }
     db.update_candidate_profile(candidate_id, &profile)
-        .map_err(err_str)
+        .map_err(map_db_err)
 }
 
 /// Delete a candidate profile and clean up any managed resume files on disk.
-pub fn delete_candidate(db: &Database, candidate_id: i64) -> Result<(), String> {
-    let paths = db.delete_candidate_profile(candidate_id).map_err(err_str)?;
+pub fn delete_candidate(db: &Database, candidate_id: i64) -> Result<(), AtsError> {
+    let paths = db
+        .delete_candidate_profile(candidate_id)
+        .map_err(map_db_err)?;
     resume::delete_stored_resume_files(&paths);
     Ok(())
 }
 
 /// Delete a job application (undo/remove a candidate's submission).
-pub fn delete_job_application(db: &Database, application_id: i64) -> Result<(), String> {
-    db.delete_job_application(application_id).map_err(err_str)
+pub fn delete_job_application(db: &Database, application_id: i64) -> Result<(), AtsError> {
+    db.delete_job_application(application_id)
+        .map_err(map_db_err)
 }
 
 /// Partially update a candidate profile, preserving omitted fields and clearing `Some(None)` nullable fields.

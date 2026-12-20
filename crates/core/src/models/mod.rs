@@ -12,8 +12,8 @@ pub use calendar::{
 pub use client::{Client, ClientNote, NewClient, UpdateClient};
 pub use job::{Job, JobAttachment, JobNote, NewJob, UpdateJob, EmploymentType, JobStatus};
 pub use pipeline::{
-    NewPipelineStage, PipelineStage, PipelineStageTemplate, StageDeleteMigration, StageType,
-    UpdateJobPipeline, UpdatePipelineStageInput,
+    PipelineStage, PipelineStageTemplate, StageDeleteMigration, StageType, UpdateJobPipeline,
+    UpdatePipelineStageInput,
 };
 pub use candidate::{
     CandidateProfile, NewCandidateProfile, UpdateCandidateProfile,

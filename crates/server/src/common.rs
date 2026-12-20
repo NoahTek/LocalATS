@@ -185,10 +185,6 @@ impl Drop for TempDirGuard {
     }
 }
 
-pub(crate) fn map_ats_err(msg: String) -> ApiError {
-    ats::map_ats_err_str(&msg).into()
-}
-
 pub(crate) fn map_db_err(err: anyhow::Error) -> ApiError {
     ats::map_db_err(err).into()
 }
@@ -422,23 +418,23 @@ pub(crate) async fn security_guard(
     State(state): State<ServerState>,
     req: Request,
     next: Next,
-) -> Result<Response, Response> {
+) -> Response {
     let headers = req.headers();
 
     if state.loopback_only {
         let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
-            return Err(auth_error_response(
+            return auth_error_response(
                 StatusCode::FORBIDDEN,
                 "Missing or invalid Host header",
                 false,
-            ));
+            );
         };
         if !is_loopback_host(host) {
-            return Err(auth_error_response(
+            return auth_error_response(
                 StatusCode::FORBIDDEN,
                 "Forbidden Host header",
                 false,
-            ));
+            );
         }
 
         if let Some(origin_val) = headers.get(header::ORIGIN) {
@@ -448,11 +444,11 @@ pub(crate) async fn security_guard(
                 .map(is_loopback_origin)
                 .unwrap_or(false);
             if !valid {
-                return Err(auth_error_response(
+                return auth_error_response(
                     StatusCode::FORBIDDEN,
                     "Forbidden Origin header",
                     false,
-                ));
+                );
             }
         }
     }
@@ -465,13 +461,13 @@ pub(crate) async fn security_guard(
             .map(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
             .unwrap_or(false);
         if !authorized {
-            return Err(auth_error_response(
+            return auth_error_response(
                 StatusCode::UNAUTHORIZED,
                 "Unauthorized",
                 true,
-            ));
+            );
         }
     }
 
-    Ok(next.run(req).await)
+    next.run(req).await
 }

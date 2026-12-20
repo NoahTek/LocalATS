@@ -102,6 +102,14 @@ fn update_existing_from_commit_item(
     db.update_candidate_profile(existing.id, &update)
 }
 
+struct AttachResumeInput<'a> {
+    safe_file_name: &'a str,
+    target_path_str: &'a str,
+    file_size: Option<i64>,
+    raw_text: &'a str,
+    job_id: Option<i64>,
+}
+
 fn update_existing_and_attach_resume(
     db: &Database,
     existing: &CandidateProfile,
@@ -109,19 +117,15 @@ fn update_existing_and_attach_resume(
     email: &str,
     source_str: &str,
     clean_tags: Option<String>,
-    safe_file_name: &str,
-    target_path_str: &str,
-    file_size: Option<i64>,
-    raw_text: &str,
-    job_id: Option<i64>,
+    attach: AttachResumeInput<'_>,
 ) -> Result<(CandidateProfile, CandidateResume, bool, Option<String>)> {
     let profile = update_existing_from_commit_item(db, existing, item, email, source_str, clean_tags)?;
     let mut resume = db.add_resume(
         profile.id,
-        safe_file_name,
-        target_path_str,
-        file_size,
-        Some(raw_text),
+        attach.safe_file_name,
+        attach.target_path_str,
+        attach.file_size,
+        Some(attach.raw_text),
     )?;
     if let Some(ref method) = item.parse_method {
         if let Err(err) = db.update_resume_parse_method(resume.id, method) {
@@ -135,7 +139,7 @@ fn update_existing_and_attach_resume(
 
     let mut did_submit = false;
     let mut submit_error = None;
-    if let Some(jid) = job_id {
+    if let Some(jid) = attach.job_id {
         match db.submit_candidate_to_job(&NewJobApplication {
             job_id: jid,
             candidate_profile_id: profile.id,
@@ -312,11 +316,13 @@ pub fn commit_reviewed_resumes_checked(
                 email,
                 &source_str,
                 clean_tags.clone(),
-                &safe_file_name,
-                target_path_str,
-                file_size,
-                &raw_text,
-                job_id,
+                AttachResumeInput {
+                    safe_file_name: &safe_file_name,
+                    target_path_str,
+                    file_size,
+                    raw_text: &raw_text,
+                    job_id,
+                },
             ) {
                 Ok((profile, resume, did_submit, submit_err)) => {
                     updated += 1;
@@ -406,11 +412,13 @@ pub fn commit_reviewed_resumes_checked(
                                 email,
                                 &source_str,
                                 clean_tags.clone(),
-                                &safe_file_name,
-                                target_path_str,
-                                file_size,
-                                &raw_text,
-                                job_id,
+                                AttachResumeInput {
+                                    safe_file_name: &safe_file_name,
+                                    target_path_str,
+                                    file_size,
+                                    raw_text: &raw_text,
+                                    job_id,
+                                },
                             ) {
                                 Ok((profile, resume, did_submit, submit_err)) => {
                                     updated += 1;

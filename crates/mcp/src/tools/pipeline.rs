@@ -20,7 +20,7 @@ pub async fn get_job_board(
     state
         .run_blocking(move |db| {
             let job = ats::get_job(&db, job_id)?;
-            let board = ats::get_job_board(&db, job_id).map_err(|e| ats::map_ats_err_str(&e))?;
+            let board = ats::get_job_board(&db, job_id)?;
             Ok(GetJobBoardResponse {
                 job: JobSummaryDto::from_job(&job, false),
                 stages: board.stages.into_iter().map(Into::into).collect(),
@@ -135,8 +135,7 @@ pub async fn delete_job_application(
 
     state
         .run_blocking(move |db| {
-            ats::delete_job_application(&db, application_id)
-                .map_err(|e| ats::map_ats_err_str(&e))?;
+            ats::delete_job_application(&db, application_id)?;
             Ok(DeleteApplicationResponse {
                 deleted_application_id: application_id,
                 status: "deleted".to_string(),

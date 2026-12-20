@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{err_str, map_db_err, merge_opt_copy, merge_opt_text, AtsError};
+use super::{map_db_err, merge_opt_copy, merge_opt_text, AtsError};
 use crate::db::Database;
 use crate::models::calendar::deserialize_double_option;
 use crate::models::{
@@ -46,18 +46,18 @@ pub struct OverviewData {
 }
 
 /// Fetch a job's board stages and cards, returning an error if the job does not exist.
-pub fn get_job_board(db: &Database, job_id: i64) -> Result<JobBoardData, String> {
-    if db.get_job(job_id).map_err(err_str)?.is_none() {
-        return Err(format!("Job {job_id} not found"));
+pub fn get_job_board(db: &Database, job_id: i64) -> Result<JobBoardData, AtsError> {
+    if db.get_job(job_id).map_err(map_db_err)?.is_none() {
+        return Err(AtsError::NotFound(format!("Job {job_id} not found")));
     }
-    let stages = db.list_stages_for_job(job_id).map_err(err_str)?;
-    let cards = db.list_board_cards_for_job(job_id).map_err(err_str)?;
+    let stages = db.list_stages_for_job(job_id).map_err(map_db_err)?;
+    let cards = db.list_board_cards_for_job(job_id).map_err(map_db_err)?;
     Ok(JobBoardData { stages, cards })
 }
 
 /// Fetch all jobs and board data for up to 24 open jobs in a batched query.
-pub fn get_overview_data(db: &Database) -> Result<OverviewData, String> {
-    let jobs = db.list_jobs(None).map_err(err_str)?;
+pub fn get_overview_data(db: &Database) -> Result<OverviewData, AtsError> {
+    let jobs = db.list_jobs(None).map_err(map_db_err)?;
     let open_job_ids: Vec<i64> = jobs
         .iter()
         .filter(|j| j.status == JobStatus::Open)
@@ -65,10 +65,10 @@ pub fn get_overview_data(db: &Database) -> Result<OverviewData, String> {
         .map(|j| j.id)
         .collect();
 
-    let mut stages_by_job = db.list_stages_for_jobs(&open_job_ids).map_err(err_str)?;
+    let mut stages_by_job = db.list_stages_for_jobs(&open_job_ids).map_err(map_db_err)?;
     let mut cards_by_job = db
         .list_board_cards_for_jobs(&open_job_ids)
-        .map_err(err_str)?;
+        .map_err(map_db_err)?;
 
     let mut boards = HashMap::with_capacity(open_job_ids.len());
     for job_id in open_job_ids {
@@ -84,10 +84,12 @@ pub fn get_overview_data(db: &Database) -> Result<OverviewData, String> {
 }
 
 /// Normalize and update a job requisition.
-pub fn update_job(db: &Database, job_id: i64, mut job: UpdateJob) -> Result<Job, String> {
+pub fn update_job(db: &Database, job_id: i64, mut job: UpdateJob) -> Result<Job, AtsError> {
     job.title = job.title.trim().to_string();
     if job.title.is_empty() {
-        return Err("Job title cannot be empty.".to_string());
+        return Err(AtsError::Validation(
+            "Job title cannot be empty.".to_string(),
+        ));
     }
     job.currency = job
         .currency
@@ -95,19 +97,21 @@ pub fn update_job(db: &Database, job_id: i64, mut job: UpdateJob) -> Result<Job,
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    db.update_job(job_id, &job).map_err(err_str)
+    db.update_job(job_id, &job).map_err(map_db_err)
 }
 
 /// Delete a job requisition, cascade-delete its stages and applications, and clean up managed job description files.
-pub fn delete_job(db: &Database, job_id: i64) -> Result<(), String> {
-    let paths = db.delete_job(job_id).map_err(err_str)?;
+pub fn delete_job(db: &Database, job_id: i64) -> Result<(), AtsError> {
+    let paths = db.delete_job(job_id).map_err(map_db_err)?;
     job_attachments::delete_stored_job_files(&paths);
     Ok(())
 }
 
 /// Delete a single job attachment and clean up its managed file on disk.
-pub fn delete_job_attachment(db: &Database, attachment_id: i64) -> Result<(), String> {
-    let path = db.delete_job_attachment(attachment_id).map_err(err_str)?;
+pub fn delete_job_attachment(db: &Database, attachment_id: i64) -> Result<(), AtsError> {
+    let path = db
+        .delete_job_attachment(attachment_id)
+        .map_err(map_db_err)?;
     job_attachments::delete_stored_job_files(&[path]);
     Ok(())
 }

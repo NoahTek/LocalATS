@@ -14,7 +14,7 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::common::{
-    acquire_heavy_work_permit, map_ats_err, map_db_err, run_blocking, serve_managed_file, ApiError,
+    acquire_heavy_work_permit, map_db_err, run_blocking, serve_managed_file, ApiError,
     ClientJobNoteBody, ServerState, TempDirGuard,
 };
 
@@ -62,7 +62,7 @@ pub(crate) async fn update_job(
     Json(job): Json<UpdateJob>,
 ) -> Result<Json<Job>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_job(&db, job_id, job).map_err(map_ats_err)
+        ats::update_job(&db, job_id, job).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -73,7 +73,7 @@ pub(crate) async fn delete_job(
     AxumPath(job_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_job(&db, job_id).map_err(map_ats_err)
+        ats::delete_job(&db, job_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -84,7 +84,7 @@ pub(crate) async fn get_job_board(
     AxumPath(job_id): AxumPath<i64>,
 ) -> Result<Json<JobBoardData>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::get_job_board(&db, job_id).map_err(map_ats_err)
+        ats::get_job_board(&db, job_id).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -120,7 +120,7 @@ pub(crate) async fn add_job_note(
 ) -> Result<Json<JobNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
         ats::add_job_note(&db, job_id, &body.content, body.pinned.unwrap_or(false))
-            .map_err(map_ats_err)
+            .map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -267,7 +267,7 @@ pub(crate) async fn delete_job_attachment(
     AxumPath(attachment_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_job_attachment(&db, attachment_id).map_err(map_ats_err)
+        ats::delete_job_attachment(&db, attachment_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

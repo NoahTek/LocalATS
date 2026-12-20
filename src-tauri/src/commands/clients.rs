@@ -26,12 +26,18 @@ pub async fn update_client(
     client_id: i64,
     client: UpdateClient,
 ) -> Result<Client, String> {
-    run_db(db, move |db| ats::update_client(db, client_id, client)).await
+    run_db(db, move |db| {
+        ats::update_client(db, client_id, client).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn delete_client(db: State<'_, Database>, client_id: i64) -> Result<(), String> {
-    run_db(db, move |db| ats::delete_client(db, client_id)).await
+    run_db(db, move |db| {
+        ats::delete_client(db, client_id).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -51,6 +57,7 @@ pub async fn add_client_note(
 ) -> Result<ClientNote, String> {
     run_db(db, move |db| {
         ats::add_client_note(db, client_id, &content, pinned.unwrap_or(false))
+            .map_err(String::from)
     })
     .await
 }

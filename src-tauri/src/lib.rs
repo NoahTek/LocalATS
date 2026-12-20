@@ -70,7 +70,6 @@ pub fn run() {
             commands::attach_job_file,
             commands::delete_job_attachment,
             commands::open_job_attachment_external,
-            commands::ingest_resumes,
             commands::preview_ingest_resumes,
             commands::reparse_staged_resume,
             commands::reparse_candidate_resume,

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::{err_str, get_candidate_details, map_db_err, AtsError, CandidateDetails};
+use super::{get_candidate_details, map_db_err, AtsError, CandidateDetails};
 use crate::db::Database;
 use crate::models::{CandidateProfile, CandidateResume};
 use crate::services::resume::{
@@ -22,8 +22,8 @@ pub struct IngestBatchResult {
 }
 
 /// Delete a single candidate resume and clean up its managed file on disk.
-pub fn delete_candidate_resume(db: &Database, resume_id: i64) -> Result<(), String> {
-    let path = db.delete_candidate_resume(resume_id).map_err(err_str)?;
+pub fn delete_candidate_resume(db: &Database, resume_id: i64) -> Result<(), AtsError> {
+    let path = db.delete_candidate_resume(resume_id).map_err(map_db_err)?;
     resume::delete_stored_resume_files(&[path]);
     Ok(())
 }
@@ -35,8 +35,7 @@ pub fn update_candidate_resume_text(
     resume_id: i64,
     raw_text: &str,
 ) -> Result<CandidateDetails, AtsError> {
-    let details = get_candidate_details(db, candidate_id)
-        .map_err(AtsError::Internal)?
+    let details = get_candidate_details(db, candidate_id)?
         .ok_or_else(|| AtsError::NotFound("Candidate not found".to_string()))?;
     if !details.resumes.iter().any(|r| r.id == resume_id) {
         return Err(AtsError::NotFound(
@@ -45,10 +44,9 @@ pub fn update_candidate_resume_text(
     }
 
     db.update_resume_raw_text(resume_id, raw_text, "manual")
-        .map_err(|e| AtsError::Validation(err_str(e)))?;
+        .map_err(|e| AtsError::Validation(format!("{e:#}")))?;
 
-    get_candidate_details(db, candidate_id)
-        .map_err(AtsError::Internal)?
+    get_candidate_details(db, candidate_id)?
         .ok_or_else(|| AtsError::NotFound("Candidate not found".to_string()))
 }
 

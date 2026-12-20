@@ -98,7 +98,7 @@ pub fn validate_resume_chars(
     default: usize,
 ) -> Result<usize, McpAppError> {
     let val = max_chars.unwrap_or(default);
-    if val < MIN_RESUME_CHARS || val > MAX_RESUME_CHARS_CAP {
+    if !(MIN_RESUME_CHARS..=MAX_RESUME_CHARS_CAP).contains(&val) {
         return Err(McpAppError::validation(format!(
             "Invalid character cap {val}: must be between {MIN_RESUME_CHARS} and {MAX_RESUME_CHARS_CAP}."
         )));
@@ -1484,11 +1484,25 @@ pub struct DeleteCandidateRequest {
     pub confirm: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteCandidateResponse {
-    pub deleted_candidate_id: i64,
-    pub status: String,
+macro_rules! define_delete_response {
+    ($name:ident, $id_field:ident) => {
+        #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+        pub struct $name {
+            pub $id_field: i64,
+            pub status: String,
+        }
+    };
 }
+
+define_delete_response!(DeleteCandidateResponse, deleted_candidate_id);
+define_delete_response!(DeleteResumeResponse, deleted_resume_id);
+define_delete_response!(DeleteClientResponse, deleted_client_id);
+define_delete_response!(DeleteJobResponse, deleted_job_id);
+define_delete_response!(DeleteApplicationResponse, deleted_application_id);
+define_delete_response!(DeleteNoteResponse, deleted_note_id);
+define_delete_response!(DeleteSourceResponse, deleted_source_id);
+define_delete_response!(DeleteTagResponse, deleted_tag_id);
+define_delete_response!(DeleteCalendarEventResponse, deleted_event_id);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1834,12 +1848,6 @@ pub struct DeleteCandidateResumeRequest {
     pub resume_id: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteResumeResponse {
-    pub deleted_resume_id: i64,
-    pub status: String,
-}
-
 // ─────────────────────────────────────────────────────────────
 // Domain 3: Clients & Jobs
 // ─────────────────────────────────────────────────────────────
@@ -1953,12 +1961,6 @@ pub struct DeleteClientRequest {
         description = "Must be true to confirm cascading deletion of all jobs, stages, applications, notes, and events for this client."
     )]
     pub confirm: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteClientResponse {
-    pub deleted_client_id: i64,
-    pub status: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -2111,12 +2113,6 @@ pub struct DeleteJobRequest {
     pub confirm: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteJobResponse {
-    pub deleted_job_id: i64,
-    pub status: String,
-}
-
 // ─────────────────────────────────────────────────────────────
 // Domain 4: Pipeline & Applications
 // ─────────────────────────────────────────────────────────────
@@ -2260,12 +2256,6 @@ pub struct DeleteJobApplicationRequest {
     pub application_id: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteApplicationResponse {
-    pub deleted_application_id: i64,
-    pub status: String,
-}
-
 // ─────────────────────────────────────────────────────────────
 // Domain 5: Notes
 // ─────────────────────────────────────────────────────────────
@@ -2365,12 +2355,6 @@ pub struct DeleteNoteRequest {
     pub note_id: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteNoteResponse {
-    pub deleted_note_id: i64,
-    pub status: String,
-}
-
 // ─────────────────────────────────────────────────────────────
 // Domain 6: Taxonomy, Sources, Tags & Skill Aliases
 // ─────────────────────────────────────────────────────────────
@@ -2400,12 +2384,6 @@ pub struct DeleteSourceRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteSourceResponse {
-    pub deleted_source_id: i64,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ListTagsResponse {
     pub tags: Vec<TagRecordDto>,
 }
@@ -2427,12 +2405,6 @@ pub struct UpdateTagRequest {
 #[serde(deny_unknown_fields)]
 pub struct DeleteTagRequest {
     pub tag_id: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteTagResponse {
-    pub deleted_tag_id: i64,
-    pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2637,12 +2609,6 @@ impl TryFrom<UpdateCalendarEventRequest> for PatchCalendarEvent {
 #[serde(deny_unknown_fields)]
 pub struct DeleteCalendarEventRequest {
     pub event_id: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DeleteCalendarEventResponse {
-    pub deleted_event_id: i64,
-    pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

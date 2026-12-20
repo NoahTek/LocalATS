@@ -27,7 +27,10 @@ pub async fn search_candidates(
     limit: Option<usize>,
 ) -> Result<Vec<CandidateProfile>, String> {
     let limit = limit.map(|l| l.clamp(1, 500));
-    run_db(db, move |db| ats::search_candidates(db, &query, limit)).await
+    run_db(db, move |db| {
+        ats::search_candidates(db, &query, limit).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -68,12 +71,18 @@ pub async fn update_candidate(
     candidate_id: i64,
     profile: UpdateCandidateProfile,
 ) -> Result<CandidateProfile, String> {
-    run_db(db, move |db| ats::update_candidate(db, candidate_id, profile)).await
+    run_db(db, move |db| {
+        ats::update_candidate(db, candidate_id, profile).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn delete_candidate(db: State<'_, Database>, candidate_id: i64) -> Result<(), String> {
-    run_db(db, move |db| ats::delete_candidate(db, candidate_id)).await
+    run_db(db, move |db| {
+        ats::delete_candidate(db, candidate_id).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -112,7 +121,10 @@ pub async fn delete_job_application(
     db: State<'_, Database>,
     application_id: i64,
 ) -> Result<(), String> {
-    run_db(db, move |db| ats::delete_job_application(db, application_id)).await
+    run_db(db, move |db| {
+        ats::delete_job_application(db, application_id).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -120,7 +132,10 @@ pub async fn delete_candidate_resume(
     db: State<'_, Database>,
     resume_id: i64,
 ) -> Result<(), String> {
-    run_db(db, move |db| ats::delete_candidate_resume(db, resume_id)).await
+    run_db(db, move |db| {
+        ats::delete_candidate_resume(db, resume_id).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -225,7 +240,10 @@ pub async fn get_candidate_details(
     db: State<'_, Database>,
     candidate_id: i64,
 ) -> Result<Option<CandidateDetails>, String> {
-    run_db(db, move |db| ats::get_candidate_details(db, candidate_id)).await
+    run_db(db, move |db| {
+        ats::get_candidate_details(db, candidate_id).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -244,6 +262,7 @@ pub async fn add_note(
             &content,
             pinned.unwrap_or(false),
         )
+        .map_err(String::from)
     })
     .await
 }

@@ -14,8 +14,8 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::common::{
-    acquire_heavy_work_permit, map_ats_err, map_db_err, run_blocking, run_heavy_blocking,
-    serve_managed_file, ApiError, ServerState, TempDirGuard,
+    acquire_heavy_work_permit, map_db_err, run_blocking, run_heavy_blocking, serve_managed_file,
+    ApiError, ServerState, TempDirGuard,
 };
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
@@ -129,7 +129,7 @@ pub(crate) async fn delete_candidate_resume(
     AxumPath(resume_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_candidate_resume(&db, resume_id).map_err(map_ats_err)
+        ats::delete_candidate_resume(&db, resume_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

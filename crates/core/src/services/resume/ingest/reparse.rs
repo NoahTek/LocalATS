@@ -88,8 +88,7 @@ pub fn reparse_candidate_resume(
     resume_id: i64,
     ocr_engine: &str,
 ) -> Result<crate::services::ats::CandidateDetails> {
-    let details = crate::services::ats::get_candidate_details(db, candidate_id)
-        .map_err(anyhow::Error::msg)?
+    let details = crate::services::ats::get_candidate_details(db, candidate_id)?
         .ok_or_else(|| anyhow::anyhow!("Candidate not found"))?;
     let target_resume = details
         .resumes
@@ -204,8 +203,7 @@ pub fn reparse_candidate_resume(
         delete_stored_resume_files(&[old_path]);
     }
 
-    crate::services::ats::get_candidate_details(db, candidate_id)
-        .map_err(anyhow::Error::msg)?
+    crate::services::ats::get_candidate_details(db, candidate_id)?
         .ok_or_else(|| anyhow::anyhow!("Candidate not found"))
 }
 

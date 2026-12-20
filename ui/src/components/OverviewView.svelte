@@ -202,6 +202,7 @@
       {draftJobsCount}
       totalJobsCount={allJobs.length}
       {totalActivePipeline}
+      totalCandidatesCount={talentSource.length}
       {unsubmittedCount}
     />
 

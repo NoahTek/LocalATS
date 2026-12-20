@@ -707,7 +707,8 @@ impl Database {
 
         // Compute diffs outside any database lock
         let taxonomy = SkillTaxonomy::global();
-        let mut diffs: Vec<(i64, Option<String>, Option<String>, Option<String>)> = Vec::new();
+        type RetagCandidateDiff = (i64, Option<String>, Option<String>, Option<String>);
+        let mut diffs: Vec<RetagCandidateDiff> = Vec::new();
 
         for (cid, existing_tags, existing_title, existing_company, raw_text) in rows {
             let mut merged = Vec::new();
@@ -958,14 +959,17 @@ impl Database {
 
     fn patch_simple_note_tx<E>(
         &self,
-        table: &str,
-        fk_col: &str,
+        target: SimpleNoteTarget<'_>,
         note_id: i64,
         content: Option<&str>,
         pinned: Option<bool>,
-        not_found_label: &str,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<(i64, i64, String, bool, chrono::DateTime<chrono::Utc>), E> {
+        let SimpleNoteTarget {
+            table,
+            fk_col,
+            not_found_label,
+        } = target;
         let mut conn = self.write_conn();
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let select_existing_sql =
@@ -1005,12 +1009,14 @@ impl Database {
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<ClientNote, E> {
         let (id, client_id, content, pinned, created_at) = self.patch_simple_note_tx(
-            "client_notes",
-            "client_id",
+            SimpleNoteTarget {
+                table: "client_notes",
+                fk_col: "client_id",
+                not_found_label: "Note",
+            },
             note_id,
             content,
             pinned,
-            "Note",
             map_err,
         )?;
         Ok(ClientNote {
@@ -1030,12 +1036,14 @@ impl Database {
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<JobNote, E> {
         let (id, job_id, content, pinned, created_at) = self.patch_simple_note_tx(
-            "job_notes",
-            "job_id",
+            SimpleNoteTarget {
+                table: "job_notes",
+                fk_col: "job_id",
+                not_found_label: "Note",
+            },
             note_id,
             content,
             pinned,
-            "Note",
             map_err,
         )?;
         Ok(JobNote {
@@ -1055,12 +1063,14 @@ impl Database {
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<EventNote, E> {
         let (id, calendar_event_id, content, pinned, created_at) = self.patch_simple_note_tx(
-            "event_notes",
-            "calendar_event_id",
+            SimpleNoteTarget {
+                table: "event_notes",
+                fk_col: "calendar_event_id",
+                not_found_label: "Event note",
+            },
             note_id,
             content,
             pinned,
-            "Event note",
             map_err,
         )?;
         Ok(EventNote {
@@ -1071,6 +1081,12 @@ impl Database {
             created_at,
         })
     }
+}
+
+struct SimpleNoteTarget<'a> {
+    table: &'a str,
+    fk_col: &'a str,
+    not_found_label: &'a str,
 }
 
 #[cfg(test)]

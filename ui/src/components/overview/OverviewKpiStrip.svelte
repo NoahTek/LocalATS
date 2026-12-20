@@ -7,6 +7,7 @@
     draftJobsCount: number;
     totalJobsCount: number;
     totalActivePipeline: number;
+    totalCandidatesCount: number;
     unsubmittedCount: number;
   }
 
@@ -15,6 +16,7 @@
     draftJobsCount,
     totalJobsCount,
     totalActivePipeline,
+    totalCandidatesCount,
     unsubmittedCount,
   }: Props = $props();
 </script>
@@ -59,7 +61,7 @@
       <span>Talent Pool</span>
       <Users class="size-3.5 text-green" />
     </div>
-    <div class="mt-1.5 text-2xl font-bold text-text">{ats.talentPool.length}</div>
+    <div class="mt-1.5 text-2xl font-bold text-text">{totalCandidatesCount}</div>
     <div class="mt-1 text-[0.6875rem] text-overlay-0">
       {unsubmittedCount} unsubmitted
     </div>

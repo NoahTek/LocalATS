@@ -642,20 +642,18 @@ fn unauthorized_response() -> Response {
     resp
 }
 
-fn extract_singleton_header<'a>(
-    headers: &'a axum::http::HeaderMap,
+fn extract_singleton_header(
+    headers: &axum::http::HeaderMap,
     name: header::HeaderName,
-) -> Result<Option<&'a str>, Response> {
+) -> Result<Option<&str>, StatusCode> {
     let mut values = headers.get_all(name).iter();
     let Some(first) = values.next() else {
         return Ok(None);
     };
     if values.next().is_some() {
-        return Err(StatusCode::FORBIDDEN.into_response());
+        return Err(StatusCode::FORBIDDEN);
     }
-    let value = first
-        .to_str()
-        .map_err(|_| StatusCode::FORBIDDEN.into_response())?;
+    let value = first.to_str().map_err(|_| StatusCode::FORBIDDEN)?;
     Ok(Some(value))
 }
 
@@ -663,42 +661,57 @@ async fn security_guard(
     State(state): State<HttpSecurityState>,
     req: Request,
     next: Next,
-) -> Result<Response, Response> {
+) -> Response {
     let headers = req.headers();
 
     if !state.effective_allowed_hosts.is_empty() {
-        let host = extract_singleton_header(headers, header::HOST)?
-            .ok_or_else(|| StatusCode::FORBIDDEN.into_response())?;
+        let host = match extract_singleton_header(headers, header::HOST) {
+            Ok(Some(h)) => h,
+            Ok(None) | Err(_) => return StatusCode::FORBIDDEN.into_response(),
+        };
         if !host_matches_allowed(host, &state.effective_allowed_hosts) {
-            return Err(StatusCode::FORBIDDEN.into_response());
+            return StatusCode::FORBIDDEN.into_response();
         }
 
-        if let Some(origin) = extract_singleton_header(headers, header::ORIGIN)? {
+        let origin = match extract_singleton_header(headers, header::ORIGIN) {
+            Ok(o) => o,
+            Err(status) => return status.into_response(),
+        };
+        if let Some(origin) = origin {
             let valid = extract_origin_host(origin)
                 .as_deref()
                 .map(|origin_host| host_matches_allowed(origin_host, &state.effective_allowed_hosts))
                 .unwrap_or(false);
             if !valid {
-                return Err(StatusCode::FORBIDDEN.into_response());
+                return StatusCode::FORBIDDEN.into_response();
             }
         }
-    } else if let Some(origin) = extract_singleton_header(headers, header::ORIGIN)? {
-        let origin_host =
-            extract_origin_host(origin).ok_or_else(|| StatusCode::FORBIDDEN.into_response())?;
-        let host = extract_singleton_header(headers, header::HOST)?
-            .ok_or_else(|| StatusCode::FORBIDDEN.into_response())?;
-        if !origin_matches_host(&origin_host, host) {
-            return Err(StatusCode::FORBIDDEN.into_response());
+    } else {
+        let origin = match extract_singleton_header(headers, header::ORIGIN) {
+            Ok(o) => o,
+            Err(status) => return status.into_response(),
+        };
+        if let Some(origin) = origin {
+            let Some(origin_host) = extract_origin_host(origin) else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            let host = match extract_singleton_header(headers, header::HOST) {
+                Ok(Some(h)) => h,
+                Ok(None) | Err(_) => return StatusCode::FORBIDDEN.into_response(),
+            };
+            if !origin_matches_host(&origin_host, host) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
         }
     }
 
     if let Some(ref expected) = state.auth_token {
         let mut auth_values = headers.get_all(header::AUTHORIZATION).iter();
         let Some(auth_header) = auth_values.next() else {
-            return Err(unauthorized_response());
+            return unauthorized_response();
         };
         if auth_values.next().is_some() {
-            return Err(unauthorized_response());
+            return unauthorized_response();
         }
         let authorized = auth_header
             .to_str()
@@ -707,11 +720,11 @@ async fn security_guard(
             .map(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
             .unwrap_or(false);
         if !authorized {
-            return Err(unauthorized_response());
+            return unauthorized_response();
         }
     }
 
-    Ok(next.run(req).await)
+    next.run(req).await
 }
 
 async fn shutdown_signal() {

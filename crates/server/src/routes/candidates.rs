@@ -8,7 +8,7 @@ use localats_core::models::{
 use localats_core::services::ats::{self, CandidateDetails};
 use serde::Deserialize;
 
-use crate::common::{map_ats_err, map_db_err, run_blocking, ApiError, ServerState, UpdateNoteBody};
+use crate::common::{map_db_err, run_blocking, ApiError, ServerState, UpdateNoteBody};
 
 #[derive(Deserialize)]
 pub(crate) struct MoveStageBody {
@@ -135,7 +135,7 @@ pub(crate) async fn search_candidates(
     let q = query.q.unwrap_or_default();
     let limit = query.limit.map(|l| l.clamp(1, 500));
     let res = run_blocking(&state.db, move |db| {
-        ats::search_candidates(&db, &q, limit).map_err(map_ats_err)
+        ats::search_candidates(&db, &q, limit).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -172,7 +172,7 @@ pub(crate) async fn get_candidate_details(
 ) -> Result<Json<CandidateDetails>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
         ats::get_candidate_details(&db, candidate_id)
-            .map_err(map_ats_err)?
+            .map_err(ApiError::from)?
             .ok_or_else(|| ApiError::not_found(format!("Candidate #{candidate_id} not found")))
     })
     .await?;
@@ -185,7 +185,7 @@ pub(crate) async fn update_candidate(
     Json(profile): Json<UpdateCandidateProfile>,
 ) -> Result<Json<CandidateProfile>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_candidate(&db, candidate_id, profile).map_err(map_ats_err)
+        ats::update_candidate(&db, candidate_id, profile).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -196,7 +196,7 @@ pub(crate) async fn delete_candidate(
     AxumPath(candidate_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_candidate(&db, candidate_id).map_err(map_ats_err)
+        ats::delete_candidate(&db, candidate_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -225,7 +225,7 @@ pub(crate) async fn add_note(
             &body.content,
             body.pinned.unwrap_or(false),
         )
-        .map_err(map_ats_err)
+        .map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -266,7 +266,7 @@ pub(crate) async fn delete_job_application(
     AxumPath(application_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_job_application(&db, application_id).map_err(map_ats_err)
+        ats::delete_job_application(&db, application_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

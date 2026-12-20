@@ -317,12 +317,6 @@ impl SkillTaxonomy {
     }
 }
 
-/// Normalizes a single manually entered or extracted skill tag against the
-/// global taxonomy, returning the canonical name if known.
-pub fn normalize_skill_tag(raw: &str) -> String {
-    normalize_skill_tag_with_aliases(raw, &[])
-}
-
 /// Normalizes a single skill tag checking custom aliases first, then the global taxonomy.
 pub fn normalize_skill_tag_with_aliases(
     raw: &str,
@@ -343,12 +337,6 @@ pub fn normalize_skill_tag_with_aliases(
         .lookup(trimmed)
         .map(|e| e.canonical.clone())
         .unwrap_or_else(|| trimmed.to_string())
-}
-
-/// Splits a comma-separated tag list, normalizes each tag against the global
-/// taxonomy, and deduplicates while preserving order.
-pub fn normalize_tag_list(raw: &str) -> Vec<String> {
-    normalize_tag_list_with_aliases(raw, &[])
 }
 
 /// Splits a comma-separated tag list, normalizes each tag using custom aliases

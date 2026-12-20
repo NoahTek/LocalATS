@@ -1,22 +1,13 @@
 use std::path::Path;
 
 use localats_core::db::Database;
-use localats_core::services::ats::{self, CandidateDetails, IngestBatchResult};
+use localats_core::services::ats::{self, CandidateDetails};
 use localats_core::services::resume::{
     self, CommitIngestResult, CommitResumeItem, PreviewIngestResult, ResumePreviewItem,
 };
 use tauri::State;
 
 use super::{err_str, run_db};
-
-// Security: desktop-only IPC command; accepts raw local paths selected via the native file dialog or drag-and-drop.
-#[tauri::command]
-pub async fn ingest_resumes(
-    db: State<'_, Database>,
-    paths: Vec<String>,
-) -> Result<IngestBatchResult, String> {
-    run_db(db, move |db| Ok(ats::ingest_resumes(db, &paths))).await
-}
 
 // Security: desktop-only IPC command; accepts raw local paths selected via the native file dialog or drag-and-drop.
 #[tauri::command]

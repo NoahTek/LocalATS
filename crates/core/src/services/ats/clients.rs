@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{err_str, map_db_err, merge_opt_copy, merge_opt_text, AtsError};
+use super::{map_db_err, merge_opt_copy, merge_opt_text, AtsError};
 use crate::db::Database;
 use crate::models::calendar::deserialize_double_option;
 use crate::models::{Client, NewClient, UpdateClient};
@@ -29,26 +29,30 @@ pub fn update_client(
     db: &Database,
     client_id: i64,
     mut client: UpdateClient,
-) -> Result<Client, String> {
+) -> Result<Client, AtsError> {
     client.name = client.name.trim().to_string();
     if client.name.is_empty() {
-        return Err("Client name cannot be empty.".to_string());
+        return Err(AtsError::Validation(
+            "Client name cannot be empty.".to_string(),
+        ));
     }
     if let Some(status) = client.status.take() {
         let trimmed = status.trim().to_ascii_lowercase();
         if !trimmed.is_empty() {
             if !matches!(trimmed.as_str(), "active" | "archived") {
-                return Err(format!("Invalid client status: {status}"));
+                return Err(AtsError::Validation(format!(
+                    "Invalid client status: {status}"
+                )));
             }
             client.status = Some(trimmed);
         }
     }
-    db.update_client(client_id, &client).map_err(err_str)
+    db.update_client(client_id, &client).map_err(map_db_err)
 }
 
 /// Delete a client account, cascade-delete its jobs and applications, and clean up managed job description files.
-pub fn delete_client(db: &Database, client_id: i64) -> Result<(), String> {
-    let paths = db.delete_client(client_id).map_err(err_str)?;
+pub fn delete_client(db: &Database, client_id: i64) -> Result<(), AtsError> {
+    let paths = db.delete_client(client_id).map_err(map_db_err)?;
     job_attachments::delete_stored_job_files(&paths);
     Ok(())
 }

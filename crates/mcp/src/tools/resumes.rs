@@ -298,8 +298,7 @@ pub async fn delete_candidate_resume(
 
     state
         .run_blocking(move |db| {
-            ats::delete_candidate_resume(&db, resume_id)
-                .map_err(|e| McpAppError::from(ats::map_ats_err_str(&e)))?;
+            ats::delete_candidate_resume(&db, resume_id)?;
             Ok(DeleteResumeResponse {
                 deleted_resume_id: resume_id,
                 status: "deleted".to_string(),

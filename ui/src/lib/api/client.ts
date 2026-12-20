@@ -8,18 +8,26 @@ export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>
 
 const AUTH_TOKEN_STORAGE_KEY = "localats.authToken";
 
+export type AuthTokenPromptHandler = () => Promise<string | null>;
+
+let authTokenPromptHandler: AuthTokenPromptHandler | null = null;
+
+export function registerAuthTokenPrompt(handler: AuthTokenPromptHandler | null): void {
+  authTokenPromptHandler = handler;
+}
+
 function getStoredAuthToken(): string | null {
-  if (typeof localStorage === "undefined") return null;
-  const val = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)?.trim();
+  if (typeof sessionStorage === "undefined") return null;
+  const val = sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY)?.trim();
   return val ? val : null;
 }
 
 function setStoredAuthToken(token: string | null) {
-  if (typeof localStorage === "undefined") return;
+  if (typeof sessionStorage === "undefined") return;
   if (token && token.trim()) {
-    localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token.trim());
+    sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token.trim());
   } else {
-    localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
   }
 }
 
@@ -27,9 +35,17 @@ let authPromptPromise: Promise<string | null> | null = null;
 
 function promptForAuthToken(): Promise<string | null> {
   if (authPromptPromise) return authPromptPromise;
-  authPromptPromise = Promise.resolve().then(() => {
-    try {
-      const entered = window.prompt("LocalATS requires an access token (LOCALATS_TOKEN):");
+  authPromptPromise = Promise.resolve()
+    .then(async () => {
+      if (authTokenPromptHandler) {
+        return await authTokenPromptHandler();
+      }
+      if (typeof window !== "undefined" && typeof window.prompt === "function") {
+        return window.prompt("LocalATS requires an access token (LOCALATS_TOKEN):");
+      }
+      return null;
+    })
+    .then((entered) => {
       const trimmed = entered?.trim();
       if (trimmed) {
         setStoredAuthToken(trimmed);
@@ -37,10 +53,10 @@ function promptForAuthToken(): Promise<string | null> {
       }
       setStoredAuthToken(null);
       return null;
-    } finally {
+    })
+    .finally(() => {
       authPromptPromise = null;
-    }
-  });
+    });
   return authPromptPromise;
 }
 

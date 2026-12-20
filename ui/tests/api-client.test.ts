@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { apiFetch } from "../src/lib/api/client.ts";
 
 const store = new Map<string, string>();
-(globalThis as unknown as { localStorage: Storage }).localStorage = {
+(globalThis as unknown as { sessionStorage: Storage }).sessionStorage = {
   getItem: (k: string) => store.get(k) ?? null,
   setItem: (k: string, v: string) => {
     store.set(k, v);

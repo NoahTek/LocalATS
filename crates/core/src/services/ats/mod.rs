@@ -44,10 +44,6 @@ impl From<AtsError> for String {
     }
 }
 
-pub(super) fn err_str(err: anyhow::Error) -> String {
-    format!("{err:#}")
-}
-
 /// Classify an `anyhow::Error` from `Database` or `services::resume` into `AtsError`.
 pub fn map_db_err(err: anyhow::Error) -> AtsError {
     if let Some(sqlite_err) = err.downcast_ref::<rusqlite::Error>() {
@@ -67,7 +63,7 @@ pub fn map_db_err(err: anyhow::Error) -> AtsError {
 }
 
 /// Classify a string error message into `AtsError`.
-pub fn map_ats_err_str(msg: &str) -> AtsError {
+fn map_ats_err_str(msg: &str) -> AtsError {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("not found") {
         AtsError::NotFound(msg.to_string())

@@ -3,15 +3,23 @@
     ArrowRight,
     BriefcaseBusiness,
     Building2,
+    Download,
+    ExternalLink,
+    FileText,
+    Loader2,
+    Paperclip,
     Pencil,
+    Plus,
     SlidersHorizontal,
     Trash2,
   } from "@lucide/svelte";
-  import type { StageType } from "../lib/api";
+  import { isTauri, type StageType } from "../lib/api";
   import {
     employmentLabel,
     formatDate,
+    formatError,
     formatSalary,
+    formatSize,
     jobStatusBadgeClass,
   } from "../lib/format";
   import { ats } from "../lib/state.svelte";
@@ -28,8 +36,14 @@
     rejected: "border-red/60",
   };
 
+  const JD_EXTENSIONS = ["pdf", "docx", "doc", "txt", "md", "png", "jpg", "jpeg", "webp"];
+  const JD_ACCEPT = JD_EXTENSIONS.map((ext) => `.${ext}`).join(",");
+
   let confirmDelete = $state(false);
+  let confirmDeleteAttachmentId = $state<number | null>(null);
+  let uploadingAttachments = $state(false);
   let showEditPipeline = $state(false);
+  let attachmentInputEl = $state<HTMLInputElement | null>(null);
 
   const job = $derived(ats.inspectedJob);
   const parentClient = $derived(
@@ -37,11 +51,57 @@
   );
   const board = $derived(job ? (ats.jobBoardsCache[job.id] ?? null) : null);
   const notes = $derived(job ? (ats.jobNotesCache[job.id] ?? []) : []);
+  const attachments = $derived(job ? (ats.jobAttachmentsCache[job.id] ?? []) : []);
 
   $effect(() => {
     void ats.inspectedJobId;
     confirmDelete = false;
+    confirmDeleteAttachmentId = null;
   });
+
+  async function handleAttachClick() {
+    if (!job || uploadingAttachments) return;
+    if (isTauri) {
+      try {
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const selected = await open({
+          title: "Attach Job Description File(s)",
+          multiple: true,
+          filters: [{ name: "Job Description Files", extensions: JD_EXTENSIONS }],
+        });
+        if (!selected) return;
+        const paths = Array.isArray(selected) ? selected : [selected];
+        if (paths.length === 0) return;
+        uploadingAttachments = true;
+        try {
+          await ats.attachJobFilePaths(job.id, paths);
+        } finally {
+          uploadingAttachments = false;
+        }
+      } catch (e) {
+        ats.showNotice("error", `Could not open file picker: ${formatError(e)}`);
+      }
+      return;
+    }
+
+    if (attachmentInputEl) {
+      attachmentInputEl.value = "";
+      attachmentInputEl.click();
+    }
+  }
+
+  async function handleAttachmentInputChange(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    if (!job || files.length === 0) return;
+    uploadingAttachments = true;
+    try {
+      await ats.uploadJobAttachmentFiles(job.id, files);
+    } finally {
+      uploadingAttachments = false;
+    }
+  }
 </script>
 
 {#if !job}
@@ -132,6 +192,137 @@
           </p>
         </div>
       {/if}
+
+      <!-- Job Description Attachments -->
+      <div class="rounded-lg border border-surface-0 bg-base p-3">
+        <input
+          bind:this={attachmentInputEl}
+          type="file"
+          multiple
+          accept={JD_ACCEPT}
+          class="hidden"
+          onchange={(e) => void handleAttachmentInputChange(e)}
+        />
+
+        {#if attachments.length === 0}
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-2">
+              <Paperclip class="size-3.5 shrink-0 text-overlay-0" />
+              <span class="truncate text-xs text-overlay-0">
+                {uploadingAttachments ? "Attaching file(s)..." : "No JD file attached"}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={uploadingAttachments}
+              onclick={() => void handleAttachClick()}
+              class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-surface-1 bg-mantle px-2 py-1 text-[0.6875rem] font-medium text-subtext-1 transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {#if uploadingAttachments}
+                <Loader2 class="size-3 animate-spin" />
+                <span>Attaching...</span>
+              {:else}
+                <Paperclip class="size-3" />
+                <span>Attach File</span>
+              {/if}
+            </button>
+          </div>
+        {:else}
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+              JD Files ({attachments.length})
+            </span>
+            <button
+              type="button"
+              disabled={uploadingAttachments}
+              onclick={() => void handleAttachClick()}
+              class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-surface-0 bg-mantle px-2 py-0.5 text-[0.6875rem] font-medium text-subtext-1 transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {#if uploadingAttachments}
+                <Loader2 class="size-3 animate-spin" />
+                <span>Uploading...</span>
+              {:else}
+                <Plus class="size-3" />
+                <span>Add File</span>
+              {/if}
+            </button>
+          </div>
+
+          <div class="space-y-1.5">
+            {#each attachments as att (att.id)}
+              {@const meta = [formatSize(att.file_size), formatDate(att.uploaded_at)]
+                .filter(Boolean)
+                .join(" · ")}
+              <div
+                class="flex items-center justify-between gap-2 rounded-md border border-surface-0 bg-mantle/60 px-2.5 py-1.5"
+              >
+                <div class="flex min-w-0 items-center gap-2">
+                  <FileText class="size-3.5 shrink-0 text-blue" />
+                  <div class="min-w-0">
+                    <div
+                      class="truncate text-xs font-medium text-text"
+                      title={att.file_name}
+                    >
+                      {att.file_name}
+                    </div>
+                    {#if meta}
+                      <div class="truncate text-[0.6875rem] text-overlay-0">{meta}</div>
+                    {/if}
+                  </div>
+                </div>
+
+                <div class="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onclick={() => void ats.openJobAttachment(att)}
+                    class="inline-flex cursor-pointer items-center justify-center rounded p-1 text-overlay-1 transition hover:bg-surface-0 hover:text-blue"
+                    title="Open file"
+                    aria-label={`Open ${att.file_name}`}
+                  >
+                    <ExternalLink class="size-3.5" />
+                  </button>
+                  {#if !isTauri}
+                    <button
+                      type="button"
+                      onclick={() => void ats.downloadJobAttachment(att)}
+                      class="inline-flex cursor-pointer items-center justify-center rounded p-1 text-overlay-1 transition hover:bg-surface-0 hover:text-blue"
+                      title="Download file"
+                      aria-label={`Download ${att.file_name}`}
+                    >
+                      <Download class="size-3.5" />
+                    </button>
+                  {/if}
+                  {#if confirmDeleteAttachmentId === att.id}
+                    <button
+                      type="button"
+                      onclick={async () => {
+                        await ats.deleteJobAttachment(job.id, att.id);
+                        confirmDeleteAttachmentId = null;
+                      }}
+                      class="inline-flex cursor-pointer items-center gap-1 rounded bg-red px-1.5 py-0.5 text-[0.625rem] font-bold text-on-accent transition hover:brightness-110"
+                      title="Confirm delete"
+                      aria-label={`Confirm delete ${att.file_name}`}
+                    >
+                      <Trash2 class="size-3" />
+                      <span>Confirm?</span>
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      onclick={() => (confirmDeleteAttachmentId = att.id)}
+                      class="inline-flex cursor-pointer items-center justify-center rounded p-1 text-overlay-1 transition hover:bg-red/15 hover:text-red"
+                      title="Delete attachment"
+                      aria-label={`Delete ${att.file_name}`}
+                    >
+                      <Trash2 class="size-3.5" />
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
 
       <!-- Pipeline Snapshot -->
       {#if board}

@@ -1,0 +1,250 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use uuid::Uuid;
+
+use crate::db::Database;
+use crate::get_app_data_dir;
+use crate::models::JobAttachment;
+
+/// Maximum allowed size for a job description attachment (25 MiB).
+pub const MAX_JOB_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+
+/// Allowed file extensions (lowercase, without leading dot) for job description attachments.
+pub const ALLOWED_JOB_ATTACHMENT_EXTENSIONS: &[&str] = &[
+    "pdf", "docx", "doc", "txt", "md", "png", "jpg", "jpeg", "webp",
+];
+
+const FALLBACK_FILENAME: &str = "job_description";
+
+/// Directory where managed job description files are stored on the local filesystem.
+pub fn get_job_description_storage_dir() -> Result<PathBuf> {
+    let mut dir = get_app_data_dir();
+    dir.push("job_descriptions");
+    fs::create_dir_all(&dir).with_context(|| {
+        format!(
+            "Failed to create job description storage directory at {:?}",
+            dir
+        )
+    })?;
+    Ok(dir)
+}
+
+/// Sanitize a job description filename: strip directory components, `..`,
+/// control characters, and unsafe characters (keeping alphanumerics, `.`, `-`,
+/// `_`, spaces, and parentheses), collapse whitespace, and fall back to
+/// `"job_description"` if empty.
+pub fn sanitize_job_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(FALLBACK_FILENAME);
+
+    let without_traversal = base.replace("..", "");
+
+    let filtered: String = without_traversal
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && (c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '(' | ')'))
+        })
+        .collect();
+
+    let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|c: char| c == '.' || c.is_whitespace());
+
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        FALLBACK_FILENAME.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Map a lowercase or mixed-case file extension (with or without leading dot) to a MIME type.
+pub fn mime_type_for_extension(ext: &str) -> &'static str {
+    let normalized = ext.trim_start_matches('.').to_ascii_lowercase();
+    match normalized.as_str() {
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "doc" => "application/msword",
+        "txt" => "text/plain; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Extract and validate the lowercase extension of `file_name` against `ALLOWED_JOB_ATTACHMENT_EXTENSIONS`.
+pub fn validate_job_attachment_extension(file_name: &str) -> Result<String> {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Job attachment '{}' must have one of the allowed extensions: {}",
+                file_name,
+                ALLOWED_JOB_ATTACHMENT_EXTENSIONS.join(", ")
+            )
+        })?;
+
+    if !ALLOWED_JOB_ATTACHMENT_EXTENSIONS.contains(&ext.as_str()) {
+        anyhow::bail!(
+            "Unsupported job attachment extension '.{}'. Allowed: {}",
+            ext,
+            ALLOWED_JOB_ATTACHMENT_EXTENSIONS.join(", ")
+        );
+    }
+
+    Ok(ext)
+}
+
+/// Return true if `path` canonicalizes to a location inside the managed job description storage directory.
+pub fn is_in_job_description_storage_dir(path: &Path) -> bool {
+    let Ok(storage_dir) = get_job_description_storage_dir() else {
+        return false;
+    };
+    let Ok(canonical_storage) = storage_dir.canonicalize() else {
+        return false;
+    };
+    let Ok(canonical_path) = path.canonicalize() else {
+        return false;
+    };
+    canonical_path.starts_with(&canonical_storage)
+}
+
+/// Copy a local file into managed job description storage and record it in SQLite.
+/// If the database insert fails, the copied file is removed before returning the error.
+pub fn attach_job_file_from_path(
+    db: &Database,
+    job_id: i64,
+    src_path: &Path,
+    original_name: Option<&str>,
+) -> Result<JobAttachment> {
+    if db.get_job(job_id)?.is_none() {
+        anyhow::bail!("Job {} not found", job_id);
+    }
+
+    if !src_path.exists() {
+        anyhow::bail!("Source file does not exist at {:?}", src_path);
+    }
+    let metadata = fs::metadata(src_path)
+        .with_context(|| format!("Failed to inspect source file at {:?}", src_path))?;
+    if !metadata.is_file() {
+        anyhow::bail!("Source path is not a file: {:?}", src_path);
+    }
+    if metadata.len() > MAX_JOB_ATTACHMENT_BYTES as u64 {
+        anyhow::bail!(
+            "File size ({} bytes) exceeds maximum allowed size ({} bytes)",
+            metadata.len(),
+            MAX_JOB_ATTACHMENT_BYTES
+        );
+    }
+
+    let raw_name = original_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| src_path.file_name().and_then(|n| n.to_str()))
+        .unwrap_or(FALLBACK_FILENAME);
+    let safe_name = sanitize_job_filename(raw_name);
+    let ext = validate_job_attachment_extension(&safe_name)?;
+    let mime_type = mime_type_for_extension(&ext);
+
+    let storage_dir = get_job_description_storage_dir()?;
+    let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_name);
+    let target_path = storage_dir.join(&unique_filename);
+
+    fs::copy(src_path, &target_path).with_context(|| {
+        format!(
+            "Failed to copy job attachment from {:?} to {:?}",
+            src_path, target_path
+        )
+    })?;
+
+    let insert_result = (|| -> Result<JobAttachment> {
+        let target_path_str = target_path.to_str().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Stored job attachment path is not valid UTF-8: {:?}",
+                target_path
+            )
+        })?;
+        let file_size = fs::metadata(&target_path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(metadata.len() as i64);
+
+        db.add_job_attachment(
+            job_id,
+            &safe_name,
+            target_path_str,
+            Some(file_size),
+            Some(mime_type),
+        )
+    })();
+
+    if insert_result.is_err() {
+        let _ = fs::remove_file(&target_path);
+    }
+
+    insert_result
+}
+
+/// Delete job description files that live inside LocalATS's managed storage directory.
+pub fn delete_stored_job_files(paths: &[String]) {
+    let Ok(storage_dir) = get_job_description_storage_dir() else {
+        return;
+    };
+    let Ok(canonical_storage) = storage_dir.canonicalize() else {
+        return;
+    };
+
+    for raw in paths {
+        let path = Path::new(raw);
+        if !path.exists() {
+            continue;
+        }
+        let canonical = match path.canonicalize() {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        if canonical.starts_with(&canonical_storage) {
+            let _ = fs::remove_file(canonical);
+        }
+    }
+}
+
+/// Launch the external system viewer for a managed job description file.
+pub fn open_job_attachment_in_external_viewer(path: &Path) -> Result<()> {
+    if !path.exists() {
+        anyhow::bail!("Job attachment file does not exist at {:?}", path);
+    }
+    if !is_in_job_description_storage_dir(path) {
+        anyhow::bail!(
+            "Refusing to open file outside managed job description storage: {:?}",
+            path
+        );
+    }
+    open::that(path)
+        .with_context(|| format!("Failed to launch external viewer for {:?}", path))?;
+    Ok(())
+}
+
+/// Return `(content_type, disposition_type)` for serving a job attachment over HTTP.
+pub fn content_disposition_for_job_attachment(file_name: &str) -> (&'static str, &'static str) {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let content_type = mime_type_for_extension(&ext);
+    let disposition = match ext.as_str() {
+        "pdf" | "txt" | "md" | "png" | "jpg" | "jpeg" | "webp" => "inline",
+        _ => "attachment",
+    };
+
+    (content_type, disposition)
+}

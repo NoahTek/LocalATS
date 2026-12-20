@@ -1,0 +1,295 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use localats_core::db::Database;
+use localats_core::models::{NewClient, NewJob};
+use localats_core::services::ats;
+use localats_core::services::job_attachments::{
+    attach_job_file_from_path, content_disposition_for_job_attachment, delete_stored_job_files,
+    get_job_description_storage_dir, sanitize_job_filename, validate_job_attachment_extension,
+};
+
+struct CleanupGuard(Vec<PathBuf>);
+
+impl CleanupGuard {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn track(&mut self, path: PathBuf) {
+        self.0.push(path);
+    }
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn create_test_client_and_job(db: &Database, client_name: &str, job_title: &str) -> Result<(i64, i64)> {
+    let client = db.create_client(&NewClient {
+        name: client_name.to_string(),
+        website: None,
+        contact_name: None,
+        contact_email: None,
+        contact_phone: None,
+        fee_percentage: None,
+        notes: None,
+    })?;
+    let job = db.create_job(&NewJob {
+        client_id: client.id,
+        title: job_title.to_string(),
+        department: None,
+        location: None,
+        employment_type: None,
+        salary_min: None,
+        salary_max: None,
+        currency: None,
+        fee_percentage: None,
+        save_fee_as_client_default: None,
+        status: None,
+        description: None,
+        pipeline_stages: None,
+        save_as_client_default: None,
+    })?;
+    Ok((client.id, job.id))
+}
+
+#[test]
+fn test_sanitize_job_filename() {
+    // Strips path traversal and directory prefixes
+    assert_eq!(sanitize_job_filename("../../etc/passwd"), "passwd");
+    assert_eq!(sanitize_job_filename("/var/tmp/role_jd.pdf"), "role_jd.pdf");
+    assert_eq!(sanitize_job_filename(r"C:\Users\me\docs\JD.docx"), "JD.docx");
+    assert_eq!(sanitize_job_filename("..hidden..file..pdf"), "hiddenfilepdf");
+
+    // Strips control and unsafe characters, collapses whitespace
+    assert_eq!(
+        sanitize_job_filename("Senior\0   Dev<*>:\"|?.pdf"),
+        "Senior Dev.pdf"
+    );
+    assert_eq!(
+        sanitize_job_filename("Backend Engineer (v2)_2026-01.pdf"),
+        "Backend Engineer (v2)_2026-01.pdf"
+    );
+
+    // Falls back to "job_description" on empty/dot inputs
+    assert_eq!(sanitize_job_filename(""), "job_description");
+    assert_eq!(sanitize_job_filename("   "), "job_description");
+    assert_eq!(sanitize_job_filename("."), "job_description");
+    assert_eq!(sanitize_job_filename(".."), "job_description");
+    assert_eq!(sanitize_job_filename("..."), "job_description");
+    assert_eq!(sanitize_job_filename("///"), "job_description");
+}
+
+#[test]
+fn test_validate_job_attachment_extension() {
+    // Allowed extensions (case-insensitive)
+    for (name, expected) in [
+        ("role.PDF", "pdf"),
+        ("spec.docx", "docx"),
+        ("legacy.DOC", "doc"),
+        ("notes.txt", "txt"),
+        ("readme.MD", "md"),
+        ("diagram.png", "png"),
+        ("photo.JPG", "jpg"),
+        ("banner.jpeg", "jpeg"),
+        ("hero.WebP", "webp"),
+    ] {
+        let ext = validate_job_attachment_extension(name)
+            .unwrap_or_else(|e| panic!("expected '{name}' to be valid: {e}"));
+        assert_eq!(ext, expected);
+    }
+
+    // Disallowed / missing extensions
+    for bad in ["malware.exe", "script.sh", "archive.zip", "no_extension", ".hidden"] {
+        assert!(
+            validate_job_attachment_extension(bad).is_err(),
+            "expected '{bad}' to be rejected"
+        );
+    }
+}
+
+#[test]
+fn test_content_disposition_for_job_attachment() {
+    for inline_name in [
+        "jd.pdf",
+        "JD.PDF",
+        "notes.txt",
+        "summary.md",
+        "chart.png",
+        "photo.jpg",
+        "pic.jpeg",
+        "img.webp",
+    ] {
+        let (_mime, disposition) = content_disposition_for_job_attachment(inline_name);
+        assert_eq!(
+            disposition, "inline",
+            "expected inline disposition for {inline_name}"
+        );
+    }
+
+    for attachment_name in ["role.docx", "legacy.doc", "unknown.bin", "no_ext"] {
+        let (_mime, disposition) = content_disposition_for_job_attachment(attachment_name);
+        assert_eq!(
+            disposition, "attachment",
+            "expected attachment disposition for {attachment_name}"
+        );
+    }
+}
+
+#[test]
+fn test_job_attachments_db_crud() -> Result<()> {
+    let db = Database::open_in_memory()?;
+    let (_client_id, job_id) = create_test_client_and_job(&db, "CRUD Corp", "Rust Engineer")?;
+
+    let first = db.add_job_attachment(
+        job_id,
+        "first_jd.pdf",
+        "/fake/managed/first_jd.pdf",
+        Some(1024),
+        Some("application/pdf"),
+    )?;
+    let second = db.add_job_attachment(
+        job_id,
+        "second_jd.md",
+        "/fake/managed/second_jd.md",
+        Some(2048),
+        Some("text/markdown; charset=utf-8"),
+    )?;
+
+    // list_job_attachments orders by uploaded_at DESC, id DESC
+    let listed = db.list_job_attachments(job_id)?;
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, second.id);
+    assert_eq!(listed[1].id, first.id);
+
+    // get_job_attachment
+    let fetched = db
+        .get_job_attachment(first.id)?
+        .expect("attachment should exist");
+    assert_eq!(fetched.file_name, "first_jd.pdf");
+    assert_eq!(fetched.file_size, Some(1024));
+    assert!(db.get_job_attachment(999_999)?.is_none());
+
+    // delete_job_attachment returns file_path and errors when missing
+    let deleted_path = db.delete_job_attachment(first.id)?;
+    assert_eq!(deleted_path, "/fake/managed/first_jd.pdf");
+    assert!(db.get_job_attachment(first.id)?.is_none());
+    assert!(db.delete_job_attachment(first.id).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn test_attach_job_file_from_path_copies_into_managed_storage() -> Result<()> {
+    let db = Database::open_in_memory()?;
+    let (_client_id, job_id) = create_test_client_and_job(&db, "Attach Corp", "Staff Engineer")?;
+
+    let tmp_dir = tempfile::tempdir()?;
+    let src_path = tmp_dir.path().join("staff_jd.md");
+    let content = b"# Staff Engineer\nBuild reliable systems.";
+    fs::write(&src_path, content)?;
+
+    let mut cleanup = CleanupGuard::new();
+    let attachment = attach_job_file_from_path(&db, job_id, &src_path, Some("Staff JD.md"))?;
+    let stored_path = PathBuf::from(&attachment.file_path);
+    cleanup.track(stored_path.clone());
+
+    let storage_dir = get_job_description_storage_dir()?.canonicalize()?;
+    let canonical_stored = stored_path.canonicalize()?;
+    assert!(
+        canonical_stored.starts_with(&storage_dir),
+        "stored file should live inside managed storage dir"
+    );
+    assert_eq!(attachment.file_name, "Staff JD.md");
+    assert_eq!(attachment.mime_type.as_deref(), Some("text/markdown; charset=utf-8"));
+    assert_eq!(attachment.file_size, Some(content.len() as i64));
+    assert_eq!(fs::read(&stored_path)?, content);
+
+    Ok(())
+}
+
+#[test]
+fn test_cascade_cleanup_on_delete_attachment_job_and_client() -> Result<()> {
+    let db = Database::open_in_memory()?;
+    let tmp_dir = tempfile::tempdir()?;
+    let mut cleanup = CleanupGuard::new();
+
+    // 1. ats::delete_job_attachment removes its stored file
+    let (client_id, job_id) = create_test_client_and_job(&db, "Cascade Corp", "Backend Eng")?;
+    let src_a = tmp_dir.path().join("a.txt");
+    fs::write(&src_a, "attachment a")?;
+    let att_a = attach_job_file_from_path(&db, job_id, &src_a, None)?;
+    cleanup.track(PathBuf::from(&att_a.file_path));
+    assert!(Path::new(&att_a.file_path).exists());
+
+    ats::delete_job_attachment(&db, att_a.id).map_err(|e| anyhow::anyhow!(e))?;
+    assert!(
+        !Path::new(&att_a.file_path).exists(),
+        "ats::delete_job_attachment should delete stored file"
+    );
+
+    // 2. ats::delete_job removes stored JD file on disk
+    let src_b = tmp_dir.path().join("b.txt");
+    fs::write(&src_b, "attachment b")?;
+    let att_b = attach_job_file_from_path(&db, job_id, &src_b, None)?;
+    cleanup.track(PathBuf::from(&att_b.file_path));
+    assert!(Path::new(&att_b.file_path).exists());
+
+    ats::delete_job(&db, job_id).map_err(|e| anyhow::anyhow!(e))?;
+    assert!(
+        !Path::new(&att_b.file_path).exists(),
+        "ats::delete_job should delete stored JD file"
+    );
+
+    // 3. ats::delete_client removes stored JD files for its jobs on disk
+    let job2 = db.create_job(&NewJob {
+        client_id,
+        title: "Frontend Eng".to_string(),
+        department: None,
+        location: None,
+        employment_type: None,
+        salary_min: None,
+        salary_max: None,
+        currency: None,
+        fee_percentage: None,
+        save_fee_as_client_default: None,
+        status: None,
+        description: None,
+        pipeline_stages: None,
+        save_as_client_default: None,
+    })?;
+    let src_c = tmp_dir.path().join("c.txt");
+    fs::write(&src_c, "attachment c")?;
+    let att_c = attach_job_file_from_path(&db, job2.id, &src_c, None)?;
+    cleanup.track(PathBuf::from(&att_c.file_path));
+    assert!(Path::new(&att_c.file_path).exists());
+
+    ats::delete_client(&db, client_id).map_err(|e| anyhow::anyhow!(e))?;
+    assert!(
+        !Path::new(&att_c.file_path).exists(),
+        "ats::delete_client should delete stored JD files for its jobs"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_delete_stored_job_files_refuses_outside_storage_dir() -> Result<()> {
+    let tmp_dir = tempfile::tempdir()?;
+    let outside_file = tmp_dir.path().join("outside_jd.txt");
+    fs::write(&outside_file, "do not delete")?;
+
+    delete_stored_job_files(&[outside_file.to_string_lossy().into_owned()]);
+    assert!(
+        outside_file.exists(),
+        "delete_stored_job_files must not delete files outside managed storage"
+    );
+
+    Ok(())
+}

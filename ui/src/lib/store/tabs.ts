@@ -101,10 +101,15 @@ export async function openJobTab(
       for (const j of all) nextCache[j.id] = j;
       ctx.allJobsCache = nextCache;
     }
-    const [board, notes] = await Promise.all([api.getJobBoard(jobId), api.listJobNotes(jobId)]);
+    const [board, notes, attachments] = await Promise.all([
+      api.getJobBoard(jobId),
+      api.listJobNotes(jobId),
+      api.listJobAttachments(jobId),
+    ]);
     if (!isCurrentRequest(ctx, `job:${jobId}`, reqId) || !ctx.openJobIds.includes(jobId)) return;
     ctx.jobBoardsCache = { ...ctx.jobBoardsCache, [jobId]: board };
     ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: notes };
+    ctx.jobAttachmentsCache = { ...ctx.jobAttachmentsCache, [jobId]: attachments };
   });
 }
 
@@ -114,6 +119,7 @@ export function closeJobTab(ctx: AtsStoreContext, jobId: number) {
   ctx.inspectedJobId = nextActive;
   ctx.jobBoardsCache = omitKey(ctx.jobBoardsCache, jobId);
   ctx.jobNotesCache = omitKey(ctx.jobNotesCache, jobId);
+  ctx.jobAttachmentsCache = omitKey(ctx.jobAttachmentsCache, jobId);
   ensureValidInspectorEntity(ctx);
 }
 
@@ -161,6 +167,7 @@ export function closeAllTabs(ctx: AtsStoreContext, entity: InspectorEntity) {
     ctx.inspectedJobId = null;
     ctx.jobBoardsCache = {};
     ctx.jobNotesCache = {};
+    ctx.jobAttachmentsCache = {};
   } else if (entity === "client") {
     ctx.openClientIds = [];
     ctx.inspectedClientId = null;

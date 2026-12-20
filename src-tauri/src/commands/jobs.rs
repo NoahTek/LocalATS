@@ -1,9 +1,12 @@
+use std::path::Path;
+
 use localats_core::db::Database;
 use localats_core::models::{
-    Job, JobApplication, JobNote, NewJob, NewJobApplication, PipelineStage, UpdateJob,
-    UpdateJobPipeline,
+    Job, JobApplication, JobAttachment, JobNote, NewJob, NewJobApplication, PipelineStage,
+    UpdateJob, UpdateJobPipeline,
 };
 use localats_core::services::ats::{self, JobBoardData, OverviewData};
+use localats_core::services::job_attachments;
 use tauri::State;
 
 use super::{err_str, run_db};
@@ -121,4 +124,46 @@ pub async fn update_job_note(
 #[tauri::command]
 pub async fn delete_job_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
     run_db(db, move |db| db.delete_job_note(note_id).map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn list_job_attachments(
+    db: State<'_, Database>,
+    job_id: i64,
+) -> Result<Vec<JobAttachment>, String> {
+    run_db(db, move |db| {
+        db.list_job_attachments(job_id).map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn attach_job_file(
+    db: State<'_, Database>,
+    job_id: i64,
+    file_path: String,
+) -> Result<JobAttachment, String> {
+    run_db(db, move |db| {
+        job_attachments::attach_job_file_from_path(db, job_id, Path::new(&file_path), None)
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_job_attachment(
+    db: State<'_, Database>,
+    attachment_id: i64,
+) -> Result<(), String> {
+    run_db(db, move |db| ats::delete_job_attachment(db, attachment_id)).await
+}
+
+#[tauri::command]
+pub async fn open_job_attachment_external(file_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        job_attachments::open_job_attachment_in_external_viewer(Path::new(&file_path))
+            .map_err(err_str)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

@@ -133,3 +133,14 @@ pub struct JobNote {
     pub pinned: bool,
     pub created_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct JobAttachment {
+    pub id: i64,
+    pub job_id: i64,
+    pub file_name: String,
+    pub file_path: String,
+    pub file_size: Option<i64>,
+    pub mime_type: Option<String>,
+    pub uploaded_at: DateTime<Utc>,
+}

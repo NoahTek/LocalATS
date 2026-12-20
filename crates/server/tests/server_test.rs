@@ -725,3 +725,269 @@ async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
     let ocr_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(ocr_json["engine"], "off");
 }
+
+async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
+    let client_payload = serde_json::json!({ "name": "Attachment Test Client" }).to_string();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(client_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let client_id = client["id"].as_i64().unwrap();
+
+    let job_payload = serde_json::json!({
+        "client_id": client_id,
+        "title": "Senior Rust Engineer"
+    })
+    .to_string();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/jobs")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(job_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let job_id = job["id"].as_i64().unwrap();
+
+    (client_id, job_id)
+}
+
+#[tokio::test]
+async fn test_job_attachment_full_lifecycle() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+    let (_client_id, job_id) = create_test_client_and_job(&app).await;
+
+    let pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+    let boundary = "----LocalATSJobAttachmentBoundary";
+    let mp_body = build_multipart_body(boundary, "files", "role_spec.pdf", pdf_bytes);
+
+    // 1. Upload PDF attachment
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let uploaded: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(uploaded.len(), 1);
+    let attachment_id = uploaded[0]["id"].as_i64().unwrap();
+    let stored_path = std::path::PathBuf::from(uploaded[0]["file_path"].as_str().unwrap());
+    assert!(stored_path.exists());
+
+    // 2. List attachments for the job
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let listed: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"].as_i64(), Some(attachment_id));
+    assert_eq!(listed[0]["file_name"].as_str(), Some("role_spec.pdf"));
+
+    // 3. Download attachment file and verify bytes & headers
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/job-attachments/{attachment_id}/file"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/pdf"
+    );
+    let disp = res
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        disp.starts_with("inline;"),
+        "expected inline Content-Disposition, got {disp}"
+    );
+    assert_eq!(
+        res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    let downloaded = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&downloaded[..], pdf_bytes);
+
+    // 4. Delete attachment and confirm file removed and list empty
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/job-attachments/{attachment_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(!stored_path.exists());
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let listed_after: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert!(listed_after.is_empty());
+}
+
+#[tokio::test]
+async fn test_job_attachment_rejects_disallowed_extension_and_empty_upload() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+    let (_client_id, job_id) = create_test_client_and_job(&app).await;
+
+    // 1. Disallowed extension (.exe) returns 400
+    let boundary = "----LocalATSJobAttachmentBadExt";
+    let mp_body = build_multipart_body(boundary, "files", "malware.exe", b"MZ");
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Empty multipart upload returns 400
+    let empty_boundary = "----LocalATSJobAttachmentEmpty";
+    let empty_body = format!("--{empty_boundary}--\r\n");
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={empty_boundary}"),
+                )
+                .body(Body::from(empty_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_job_delete_cascades_attachment_file_cleanup() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+    let (_client_id, job_id) = create_test_client_and_job(&app).await;
+
+    let boundary = "----LocalATSJobAttachmentCascade";
+    let mp_body = build_multipart_body(boundary, "files", "jd.txt", b"Senior Rust role description");
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let uploaded: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(uploaded.len(), 1);
+    let stored_path = std::path::PathBuf::from(uploaded[0]["file_path"].as_str().unwrap());
+    assert!(stored_path.exists());
+
+    // Delete the job and confirm the stored file is removed from disk
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/jobs/{job_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(!stored_path.exists());
+}

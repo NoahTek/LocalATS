@@ -26,7 +26,15 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/jobs/{id}/board", get(jobs::get_job_board))
         .route("/jobs/{id}/pipeline", put(jobs::update_job_pipeline))
         .route("/jobs/{id}/notes", get(jobs::list_job_notes).post(jobs::add_job_note))
+        .route(
+            "/jobs/{id}/attachments",
+            get(jobs::list_job_attachments)
+                .post(jobs::upload_job_attachments)
+                .layer(DefaultBodyLimit::max(resumes::MAX_UPLOAD_BODY_BYTES)),
+        )
         .route("/job-notes/{id}", patch(jobs::update_job_note).delete(jobs::delete_job_note))
+        .route("/job-attachments/{id}", delete(jobs::delete_job_attachment))
+        .route("/job-attachments/{id}/file", get(jobs::serve_job_attachment_file))
         .route("/applications", post(candidates::submit_candidate_to_job))
         .route("/applications/{id}", delete(candidates::delete_job_application))
         .route("/applications/{id}/move", post(candidates::move_candidate_stage))

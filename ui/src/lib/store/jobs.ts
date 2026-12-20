@@ -1,4 +1,4 @@
-import { api, type NewJob, type UpdateJob } from "../api";
+import { api, type JobAttachment, type NewJob, type UpdateJob } from "../api";
 import { formatError } from "../format";
 import { omitKey } from "../store-types";
 import { isCurrentRequest, nextRequestId, type AtsStoreContext } from "./context";
@@ -348,5 +348,90 @@ export async function deleteJobNote(ctx: AtsStoreContext, jobId: number, noteId:
       ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
     },
     { successMessage: "Job note deleted." }
+  );
+}
+
+export async function refreshJobAttachments(ctx: AtsStoreContext, jobId: number) {
+  const attachments = await api.listJobAttachments(jobId);
+  ctx.jobAttachmentsCache = { ...ctx.jobAttachmentsCache, [jobId]: attachments };
+}
+
+export async function attachJobFilePaths(
+  ctx: AtsStoreContext,
+  jobId: number,
+  paths: string[]
+) {
+  if (paths.length === 0) return;
+  await ctx.runAction(
+    "Failed to attach file",
+    async () => {
+      let attached = 0;
+      try {
+        for (const filePath of paths) {
+          await api.attachJobFile(jobId, filePath);
+          attached += 1;
+        }
+      } finally {
+        if (attached > 0) {
+          await refreshJobAttachments(ctx, jobId);
+        }
+      }
+      return attached;
+    },
+    {
+      successMessage: (count) =>
+        `Attached ${count} file${count === 1 ? "" : "s"} to requisition.`,
+    }
+  );
+}
+
+export async function uploadJobAttachmentFiles(
+  ctx: AtsStoreContext,
+  jobId: number,
+  files: File[]
+) {
+  if (files.length === 0) return;
+  await ctx.runAction(
+    "Failed to upload attachment",
+    async () => {
+      const uploaded = await api.uploadJobAttachments(jobId, files);
+      await refreshJobAttachments(ctx, jobId);
+      return uploaded.length;
+    },
+    {
+      successMessage: (count) =>
+        `Uploaded ${count} file${count === 1 ? "" : "s"} to requisition.`,
+    }
+  );
+}
+
+export async function deleteJobAttachment(
+  ctx: AtsStoreContext,
+  jobId: number,
+  attachmentId: number
+) {
+  await ctx.runAction(
+    "Failed to delete attachment",
+    async () => {
+      await api.deleteJobAttachment(attachmentId);
+      await refreshJobAttachments(ctx, jobId);
+    },
+    { successMessage: "Attachment deleted." }
+  );
+}
+
+export async function openJobAttachment(
+  ctx: AtsStoreContext,
+  attachment: Pick<JobAttachment, "id" | "file_path" | "file_name">
+) {
+  await ctx.runAction("Failed to open attachment", () => api.openJobAttachment(attachment));
+}
+
+export async function downloadJobAttachment(
+  ctx: AtsStoreContext,
+  attachment: Pick<JobAttachment, "id" | "file_path" | "file_name">
+) {
+  await ctx.runAction("Failed to download attachment", () =>
+    api.downloadJobAttachment(attachment)
   );
 }

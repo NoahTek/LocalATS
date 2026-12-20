@@ -11,6 +11,7 @@ import type {
   CommitResumeItem,
   EventNote,
   Job,
+  JobAttachment,
   JobBoardData,
   JobNote,
   NewCandidateProfile,
@@ -71,6 +72,7 @@ export interface AtsStoreContext {
   allJobsCache: Record<number, Job>;
   jobBoardsCache: Record<number, JobBoardData>;
   jobNotesCache: Record<number, JobNote[]>;
+  jobAttachmentsCache: Record<number, JobAttachment[]>;
   clientJobsCache: Record<number, Job[]>;
   clientNotesCache: Record<number, ClientNote[]>;
   eventCache: Record<number, CalendarEventItem>;
@@ -186,6 +188,16 @@ export interface AtsStoreContext {
   addJobNote(jobId: number, content: string, pinned?: boolean): Promise<void>;
   updateJobNote(jobId: number, noteId: number, content: string, pinned?: boolean): Promise<void>;
   deleteJobNote(jobId: number, noteId: number): Promise<void>;
+  refreshJobAttachments(jobId: number): Promise<void>;
+  attachJobFilePaths(jobId: number, paths: string[]): Promise<void>;
+  uploadJobAttachmentFiles(jobId: number, files: File[]): Promise<void>;
+  deleteJobAttachment(jobId: number, attachmentId: number): Promise<void>;
+  openJobAttachment(
+    attachment: Pick<JobAttachment, "id" | "file_path" | "file_name">
+  ): Promise<void>;
+  downloadJobAttachment(
+    attachment: Pick<JobAttachment, "id" | "file_path" | "file_name">
+  ): Promise<void>;
 
   // talent
   refreshTalentPool(): Promise<void>;

@@ -131,6 +131,19 @@ CREATE TABLE IF NOT EXISTS job_notes (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 7d. Job requisition attachments stored on disk
+CREATE TABLE IF NOT EXISTS job_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    file_name TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    file_size INTEGER,
+    mime_type TEXT,
+    uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_attachments_job_id ON job_attachments (job_id);
+
 -- 8. SQLite FTS5 Full-Text Search Virtual Table
 CREATE VIRTUAL TABLE IF NOT EXISTS candidate_search_fts USING fts5(
     candidate_profile_id UNINDEXED,

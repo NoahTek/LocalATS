@@ -124,12 +124,23 @@ impl Database {
             .context("Updated client not found")
     }
 
-    pub fn delete_client(&self, id: i64) -> Result<()> {
-        let conn = self.write_conn();
-        let affected = conn.execute("DELETE FROM clients WHERE id = ?1", params![id])?;
+    pub fn delete_client(&self, id: i64) -> Result<Vec<String>> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let attachment_paths: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT ja.file_path FROM job_attachments ja JOIN jobs j ON ja.job_id = j.id WHERE j.client_id = ?1",
+            )?;
+            let paths = stmt
+                .query_map(params![id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            paths
+        };
+        let affected = tx.execute("DELETE FROM clients WHERE id = ?1", params![id])?;
         if affected == 0 {
             anyhow::bail!("Client {} not found", id);
         }
-        Ok(())
+        tx.commit()?;
+        Ok(attachment_paths)
     }
 }

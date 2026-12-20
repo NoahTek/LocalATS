@@ -1,10 +1,25 @@
 <script lang="ts">
-  import { BriefcaseBusiness, X } from "@lucide/svelte";
-  import type { EmploymentType, JobStatus } from "../lib/api";
+  import { BriefcaseBusiness, FileText, Plus, Upload, X } from "@lucide/svelte";
+  import { isTauri, type EmploymentType, type JobStatus } from "../lib/api";
+  import { formatError, formatSize } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
   import PipelineStageEditor, { type EditableStage } from "./PipelineStageEditor.svelte";
+
+  const ALLOWED_EXTENSIONS = [
+    "pdf",
+    "docx",
+    "doc",
+    "txt",
+    "md",
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+  ] as const;
+  const ALLOWED_EXT_SET = new Set<string>(ALLOWED_EXTENSIONS);
+  const ACCEPT_ATTR = ALLOWED_EXTENSIONS.map((ext) => `.${ext}`).join(",");
 
   let clientIdStr = $state("");
   let title = $state("");
@@ -21,9 +36,15 @@
   let customizePipeline = $state(false);
   let customStages = $state<EditableStage[]>([]);
   let savePipelineAsClientDefault = $state(false);
+  let queuedFiles = $state<File[]>([]);
+  let queuedPaths = $state<string[]>([]);
+  let isDragging = $state(false);
+  let fileError = $state<string | null>(null);
+  let fileInputEl = $state<HTMLInputElement | null>(null);
   let saving = $state(false);
 
   const editingJob = $derived(ats.jobModal?.job ?? null);
+  const hasQueuedFiles = $derived(isTauri ? queuedPaths.length > 0 : queuedFiles.length > 0);
 
   function initCustomStages(cid: number) {
     const client = ats.clients.find((c) => c.id === cid);
@@ -45,6 +66,10 @@
   $effect(() => {
     const modal = ats.jobModal;
     if (!modal) return;
+    queuedFiles = [];
+    queuedPaths = [];
+    isDragging = false;
+    fileError = null;
     const j = modal.job;
     if (j) {
       clientIdStr = String(j.client_id);
@@ -88,6 +113,136 @@
     return Number.isFinite(n) ? n : null;
   }
 
+  function isAllowedFileName(name: string): boolean {
+    const dot = name.lastIndexOf(".");
+    if (dot === -1) return false;
+    return ALLOWED_EXT_SET.has(name.slice(dot + 1).toLowerCase());
+  }
+
+  function getBaseName(filePath: string): string {
+    return filePath.split(/[\\/]/).pop() ?? filePath;
+  }
+
+  function addWebFiles(files: File[]) {
+    if (files.length === 0) return;
+    const valid: File[] = [];
+    let skipped = 0;
+    for (const file of files) {
+      if (!isAllowedFileName(file.name)) {
+        skipped += 1;
+        continue;
+      }
+      const duplicate = queuedFiles.some(
+        (existing) =>
+          existing.name === file.name &&
+          existing.size === file.size &&
+          existing.lastModified === file.lastModified
+      );
+      if (!duplicate) {
+        valid.push(file);
+      }
+    }
+    if (valid.length > 0) {
+      queuedFiles = [...queuedFiles, ...valid];
+    }
+    fileError =
+      skipped > 0
+        ? `Skipped ${skipped} unsupported file${skipped === 1 ? "" : "s"} (PDF, DOCX, DOC, TXT, MD, images).`
+        : null;
+  }
+
+  function addTauriPaths(paths: string[]) {
+    if (paths.length === 0) return;
+    const valid: string[] = [];
+    let skipped = 0;
+    for (const filePath of paths) {
+      if (!isAllowedFileName(filePath)) {
+        skipped += 1;
+        continue;
+      }
+      if (!queuedPaths.includes(filePath)) {
+        valid.push(filePath);
+      }
+    }
+    if (valid.length > 0) {
+      queuedPaths = [...queuedPaths, ...valid];
+    }
+    fileError =
+      skipped > 0
+        ? `Skipped ${skipped} unsupported file${skipped === 1 ? "" : "s"} (PDF, DOCX, DOC, TXT, MD, images).`
+        : null;
+  }
+
+  function removeQueuedFile(index: number) {
+    queuedFiles = queuedFiles.filter((_, i) => i !== index);
+    if (queuedFiles.length === 0) fileError = null;
+  }
+
+  function removeQueuedPath(index: number) {
+    queuedPaths = queuedPaths.filter((_, i) => i !== index);
+    if (queuedPaths.length === 0) fileError = null;
+  }
+
+  async function pickFiles() {
+    fileError = null;
+    if (isTauri) {
+      try {
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const selected = await open({
+          title: "Attach Job Description File(s)",
+          multiple: true,
+          filters: [
+            {
+              name: "Job Description Files",
+              extensions: [...ALLOWED_EXTENSIONS],
+            },
+          ],
+        });
+        if (!selected) return;
+        const paths = Array.isArray(selected) ? selected : [selected];
+        addTauriPaths(paths);
+      } catch (err) {
+        fileError = `Could not open file picker: ${formatError(err)}`;
+      }
+      return;
+    }
+
+    if (fileInputEl) {
+      fileInputEl.value = "";
+      fileInputEl.click();
+    }
+  }
+
+  function handleFileInputChange(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    addWebFiles(files);
+    input.value = "";
+  }
+
+  function handleDragOver(e: DragEvent) {
+    if (isTauri) return;
+    e.preventDefault();
+    isDragging = true;
+  }
+
+  function handleDragLeave(e: DragEvent) {
+    if (isTauri) return;
+    const current = e.currentTarget as HTMLElement;
+    const related = e.relatedTarget as Node | null;
+    if (!related || !current.contains(related)) {
+      isDragging = false;
+    }
+  }
+
+  function handleDrop(e: DragEvent) {
+    if (isTauri) return;
+    e.preventDefault();
+    isDragging = false;
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    addWebFiles(files);
+  }
+
   function close() {
     ats.closeJobModal();
   }
@@ -113,21 +268,34 @@
         save_fee_as_client_default: saveFeeAsDefault,
         description: description.trim() || null,
       };
-      if (editingJob) {
-        await ats.updateJob(editingJob.id, basePayload);
-      } else {
-        await ats.createJob({
-          ...basePayload,
-          ...(customizePipeline
-            ? {
-                pipeline_stages: customStages.map((s) => ({
-                  name: s.name.trim() || s.stage_type,
-                  stage_type: s.stage_type,
-                })),
-                save_as_client_default: savePipelineAsClientDefault,
-              }
-            : {}),
-        });
+      const savedJob = editingJob
+        ? await ats.updateJob(editingJob.id, basePayload)
+        : await ats.createJob({
+            ...basePayload,
+            ...(customizePipeline
+              ? {
+                  pipeline_stages: customStages.map((s) => ({
+                    name: s.name.trim() || s.stage_type,
+                    stage_type: s.stage_type,
+                  })),
+                  save_as_client_default: savePipelineAsClientDefault,
+                }
+              : {}),
+          });
+
+      if (savedJob && hasQueuedFiles) {
+        try {
+          if (isTauri) {
+            await ats.attachJobFilePaths(savedJob.id, queuedPaths);
+          } else {
+            await ats.uploadJobAttachmentFiles(savedJob.id, queuedFiles);
+          }
+        } catch (attachErr) {
+          ats.showNotice(
+            "error",
+            `Job saved, but failed to attach JD file(s): ${formatError(attachErr)}`
+          );
+        }
       }
       ats.closeJobModal();
     } catch (err) {
@@ -247,6 +415,111 @@
           placeholder="Role description / requirements..."
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         ></textarea>
+
+        <div
+          class="col-span-2 space-y-1.5"
+          role="region"
+          aria-label="Job Description File"
+          ondragover={handleDragOver}
+          ondragleave={handleDragLeave}
+          ondrop={handleDrop}
+        >
+          <div class="flex items-center justify-between">
+            <span class="font-medium text-subtext-1">
+              Job Description File <span class="font-normal text-overlay-0">(optional)</span>
+            </span>
+            {#if hasQueuedFiles}
+              <button
+                type="button"
+                onclick={pickFiles}
+                class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-blue hover:bg-surface-0"
+              >
+                <Plus class="size-3" />
+                <span>Add more</span>
+              </button>
+            {/if}
+          </div>
+
+          {#if !isTauri}
+            <input
+              bind:this={fileInputEl}
+              type="file"
+              multiple
+              accept={ACCEPT_ATTR}
+              onchange={handleFileInputChange}
+              class="hidden"
+              tabindex="-1"
+            />
+          {/if}
+
+          {#if !hasQueuedFiles}
+            <button
+              type="button"
+              onclick={pickFiles}
+              class="flex w-full cursor-pointer items-center justify-center gap-2 rounded border border-dashed px-3 py-2.5 text-subtext-1 transition-colors {isDragging
+                ? 'border-blue bg-blue/10 text-text'
+                : 'border-surface-1 bg-base hover:border-blue hover:text-text'}"
+            >
+              <Upload class="size-3.5 shrink-0 text-overlay-0" />
+              <span>Attach JD file (PDF, DOCX, DOC, TXT, MD, images)</span>
+            </button>
+          {:else}
+            <div
+              class="space-y-1 rounded border p-1.5 transition-colors {isDragging
+                ? 'border-dashed border-blue bg-blue/10'
+                : 'border-surface-1 bg-base'}"
+            >
+              {#if isTauri}
+                {#each queuedPaths as filePath, idx (filePath)}
+                  <div
+                    class="flex items-center gap-2 rounded bg-surface-0/60 px-2 py-1 text-text"
+                  >
+                    <FileText class="size-3.5 shrink-0 text-blue" />
+                    <span class="min-w-0 flex-1 truncate" title={filePath}>
+                      {getBaseName(filePath)}
+                    </span>
+                    <button
+                      type="button"
+                      onclick={() => removeQueuedPath(idx)}
+                      class="cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-1 hover:text-red"
+                      aria-label={`Remove ${getBaseName(filePath)}`}
+                    >
+                      <X class="size-3" />
+                    </button>
+                  </div>
+                {/each}
+              {:else}
+                {#each queuedFiles as file, idx (`${file.name}-${file.size}-${file.lastModified}`)}
+                  <div
+                    class="flex items-center gap-2 rounded bg-surface-0/60 px-2 py-1 text-text"
+                  >
+                    <FileText class="size-3.5 shrink-0 text-blue" />
+                    <span class="min-w-0 flex-1 truncate" title={file.name}>
+                      {file.name}
+                    </span>
+                    {#if file.size > 0}
+                      <span class="shrink-0 text-[11px] text-overlay-0">
+                        {formatSize(file.size)}
+                      </span>
+                    {/if}
+                    <button
+                      type="button"
+                      onclick={() => removeQueuedFile(idx)}
+                      class="cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-1 hover:text-red"
+                      aria-label={`Remove ${file.name}`}
+                    >
+                      <X class="size-3" />
+                    </button>
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+
+          {#if fileError}
+            <p class="text-[11px] text-red">{fileError}</p>
+          {/if}
+        </div>
 
         {#if !editingJob}
           <div class="col-span-2 border-t border-surface-0 pt-2">

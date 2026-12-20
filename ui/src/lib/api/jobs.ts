@@ -2,6 +2,7 @@ import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client.ts";
 import type {
   Job,
   JobApplication,
+  JobAttachment,
   JobBoardData,
   JobNote,
   NewJob,
@@ -11,6 +12,33 @@ import type {
   UpdateJob,
   UpdateJobPipeline,
 } from "./types.ts";
+
+const INLINE_PREVIEW_EXTENSIONS = new Set([
+  ".pdf",
+  ".txt",
+  ".md",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+]);
+
+function isInlinePreviewable(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  return dot !== -1 && INLINE_PREVIEW_EXTENSIONS.has(lower.slice(dot));
+}
+
+function triggerWebAttachmentDownload(
+  attachment: Pick<JobAttachment, "id" | "file_name">
+): void {
+  const link = document.createElement("a");
+  link.href = `/api/job-attachments/${attachment.id}/file`;
+  link.download = attachment.file_name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
 
 export const jobsApi = {
   listJobs: (clientId?: number | null) => {
@@ -89,4 +117,64 @@ export const jobsApi = {
     isTauri
       ? tauriInvoke<void>("delete_job_note", { noteId })
       : apiFetch<void>(`/api/job-notes/${noteId}`, { method: "DELETE" }),
+
+  listJobAttachments: (jobId: number) =>
+    isTauri
+      ? tauriInvoke<JobAttachment[]>("list_job_attachments", { jobId })
+      : apiFetch<JobAttachment[]>(`/api/jobs/${jobId}/attachments`),
+
+  attachJobFile: (jobId: number, filePath: string) => {
+    if (!isTauri) {
+      return Promise.reject(
+        new Error("Path-based job attachment is only available in the desktop app.")
+      );
+    }
+    return tauriInvoke<JobAttachment>("attach_job_file", { jobId, filePath });
+  },
+
+  uploadJobAttachments: (jobId: number, files: File[]) => {
+    const form = new FormData();
+    for (const file of files) {
+      form.append("file", file, file.name);
+    }
+    return apiFetch<JobAttachment[]>(`/api/jobs/${jobId}/attachments`, {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  deleteJobAttachment: (attachmentId: number) =>
+    isTauri
+      ? tauriInvoke<void>("delete_job_attachment", { attachmentId })
+      : apiFetch<void>(`/api/job-attachments/${attachmentId}`, { method: "DELETE" }),
+
+  openJobAttachment: async (
+    attachment: Pick<JobAttachment, "id" | "file_path" | "file_name">
+  ) => {
+    if (isTauri) {
+      return tauriInvoke<void>("open_job_attachment_external", {
+        filePath: attachment.file_path,
+      });
+    }
+    if (isInlinePreviewable(attachment.file_name)) {
+      window.open(
+        `/api/job-attachments/${attachment.id}/file`,
+        "_blank",
+        "noopener,noreferrer"
+      );
+      return;
+    }
+    triggerWebAttachmentDownload(attachment);
+  },
+
+  downloadJobAttachment: async (
+    attachment: Pick<JobAttachment, "id" | "file_path" | "file_name">
+  ) => {
+    if (isTauri) {
+      return tauriInvoke<void>("open_job_attachment_external", {
+        filePath: attachment.file_path,
+      });
+    }
+    triggerWebAttachmentDownload(attachment);
+  },
 };

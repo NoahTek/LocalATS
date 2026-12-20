@@ -12,6 +12,7 @@ import {
   type ClientNote,
   type EventNote,
   type Job,
+  type JobAttachment,
   type JobBoardData,
   type JobNote,
   type PipelineStage,
@@ -93,6 +94,7 @@ class AtsStoreState {
   allJobsCache = $state<Record<number, Job>>({});
   jobBoardsCache = $state<Record<number, JobBoardData>>({});
   jobNotesCache = $state<Record<number, JobNote[]>>({});
+  jobAttachmentsCache = $state<Record<number, JobAttachment[]>>({});
   clientJobsCache = $state<Record<number, Job[]>>({});
   clientNotesCache = $state<Record<number, ClientNote[]>>({});
   eventCache = $state<Record<number, CalendarEventItem>>({});
@@ -269,15 +271,17 @@ class AtsStoreState {
   async refreshCachedJob(jobId: number) {
     if (!this.openJobIds.includes(jobId)) return;
     const reqId = nextRequestId(this, `job:${jobId}`);
-    const [board, notes] = await Promise.all([
+    const [board, notes, attachments] = await Promise.all([
       api.getJobBoard(jobId),
       api.listJobNotes(jobId),
+      api.listJobAttachments(jobId),
     ]);
     if (!isCurrentRequest(this, `job:${jobId}`, reqId) || !this.openJobIds.includes(jobId)) {
       return;
     }
     this.jobBoardsCache = { ...this.jobBoardsCache, [jobId]: board };
     this.jobNotesCache = { ...this.jobNotesCache, [jobId]: notes };
+    this.jobAttachmentsCache = { ...this.jobAttachmentsCache, [jobId]: attachments };
   }
 
   async openResumeExternal(resume: Pick<CandidateResume, "id" | "file_path" | "file_name">) {

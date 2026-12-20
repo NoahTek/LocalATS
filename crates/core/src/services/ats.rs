@@ -10,7 +10,7 @@ use crate::models::{
     JobNote, JobStatus, PipelineStage, SubmissionDetail, UpdateCandidateProfile, UpdateClient,
     UpdateJob,
 };
-use crate::services::resume;
+use crate::services::{job_attachments, resume};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AtsError {
@@ -255,9 +255,11 @@ pub fn update_client(
     db.update_client(client_id, &client).map_err(err_str)
 }
 
-/// Delete a client account and cascade-delete its jobs and applications.
+/// Delete a client account, cascade-delete its jobs and applications, and clean up managed job description files.
 pub fn delete_client(db: &Database, client_id: i64) -> Result<(), String> {
-    db.delete_client(client_id).map_err(err_str)
+    let paths = db.delete_client(client_id).map_err(err_str)?;
+    job_attachments::delete_stored_job_files(&paths);
+    Ok(())
 }
 
 /// Normalize and update a job requisition.
@@ -275,9 +277,18 @@ pub fn update_job(db: &Database, job_id: i64, mut job: UpdateJob) -> Result<Job,
     db.update_job(job_id, &job).map_err(err_str)
 }
 
-/// Delete a job requisition and cascade-delete its stages and applications.
+/// Delete a job requisition, cascade-delete its stages and applications, and clean up managed job description files.
 pub fn delete_job(db: &Database, job_id: i64) -> Result<(), String> {
-    db.delete_job(job_id).map_err(err_str)
+    let paths = db.delete_job(job_id).map_err(err_str)?;
+    job_attachments::delete_stored_job_files(&paths);
+    Ok(())
+}
+
+/// Delete a single job attachment and clean up its managed file on disk.
+pub fn delete_job_attachment(db: &Database, attachment_id: i64) -> Result<(), String> {
+    let path = db.delete_job_attachment(attachment_id).map_err(err_str)?;
+    job_attachments::delete_stored_job_files(&[path]);
+    Ok(())
 }
 
 /// Normalize and update a candidate profile.

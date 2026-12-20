@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::models::{
-    EmploymentType, Job, JobStatus, NewJob, NewPipelineStage, PipelineStage,
+    EmploymentType, Job, JobAttachment, JobStatus, NewJob, NewPipelineStage, PipelineStage,
     PipelineStageTemplate, StageType, UpdateJob, UpdateJobPipeline, UpdatePipelineStageInput,
 };
 
@@ -13,6 +13,9 @@ use super::Database;
 const JOB_COLS: &str = "\
     id, client_id, title, department, location, employment_type, \
     salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at";
+
+const JOB_ATTACHMENT_COLS: &str = "\
+    id, job_id, file_name, file_path, file_size, mime_type, uploaded_at";
 
 const PIPELINE_STAGE_COLS: &str = "\
     id, job_id, name, position, stage_type, created_at, updated_at";
@@ -286,13 +289,104 @@ impl Database {
         Ok(updated)
     }
 
-    pub fn delete_job(&self, id: i64) -> Result<()> {
-        let conn = self.write_conn();
-        let affected = conn.execute("DELETE FROM jobs WHERE id = ?1", params![id])?;
+    pub fn delete_job(&self, id: i64) -> Result<Vec<String>> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let attachment_paths: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT file_path FROM job_attachments WHERE job_id = ?1")?;
+            let paths = stmt
+                .query_map(params![id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            paths
+        };
+        let affected = tx.execute("DELETE FROM jobs WHERE id = ?1", params![id])?;
         if affected == 0 {
             anyhow::bail!("Job {} not found", id);
         }
-        Ok(())
+        tx.commit()?;
+        Ok(attachment_paths)
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Job Attachment Methods
+    // ─────────────────────────────────────────────────────────────
+
+    fn map_job_attachment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobAttachment> {
+        Ok(JobAttachment {
+            id: row.get(0)?,
+            job_id: row.get(1)?,
+            file_name: row.get(2)?,
+            file_path: row.get(3)?,
+            file_size: row.get(4)?,
+            mime_type: row.get(5)?,
+            uploaded_at: row.get(6)?,
+        })
+    }
+
+    pub fn add_job_attachment(
+        &self,
+        job_id: i64,
+        file_name: &str,
+        file_path: &str,
+        file_size: Option<i64>,
+        mime_type: Option<&str>,
+    ) -> Result<JobAttachment> {
+        let conn = self.write_conn();
+        conn.execute(
+            r#"
+            INSERT INTO job_attachments (job_id, file_name, file_path, file_size, mime_type)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            "#,
+            params![job_id, file_name, file_path, file_size, mime_type],
+        )?;
+
+        let id = conn.last_insert_rowid();
+        let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1");
+        let mut stmt = conn.prepare(&sql)?;
+        let attachment = stmt.query_row(params![id], Self::map_job_attachment_row)?;
+        Ok(attachment)
+    }
+
+    pub fn list_job_attachments(&self, job_id: i64) -> Result<Vec<JobAttachment>> {
+        let conn = self.read_conn();
+        let sql = format!(
+            "SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE job_id = ?1 ORDER BY uploaded_at DESC, id DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let attachments = stmt
+            .query_map(params![job_id], Self::map_job_attachment_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(attachments)
+    }
+
+    pub fn get_job_attachment(&self, attachment_id: i64) -> Result<Option<JobAttachment>> {
+        let conn = self.read_conn();
+        let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1");
+        let mut stmt = conn.prepare(&sql)?;
+        let attachment = stmt
+            .query_row(params![attachment_id], Self::map_job_attachment_row)
+            .optional()?;
+        Ok(attachment)
+    }
+
+    pub fn delete_job_attachment(&self, attachment_id: i64) -> Result<String> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let file_path: String = tx
+            .query_row(
+                "SELECT file_path FROM job_attachments WHERE id = ?1",
+                params![attachment_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| anyhow::anyhow!("Job attachment {} not found", attachment_id))?;
+
+        tx.execute(
+            "DELETE FROM job_attachments WHERE id = ?1",
+            params![attachment_id],
+        )?;
+        tx.commit()?;
+        Ok(file_path)
     }
 
     // ─────────────────────────────────────────────────────────────

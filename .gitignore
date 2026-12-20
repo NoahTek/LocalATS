@@ -3,7 +3,7 @@
 *.db-shm
 *.db-wal
 /data
-node_modules/
+node_modules
 ui/dist/
 .vite/
 /testdata1

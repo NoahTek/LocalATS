@@ -128,7 +128,7 @@ export const jobsApi = {
   ) => {
     if (isTauri) {
       return tauriInvoke<void>("open_job_attachment_external", {
-        filePath: attachment.file_path,
+        attachmentId: attachment.id,
       });
     }
     return fetchAndOpenOrDownload(
@@ -143,7 +143,7 @@ export const jobsApi = {
   ) => {
     if (isTauri) {
       return tauriInvoke<void>("open_job_attachment_external", {
-        filePath: attachment.file_path,
+        attachmentId: attachment.id,
       });
     }
     return fetchAndOpenOrDownload(

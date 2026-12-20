@@ -20,7 +20,6 @@ use crate::common::{
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
 const MAX_UPLOAD_FILE_BYTES: usize = 25 * 1024 * 1024;
-const MAX_FILENAME_BYTES: usize = 255;
 const ALLOWED_UPLOAD_EXTENSIONS: &[&str] = &["pdf", "doc", "docx", "rtf", "zip"];
 
 #[derive(Deserialize)]

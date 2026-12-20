@@ -232,17 +232,34 @@ pub fn delete_stored_job_files(paths: &[String]) {
 
 /// Launch the external system viewer for a managed job description file.
 pub fn open_job_attachment_in_external_viewer(path: &Path) -> Result<()> {
-    if !path.exists() {
-        anyhow::bail!("Job attachment file does not exist at {:?}", path);
-    }
-    if !is_in_job_description_storage_dir(path) {
+    let storage_dir = get_job_description_storage_dir()?;
+    let canonical_storage = storage_dir.canonicalize().with_context(|| {
+        format!(
+            "Failed to canonicalize job description storage directory at {:?}",
+            storage_dir
+        )
+    })?;
+    let canonical_path = path
+        .canonicalize()
+        .with_context(|| format!("Job attachment file does not exist at {:?}", path))?;
+    if !canonical_path.starts_with(&canonical_storage) {
         anyhow::bail!(
             "Refusing to open file outside managed job description storage: {:?}",
             path
         );
     }
-    open::that(path)
-        .with_context(|| format!("Failed to launch external viewer for {:?}", path))?;
+    let file_name = canonical_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Job attachment path does not have a valid UTF-8 file name: {:?}",
+                canonical_path
+            )
+        })?;
+    validate_job_attachment_extension(file_name)?;
+    open::that(&canonical_path)
+        .with_context(|| format!("Failed to launch external viewer for {:?}", canonical_path))?;
     Ok(())
 }
 

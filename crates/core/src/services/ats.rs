@@ -18,7 +18,7 @@ use crate::services::resume::{
 use crate::services::skills::{
     self, CustomSkillAlias, SkillCategory, SkillTaxonomy,
 };
-use crate::services::{job_attachments, resume};
+use crate::services::job_attachments;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AtsError {

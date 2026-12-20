@@ -159,11 +159,26 @@ pub async fn delete_job_attachment(
 }
 
 #[tauri::command]
-pub async fn open_job_attachment_external(file_path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        job_attachments::open_job_attachment_in_external_viewer(Path::new(&file_path))
-            .map_err(err_str)
+pub async fn open_job_attachment_external(
+    db: State<'_, Database>,
+    attachment_id: i64,
+) -> Result<(), String> {
+    run_db(db, move |db| {
+        let record = db
+            .get_job_attachment(attachment_id)
+            .map_err(err_str)?
+            .ok_or_else(|| format!("Job attachment #{attachment_id} not found"))?;
+        let canonical_storage = job_attachments::get_job_description_storage_dir()
+            .map_err(err_str)?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let canonical_path = Path::new(&record.file_path)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if !canonical_path.starts_with(&canonical_storage) {
+            return Err("Job attachment path is outside managed storage".to_string());
+        }
+        job_attachments::open_job_attachment_in_external_viewer(&canonical_path).map_err(err_str)
     })
     .await
-    .map_err(|e| e.to_string())?
 }

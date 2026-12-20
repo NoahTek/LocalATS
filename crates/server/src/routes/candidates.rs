@@ -237,14 +237,14 @@ pub(crate) async fn update_note(
     Json(body): Json<UpdateNoteBody>,
 ) -> Result<Json<CandidateNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_note(
+        ats::patch_note(
             &db,
             note_id,
-            &body.content,
-            body.job_application_id,
-            body.pinned.unwrap_or(false),
+            Some(&body.content),
+            Some(body.job_application_id),
+            body.pinned,
         )
-        .map_err(map_ats_err)
+        .map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))

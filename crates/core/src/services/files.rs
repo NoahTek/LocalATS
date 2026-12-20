@@ -2,8 +2,43 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+/// Maximum byte length for a sanitized filename, leaving headroom for a
+/// 37-byte `{uuid}_` storage prefix within the 255-byte filesystem limit.
+pub const MAX_SANITIZED_FILENAME_BYTES: usize = 218;
+
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn truncate_filename(name: &str, max_bytes: usize) -> String {
+    if name.len() <= max_bytes {
+        return name.to_string();
+    }
+
+    if let Some((stem, ext)) = name.rsplit_once('.') {
+        if !stem.is_empty() && !ext.is_empty() && ext.len() + 1 < max_bytes {
+            let stem_budget = max_bytes - ext.len() - 1;
+            let truncated_stem = truncate_utf8_prefix(stem, stem_budget);
+            if !truncated_stem.is_empty() {
+                return format!("{}.{}", truncated_stem, ext);
+            }
+        }
+    }
+
+    truncate_utf8_prefix(name, max_bytes).to_string()
+}
+
 /// Sanitize an untrusted filename: strip directory components (both `/` and `\`),
-/// `..` sequences, and control characters.
+/// `..` sequences, and control characters, and truncate to
+/// [`MAX_SANITIZED_FILENAME_BYTES`] on a UTF-8 boundary while preserving the extension
+/// when possible.
 ///
 /// - When `allow_spaces_parens` is `true`, keeps Unicode alphanumerics, `.`, `-`,
 ///   `_`, spaces, and parentheses, collapses whitespace, and trims leading/trailing
@@ -45,10 +80,19 @@ pub fn sanitize_filename(raw: &str, fallback: &str, allow_spaces_parens: bool) -
             .collect()
     };
 
-    if result.is_empty() || result == "." || result == ".." {
+    let truncated = truncate_filename(&result, MAX_SANITIZED_FILENAME_BYTES);
+    let final_result = if allow_spaces_parens {
+        truncated
+            .trim_matches(|c: char| c == '.' || c.is_whitespace())
+            .to_string()
+    } else {
+        truncated
+    };
+
+    if final_result.is_empty() || final_result == "." || final_result == ".." {
         fallback.to_string()
     } else {
-        result
+        final_result
     }
 }
 
@@ -134,6 +178,52 @@ mod tests {
         assert_eq!(sanitize_filename("...", "job_description", true), "job_description");
         assert_eq!(sanitize_filename("", "job_description", true), "job_description");
         assert_eq!(sanitize_filename("\\", "job_description", true), "job_description");
+    }
+
+    #[test]
+    fn sanitize_filename_truncates_utf8_safely_preserving_extension() {
+        // ASCII filename > 218 bytes with extension
+        let long_ascii = format!("{}.pdf", "a".repeat(250));
+        let sanitized = sanitize_filename(&long_ascii, "resume", false);
+        assert_eq!(sanitized.len(), MAX_SANITIZED_FILENAME_BYTES);
+        assert!(sanitized.ends_with(".pdf"));
+
+        // Multi-byte UTF-8 boundary (3-byte CJK char) with extension
+        let long_utf8 = format!("{}.pdf", "日".repeat(80));
+        let sanitized = sanitize_filename(&long_utf8, "job_description", true);
+        assert!(sanitized.len() <= MAX_SANITIZED_FILENAME_BYTES);
+        assert!(sanitized.ends_with(".pdf"));
+        assert_eq!(sanitized.len(), 71 * 3 + 4);
+
+        // Odd byte offset landing mid-character (1 ASCII byte + 2-byte chars)
+        let odd_utf8 = format!("a{}.pdf", "é".repeat(120));
+        let sanitized = sanitize_filename(&odd_utf8, "job_description", true);
+        assert!(sanitized.len() <= MAX_SANITIZED_FILENAME_BYTES);
+        assert!(sanitized.ends_with(".pdf"));
+        assert_eq!(sanitized.len(), 1 + 106 * 2 + 4);
+
+        // No extension (ASCII and multi-byte)
+        let no_ext_ascii = "b".repeat(250);
+        let sanitized = sanitize_filename(&no_ext_ascii, "resume", false);
+        assert_eq!(sanitized.len(), MAX_SANITIZED_FILENAME_BYTES);
+        assert!(sanitized.chars().all(|c| c == 'b'));
+
+        let no_ext_utf8 = "日".repeat(80);
+        let sanitized = sanitize_filename(&no_ext_utf8, "job_description", true);
+        assert_eq!(sanitized.len(), 72 * 3);
+        assert!(sanitized.len() <= MAX_SANITIZED_FILENAME_BYTES);
+
+        // Extremely long extension (>= MAX_SANITIZED_FILENAME_BYTES)
+        let long_ext = format!("file.{}", "x".repeat(250));
+        let sanitized = sanitize_filename(&long_ext, "resume", false);
+        assert_eq!(sanitized.len(), MAX_SANITIZED_FILENAME_BYTES);
+        assert!(sanitized.starts_with("file."));
+
+        let long_utf8_ext = format!("file.{}", "日".repeat(80));
+        let sanitized = sanitize_filename(&long_utf8_ext, "job_description", true);
+        assert!(sanitized.len() <= MAX_SANITIZED_FILENAME_BYTES);
+        assert!(sanitized.starts_with("file."));
+        assert_eq!(sanitized.len(), 5 + 71 * 3);
     }
 
     #[test]

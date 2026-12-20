@@ -90,8 +90,8 @@ pub(crate) async fn update_client_note(
     Json(body): Json<ClientJobNoteBody>,
 ) -> Result<Json<ClientNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_client_note(&db, note_id, &body.content, body.pinned.unwrap_or(false))
-            .map_err(map_ats_err)
+        ats::patch_client_note(&db, note_id, Some(&body.content), body.pinned)
+            .map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))

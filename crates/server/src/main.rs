@@ -55,6 +55,10 @@ async fn main() -> anyhow::Result<()> {
             interval.tick().await;
             let _ = tokio::task::spawn_blocking(|| {
                 cleanup_stale_staging_dirs(STAGING_CLEANUP_INTERVAL);
+                localats_core::services::files::cleanup_stale_dirs(
+                    &localats_core::get_app_data_dir().join("tmp"),
+                    STAGING_CLEANUP_INTERVAL,
+                );
             })
             .await;
         }

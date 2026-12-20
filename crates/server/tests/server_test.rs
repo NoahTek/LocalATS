@@ -253,7 +253,7 @@ async fn test_spa_and_crud_endpoints() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -543,12 +543,20 @@ async fn test_update_candidate_resume_text_endpoint() {
 
     let candidates = db.list_candidate_profiles(None).expect("list candidates");
     assert!(candidates.len() >= 2);
-    let candidate_id = candidates[0].id;
-    let other_candidate_id = candidates[1].id;
-    let details = localats_core::services::ats::get_candidate_details(&db, candidate_id)
-        .expect("get details")
-        .expect("candidate exists");
-    let resume_id = details.resumes[0].id;
+    let (candidate_id, resume_id) = candidates
+        .iter()
+        .find_map(|c| {
+            let d = localats_core::services::ats::get_candidate_details(&db, c.id)
+                .expect("get details")
+                .expect("candidate exists");
+            d.resumes.first().map(|r| (c.id, r.id))
+        })
+        .expect("seeded candidate with resume");
+    let other_candidate_id = candidates
+        .iter()
+        .find(|c| c.id != candidate_id)
+        .expect("other candidate")
+        .id;
 
     let app = localats_server::build_router(ServerState {
         db,
@@ -610,7 +618,7 @@ async fn test_update_candidate_resume_text_endpoint() {
 
 #[tokio::test]
 async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
-    // 1. OPTIONS preflight allowed when Bearer auth is enabled
+    // 1. Unauthenticated OPTIONS returns 401 when Bearer auth is enabled
     let (auth_app, _db, _dir, _guard) = setup_test_app(Some("secret-token"), true).await;
     let res = auth_app
         .clone()
@@ -1135,4 +1143,266 @@ async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_trav
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_job_attachment_outside_storage_returns_403() {
+    let (app, db, dir, _guard) = setup_test_app(None, true).await;
+
+    let storage_dir = localats_core::services::job_attachments::get_job_description_storage_dir()
+        .expect("job description storage dir");
+    std::fs::create_dir_all(&storage_dir).expect("create storage dir");
+
+    let outside_file = dir.path().join("outside_jd.pdf");
+    std::fs::write(&outside_file, b"%PDF-1.4 secret jd").expect("write outside file");
+
+    let clients = db.list_clients().expect("list clients");
+    let client_id = clients[0].id;
+    let job = db
+        .create_job(&localats_core::models::NewJob {
+            client_id,
+            title: "Attachment Traversal Test".to_string(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })
+        .expect("create job");
+
+    let attachment = db
+        .add_job_attachment(
+            job.id,
+            "outside_jd.pdf",
+            outside_file.to_str().unwrap(),
+            Some(18),
+            None,
+        )
+        .expect("add job attachment pointing outside managed storage");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/job-attachments/{}/file", attachment.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_long_filename_upload_truncates_and_preserves_pdf_extension() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let max_bytes = localats_core::services::files::MAX_SANITIZED_FILENAME_BYTES;
+    let long_name = format!("{}.pdf", "a".repeat(260));
+    let pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF";
+
+    // 1. Job attachment upload
+    let clients = db.list_clients().expect("list clients");
+    let client_id = clients[0].id;
+    let job = db
+        .create_job(&localats_core::models::NewJob {
+            client_id,
+            title: "Long Filename Job".to_string(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })
+        .expect("create job");
+
+    let boundary = "----LocalATSLongFilenameJob";
+    let body = build_multipart_body(boundary, "files", &long_name, pdf_bytes);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/jobs/{}/attachments", job.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let attachments: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(attachments.len(), 1);
+    let stored_name = attachments[0]["file_name"].as_str().unwrap();
+    assert!(
+        stored_name.len() <= max_bytes,
+        "expected job attachment file_name len <= {max_bytes}, got {}",
+        stored_name.len()
+    );
+    assert!(
+        stored_name.ends_with(".pdf"),
+        "expected job attachment file_name to preserve .pdf, got {stored_name}"
+    );
+
+    // 2. Resume preview upload
+    let boundary = "----LocalATSLongFilenameResume";
+    let body = build_multipart_body(boundary, "files", &long_name, pdf_bytes);
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/resumes/preview")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let preview: PreviewIngestResult = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(preview.items.len(), 1);
+    let resume_name = &preview.items[0].file_name;
+    assert!(
+        resume_name.len() <= max_bytes,
+        "expected resume preview file_name len <= {max_bytes}, got {}",
+        resume_name.len()
+    );
+    assert!(
+        resume_name.ends_with(".pdf"),
+        "expected resume preview file_name to preserve .pdf, got {resume_name}"
+    );
+}
+
+#[tokio::test]
+async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+
+    let clients = db.list_clients().expect("list clients");
+    let client_id = clients[0].id;
+    let job = db
+        .create_job(&localats_core::models::NewJob {
+            client_id,
+            title: "Note Pin Job".to_string(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })
+        .expect("create job");
+    let candidate = db
+        .create_candidate_profile(&localats_core::models::NewCandidateProfile {
+            first_name: "Pinned".to_string(),
+            last_name: "Note".to_string(),
+            email: Some("pinned@example.com".to_string()),
+            ..Default::default()
+        })
+        .expect("create candidate");
+    let new_event: localats_core::models::NewCalendarEvent = serde_json::from_value(
+        serde_json::json!({
+            "title": "Note Pin Event",
+            "starts_at": "2026-01-01T10:00:00Z",
+        }),
+    )
+    .expect("deserialize NewCalendarEvent");
+    let event = db
+        .create_calendar_event(&new_event)
+        .expect("create calendar event");
+
+    let cases = [
+        (
+            format!("/api/clients/{client_id}/notes"),
+            "/api/client-notes".to_string(),
+        ),
+        (
+            format!("/api/jobs/{}/notes", job.id),
+            "/api/job-notes".to_string(),
+        ),
+        (
+            format!("/api/calendar-events/{}/notes", event.id),
+            "/api/event-notes".to_string(),
+        ),
+        (
+            format!("/api/candidates/{}/notes", candidate.id),
+            "/api/notes".to_string(),
+        ),
+    ];
+
+    for (create_uri, patch_base) in cases {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(&create_uri)
+                    .header(header::HOST, "127.0.0.1:3000")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "content": "Initial note", "pinned": true }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "POST {create_uri} failed");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let note_id = created["id"].as_i64().unwrap();
+        assert_eq!(created["pinned"], true, "expected pinned=true after POST {create_uri}");
+
+        let patch_uri = format!("{patch_base}/{note_id}");
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PATCH)
+                    .uri(&patch_uri)
+                    .header(header::HOST, "127.0.0.1:3000")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "content": "Updated note" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "PATCH {patch_uri} failed");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let updated: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(updated["content"], "Updated note");
+        assert_eq!(
+            updated["pinned"], true,
+            "expected pinned=true to be preserved on PATCH {patch_uri}"
+        );
+    }
 }

@@ -136,8 +136,7 @@ pub(crate) async fn update_job_note(
     Json(body): Json<ClientJobNoteBody>,
 ) -> Result<Json<JobNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_job_note(&db, note_id, &body.content, body.pinned.unwrap_or(false))
-            .map_err(map_ats_err)
+        ats::patch_job_note(&db, note_id, Some(&body.content), body.pinned).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -155,18 +154,26 @@ pub(crate) async fn delete_job_note(
 }
 
 struct TempDirGuard {
-    path: PathBuf,
+    path: Option<PathBuf>,
 }
 
 impl TempDirGuard {
     fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self { path: Some(path) }
     }
 }
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        if let Some(path) = self.path.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(path);
+                });
+            } else {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
     }
 }
 
@@ -175,8 +182,7 @@ pub(crate) async fn list_job_attachments(
     AxumPath(job_id): AxumPath<i64>,
 ) -> Result<Json<Vec<JobAttachment>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.list_job_attachments(job_id)
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_job_attachments(job_id).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -249,8 +255,7 @@ pub(crate) async fn upload_job_attachments(
     }
 
     let attachments = run_blocking(&state.db, move |db| {
-        job_attachments::attach_job_files_from_paths(&db, job_id, &staged)
-            .map_err(|e| map_ats_err(e.to_string()))
+        job_attachments::attach_job_files_from_paths(&db, job_id, &staged).map_err(map_db_err)
     })
     .await?;
 
@@ -262,24 +267,34 @@ pub(crate) async fn serve_job_attachment_file(
     AxumPath(attachment_id): AxumPath<i64>,
 ) -> Result<Response, ApiError> {
     let record = run_blocking(&state.db, move |db| {
-        db.get_job_attachment(attachment_id)
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.get_job_attachment(attachment_id).map_err(map_db_err)
     })
     .await?
     .ok_or_else(|| ApiError::not_found(format!("Job attachment #{attachment_id} not found")))?;
 
-    let path = PathBuf::from(&record.file_path);
-    if !job_attachments::is_in_job_description_storage_dir(&path) {
-        return Err(ApiError::not_found(
-            "Job attachment file is outside managed storage",
-        ));
-    }
+    let raw_path = PathBuf::from(&record.file_path);
+    let canonical_path = tokio::task::spawn_blocking(move || {
+        let storage_dir = job_attachments::get_job_description_storage_dir()
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let canonical_storage = std::fs::canonicalize(&storage_dir)
+            .map_err(|_| ApiError::not_found("Job attachment file is missing from disk"))?;
+        let canonical_file = std::fs::canonicalize(&raw_path)
+            .map_err(|_| ApiError::not_found("Job attachment file is missing from disk"))?;
+        if !canonical_file.starts_with(&canonical_storage) {
+            return Err(ApiError::forbidden(
+                "Job attachment file is outside managed storage",
+            ));
+        }
+        Ok::<PathBuf, ApiError>(canonical_file)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
 
     let (content_type, disposition_type) =
         job_attachments::content_disposition_for_job_attachment(&record.file_name);
     let safe_name = job_attachments::sanitize_job_filename(&record.file_name).replace('"', "");
 
-    serve_file_response(&path, content_type, disposition_type, &safe_name).await
+    serve_file_response(&canonical_path, content_type, disposition_type, &safe_name).await
 }
 
 pub(crate) async fn delete_job_attachment(

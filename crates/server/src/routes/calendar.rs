@@ -4,6 +4,7 @@ use axum::Json;
 use localats_core::models::{
     CalendarEventFilter, CalendarEventItem, EventNote, NewCalendarEvent, UpdateCalendarEvent,
 };
+use localats_core::services::ats;
 use serde::Deserialize;
 
 use crate::common::{map_db_err, run_blocking, ApiError, ServerState};
@@ -89,8 +90,7 @@ pub(crate) async fn update_event_note_handler(
     Json(body): Json<EventNoteBody>,
 ) -> Result<Json<EventNote>, ApiError> {
     let note = run_blocking(&state.db, move |db| {
-        db.update_event_note(id, &body.content, body.pinned.unwrap_or(false))
-            .map_err(map_db_err)
+        ats::patch_event_note(&db, id, Some(&body.content), body.pinned).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(note))

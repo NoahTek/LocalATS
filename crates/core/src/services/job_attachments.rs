@@ -102,6 +102,47 @@ pub fn attach_job_file_from_path(
         anyhow::bail!("Job {} not found", job_id);
     }
 
+    attach_job_file_from_path_inner(db, job_id, src_path, original_name)
+}
+
+/// Atomically copy multiple local files into managed job description storage and record them in
+/// SQLite. If any file fails validation, copy, or insertion, all previously inserted attachments
+/// in this batch are rolled back from both SQLite and managed storage before returning the error.
+pub fn attach_job_files_from_paths(
+    db: &Database,
+    job_id: i64,
+    files: &[(PathBuf, String)],
+) -> Result<Vec<JobAttachment>> {
+    if db.get_job(job_id)?.is_none() {
+        anyhow::bail!("Job {} not found", job_id);
+    }
+
+    let mut attached = Vec::with_capacity(files.len());
+    for (src_path, original_name) in files {
+        match attach_job_file_from_path_inner(db, job_id, src_path, Some(original_name.as_str())) {
+            Ok(attachment) => attached.push(attachment),
+            Err(err) => {
+                let mut rollback_paths = Vec::with_capacity(attached.len());
+                for inserted in attached {
+                    if let Ok(path) = db.delete_job_attachment(inserted.id) {
+                        rollback_paths.push(path);
+                    }
+                }
+                delete_stored_job_files(&rollback_paths);
+                return Err(err);
+            }
+        }
+    }
+
+    Ok(attached)
+}
+
+fn attach_job_file_from_path_inner(
+    db: &Database,
+    job_id: i64,
+    src_path: &Path,
+    original_name: Option<&str>,
+) -> Result<JobAttachment> {
     if !src_path.exists() {
         anyhow::bail!("Source file does not exist at {:?}", src_path);
     }

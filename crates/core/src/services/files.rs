@@ -1,4 +1,6 @@
+use std::fs;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 /// Sanitize an untrusted filename: strip directory components (both `/` and `\`),
 /// `..` sequences, and control characters.
@@ -62,6 +64,34 @@ pub fn is_in_dir(path: &Path, dir: &Path) -> bool {
     canonical_path.starts_with(&canonical_dir)
 }
 
+/// Remove files and subdirectories inside `dir` whose `modified()` age is `>= max_age`.
+/// Returns early without error if `dir` does not exist or cannot be read.
+pub fn cleanup_stale_dirs(dir: &Path, max_age: Duration) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age >= max_age {
+            if meta.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +151,29 @@ mod tests {
         assert!(!is_in_dir(&outside, dir.path()));
         assert!(!is_in_dir(&dir.path().join("missing.pdf"), dir.path()));
         assert!(!is_in_dir(&inside, &dir.path().join("missing_dir")));
+    }
+
+    #[test]
+    fn cleanup_stale_dirs_prunes_by_age() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+
+        // Nonexistent dir is a no-op
+        cleanup_stale_dirs(&dir.path().join("nonexistent"), Duration::ZERO);
+
+        let file = dir.path().join("item.tmp");
+        let subdir = dir.path().join("batch");
+        fs::create_dir_all(&subdir).expect("create subdir");
+        fs::write(&file, b"data").expect("write file");
+        fs::write(subdir.join("nested.tmp"), b"nested").expect("write nested file");
+
+        // Fresh entries are kept when max_age is large
+        cleanup_stale_dirs(dir.path(), Duration::from_secs(3600));
+        assert!(file.exists());
+        assert!(subdir.exists());
+
+        // Entries are removed when max_age is Duration::ZERO
+        cleanup_stale_dirs(dir.path(), Duration::ZERO);
+        assert!(!file.exists());
+        assert!(!subdir.exists());
     }
 }

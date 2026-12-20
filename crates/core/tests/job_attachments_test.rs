@@ -6,8 +6,9 @@ use localats_core::db::Database;
 use localats_core::models::{NewClient, NewJob, NewJobApplication};
 use localats_core::services::ats;
 use localats_core::services::job_attachments::{
-    attach_job_file_from_path, content_disposition_for_job_attachment, delete_stored_job_files,
-    get_job_description_storage_dir, sanitize_job_filename, validate_job_attachment_extension,
+    attach_job_file_from_path, attach_job_files_from_paths, content_disposition_for_job_attachment,
+    delete_stored_job_files, get_job_description_storage_dir, sanitize_job_filename,
+    validate_job_attachment_extension,
 };
 
 struct CleanupGuard(Vec<PathBuf>);
@@ -315,6 +316,85 @@ fn test_submit_candidate_to_job_rejects_invalid_ratings() -> Result<()> {
             "unexpected error for rating {invalid_rating:?}: {err}"
         );
     }
+
+    Ok(())
+}
+
+#[test]
+fn test_attach_job_files_from_paths_attaches_valid_batch() -> Result<()> {
+    let db = Database::open_in_memory()?;
+    let (_client_id, job_id) = create_test_client_and_job(&db, "Batch Corp", "Platform Eng")?;
+
+    let tmp_dir = tempfile::tempdir()?;
+    let src_one = tmp_dir.path().join("one.txt");
+    let src_two = tmp_dir.path().join("two.md");
+    fs::write(&src_one, b"first file")?;
+    fs::write(&src_two, b"# second file")?;
+
+    let mut cleanup = CleanupGuard::new();
+    let attached = attach_job_files_from_paths(
+        &db,
+        job_id,
+        &[
+            (src_one, "one.txt".to_string()),
+            (src_two, "two.md".to_string()),
+        ],
+    )?;
+    for att in &attached {
+        cleanup.track(PathBuf::from(&att.file_path));
+        assert!(Path::new(&att.file_path).exists());
+    }
+
+    assert_eq!(attached.len(), 2);
+    assert_eq!(attached[0].file_name, "one.txt");
+    assert_eq!(attached[1].file_name, "two.md");
+    assert_eq!(db.list_job_attachments(job_id)?.len(), 2);
+
+    Ok(())
+}
+
+#[test]
+fn test_attach_job_files_from_paths_rolls_back_on_error() -> Result<()> {
+    let db = Database::open_in_memory()?;
+    let (_client_id, job_id) = create_test_client_and_job(&db, "Rollback Corp", "SRE")?;
+
+    let tmp_dir = tempfile::tempdir()?;
+    let unique_name = format!("rollback_{}.txt", uuid::Uuid::new_v4());
+    let src_valid = tmp_dir.path().join(&unique_name);
+    fs::write(&src_valid, b"should be rolled back")?;
+    let src_disallowed = tmp_dir.path().join("bad.exe");
+    fs::write(&src_disallowed, b"not allowed")?;
+
+    let storage_dir = get_job_description_storage_dir()?;
+
+    let err = attach_job_files_from_paths(
+        &db,
+        job_id,
+        &[
+            (src_valid, unique_name.clone()),
+            (src_disallowed, "bad.exe".to_string()),
+        ],
+    )
+    .expect_err("expected batch with disallowed extension to fail");
+    assert!(!err.to_string().is_empty());
+
+    assert!(
+        db.list_job_attachments(job_id)?.is_empty(),
+        "first inserted DB row should be rolled back"
+    );
+
+    let leaked: Vec<PathBuf> = fs::read_dir(&storage_dir)?
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(&unique_name))
+        })
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "stored file from first attachment should be deleted on rollback, found: {leaked:?}"
+    );
 
     Ok(())
 }

@@ -27,6 +27,7 @@ pub fn should_seed_from_env() -> bool {
 /// allows it.
 pub fn init_app_runtime(db: &Database, seed_env: bool) -> anyhow::Result<()> {
     services::resume::cleanup_stale_staging_dirs(STAGING_DIR_TTL);
+    services::files::cleanup_stale_dirs(&get_app_data_dir().join("tmp"), STAGING_DIR_TTL);
     if seed_env && should_seed_from_env() {
         seed::seed_sample_data_if_empty(db)?;
     }

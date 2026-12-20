@@ -1,5 +1,5 @@
 import { apiFetch, apiFetchBlob, apiJson, isTauri, tauriInvoke } from "./client.ts";
-import { openOrDownloadBlob } from "../download.ts";
+import { fetchAndOpenOrDownload } from "../download.ts";
 import { isInlinePreviewable } from "../utils/jobAttachments.ts";
 import type {
   Job,
@@ -131,8 +131,11 @@ export const jobsApi = {
         filePath: attachment.file_path,
       });
     }
-    const blob = await apiFetchBlob(`/api/job-attachments/${attachment.id}/file`);
-    openOrDownloadBlob(blob, attachment.file_name, isInlinePreviewable(attachment.file_name));
+    return fetchAndOpenOrDownload(
+      () => apiFetchBlob(`/api/job-attachments/${attachment.id}/file`),
+      attachment.file_name,
+      isInlinePreviewable(attachment.file_name)
+    );
   },
 
   downloadJobAttachment: async (
@@ -143,7 +146,10 @@ export const jobsApi = {
         filePath: attachment.file_path,
       });
     }
-    const blob = await apiFetchBlob(`/api/job-attachments/${attachment.id}/file`);
-    openOrDownloadBlob(blob, attachment.file_name, false);
+    return fetchAndOpenOrDownload(
+      () => apiFetchBlob(`/api/job-attachments/${attachment.id}/file`),
+      attachment.file_name,
+      false
+    );
   },
 };

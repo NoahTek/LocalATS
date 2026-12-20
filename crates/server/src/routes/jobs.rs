@@ -256,31 +256,8 @@ pub(crate) async fn upload_job_attachments(
     }
 
     let attachments = run_blocking(&state.db, move |db| {
-        let job = db
-            .get_job(job_id)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        if job.is_none() {
-            return Err(ApiError::not_found(format!("Job #{job_id} not found")));
-        }
-
-        let mut out: Vec<JobAttachment> = Vec::with_capacity(staged.len());
-        for (temp_path, original_name) in staged {
-            match job_attachments::attach_job_file_from_path(
-                &db,
-                job_id,
-                &temp_path,
-                Some(&original_name),
-            ) {
-                Ok(record) => out.push(record),
-                Err(e) => {
-                    for inserted in out {
-                        let _ = ats::delete_job_attachment(&db, inserted.id);
-                    }
-                    return Err(map_ats_err(e.to_string()));
-                }
-            }
-        }
-        Ok(out)
+        job_attachments::attach_job_files_from_paths(&db, job_id, &staged)
+            .map_err(|e| map_ats_err(e.to_string()))
     })
     .await?;
 

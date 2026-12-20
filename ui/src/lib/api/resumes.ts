@@ -1,5 +1,5 @@
 import { apiFetch, apiFetchBlob, apiJson, isTauri, tauriInvoke, toResumeFormData } from "./client.ts";
-import { openOrDownloadBlob } from "../download.ts";
+import { fetchAndOpenOrDownload } from "../download.ts";
 import type {
   CandidateDetails,
   CandidateResume,
@@ -48,8 +48,11 @@ export const resumesApi = {
     if (isTauri) {
       return tauriInvoke<void>("open_resume_external", { filePath: resume.file_path });
     }
-    const blob = await apiFetchBlob(`/api/resumes/${resume.id}/file`);
-    openOrDownloadBlob(blob, resume.file_name, resume.file_name.toLowerCase().endsWith(".pdf"));
+    return fetchAndOpenOrDownload(
+      () => apiFetchBlob(`/api/resumes/${resume.id}/file`),
+      resume.file_name,
+      resume.file_name.toLowerCase().endsWith(".pdf")
+    );
   },
 
   getOcrEngine: async (): Promise<string> => {

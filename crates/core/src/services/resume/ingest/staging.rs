@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use uuid::Uuid;
@@ -29,29 +29,7 @@ pub fn cleanup_stale_staging_dirs(max_age: Duration) {
     let Ok(staging_dir) = get_resume_staging_dir() else {
         return;
     };
-    let Ok(entries) = fs::read_dir(&staging_dir) else {
-        return;
-    };
-    let now = SystemTime::now();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let Ok(modified) = meta.modified() else {
-            continue;
-        };
-        let Ok(age) = now.duration_since(modified) else {
-            continue;
-        };
-        if age >= max_age {
-            if meta.is_dir() {
-                let _ = fs::remove_dir_all(&path);
-            } else {
-                let _ = fs::remove_file(&path);
-            }
-        }
-    }
+    files::cleanup_stale_dirs(&staging_dir, max_age);
 }
 
 /// Returns `true` when `path` resolves inside the managed resume staging directory.

@@ -199,7 +199,7 @@ impl Database {
                 SELECT id FROM job_applications
                 WHERE job_id = ?1
                   AND current_stage_id = ?2
-                  AND status = 'active'
+                  AND status != 'withdrawn'
                   AND id != ?3
                 ORDER BY stage_position ASC, updated_at DESC
                 "#,
@@ -248,7 +248,7 @@ impl Database {
                     SELECT id FROM job_applications
                     WHERE job_id = ?1
                       AND current_stage_id = ?2
-                      AND status = 'active'
+                      AND status != 'withdrawn'
                     ORDER BY stage_position ASC, updated_at DESC
                     "#,
                 )?;

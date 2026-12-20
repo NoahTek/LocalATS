@@ -39,6 +39,7 @@ pub async fn add_candidate_note(
     state: &McpState,
     req: AddCandidateNoteRequest,
 ) -> Result<CandidateNoteDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let note = map_str_err(ats::add_note(
@@ -57,15 +58,16 @@ pub async fn update_candidate_note(
     state: &McpState,
     req: UpdateCandidateNoteRequest,
 ) -> Result<CandidateNoteDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = map_str_err(ats::update_note(
+            let note = ats::patch_note(
                 &db,
                 req.note_id,
-                &req.content,
+                req.content.as_deref(),
                 req.job_application_id,
-                req.pinned.unwrap_or(false),
-            ))?;
+                req.pinned,
+            )?;
             Ok(CandidateNoteDto::from(note))
         })
         .await
@@ -75,6 +77,7 @@ pub async fn delete_candidate_note(
     state: &McpState,
     req: DeleteNoteRequest,
 ) -> Result<DeleteNoteResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             ats::delete_candidate_note(&db, req.note_id)?;
@@ -102,6 +105,7 @@ pub async fn add_client_note(
     state: &McpState,
     req: AddClientNoteRequest,
 ) -> Result<ClientNoteDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let note = map_str_err(ats::add_client_note(
@@ -119,14 +123,15 @@ pub async fn update_client_note(
     state: &McpState,
     req: UpdateEntityNoteRequest,
 ) -> Result<ClientNoteDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = map_str_err(ats::update_client_note(
+            let note = ats::patch_client_note(
                 &db,
                 req.note_id,
-                &req.content,
-                req.pinned.unwrap_or(false),
-            ))?;
+                req.content.as_deref(),
+                req.pinned,
+            )?;
             Ok(ClientNoteDto::from(note))
         })
         .await
@@ -136,6 +141,7 @@ pub async fn delete_client_note(
     state: &McpState,
     req: DeleteNoteRequest,
 ) -> Result<DeleteNoteResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             ats::delete_client_note(&db, req.note_id)?;
@@ -163,6 +169,7 @@ pub async fn add_job_note(
     state: &McpState,
     req: AddJobNoteRequest,
 ) -> Result<JobNoteDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let note = map_str_err(ats::add_job_note(
@@ -180,14 +187,15 @@ pub async fn update_job_note(
     state: &McpState,
     req: UpdateEntityNoteRequest,
 ) -> Result<JobNoteDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = map_str_err(ats::update_job_note(
+            let note = ats::patch_job_note(
                 &db,
                 req.note_id,
-                &req.content,
-                req.pinned.unwrap_or(false),
-            ))?;
+                req.content.as_deref(),
+                req.pinned,
+            )?;
             Ok(JobNoteDto::from(note))
         })
         .await
@@ -197,6 +205,7 @@ pub async fn delete_job_note(
     state: &McpState,
     req: DeleteNoteRequest,
 ) -> Result<DeleteNoteResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             ats::delete_job_note(&db, req.note_id)?;
@@ -224,6 +233,7 @@ pub async fn add_event_note(
     state: &McpState,
     req: AddEventNoteRequest,
 ) -> Result<EventNoteDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let note = ats::add_event_note(
@@ -241,13 +251,14 @@ pub async fn update_event_note(
     state: &McpState,
     req: UpdateEntityNoteRequest,
 ) -> Result<EventNoteDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = ats::update_event_note(
+            let note = ats::patch_event_note(
                 &db,
                 req.note_id,
-                &req.content,
-                req.pinned.unwrap_or(false),
+                req.content.as_deref(),
+                req.pinned,
             )?;
             Ok(EventNoteDto::from(note))
         })
@@ -258,6 +269,7 @@ pub async fn delete_event_note(
     state: &McpState,
     req: DeleteNoteRequest,
 ) -> Result<DeleteNoteResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             ats::delete_event_note(&db, req.note_id)?;

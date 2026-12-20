@@ -7,7 +7,9 @@
     type UpdateCheckResult,
     type UpdateProgress,
   } from "../../lib/api";
+  import { isSafeHttpUrl } from "../../lib/format";
 
+  const RELEASES_FALLBACK_URL = "https://github.com/NoahTek/LocalATS/releases";
   const FALLBACK_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.5";
   let displayVersion = $state(FALLBACK_VERSION);
   let checkingUpdates = $state(false);
@@ -33,6 +35,10 @@
     if (!updateProgress?.totalBytes || updateProgress.totalBytes <= 0) return null;
     return Math.min(100, Math.round((updateProgress.downloadedBytes / updateProgress.totalBytes) * 100));
   });
+
+  const safeReleaseUrl = $derived(
+    isSafeHttpUrl(updateResult?.releaseUrl) ? updateResult!.releaseUrl : RELEASES_FALLBACK_URL
+  );
 
   async function handleCheckUpdates() {
     checkingUpdates = true;
@@ -95,7 +101,7 @@
         <div class="mt-3 flex items-center justify-between gap-3 rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
           <span>Update failed: {updateError}</span>
           <a
-            href={updateResult?.releaseUrl ?? "https://github.com/NoahTek/LocalATS/releases"}
+            href={safeReleaseUrl}
             target="_blank"
             rel="noopener noreferrer"
             class="inline-flex shrink-0 items-center gap-1 font-medium underline hover:brightness-110"
@@ -140,7 +146,7 @@
                   </button>
                 {/if}
                 <a
-                  href={updateResult.releaseUrl}
+                  href={safeReleaseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   class="inline-flex items-center gap-1 text-[0.6875rem] font-medium underline opacity-85 hover:opacity-100"
@@ -150,7 +156,7 @@
                 </a>
               {:else}
                 <a
-                  href={updateResult.releaseUrl}
+                  href={safeReleaseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   class="inline-flex items-center gap-1 font-semibold underline hover:brightness-110"
@@ -208,7 +214,7 @@
         <div class="mt-3 flex items-center justify-between gap-3 rounded-md border border-surface-1 bg-base px-3 py-2 text-xs text-subtext-0">
           <span>No published GitHub releases found yet.</span>
           <a
-            href={updateResult.releaseUrl}
+            href={safeReleaseUrl}
             target="_blank"
             rel="noopener noreferrer"
             class="inline-flex items-center gap-1 font-medium text-blue hover:underline"

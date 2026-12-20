@@ -62,8 +62,8 @@
         await ats.createClient(payload);
       }
       ats.closeClientModal();
-    } catch (err) {
-      ats.showNotice("error", `Failed to ${editingClient ? "update" : "create"} client: ${String(err)}`);
+    } catch {
+      // Error notice is displayed by store action
     } finally {
       saving = false;
     }
@@ -95,26 +95,31 @@
       <div class="grid grid-cols-2 gap-3 p-5 text-xs">
         <input
           required
+          aria-label="Client company name"
           bind:value={name}
           placeholder="Client company name *"
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Contact name"
           bind:value={contactName}
           placeholder="Contact name"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Contact email"
           bind:value={contactEmail}
           placeholder="Contact email"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Contact phone"
           bind:value={contactPhone}
           placeholder="Contact phone"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Website"
           bind:value={website}
           placeholder="Website"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -131,6 +136,7 @@
         {/if}
         <textarea
           rows="2"
+          aria-label="Account notes"
           bind:value={notes}
           placeholder="Account notes..."
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"

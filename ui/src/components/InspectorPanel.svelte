@@ -289,7 +289,11 @@
       </div>
     {:else}
       <!-- Tier 1: Entity Category Switcher (only categories with >= 1 open tab) -->
-      <div class="flex flex-wrap items-center gap-1 border-b border-surface-0 bg-base/50 px-2.5 py-1.5">
+      <div
+        role="tablist"
+        aria-label="Inspector entity categories"
+        class="flex flex-wrap items-center gap-1 border-b border-surface-0 bg-base/50 px-2.5 py-1.5"
+      >
         {#each visibleCategories as cat (cat.id)}
           {@const active = ats.inspectorEntity === cat.id}
           <div
@@ -301,6 +305,8 @@
           >
             <button
               type="button"
+              role="tab"
+              aria-selected={active}
               onclick={() => (ats.inspectorEntity = cat.id)}
               class="inline-flex cursor-pointer items-center gap-1.5"
             >
@@ -334,6 +340,8 @@
       <!-- Tier 2: Open-Record Tab Strip -->
       {#if activeEntityTabs.length > 0}
         <div
+          role="tablist"
+          aria-label="Open inspector records"
           onwheel={handleHorizontalWheel}
           class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
@@ -347,6 +355,8 @@
             >
               <button
                 type="button"
+                role="tab"
+                aria-selected={tab.active}
                 onclick={() => tab.open()}
                 class="min-w-0 cursor-pointer truncate text-left"
                 title={tab.label}

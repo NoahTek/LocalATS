@@ -174,12 +174,20 @@ export async function deleteNote(ctx: AtsStoreContext, candidateId: number, note
 }
 
 export async function createCandidate(ctx: AtsStoreContext, payload: NewCandidateProfile) {
-  const profile = await api.createCandidate(payload);
-  await ctx.refreshTalentPool();
-  await ctx.selectCandidate(profile.id);
-  ctx.candidateModal = null;
-  ctx.showNotice("success", `Added ${profile.first_name} ${profile.last_name} to Talent Pool.`);
-  return profile;
+  return ctx.runAction(
+    "Failed to add candidate",
+    async () => {
+      const profile = await api.createCandidate(payload);
+      await ctx.refreshTalentPool();
+      await ctx.selectCandidate(profile.id);
+      ctx.candidateModal = null;
+      return profile;
+    },
+    {
+      successMessage: (p) => `Added ${p.first_name} ${p.last_name} to Talent Pool.`,
+      rethrow: true,
+    }
+  );
 }
 
 export async function updateCandidate(

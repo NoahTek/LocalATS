@@ -81,6 +81,7 @@ pub async fn create_calendar_event(
     state: &McpState,
     req: CreateCalendarEventRequest,
 ) -> Result<CalendarEventDto, McpAppError> {
+    state.ensure_writable()?;
     let input = NewCalendarEvent::try_from(req)?;
     state
         .run_blocking(move |db| {
@@ -94,6 +95,7 @@ pub async fn update_calendar_event(
     state: &McpState,
     req: UpdateCalendarEventRequest,
 ) -> Result<CalendarEventDto, McpAppError> {
+    state.ensure_writable()?;
     let event_id = req.event_id;
     let patch = PatchCalendarEvent::try_from(req)?;
     state
@@ -108,6 +110,7 @@ pub async fn delete_calendar_event(
     state: &McpState,
     req: DeleteCalendarEventRequest,
 ) -> Result<DeleteCalendarEventResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             ats::delete_calendar_event(&db, req.event_id)?;
@@ -137,6 +140,7 @@ pub async fn set_ocr_engine(
     state: &McpState,
     req: SetOcrEngineRequest,
 ) -> Result<OcrEngineResponse, McpAppError> {
+    state.ensure_writable()?;
     let engine_str = req.engine.as_str();
     state
         .run_blocking(move |db| {

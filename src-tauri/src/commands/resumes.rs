@@ -33,6 +33,9 @@ pub async fn reparse_staged_resume(
     ocr_engine: String,
 ) -> Result<ResumePreviewItem, String> {
     run_db(db, move |db| {
+        if !resume::is_in_staging_dir(Path::new(&staged_path)) {
+            return Err("Invalid or expired staged file reference".to_string());
+        }
         Ok(resume::reparse_staged_resume(
             db,
             &staged_path,
@@ -78,23 +81,38 @@ pub async fn commit_ingest_resumes(
     job_id: Option<i64>,
 ) -> Result<CommitIngestResult, String> {
     run_db(db, move |db| {
-        Ok(resume::commit_reviewed_resumes(
+        Ok(resume::commit_reviewed_resumes_checked(
             db,
             &items,
             source.as_deref(),
             job_id,
+            true,
         ))
     })
     .await
 }
 
 #[tauri::command]
-pub async fn open_resume_external(file_path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        resume::open_resume_in_external_viewer(Path::new(&file_path)).map_err(err_str)
+pub async fn open_resume_external(
+    db: State<'_, Database>,
+    resume_id: i64,
+) -> Result<(), String> {
+    run_db(db, move |db| {
+        let record = db
+            .get_resume_by_id(resume_id)
+            .map_err(err_str)?
+            .ok_or_else(|| format!("Resume #{resume_id} not found"))?;
+        let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
+        let canonical_storage = storage_dir.canonicalize().unwrap_or(storage_dir);
+        let canonical_path = Path::new(&record.file_path)
+            .canonicalize()
+            .map_err(|e| format!("Failed to resolve resume path: {e}"))?;
+        if !canonical_path.starts_with(&canonical_storage) {
+            return Err("Refusing to open file outside managed resume storage directory".to_string());
+        }
+        resume::open_resume_in_external_viewer(&canonical_path).map_err(err_str)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -8,6 +8,10 @@ use quick_xml::Reader;
 
 use super::quality::clean_extracted_text;
 
+const MAX_XML_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_XML_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_HEADER_FOOTER_ENTRIES: usize = 32;
+
 /// Extract clean text from a DOCX file (document body + headers/footers)
 pub fn extract_text_from_docx(path: &Path) -> Result<String> {
     let file = fs::File::open(path)
@@ -15,38 +19,61 @@ pub fn extract_text_from_docx(path: &Path) -> Result<String> {
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("Invalid DOCX archive at {:?}", path))?;
 
-    let mut xml_names: Vec<String> = Vec::new();
+    let mut has_document_xml = false;
+    let mut header_footer_names: Vec<String> = Vec::new();
     for i in 0..archive.len() {
         if let Ok(entry) = archive.by_index(i) {
             let name = entry.name().to_string();
-            if name == "word/document.xml"
-                || (name.starts_with("word/header") && name.ends_with(".xml"))
+            if name == "word/document.xml" {
+                has_document_xml = true;
+            } else if (name.starts_with("word/header") && name.ends_with(".xml"))
                 || (name.starts_with("word/footer") && name.ends_with(".xml"))
             {
-                xml_names.push(name);
+                header_footer_names.push(name);
             }
         }
     }
-    // Put document.xml first, then headers/footers
-    xml_names.sort_by(|a, b| {
-        if a == "word/document.xml" {
-            std::cmp::Ordering::Less
-        } else if b == "word/document.xml" {
-            std::cmp::Ordering::Greater
-        } else {
-            a.cmp(b)
-        }
-    });
+    header_footer_names.sort();
+    header_footer_names.truncate(MAX_HEADER_FOOTER_ENTRIES);
+
+    let mut xml_names: Vec<String> =
+        Vec::with_capacity(usize::from(has_document_xml) + header_footer_names.len());
+    if has_document_xml {
+        xml_names.push("word/document.xml".to_string());
+    }
+    xml_names.extend(header_footer_names);
 
     if xml_names.is_empty() {
         anyhow::bail!("DOCX contains no word/document.xml");
     }
 
+    let mut total_xml_bytes = 0u64;
     let mut combined = String::new();
     for xml_name in xml_names {
-        let mut entry = archive.by_name(&xml_name)?;
-        let mut xml_bytes = Vec::new();
-        entry.read_to_end(&mut xml_bytes)?;
+        let entry = archive.by_name(&xml_name)?;
+        if entry.size() > MAX_XML_BYTES {
+            anyhow::bail!("DOCX XML entry {} exceeds {} byte limit", xml_name, MAX_XML_BYTES);
+        }
+        let remaining = MAX_TOTAL_XML_BYTES.saturating_sub(total_xml_bytes);
+        if remaining == 0 || entry.size() > remaining {
+            anyhow::bail!(
+                "DOCX total extracted XML exceeds {} byte limit",
+                MAX_TOTAL_XML_BYTES
+            );
+        }
+        let limit = MAX_XML_BYTES.min(remaining);
+        let mut xml_bytes = Vec::with_capacity(entry.size().min(limit) as usize);
+        entry.take(limit + 1).read_to_end(&mut xml_bytes)?;
+        if xml_bytes.len() as u64 > MAX_XML_BYTES {
+            anyhow::bail!("DOCX XML entry {} exceeds {} byte limit", xml_name, MAX_XML_BYTES);
+        }
+        if xml_bytes.len() as u64 > remaining {
+            anyhow::bail!(
+                "DOCX total extracted XML exceeds {} byte limit",
+                MAX_TOTAL_XML_BYTES
+            );
+        }
+        total_xml_bytes += xml_bytes.len() as u64;
         let part_text = extract_text_from_word_xml(&xml_bytes)?;
         if !part_text.trim().is_empty() {
             if !combined.is_empty() {
@@ -307,7 +334,7 @@ pub(super) fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
     let mut out = String::new();
     let mut prev_block: Option<WordBlockKind> = None;
     let mut depth = 0usize;
-    let mut in_text_node = false;
+    let mut text_node_depth = 0usize;
     let mut table_stack: Vec<WordTableState> = Vec::new();
     let mut para_stack: Vec<WordParaState> = Vec::new();
     let mut run_stack: Vec<WordRunState> = Vec::new();
@@ -351,7 +378,7 @@ pub(super) fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
                             }
                         }
                     }
-                    "t" | "delText" => in_text_node = true,
+                    "t" => text_node_depth += 1,
                     other => apply_word_prop_tag(e, other, &mut para_stack, &mut run_stack),
                 }
             }
@@ -379,7 +406,7 @@ pub(super) fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
             Ok(Event::End(ref e)) => {
                 let name = e.local_name();
                 match name.as_ref() {
-                    "t" | "delText" => in_text_node = false,
+                    "t" => text_node_depth = text_node_depth.saturating_sub(1),
                     "rPr" => {
                         if let Some(run) = run_stack.last_mut() {
                             if depth == run.r_depth + 1 {
@@ -504,7 +531,7 @@ pub(super) fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
                 depth = depth.saturating_sub(1);
             }
             Ok(Event::Text(e)) => {
-                if in_text_node {
+                if text_node_depth > 0 {
                     let text = e.xml10_content();
                     let (bold, italic) = run_stack
                         .last()
@@ -518,7 +545,7 @@ pub(super) fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
                 }
             }
             Ok(Event::GeneralRef(e)) => {
-                if in_text_node {
+                if text_node_depth > 0 {
                     if let Some(ch) = resolve_xml_entity(e.as_ref()) {
                         let (bold, italic) = run_stack
                             .last()
@@ -533,7 +560,7 @@ pub(super) fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
                 }
             }
             Ok(Event::CData(e)) => {
-                if in_text_node {
+                if text_node_depth > 0 {
                     let text = e.as_ref();
                     let (bold, italic) = run_stack
                         .last()
@@ -568,5 +595,28 @@ fn resolve_xml_entity(entity: &str) -> Option<char> {
         }
         _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_xml_skips_del_text_and_tracks_nested_text_depth() {
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:r><w:t>Keep</w:t></w:r>
+      <w:del><w:r><w:delText> Deleted</w:delText></w:r></w:del>
+      <w:r><w:t> Nested<w:t>Inner</w:t>Tail</w:t></w:r>
+    </w:p>
+  </w:body>
+</w:document>"#;
+
+        let text = extract_text_from_word_xml(xml).unwrap();
+        assert_eq!(text, "Keep NestedInnerTail");
+        assert!(!text.contains("Deleted"));
     }
 }

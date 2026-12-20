@@ -3,8 +3,7 @@ use std::sync::OnceLock;
 use rmcp::ErrorData as McpProtocolError;
 use rmcp::handler::server::tool::schema_for_input;
 use rmcp::model::{
-    CallToolRequestMethod, CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, Tool,
-    ToolAnnotations,
+    CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -589,7 +588,10 @@ pub async fn call_tool(
     request: CallToolRequestParams,
 ) -> Result<CallToolResult, McpProtocolError> {
     let Some(tool) = all_tools().iter().find(|t| t.name == request.name) else {
-        return Err(McpProtocolError::method_not_found::<CallToolRequestMethod>());
+        return Err(McpProtocolError::invalid_params(
+            format!("Unknown tool '{}'", request.name),
+            None,
+        ));
     };
 
     let is_read_only = tool
@@ -734,7 +736,10 @@ pub async fn call_tool(
         "get_ocr_engine" => run_typed(args, |req| calendar::get_ocr_engine(state, req)).await,
         "set_ocr_engine" => run_typed(args, |req| calendar::set_ocr_engine(state, req)).await,
 
-        _ => Err(McpProtocolError::method_not_found::<CallToolRequestMethod>()),
+        _ => Err(McpProtocolError::invalid_params(
+            format!("Unknown tool '{}'", request.name),
+            None,
+        )),
     }
 }
 
@@ -786,7 +791,7 @@ mod tests {
         unknown_req.name = "nonexistent_tool".into();
         let err = call_tool(&ro_state, unknown_req)
             .await
-            .expect_err("unknown tool must return method_not_found");
-        assert_eq!(err.code, ErrorCode::METHOD_NOT_FOUND);
+            .expect_err("unknown tool must return invalid_params");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     }
 }

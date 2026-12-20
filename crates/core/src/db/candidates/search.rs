@@ -99,6 +99,7 @@ impl Database {
                 "AND" => tokens.push(FtsToken::And),
                 "OR" => tokens.push(FtsToken::Or),
                 "NOT" => tokens.push(FtsToken::Not),
+                "NEAR" => tokens.push(FtsToken::Term("\"near\"".to_string())),
                 _ => {
                     let norm = normalize_for_search(word)
                         .chars()
@@ -253,7 +254,9 @@ impl Database {
 
     pub fn search_candidates_fts(&self, query: &str, limit: usize) -> Result<Vec<CandidateProfile>> {
         let Some(fts_query) = Self::build_fts_query(query) else {
-            return self.list_candidate_profiles(None);
+            let mut profiles = self.list_candidate_profiles(None)?;
+            profiles.truncate(limit);
+            return Ok(profiles);
         };
 
         let conn = self.read_conn();
@@ -506,6 +509,22 @@ mod tests {
         // Malformed query should not error
         let hits5 = db.query_talent_pool("(rust OR", None, 20, None)?;
         assert_eq!(hits5.len(), 1);
+
+        // Literal NEAR must be escaped and not trigger FTS5 syntax errors
+        assert_eq!(
+            Database::build_fts_query("NEAR"),
+            Some("\"near\"".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("rust NEAR python"),
+            Some("rust* \"near\" python*".to_string())
+        );
+        let near_hits = db.search_candidates_fts("NEAR", 10)?;
+        assert!(near_hits.is_empty());
+
+        // Empty query fallback respects limit
+        let limited = db.search_candidates_fts("", 2)?;
+        assert_eq!(limited.len(), 2);
 
         Ok(())
     }

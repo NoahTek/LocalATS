@@ -12,6 +12,8 @@ pub enum McpAppError {
     Internal(String),
 }
 
+const SANITIZED_INTERNAL_ERROR: &str = "Internal server error";
+
 impl McpAppError {
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self::NotFound(msg.into())
@@ -36,7 +38,13 @@ impl McpAppError {
             Self::NotFound(msg) | Self::Validation(msg) | Self::ReadOnly(msg) => {
                 Ok(CallToolResult::error(vec![ContentBlock::text(msg)]))
             }
-            Self::Internal(msg) => Err(McpProtocolError::internal_error(msg, None)),
+            Self::Internal(msg) => {
+                tracing::error!(error = %msg, "MCP internal error");
+                Err(McpProtocolError::internal_error(
+                    SANITIZED_INTERNAL_ERROR,
+                    None,
+                ))
+            }
         }
     }
 }
@@ -77,7 +85,10 @@ impl From<McpAppError> for McpProtocolError {
             McpAppError::Validation(msg) | McpAppError::ReadOnly(msg) => {
                 McpProtocolError::invalid_params(msg, None)
             }
-            McpAppError::Internal(msg) => McpProtocolError::internal_error(msg, None),
+            McpAppError::Internal(msg) => {
+                tracing::error!(error = %msg, "MCP internal error");
+                McpProtocolError::internal_error(SANITIZED_INTERNAL_ERROR, None)
+            }
         }
     }
 }

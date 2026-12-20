@@ -98,7 +98,6 @@
     if (!targetClientId || !title.trim()) return;
     saving = true;
     try {
-      const feeTrimmed = String(feePercentage ?? "").trim();
       const basePayload = {
         client_id: targetClientId,
         title: title.trim(),
@@ -109,7 +108,7 @@
         salary_min: parseOptionalNumber(salaryMin),
         salary_max: parseOptionalNumber(salaryMax),
         currency: currency.trim() || "INR",
-        fee_percentage: feeTrimmed ? Number(feeTrimmed) : null,
+        fee_percentage: parseOptionalNumber(feePercentage),
         save_fee_as_client_default: saveFeeAsDefault,
         description: description.trim() || null,
       };
@@ -130,8 +129,8 @@
         });
       }
       ats.closeJobModal();
-    } catch (err) {
-      ats.showNotice("error", `Failed to ${editingJob ? "update" : "create"} job: ${String(err)}`);
+    } catch {
+      // Error notice is displayed by store action
     } finally {
       saving = false;
     }
@@ -173,16 +172,19 @@
         </div>
         <input
           required
+          aria-label="Job title"
           bind:value={title}
           placeholder="Job title *"
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Department"
           bind:value={department}
           placeholder="Department"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Location"
           bind:value={location}
           placeholder="Location (e.g. Remote, Bengaluru)"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -202,24 +204,27 @@
           ariaLabel="Job status"
           options={[
             { value: "open", label: "Open" },
-            { value: "paused", label: "Paused" },
+            { value: "draft", label: "Draft" },
             { value: "closed", label: "Closed" },
             { value: "archived", label: "Archived" },
           ]}
         />
         <input
           type="number"
+          aria-label="Minimum salary"
           bind:value={salaryMin}
           placeholder="Min salary"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
           type="number"
+          aria-label="Maximum salary"
           bind:value={salaryMax}
           placeholder="Max salary"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Currency"
           bind:value={currency}
           placeholder="Currency (e.g. INR, USD)"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -229,6 +234,7 @@
           step="0.5"
           min="0"
           max="100"
+          aria-label="Fee percentage"
           bind:value={feePercentage}
           placeholder="Fee % (overrides client default)"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -243,6 +249,7 @@
         </label>
         <textarea
           rows="3"
+          aria-label="Role description"
           bind:value={description}
           placeholder="Role description / requirements..."
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"

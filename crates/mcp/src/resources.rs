@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use localats_core::models::{CalendarEventFilter, JobStatus, StageType};
+use localats_core::models::{CalendarEventFilter, JobStatus};
 use localats_core::services::ats;
 use localats_core::services::skills::SkillTaxonomy;
 use rmcp::ErrorData as McpProtocolError;
@@ -102,11 +102,17 @@ struct SkillTaxonomyResource<'a> {
 }
 
 fn parse_resource_id(raw: &str, entity_label: &str) -> Result<i64, McpAppError> {
-    raw.parse::<i64>().map_err(|_| {
+    let id = raw.parse::<i64>().map_err(|_| {
         McpAppError::validation(format!(
             "Invalid {entity_label} ID '{raw}': expected a positive integer."
         ))
-    })
+    })?;
+    if id <= 0 {
+        return Err(McpAppError::validation(format!(
+            "Invalid {entity_label} ID '{raw}': expected a positive integer."
+        )));
+    }
+    Ok(id)
 }
 
 fn json_resource(uri: &str, payload: &impl Serialize) -> Result<ReadResourceResult, McpAppError> {
@@ -118,7 +124,9 @@ fn json_resource(uri: &str, payload: &impl Serialize) -> Result<ReadResourceResu
 }
 
 fn text_resource(uri: &str, text: String) -> ReadResourceResult {
-    ReadResourceResult::new(vec![ResourceContents::text(text, uri)])
+    ReadResourceResult::new(vec![
+        ResourceContents::text(text, uri).with_mime_type("text/plain"),
+    ])
 }
 
 /// Read a static or templated `localats://` resource.
@@ -468,6 +476,3 @@ async fn read_resume_text(
 
     Ok(text_resource(uri, raw_text))
 }
-
-// Unused import guard for StageType if needed in future expansions
-const _: fn(StageType) -> crate::dto::StageTypeDto = Into::into;

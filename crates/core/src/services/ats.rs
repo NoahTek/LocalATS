@@ -244,7 +244,11 @@ pub fn search_candidates(
 ) -> Result<Vec<CandidateProfile>, String> {
     let clean_query = sanitize_fts_query(query);
     if clean_query.is_empty() {
-        return db.list_candidate_profiles(None).map_err(err_str);
+        let mut profiles = db.list_candidate_profiles(None).map_err(err_str)?;
+        if let Some(lim) = limit {
+            profiles.truncate(lim);
+        }
+        return Ok(profiles);
     }
 
     db.search_candidates_fts(&clean_query, limit.unwrap_or(50))
@@ -350,6 +354,21 @@ pub fn update_note(
         .map_err(err_str)
 }
 
+/// Validate and partially update an existing recruiter note, preserving omitted fields.
+pub fn patch_note(
+    db: &Database,
+    note_id: i64,
+    content: Option<&str>,
+    job_application_id: Option<Option<i64>>,
+    pinned: Option<bool>,
+) -> Result<CandidateNote, AtsError> {
+    let trimmed = match content {
+        Some(c) => Some(validate_note_content(c).map_err(AtsError::Validation)?),
+        None => None,
+    };
+    db.patch_candidate_note_tx(note_id, trimmed, job_application_id, pinned, map_db_err)
+}
+
 /// Validate and append a timestamped note for a client account.
 pub fn add_client_note(
     db: &Database,
@@ -372,6 +391,20 @@ pub fn update_client_note(
     db.update_client_note(note_id, trimmed, pinned).map_err(err_str)
 }
 
+/// Validate and partially update an existing client note, preserving omitted fields.
+pub fn patch_client_note(
+    db: &Database,
+    note_id: i64,
+    content: Option<&str>,
+    pinned: Option<bool>,
+) -> Result<ClientNote, AtsError> {
+    let trimmed = match content {
+        Some(c) => Some(validate_note_content(c).map_err(AtsError::Validation)?),
+        None => None,
+    };
+    db.patch_client_note_tx(note_id, trimmed, pinned, map_db_err)
+}
+
 /// Validate and append a timestamped note for a job requisition.
 pub fn add_job_note(
     db: &Database,
@@ -392,6 +425,20 @@ pub fn update_job_note(
 ) -> Result<JobNote, String> {
     let trimmed = validate_note_content(content)?;
     db.update_job_note(note_id, trimmed, pinned).map_err(err_str)
+}
+
+/// Validate and partially update an existing job note, preserving omitted fields.
+pub fn patch_job_note(
+    db: &Database,
+    note_id: i64,
+    content: Option<&str>,
+    pinned: Option<bool>,
+) -> Result<JobNote, AtsError> {
+    let trimmed = match content {
+        Some(c) => Some(validate_note_content(c).map_err(AtsError::Validation)?),
+        None => None,
+    };
+    db.patch_job_note_tx(note_id, trimmed, pinned, map_db_err)
 }
 
 /// Normalize and update a client account.
@@ -533,98 +580,102 @@ pub fn patch_client(
     client_id: i64,
     patch: PatchClient,
 ) -> Result<Client, AtsError> {
-    let existing = db
-        .get_client(client_id)
-        .map_err(map_db_err)?
-        .ok_or_else(|| AtsError::NotFound(format!("Client {client_id} not found")))?;
+    db.patch_client_tx(
+        client_id,
+        |existing| {
+            let existing =
+                existing.ok_or_else(|| AtsError::NotFound(format!("Client {client_id} not found")))?;
 
-    let name = match patch.name {
-        Some(n) => {
-            let trimmed = n.trim();
-            if trimmed.is_empty() {
-                return Err(AtsError::Validation(
-                    "Client name cannot be empty.".to_string(),
-                ));
-            }
-            trimmed.to_string()
-        }
-        None => existing.name,
-    };
+            let name = match patch.name {
+                Some(n) => {
+                    let trimmed = n.trim();
+                    if trimmed.is_empty() {
+                        return Err(AtsError::Validation(
+                            "Client name cannot be empty.".to_string(),
+                        ));
+                    }
+                    trimmed.to_string()
+                }
+                None => existing.name,
+            };
 
-    let status = match patch.status {
-        Some(s) => {
-            let trimmed = s.trim().to_ascii_lowercase();
-            if !matches!(trimmed.as_str(), "active" | "archived") {
-                return Err(AtsError::Validation(format!("Invalid client status: {s}")));
-            }
-            Some(trimmed)
-        }
-        None => Some(existing.status),
-    };
+            let status = match patch.status {
+                Some(s) => {
+                    let trimmed = s.trim().to_ascii_lowercase();
+                    if !matches!(trimmed.as_str(), "active" | "archived") {
+                        return Err(AtsError::Validation(format!("Invalid client status: {s}")));
+                    }
+                    Some(trimmed)
+                }
+                None => Some(existing.status),
+            };
 
-    let merged = UpdateClient {
-        name,
-        website: merge_opt_text(existing.website, patch.website),
-        contact_name: merge_opt_text(existing.contact_name, patch.contact_name),
-        contact_email: merge_opt_text(existing.contact_email, patch.contact_email),
-        contact_phone: merge_opt_text(existing.contact_phone, patch.contact_phone),
-        fee_percentage: merge_opt_copy(existing.fee_percentage, patch.fee_percentage),
-        notes: merge_opt_text(existing.notes, patch.notes),
-        status,
-    };
-
-    db.update_client(client_id, &merged).map_err(map_db_err)
+            Ok(UpdateClient {
+                name,
+                website: merge_opt_text(existing.website, patch.website),
+                contact_name: merge_opt_text(existing.contact_name, patch.contact_name),
+                contact_email: merge_opt_text(existing.contact_email, patch.contact_email),
+                contact_phone: merge_opt_text(existing.contact_phone, patch.contact_phone),
+                fee_percentage: merge_opt_copy(existing.fee_percentage, patch.fee_percentage),
+                notes: merge_opt_text(existing.notes, patch.notes),
+                status,
+            })
+        },
+        map_db_err,
+    )
 }
 
 /// Partially update a job requisition, preserving omitted fields and clearing `Some(None)` nullable fields.
 pub fn patch_job(db: &Database, job_id: i64, patch: PatchJob) -> Result<Job, AtsError> {
-    let existing = db
-        .get_job(job_id)
-        .map_err(map_db_err)?
-        .ok_or_else(|| AtsError::NotFound(format!("Job {job_id} not found")))?;
+    db.patch_job_tx(
+        job_id,
+        |existing| {
+            let existing =
+                existing.ok_or_else(|| AtsError::NotFound(format!("Job {job_id} not found")))?;
 
-    let title = match patch.title {
-        Some(t) => {
-            let trimmed = t.trim();
-            if trimmed.is_empty() {
-                return Err(AtsError::Validation(
-                    "Job title cannot be empty.".to_string(),
-                ));
-            }
-            trimmed.to_string()
-        }
-        None => existing.title,
-    };
+            let title = match patch.title {
+                Some(t) => {
+                    let trimmed = t.trim();
+                    if trimmed.is_empty() {
+                        return Err(AtsError::Validation(
+                            "Job title cannot be empty.".to_string(),
+                        ));
+                    }
+                    trimmed.to_string()
+                }
+                None => existing.title,
+            };
 
-    let currency = match patch.currency {
-        Some(c) => {
-            let trimmed = c.trim();
-            if trimmed.is_empty() {
-                return Err(AtsError::Validation(
-                    "Currency cannot be empty.".to_string(),
-                ));
-            }
-            Some(trimmed.to_string())
-        }
-        None => Some(existing.currency),
-    };
+            let currency = match patch.currency {
+                Some(c) => {
+                    let trimmed = c.trim();
+                    if trimmed.is_empty() {
+                        return Err(AtsError::Validation(
+                            "Currency cannot be empty.".to_string(),
+                        ));
+                    }
+                    Some(trimmed.to_string())
+                }
+                None => Some(existing.currency),
+            };
 
-    let merged = UpdateJob {
-        client_id: Some(patch.client_id.unwrap_or(existing.client_id)),
-        title,
-        department: merge_opt_text(existing.department, patch.department),
-        location: merge_opt_text(existing.location, patch.location),
-        employment_type: Some(patch.employment_type.unwrap_or(existing.employment_type)),
-        salary_min: merge_opt_copy(existing.salary_min, patch.salary_min),
-        salary_max: merge_opt_copy(existing.salary_max, patch.salary_max),
-        currency,
-        fee_percentage: merge_opt_copy(existing.fee_percentage, patch.fee_percentage),
-        save_fee_as_client_default: patch.save_fee_as_client_default,
-        status: Some(patch.status.unwrap_or(existing.status)),
-        description: merge_opt_text(existing.description, patch.description),
-    };
-
-    db.update_job(job_id, &merged).map_err(map_db_err)
+            Ok(UpdateJob {
+                client_id: Some(patch.client_id.unwrap_or(existing.client_id)),
+                title,
+                department: merge_opt_text(existing.department, patch.department),
+                location: merge_opt_text(existing.location, patch.location),
+                employment_type: Some(patch.employment_type.unwrap_or(existing.employment_type)),
+                salary_min: merge_opt_copy(existing.salary_min, patch.salary_min),
+                salary_max: merge_opt_copy(existing.salary_max, patch.salary_max),
+                currency,
+                fee_percentage: merge_opt_copy(existing.fee_percentage, patch.fee_percentage),
+                save_fee_as_client_default: patch.save_fee_as_client_default,
+                status: Some(patch.status.unwrap_or(existing.status)),
+                description: merge_opt_text(existing.description, patch.description),
+            })
+        },
+        map_db_err,
+    )
 }
 
 /// Partially update a candidate profile, preserving omitted fields and clearing `Some(None)` nullable fields.
@@ -633,86 +684,90 @@ pub fn patch_candidate(
     candidate_id: i64,
     patch: PatchCandidateProfile,
 ) -> Result<CandidateProfile, AtsError> {
-    let existing = db
-        .get_candidate_profile(candidate_id)
-        .map_err(map_db_err)?
-        .ok_or_else(|| AtsError::NotFound(format!("Candidate {candidate_id} not found")))?;
+    db.patch_candidate_tx(
+        candidate_id,
+        |existing| {
+            let existing = existing
+                .ok_or_else(|| AtsError::NotFound(format!("Candidate {candidate_id} not found")))?;
 
-    let first_name = match patch.first_name {
-        Some(f) => {
-            let trimmed = f.trim();
-            if trimmed.is_empty() {
-                return Err(AtsError::Validation(
-                    "First name cannot be empty.".to_string(),
-                ));
-            }
-            trimmed.to_string()
-        }
-        None => existing.first_name,
-    };
+            let first_name = match patch.first_name {
+                Some(f) => {
+                    let trimmed = f.trim();
+                    if trimmed.is_empty() {
+                        return Err(AtsError::Validation(
+                            "First name cannot be empty.".to_string(),
+                        ));
+                    }
+                    trimmed.to_string()
+                }
+                None => existing.first_name,
+            };
 
-    let last_name = match patch.last_name {
-        Some(l) => l.trim().to_string(),
-        None => existing.last_name,
-    };
+            let last_name = match patch.last_name {
+                Some(l) => l.trim().to_string(),
+                None => existing.last_name,
+            };
 
-    let source = match patch.source {
-        Some(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Err(AtsError::Validation("Source cannot be empty.".to_string()));
-            }
-            Some(trimmed.to_string())
-        }
-        None => Some(existing.source),
-    };
+            let source = match patch.source {
+                Some(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err(AtsError::Validation("Source cannot be empty.".to_string()));
+                    }
+                    Some(trimmed.to_string())
+                }
+                None => Some(existing.source),
+            };
 
-    let status = match patch.status {
-        Some(s) => {
-            let trimmed = s.trim().to_ascii_lowercase();
-            if !matches!(trimmed.as_str(), "active" | "archived") {
-                return Err(AtsError::Validation(format!(
-                    "Invalid candidate status: {s}"
-                )));
-            }
-            Some(trimmed)
-        }
-        None => Some(existing.status),
-    };
+            let status = match patch.status {
+                Some(s) => {
+                    let trimmed = s.trim().to_ascii_lowercase();
+                    if !matches!(trimmed.as_str(), "active" | "archived") {
+                        return Err(AtsError::Validation(format!(
+                            "Invalid candidate status: {s}"
+                        )));
+                    }
+                    Some(trimmed)
+                }
+                None => Some(existing.status),
+            };
 
-    let merged = UpdateCandidateProfile {
-        first_name,
-        last_name,
-        email: merge_opt_text(existing.email, patch.email),
-        phone: merge_opt_text(existing.phone, patch.phone),
-        linkedin_url: merge_opt_text(existing.linkedin_url, patch.linkedin_url),
-        current_company: merge_opt_text(existing.current_company, patch.current_company),
-        current_title: merge_opt_text(existing.current_title, patch.current_title),
-        location: merge_opt_text(existing.location, patch.location),
-        highest_education: merge_opt_text(existing.highest_education, patch.highest_education),
-        educations_json: merge_opt_text(existing.educations_json, patch.educations_json),
-        total_experience_years: merge_opt_copy(
-            existing.total_experience_years,
-            patch.total_experience_years,
-        ),
-        experiences_json: merge_opt_text(existing.experiences_json, patch.experiences_json),
-        additional_links_json: merge_opt_text(
-            existing.additional_links_json,
-            patch.additional_links_json,
-        ),
-        certifications_json: merge_opt_text(
-            existing.certifications_json,
-            patch.certifications_json,
-        ),
-        languages_json: merge_opt_text(existing.languages_json, patch.languages_json),
-        source,
-        tags: merge_opt_text(existing.tags, patch.tags),
-        notes: merge_opt_text(existing.notes, patch.notes),
-        status,
-    };
-
-    db.update_candidate_profile(candidate_id, &merged)
-        .map_err(map_db_err)
+            Ok(UpdateCandidateProfile {
+                first_name,
+                last_name,
+                email: merge_opt_text(existing.email, patch.email),
+                phone: merge_opt_text(existing.phone, patch.phone),
+                linkedin_url: merge_opt_text(existing.linkedin_url, patch.linkedin_url),
+                current_company: merge_opt_text(existing.current_company, patch.current_company),
+                current_title: merge_opt_text(existing.current_title, patch.current_title),
+                location: merge_opt_text(existing.location, patch.location),
+                highest_education: merge_opt_text(
+                    existing.highest_education,
+                    patch.highest_education,
+                ),
+                educations_json: merge_opt_text(existing.educations_json, patch.educations_json),
+                total_experience_years: merge_opt_copy(
+                    existing.total_experience_years,
+                    patch.total_experience_years,
+                ),
+                experiences_json: merge_opt_text(existing.experiences_json, patch.experiences_json),
+                additional_links_json: merge_opt_text(
+                    existing.additional_links_json,
+                    patch.additional_links_json,
+                ),
+                certifications_json: merge_opt_text(
+                    existing.certifications_json,
+                    patch.certifications_json,
+                ),
+                languages_json: merge_opt_text(existing.languages_json, patch.languages_json),
+                source,
+                tags: merge_opt_text(existing.tags, patch.tags),
+                notes: merge_opt_text(existing.notes, patch.notes),
+                status,
+            })
+        },
+        map_db_err,
+    )
 }
 
 /// Partially update a calendar event.
@@ -1003,6 +1058,20 @@ pub fn update_event_note(
         .map_err(map_db_err)
 }
 
+/// Validate and partially update an existing calendar event note, preserving omitted fields.
+pub fn patch_event_note(
+    db: &Database,
+    note_id: i64,
+    content: Option<&str>,
+    pinned: Option<bool>,
+) -> Result<EventNote, AtsError> {
+    let trimmed = match content {
+        Some(c) => Some(validate_note_content(c).map_err(AtsError::Validation)?),
+        None => None,
+    };
+    db.patch_event_note_tx(note_id, trimmed, pinned, map_db_err)
+}
+
 pub fn delete_event_note(db: &Database, note_id: i64) -> Result<(), AtsError> {
     db.delete_event_note(note_id).map_err(map_db_err)
 }
@@ -1191,12 +1260,23 @@ mod tests {
 
         let candidates = db.list_candidate_profiles(None).expect("list candidates");
         assert!(candidates.len() >= 2);
-        let cand_id = candidates[0].id;
-        let other_cand_id = candidates[1].id;
-
-        let details = get_candidate_details(&db, cand_id)
-            .expect("get details")
-            .expect("candidate exists");
+        let details = candidates
+            .iter()
+            .find_map(|c| {
+                let d = get_candidate_details(&db, c.id).expect("get details")?;
+                if d.resumes.is_empty() {
+                    None
+                } else {
+                    Some(d)
+                }
+            })
+            .expect("at least one seeded candidate has a resume");
+        let cand_id = details.profile.id;
+        let other_cand_id = candidates
+            .iter()
+            .find(|c| c.id != cand_id)
+            .expect("another candidate exists")
+            .id;
         let resume_id = details.resumes[0].id;
 
         let updated = update_candidate_resume_text(&db, cand_id, resume_id, "Updated resume text")
@@ -1511,5 +1591,116 @@ mod tests {
             OcrEngine::Tesseract
         );
         assert_eq!(get_ocr_engine(&db), OcrEngine::Tesseract);
+    }
+
+    #[test]
+    fn test_patch_note_helpers_and_empty_search_limit() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        seed_sample_data_if_empty(&db).expect("seed");
+
+        // Empty search respects limit
+        let limited = search_candidates(&db, "", Some(2)).expect("limited search");
+        assert_eq!(limited.len(), 2);
+
+        let clients = list_clients(&db, None).expect("clients");
+        let jobs = list_jobs(&db, None, None).expect("jobs");
+        let cands = db.list_candidate_profiles(None).expect("candidates");
+        let details = cands
+            .iter()
+            .find_map(|c| {
+                let d = get_candidate_details(&db, c.id).expect("details")?;
+                if d.submissions.is_empty() {
+                    None
+                } else {
+                    Some(d)
+                }
+            })
+            .expect("at least one seeded candidate has a submission");
+        let cand_id = details.profile.id;
+        let app_id = details.submissions[0].application_id;
+
+        // Candidate note partial update
+        let cn = add_note(&db, cand_id, Some(app_id), "Initial note", true).expect("add note");
+        let cn_pin_kept =
+            patch_note(&db, cn.id, Some("Updated text"), None, None).expect("patch content");
+        assert_eq!(cn_pin_kept.content, "Updated text");
+        assert_eq!(cn_pin_kept.job_application_id, Some(app_id));
+        assert!(cn_pin_kept.pinned);
+
+        let cn_cleared =
+            patch_note(&db, cn.id, None, Some(None), Some(false)).expect("clear app_id");
+        assert_eq!(cn_cleared.content, "Updated text");
+        assert_eq!(cn_cleared.job_application_id, None);
+        assert!(!cn_cleared.pinned);
+
+        assert!(matches!(
+            patch_note(&db, cn.id, Some("   "), None, None),
+            Err(AtsError::Validation(_))
+        ));
+        assert!(matches!(
+            patch_note(&db, 999_999, None, None, Some(true)),
+            Err(AtsError::NotFound(_))
+        ));
+
+        // Client note partial update
+        let cln = add_client_note(&db, clients[0].id, "Client note", true).expect("add client note");
+        let cln_patched =
+            patch_client_note(&db, cln.id, Some("Client note 2"), None).expect("patch client note");
+        assert_eq!(cln_patched.content, "Client note 2");
+        assert!(cln_patched.pinned);
+
+        // Job note partial update
+        let jn = add_job_note(&db, jobs[0].id, "Job note", true).expect("add job note");
+        let jn_patched =
+            patch_job_note(&db, jn.id, None, Some(false)).expect("patch job note");
+        assert_eq!(jn_patched.content, "Job note");
+        assert!(!jn_patched.pinned);
+
+        // Event note partial update
+        let ev = create_calendar_event(
+            &db,
+            &NewCalendarEvent {
+                title: "Sync".into(),
+                event_type: crate::models::CalendarEventType::Interview,
+                status: crate::models::CalendarEventStatus::Scheduled,
+                starts_at: chrono::Utc::now(),
+                ends_at: None,
+                all_day: false,
+                location: None,
+                description: None,
+                candidate_profile_id: None,
+                job_id: None,
+                job_application_id: None,
+                client_id: None,
+            },
+        )
+        .expect("create event");
+        let en = add_event_note(&db, ev.id, "Event note", true).expect("add event note");
+        let en_patched =
+            patch_event_note(&db, en.id, Some("Event note 2"), None).expect("patch event note");
+        assert_eq!(en_patched.content, "Event note 2");
+        assert!(en_patched.pinned);
+    }
+
+    #[test]
+    fn test_seed_skips_when_only_clients_exist() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        create_client(
+            &db,
+            NewClient {
+                name: "Existing Client".into(),
+                website: None,
+                contact_name: None,
+                contact_email: None,
+                contact_phone: None,
+                fee_percentage: None,
+                notes: None,
+            },
+        )
+        .expect("create client");
+
+        seed_sample_data_if_empty(&db).expect("seed");
+        assert_eq!(list_clients(&db, None).expect("clients").len(), 1);
+        assert!(list_jobs(&db, None, None).expect("jobs").is_empty());
     }
 }

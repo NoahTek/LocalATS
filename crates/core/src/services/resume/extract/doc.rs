@@ -75,6 +75,34 @@ pub(super) fn sniff_doc_kind(path: &Path) -> std::io::Result<DocKind> {
     Ok(classify_doc_bytes(&buf[..total]))
 }
 
+const MAX_DOC_FILE_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_OLE2_STREAM_BYTES: u64 = 25 * 1024 * 1024;
+
+fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+    let file = fs::File::open(path)
+        .with_context(|| format!("Failed to open DOC file at {:?}", path))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read DOC file at {:?}", path))?;
+    if bytes.len() as u64 > max_bytes {
+        anyhow::bail!("DOC file exceeds {} byte limit at {:?}", max_bytes, path);
+    }
+    Ok(bytes)
+}
+
+fn read_stream_bounded<R: Read>(stream: R, max_bytes: u64, name: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stream
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read OLE2 stream {name}"))?;
+    if bytes.len() as u64 > max_bytes {
+        anyhow::bail!("OLE2 stream {name} exceeds {} byte limit", max_bytes);
+    }
+    Ok(bytes)
+}
+
 /// Extract text from a `.doc` or `.rtf` file using an optional pre-converted `.docx` path.
 pub(super) fn extract_text_from_doc_with_converted(
     path: &Path,
@@ -91,8 +119,7 @@ pub(super) fn extract_text_from_doc_with_converted(
 
     match kind {
         DocKind::Ole2 => {
-            let bytes = fs::read(path)
-                .with_context(|| format!("Failed to read DOC file at {:?}", path))?;
+            let bytes = read_file_bounded(path, MAX_DOC_FILE_BYTES)?;
             extract_text_from_ole2_doc(&bytes)
         }
         DocKind::Rtf => anyhow::bail!("Failed to convert RTF file to DOCX at {:?}", path),
@@ -104,8 +131,7 @@ pub(super) fn extract_text_from_doc_with_converted(
 
 /// Extract clean text from a legacy `.doc` file (handles HTML-disguised .doc, DOCX-in-.doc, OLE2 binary .doc, and RTF)
 pub fn extract_text_from_doc(path: &Path) -> Result<String> {
-    let bytes = fs::read(path)
-        .with_context(|| format!("Failed to read DOC file at {:?}", path))?;
+    let bytes = read_file_bounded(path, MAX_DOC_FILE_BYTES)?;
 
     match classify_doc_bytes(&bytes) {
         DocKind::Html => {
@@ -324,10 +350,10 @@ fn extract_text_from_ole2_doc(bytes: &[u8]) -> Result<String> {
     let mut comp = cfb::CompoundFile::open(cursor)
         .context("Failed to parse OLE2 Compound Document (.doc)")?;
 
-    let mut word_doc = Vec::new();
-    comp.open_stream("WordDocument")
-        .context("Missing WordDocument stream in .doc")?
-        .read_to_end(&mut word_doc)?;
+    let word_doc_stream = comp
+        .open_stream("WordDocument")
+        .context("Missing WordDocument stream in .doc")?;
+    let word_doc = read_stream_bounded(word_doc_stream, MAX_OLE2_STREAM_BYTES, "WordDocument")?;
 
     if word_doc.len() < 0x200 {
         anyhow::bail!("WordDocument stream too small to be a valid .doc");
@@ -354,18 +380,20 @@ fn extract_text_from_ole2_doc(bytes: &[u8]) -> Result<String> {
     let ccp_text = read_u32(&word_doc, 0x004C).unwrap_or(0) as usize;
 
     if lcb_clx > 0 && comp.exists(table_name) {
-        let mut table_stream = Vec::new();
-        if comp
-            .open_stream(table_name)
-            .and_then(|mut s| s.read_to_end(&mut table_stream))
-            .is_ok()
-            && fc_clx + lcb_clx <= table_stream.len()
-        {
-            if let Some(parsed) =
-                parse_msdoc_clx(&word_doc, &table_stream[fc_clx..fc_clx + lcb_clx], ccp_text)
+        if let Ok(stream) = comp.open_stream(table_name) {
+            if let Ok(table_stream) =
+                read_stream_bounded(stream, MAX_OLE2_STREAM_BYTES, table_name)
             {
-                if !parsed.trim().is_empty() {
-                    return Ok(clean_extracted_text(&parsed));
+                if let Some(clx_end) = fc_clx.checked_add(lcb_clx) {
+                    if clx_end <= table_stream.len() {
+                        if let Some(parsed) =
+                            parse_msdoc_clx(&word_doc, &table_stream[fc_clx..clx_end], ccp_text)
+                        {
+                            if !parsed.trim().is_empty() {
+                                return Ok(clean_extracted_text(&parsed));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -387,7 +415,7 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
             return None;
         }
         let cb_grpprl = u16::from_le_bytes([clx[pos + 1], clx[pos + 2]]) as usize;
-        pos += 3 + cb_grpprl;
+        pos = pos.checked_add(3)?.checked_add(cb_grpprl)?;
     }
 
     // Expect Pcdt (clxt == 0x02)
@@ -396,10 +424,11 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
     }
     let lcb = u32::from_le_bytes([clx[pos + 1], clx[pos + 2], clx[pos + 3], clx[pos + 4]]) as usize;
     pos += 5;
-    if pos + lcb > clx.len() || lcb < 4 {
+    let pcd_end = pos.checked_add(lcb)?;
+    if pcd_end > clx.len() || lcb < 4 {
         return None;
     }
-    let plc_pcd = &clx[pos..pos + lcb];
+    let plc_pcd = &clx[pos..pcd_end];
     // PlcPcd: (n + 1) * 4 bytes of CP + n * 8 bytes of PCD => lcb = 4 + 12*n
     if !(lcb - 4).is_multiple_of(12) {
         return None;
@@ -446,7 +475,7 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
 
         if f_compressed {
             let byte_off = fc_val / 2;
-            let end_off = (byte_off + char_count).min(word_doc.len());
+            let end_off = byte_off.saturating_add(char_count).min(word_doc.len());
             if byte_off < word_doc.len() {
                 for &b in &word_doc[byte_off..end_off] {
                     out.push(cp1252_char(b));
@@ -454,7 +483,9 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
             }
         } else {
             let byte_off = fc_val;
-            let end_off = (byte_off + char_count * 2).min(word_doc.len());
+            let end_off = byte_off
+                .saturating_add(char_count.saturating_mul(2))
+                .min(word_doc.len());
             if byte_off + 1 < word_doc.len() {
                 let u16s: Vec<u16> = word_doc[byte_off..end_off]
                     .as_chunks::<2>().0.iter()

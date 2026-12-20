@@ -10,9 +10,11 @@ use super::super::{
     extract_text_from_file_with_method, parse_candidate_metadata_with_aliases, AuditFlag,
     OcrEngine, ResumePreviewItem,
 };
+use super::commit::{delete_stored_resume_files, get_resume_storage_dir};
+use super::staging::is_in_staging_dir;
 use super::{
     build_merged_profile_update, build_preview_item_from_text, preview_error_item,
-    CandidateProfilePatch,
+    sanitize_resume_filename, CandidateProfilePatch,
 };
 
 /// Extract text for an explicit re-parse request, forcing PDF OCR when a non-off engine is requested.
@@ -39,9 +41,19 @@ pub fn reparse_staged_resume(
 ) -> ResumePreviewItem {
     let path = Path::new(staged_path);
     let engine = OcrEngine::from_str_lossy(ocr_engine);
+    let id = Uuid::new_v4().to_string();
+    if !is_in_staging_dir(path) {
+        return preview_error_item(
+            id,
+            staged_path.to_string(),
+            file_name.to_string(),
+            String::new(),
+            engine.as_str().to_string(),
+            "Invalid or expired staged file reference".to_string(),
+        );
+    }
     let extracted = extract_for_reparse(path, engine);
 
-    let id = Uuid::new_v4().to_string();
     match extracted {
         Ok((raw_text, parse_method, extra_audit_flags)) => {
             let mut item = build_preview_item_from_text(
@@ -86,11 +98,21 @@ pub fn reparse_candidate_resume(
     let path = Path::new(&target_resume.file_path);
     let engine = OcrEngine::from_str_lossy(ocr_engine);
 
-    let docx_name = super::super::extract::normalized_docx_display_name(&target_resume.file_name);
-    let docx_target = path
+    let storage_dir = get_resume_storage_dir()?;
+    let canonical_storage = storage_dir.canonicalize().unwrap_or_else(|_| storage_dir.clone());
+    let safe_file_name = sanitize_resume_filename(&target_resume.file_name, "resume");
+    let docx_name = super::super::extract::normalized_docx_display_name(&safe_file_name);
+    let target_parent = path
         .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(format!("{}_{}", Uuid::new_v4(), docx_name));
+        .and_then(|p| p.canonicalize().ok())
+        .filter(|p| p.starts_with(&canonical_storage))
+        .unwrap_or_else(|| canonical_storage.clone());
+    let docx_target = target_parent.join(format!("{}_{}", Uuid::new_v4(), docx_name));
+    if !docx_target.starts_with(&canonical_storage)
+        || docx_target.parent() != Some(target_parent.as_path())
+    {
+        anyhow::bail!("Target DOCX path escapes managed resume storage directory");
+    }
 
     let (raw_text, effective_file_name) =
         if super::super::extract::normalize_doc_to_docx_path(path, &docx_target) {
@@ -121,7 +143,7 @@ pub fn reparse_candidate_resume(
                 return Err(err);
             }
             if path != docx_target {
-                let _ = std::fs::remove_file(path);
+                delete_stored_resume_files(&[target_resume.file_path.clone()]);
             }
             (text, docx_name)
         } else {
@@ -165,4 +187,32 @@ pub fn reparse_candidate_resume(
     crate::services::ats::get_candidate_details(db, candidate_id)
         .map_err(anyhow::Error::msg)?
         .ok_or_else(|| anyhow::anyhow!("Candidate not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reparse_staged_resume_rejects_path_outside_staging_dir() {
+        let db = Database::open_in_memory().unwrap();
+        let temp_file = std::env::temp_dir().join(format!("localats_outside_{}.pdf", Uuid::new_v4()));
+        std::fs::write(&temp_file, b"%PDF-1.4 outside").unwrap();
+
+        let item = reparse_staged_resume(
+            &db,
+            &temp_file.to_string_lossy(),
+            "outside.pdf",
+            "off",
+        );
+        let _ = std::fs::remove_file(&temp_file);
+
+        assert_eq!(item.status, "error");
+        assert!(
+            item.error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Invalid or expired staged file reference")
+        );
+    }
 }

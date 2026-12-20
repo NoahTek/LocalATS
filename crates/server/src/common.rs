@@ -1,11 +1,22 @@
+use std::sync::{Arc, OnceLock};
+
 use axum::extract::{Request, State};
-use axum::http::{header, Method, StatusCode};
+use axum::http::uri::Authority;
+use axum::http::{header, HeaderValue, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use localats_core::db::Database;
-use localats_core::services::ats::AtsError;
+use localats_core::services::ats::{self, AtsError};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+const MAX_CONCURRENT_HEAVY_WORK: usize = 2;
+
+fn heavy_work_semaphore() -> &'static Arc<Semaphore> {
+    static SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_HEAVY_WORK)))
+}
 
 #[derive(Clone)]
 pub struct ServerState {
@@ -32,6 +43,13 @@ impl ApiError {
         }
     }
 
+    pub fn forbidden(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            message: msg.into(),
+        }
+    }
+
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
@@ -40,9 +58,11 @@ impl ApiError {
     }
 
     pub fn internal(msg: impl Into<String>) -> Self {
+        let detail = msg.into();
+        eprintln!("[localats-server] Internal error: {detail}");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: msg.into(),
+            message: "Internal server error".to_string(),
         }
     }
 }
@@ -77,11 +97,11 @@ pub(crate) struct ClientJobNoteBody {
 }
 
 pub(crate) fn map_ats_err(msg: String) -> ApiError {
-    if msg.to_ascii_lowercase().contains("not found") {
-        ApiError::not_found(msg)
-    } else {
-        ApiError::bad_request(msg)
-    }
+    ats::map_ats_err_str(&msg).into()
+}
+
+pub(crate) fn map_db_err(err: anyhow::Error) -> ApiError {
+    ats::map_db_err(err).into()
 }
 
 pub(crate) async fn run_blocking<F, T>(db: &Database, f: F) -> Result<T, ApiError>
@@ -95,23 +115,83 @@ where
         .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))?
 }
 
+pub(crate) async fn acquire_heavy_work_permit() -> Result<OwnedSemaphorePermit, ApiError> {
+    heavy_work_semaphore()
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal("Heavy work limiter closed"))
+}
+
+pub(crate) async fn run_heavy_blocking<F, T>(db: &Database, f: F) -> Result<T, ApiError>
+where
+    F: FnOnce(Database) -> Result<T, ApiError> + Send + 'static,
+    T: Send + 'static,
+{
+    let permit = acquire_heavy_work_permit().await?;
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f(db)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))?
+}
+
 fn is_loopback_host(host_header: &str) -> bool {
-    let host_only = if let Some(rest) = host_header.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_header.split(':').next().unwrap_or("")
+    if host_header.is_empty()
+        || host_header.contains('@')
+        || host_header.chars().any(|c| c.is_ascii_whitespace())
+        || host_header.contains(['/', '\\', '?', '#'])
+    {
+        return false;
+    }
+    let Ok(authority) = host_header.parse::<Authority>() else {
+        return false;
     };
     matches!(
-        host_only.to_ascii_lowercase().as_str(),
-        "localhost" | "127.0.0.1" | "::1"
+        authority.host().to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "[::1]"
     )
 }
 
-fn extract_origin_host(origin: &str) -> Option<&str> {
-    let rest = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))?;
-    Some(rest.split('/').next().unwrap_or(rest))
+fn is_loopback_origin(origin: &str) -> bool {
+    if origin.contains('#') {
+        return false;
+    }
+    let Ok(uri) = origin.parse::<Uri>() else {
+        return false;
+    };
+    let Some(scheme) = uri.scheme_str() else {
+        return false;
+    };
+    if !matches!(scheme, "http" | "https") {
+        return false;
+    }
+    if uri.query().is_some() || !matches!(uri.path(), "" | "/") {
+        return false;
+    }
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    is_loopback_host(authority.as_str())
+}
+
+fn auth_error_response(status: StatusCode, msg: &str, www_authenticate: bool) -> Response {
+    let mut res = (
+        status,
+        Json(ErrorBody {
+            error: msg.to_string(),
+        }),
+    )
+        .into_response();
+    if www_authenticate {
+        res.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer"),
+        );
+    }
+    res
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -129,43 +209,54 @@ pub(crate) async fn security_guard(
     State(state): State<ServerState>,
     req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Response> {
     let headers = req.headers();
 
     if state.loopback_only {
-        if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-            if !is_loopback_host(host) {
-                return Err(StatusCode::FORBIDDEN);
-            }
+        let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+            return Err(auth_error_response(
+                StatusCode::FORBIDDEN,
+                "Missing or invalid Host header",
+                false,
+            ));
+        };
+        if !is_loopback_host(host) {
+            return Err(auth_error_response(
+                StatusCode::FORBIDDEN,
+                "Forbidden Host header",
+                false,
+            ));
         }
 
-        let is_mutating = matches!(
-            *req.method(),
-            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
-        );
-        if is_mutating {
-            if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-                let valid = extract_origin_host(origin)
-                    .map(is_loopback_host)
-                    .unwrap_or(false);
-                if !valid {
-                    return Err(StatusCode::FORBIDDEN);
-                }
+        if let Some(origin_val) = headers.get(header::ORIGIN) {
+            let valid = origin_val
+                .to_str()
+                .ok()
+                .map(is_loopback_origin)
+                .unwrap_or(false);
+            if !valid {
+                return Err(auth_error_response(
+                    StatusCode::FORBIDDEN,
+                    "Forbidden Origin header",
+                    false,
+                ));
             }
         }
     }
 
     if let Some(ref expected) = state.auth_token {
-        if *req.method() != Method::OPTIONS {
-            let authorized = headers
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.strip_prefix("Bearer "))
-                .map(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
-                .unwrap_or(false);
-            if !authorized {
-                return Err(StatusCode::UNAUTHORIZED);
-            }
+        let authorized = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
+            .unwrap_or(false);
+        if !authorized {
+            return Err(auth_error_response(
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized",
+                true,
+            ));
         }
     }
 

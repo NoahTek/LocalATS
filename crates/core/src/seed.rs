@@ -7,7 +7,7 @@ use crate::models::{NewCandidateProfile, NewClient, NewJob, NewJobApplication};
 pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
     let clients = db.list_clients()?;
     let jobs = db.list_jobs(None)?;
-    if !clients.is_empty() && !jobs.is_empty() {
+    if !clients.is_empty() || !jobs.is_empty() {
         return Ok(());
     }
 

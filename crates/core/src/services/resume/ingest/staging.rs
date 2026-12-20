@@ -12,7 +12,7 @@ use crate::get_app_data_dir;
 
 use super::super::extract::extract_texts_batch_with_audit;
 use super::super::{resolve_ocr_engine, PreviewIngestResult};
-use super::{build_preview_item_from_text, preview_error_item};
+use super::{build_preview_item_from_text, preview_error_item, sanitize_resume_filename};
 
 /// Directory where incoming resume uploads and extracted ZIP archives are staged
 pub fn get_resume_staging_dir() -> Result<PathBuf> {
@@ -84,19 +84,40 @@ pub(super) fn cleanup_staged_file_if_managed(src_path: &Path, canonical_staging:
     }
 }
 
-fn is_supported_resume_ext(path: &Path) -> bool {
+pub(super) fn is_supported_resume_ext(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
         Some("pdf" | "docx" | "doc" | "rtf")
     )
 }
 
+fn copy_file_to_staging_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
+    let file = fs::File::open(src)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        anyhow::bail!("not a regular file");
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("exceeds {} MB limit", max_bytes / (1024 * 1024));
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        anyhow::bail!("exceeds {} MB limit", max_bytes / (1024 * 1024));
+    }
+    fs::write(dest, &bytes)?;
+    Ok(())
+}
+
 fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, Vec<String>) {
     const MAX_ZIP_ENTRIES: usize = 100;
     const MAX_ENTRY_BYTES: u64 = 25 * 1024 * 1024;
+    const MAX_TOTAL_ZIP_BYTES: u64 = 128 * 1024 * 1024;
 
     let mut out = Vec::new();
     let mut errors = Vec::new();
+    let mut direct_staging_dir: Option<PathBuf> = None;
+    let mut direct_index = 0usize;
 
     for raw_path in paths {
         let path = Path::new(raw_path);
@@ -134,10 +155,17 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
             }
 
             let mut extracted_count = 0usize;
+            let mut total_extracted_bytes = 0u64;
             for idx in 0..archive.len() {
                 if extracted_count >= MAX_ZIP_ENTRIES {
                     errors.push(format!(
                         "{raw_path}: stopped after {MAX_ZIP_ENTRIES} resumes"
+                    ));
+                    break;
+                }
+                if total_extracted_bytes >= MAX_TOTAL_ZIP_BYTES {
+                    errors.push(format!(
+                        "{raw_path}: stopped after 128 MB cumulative decompressed limit"
                     ));
                     break;
                 }
@@ -149,12 +177,13 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
                     continue;
                 }
                 let entry_name = entry.name().to_string();
-                if entry_name.starts_with("__MACOSX/")
-                    || entry_name.split('/').any(|part| part.starts_with('.'))
+                let normalized_entry = entry_name.replace('\\', "/");
+                if normalized_entry.starts_with("__MACOSX/")
+                    || normalized_entry.split('/').any(|part| part.starts_with('.'))
                 {
                     continue;
                 }
-                let entry_path = Path::new(&entry_name);
+                let entry_path = Path::new(&normalized_entry);
                 if !is_supported_resume_ext(entry_path) {
                     continue;
                 }
@@ -162,14 +191,22 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
                     errors.push(format!("{entry_name}: exceeds 25 MB limit"));
                     continue;
                 }
-                let base_name = entry_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("resume.pdf")
-                    .to_string();
+                let remaining = MAX_TOTAL_ZIP_BYTES.saturating_sub(total_extracted_bytes);
+                if entry.size() > remaining {
+                    errors.push(format!(
+                        "{raw_path}: stopped after 128 MB cumulative decompressed limit"
+                    ));
+                    break;
+                }
+                let raw_base = normalized_entry
+                    .rsplit('/')
+                    .find(|part| !part.is_empty())
+                    .unwrap_or("resume.pdf");
+                let base_name = sanitize_resume_filename(raw_base, "resume.pdf");
                 let target = staging_dir.join(format!("{}_{}", idx, base_name));
-                let mut bytes = Vec::with_capacity(entry.size().min(MAX_ENTRY_BYTES) as usize);
-                let mut limited = entry.take(MAX_ENTRY_BYTES + 1);
+                let read_cap = MAX_ENTRY_BYTES.min(remaining);
+                let mut bytes = Vec::with_capacity(entry.size().min(read_cap) as usize);
+                let mut limited = entry.take(read_cap + 1);
                 if let Err(err) = limited.read_to_end(&mut bytes) {
                     errors.push(format!("{entry_name}: {err}"));
                     continue;
@@ -178,20 +215,52 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
                     errors.push(format!("{entry_name}: exceeds 25 MB limit"));
                     continue;
                 }
+                if bytes.len() as u64 > remaining {
+                    errors.push(format!(
+                        "{raw_path}: stopped after 128 MB cumulative decompressed limit"
+                    ));
+                    break;
+                }
                 if let Err(err) = fs::write(&target, &bytes) {
                     errors.push(format!("{entry_name}: {err}"));
                     continue;
                 }
+                total_extracted_bytes += bytes.len() as u64;
                 out.push((target, base_name));
                 extracted_count += 1;
             }
         } else if is_supported_resume_ext(path) {
-            let name = path
+            let staging_dir = match direct_staging_dir {
+                Some(ref dir) => dir.clone(),
+                None => match get_resume_staging_dir().and_then(|d| {
+                    let batch = d.join(Uuid::new_v4().to_string());
+                    fs::create_dir_all(&batch)?;
+                    Ok(batch)
+                }) {
+                    Ok(dir) => {
+                        direct_staging_dir = Some(dir.clone());
+                        dir
+                    }
+                    Err(err) => {
+                        errors.push(format!("{raw_path}: {err}"));
+                        continue;
+                    }
+                },
+            };
+            let display_name = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("resume.pdf")
                 .to_string();
-            out.push((path.to_path_buf(), name));
+            let safe_name = sanitize_resume_filename(&display_name, "resume.pdf");
+            let target = staging_dir.join(format!("{}_{}", direct_index, safe_name));
+            direct_index += 1;
+            if let Err(err) = copy_file_to_staging_bounded(path, &target, MAX_ENTRY_BYTES) {
+                let _ = fs::remove_file(&target);
+                errors.push(format!("{raw_path}: {err}"));
+                continue;
+            }
+            out.push((target, display_name));
         } else {
             errors.push(format!("{raw_path}: unsupported file type (use PDF, DOCX, DOC, RTF, or ZIP)"));
         }
@@ -316,17 +385,56 @@ mod tests {
         let (staged, errors) = expand_inputs_to_staged_files(&inputs);
 
         assert_eq!(staged.len(), 2);
-        assert_eq!(staged[0].0, rtf_path);
+        assert_ne!(staged[0].0, rtf_path);
+        assert!(staged[0].0.exists());
+        assert!(is_in_staging_dir(&staged[0].0));
         assert_eq!(staged[0].1, "candidate.rtf");
         assert_eq!(staged[1].1, "archived_resume.rtf");
         assert!(staged[1].0.exists());
+        assert!(is_in_staging_dir(&staged[1].0));
 
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("unsupported file type"));
 
         if let Ok(staging_dir) = get_resume_staging_dir() {
             let canonical_staging = staging_dir.canonicalize().unwrap_or(staging_dir);
+            cleanup_staged_file_if_managed(&staged[0].0, &canonical_staging);
             cleanup_staged_file_if_managed(&staged[1].0, &canonical_staging);
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_expand_inputs_sanitizes_zip_backslash_names() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("localats_staging_bs_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let zip_path = temp_dir.join("batch_bs.zip");
+        {
+            let zip_file = fs::File::create(&zip_path).unwrap();
+            let mut writer = ZipWriter::new(zip_file);
+            writer
+                .start_file("..\\..\\evil folder\\traversal.pdf", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"%PDF-1.4 traversal").unwrap();
+            writer
+                .start_file("windows\\sub\\Jane Doe.pdf", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"%PDF-1.4 dummy").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let (staged, errors) =
+            expand_inputs_to_staged_files(&[zip_path.to_string_lossy().to_string()]);
+        assert!(errors.is_empty());
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].1, "Jane_Doe.pdf");
+        assert!(is_in_staging_dir(&staged[0].0));
+
+        if let Ok(staging_dir) = get_resume_staging_dir() {
+            let canonical_staging = staging_dir.canonicalize().unwrap_or(staging_dir);
+            cleanup_staged_file_if_managed(&staged[0].0, &canonical_staging);
         }
         let _ = fs::remove_dir_all(&temp_dir);
     }

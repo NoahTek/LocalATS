@@ -12,6 +12,27 @@ use crate::dto::{
 use crate::error::McpAppError;
 use crate::state::McpState;
 
+fn validate_positive_id(id: i64, field: &str) -> Result<(), McpAppError> {
+    if id <= 0 {
+        return Err(McpAppError::validation(format!(
+            "'{field}' must be a positive integer (got {id})."
+        )));
+    }
+    Ok(())
+}
+
+fn resolve_ingest_paths(state: &McpState, raw_paths: &[String]) -> Result<Vec<String>, McpAppError> {
+    let mut resolved = Vec::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        let path = state.resolve_allowed_ingest_path(raw)?;
+        let path_str = path.into_os_string().into_string().map_err(|_| {
+            McpAppError::validation(format!("Ingest path '{raw}' is not valid UTF-8."))
+        })?;
+        resolved.push(path_str);
+    }
+    Ok(resolved)
+}
+
 /// Read the extracted `raw_text` of a stored resume in full or paginated character slices.
 pub async fn get_resume_text(
     state: &McpState,
@@ -21,6 +42,12 @@ pub async fn get_resume_text(
         return Err(McpAppError::validation(
             "Either 'resume_id' or 'candidate_id' must be provided.",
         ));
+    }
+    if let Some(id) = req.resume_id {
+        validate_positive_id(id, "resume_id")?;
+    }
+    if let Some(cid) = req.candidate_id {
+        validate_positive_id(cid, "candidate_id")?;
     }
     let max_chars = validate_resume_chars(req.max_chars, DEFAULT_GET_RESUME_TEXT_CHARS)?;
     let offset_chars = req.offset_chars.unwrap_or(0);
@@ -67,10 +94,12 @@ pub async fn ingest_resumes(
     }
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let paths = req.paths;
+    let state_for_paths = state.clone();
 
     state
         .run_blocking(move |db| {
-            let result = ats::ingest_resumes(&db, &paths);
+            let resolved_paths = resolve_ingest_paths(&state_for_paths, &paths)?;
+            let result = ats::ingest_resumes(&db, &resolved_paths);
             let ingested: Vec<IngestedResumeItemDto> = result
                 .ingested
                 .into_iter()
@@ -108,10 +137,12 @@ pub async fn preview_ingest_resumes(
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let max_resume_chars = validate_resume_chars(req.max_resume_chars, DEFAULT_MAX_RESUME_CHARS)?;
     let paths = req.paths;
+    let state_for_paths = state.clone();
 
     state
         .run_blocking(move |db| {
-            let result = ats::preview_ingest_resumes(&db, &paths);
+            let resolved_paths = resolve_ingest_paths(&state_for_paths, &paths)?;
+            let result = ats::preview_ingest_resumes(&db, &resolved_paths);
             let items = result
                 .items
                 .into_iter()

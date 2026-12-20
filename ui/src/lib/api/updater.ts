@@ -1,5 +1,6 @@
 import type { Update } from "@tauri-apps/plugin-updater";
 import { isTauri, tauriInvoke } from "./client.ts";
+import { isSafeHttpUrl } from "../format.ts";
 import type { UpdateCheckResult, UpdateProgress } from "./types.ts";
 
 const RELEASES_PAGE_URL = "https://github.com/NoahTek/LocalATS/releases";
@@ -55,7 +56,7 @@ async function checkViaGitHubApi(currentVersion: string): Promise<UpdateCheckRes
     status: hasUpdate ? "update_available" : "up_to_date",
     currentVersion: currentClean,
     latestVersion: latestRaw || null,
-    releaseUrl: data.html_url ?? RELEASES_PAGE_URL,
+    releaseUrl: isSafeHttpUrl(data.html_url) ? data.html_url! : RELEASES_PAGE_URL,
     canAutoInstall: false,
     notes: null,
   };

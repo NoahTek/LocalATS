@@ -13,13 +13,100 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::get_app_data_dir;
+use crate::models::{
+    CandidateNote, CandidateProfile, Client, ClientNote, EventNote, Job, JobNote,
+    UpdateCandidateProfile, UpdateClient, UpdateJob,
+};
 use crate::services::resume::{normalize_for_search, strip_markdown};
 use crate::services::skills::{
     normalize_tag_list_with_aliases, CustomSkillAlias, SkillCategory, SkillTaxonomy,
 };
 
 pub const DEFAULT_SCHEMA: &str = include_str!("schema.sql");
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const CURRENT_SCHEMA_VERSION: i64 = 3;
+
+const INDEX_MIGRATIONS: &[(&str, &[&str], &str)] = &[
+    (
+        "jobs",
+        &["client_id"],
+        "CREATE INDEX IF NOT EXISTS idx_jobs_client_id ON jobs(client_id)",
+    ),
+    (
+        "jobs",
+        &["status"],
+        "CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)",
+    ),
+    (
+        "candidate_profiles",
+        &["status", "created_at"],
+        "CREATE INDEX IF NOT EXISTS idx_candidate_profiles_status_created_at ON candidate_profiles(status, created_at)",
+    ),
+    (
+        "candidate_profiles",
+        &["source", "status"],
+        "CREATE INDEX IF NOT EXISTS idx_candidate_profiles_source_status ON candidate_profiles(source, status)",
+    ),
+    (
+        "candidate_profiles",
+        &["source_id"],
+        "CREATE INDEX IF NOT EXISTS idx_candidate_profiles_source_id ON candidate_profiles(source_id)",
+    ),
+    (
+        "job_applications",
+        &["candidate_profile_id"],
+        "CREATE INDEX IF NOT EXISTS idx_job_applications_candidate_profile_id ON job_applications(candidate_profile_id)",
+    ),
+    (
+        "job_applications",
+        &["current_stage_id"],
+        "CREATE INDEX IF NOT EXISTS idx_job_applications_current_stage_id ON job_applications(current_stage_id)",
+    ),
+    (
+        "candidate_resumes",
+        &["candidate_profile_id", "uploaded_at", "id"],
+        "CREATE INDEX IF NOT EXISTS idx_candidate_resumes_candidate_uploaded ON candidate_resumes(candidate_profile_id, uploaded_at DESC, id DESC)",
+    ),
+    (
+        "candidate_notes",
+        &["candidate_profile_id"],
+        "CREATE INDEX IF NOT EXISTS idx_candidate_notes_candidate_profile_id ON candidate_notes(candidate_profile_id)",
+    ),
+    (
+        "candidate_notes",
+        &["job_application_id"],
+        "CREATE INDEX IF NOT EXISTS idx_candidate_notes_job_application_id ON candidate_notes(job_application_id)",
+    ),
+    (
+        "client_notes",
+        &["client_id"],
+        "CREATE INDEX IF NOT EXISTS idx_client_notes_client_id ON client_notes(client_id)",
+    ),
+    (
+        "job_notes",
+        &["job_id"],
+        "CREATE INDEX IF NOT EXISTS idx_job_notes_job_id ON job_notes(job_id)",
+    ),
+    (
+        "event_notes",
+        &["calendar_event_id"],
+        "CREATE INDEX IF NOT EXISTS idx_event_notes_calendar_event_id ON event_notes(calendar_event_id)",
+    ),
+    (
+        "candidate_tags",
+        &["tag_id"],
+        "CREATE INDEX IF NOT EXISTS idx_candidate_tags_tag_id ON candidate_tags(tag_id)",
+    ),
+    (
+        "calendar_events",
+        &["job_application_id"],
+        "CREATE INDEX IF NOT EXISTS idx_calendar_events_job_application_id ON calendar_events(job_application_id)",
+    ),
+    (
+        "calendar_events",
+        &["client_id"],
+        "CREATE INDEX IF NOT EXISTS idx_calendar_events_client_id ON calendar_events(client_id)",
+    ),
+];
 
 const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("candidate_resumes", "parse_method", "TEXT NOT NULL DEFAULT 'digital'"),
@@ -194,6 +281,24 @@ impl Database {
         Ok(())
     }
 
+    fn ensure_schema_indexes(tx: &Connection) -> Result<()> {
+        let mut table_cols: HashMap<&'static str, HashSet<String>> = HashMap::new();
+        for &(table, required_cols, sql) in INDEX_MIGRATIONS {
+            let cols = match table_cols.entry(table) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(Self::get_table_columns(tx, table)?),
+            };
+            if required_cols
+                .iter()
+                .all(|col| cols.contains(&col.to_ascii_lowercase()))
+            {
+                tx.execute(sql, [])
+                    .with_context(|| format!("Failed to create index on {table}"))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn init_schema(&self) -> Result<()> {
         let mut conn = self.write_conn();
         // PRAGMA journal_mode returns a row (e.g. "wal" or "memory"), so consume via query_row.
@@ -201,7 +306,10 @@ impl Database {
         conn.execute("PRAGMA foreign_keys = ON", [])?;
         conn.execute("PRAGMA synchronous = NORMAL", [])?;
 
-        conn.execute_batch(DEFAULT_SCHEMA)
+        let (tables_sql, _indexes_sql) = DEFAULT_SCHEMA
+            .split_once("-- [INDEXES]")
+            .unwrap_or((DEFAULT_SCHEMA, ""));
+        conn.execute_batch(tables_sql)
             .context("Failed to execute initial database schema")?;
 
         let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -229,6 +337,8 @@ impl Database {
             if user_version < 1 {
                 Self::backfill_candidate_fts_and_tags(&tx)?;
             }
+
+            Self::ensure_schema_indexes(&tx)?;
 
             tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))
                 .context("Failed to update PRAGMA user_version")?;
@@ -445,10 +555,10 @@ impl Database {
     /// Returns the number of candidate profiles updated.
     pub fn retag_all_candidates(&self) -> Result<usize> {
         let aliases = self.list_skill_aliases()?;
-        let mut conn = self.write_conn();
 
         type RetagCandidateRow = (i64, Option<String>, Option<String>, Option<String>, Option<String>);
         let rows: Vec<RetagCandidateRow> = {
+            let conn = self.read_conn();
             let mut stmt = conn.prepare(
                 r#"
                 SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (
@@ -466,13 +576,13 @@ impl Database {
             mapped.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
+        // Compute diffs outside any database lock
         let taxonomy = SkillTaxonomy::global();
-        let tx = conn.transaction()?;
-        let mut updated = 0usize;
+        let mut diffs: Vec<(i64, Option<String>, Option<String>, Option<String>)> = Vec::new();
 
         for (cid, existing_tags, existing_title, existing_company, raw_text) in rows {
             let mut merged = Vec::new();
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             let mut new_title = existing_title.clone();
             let mut new_company = existing_company.clone();
 
@@ -521,20 +631,316 @@ impl Database {
                 || new_title != existing_title
                 || new_company != existing_company
             {
-                tx.execute(
-                    "UPDATE candidate_profiles
-                     SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = CURRENT_TIMESTAMP
-                     WHERE id = ?4",
-                    params![new_tags, new_title, new_company, cid],
-                )?;
-                Self::sync_candidate_tags_from_profile_conn(&tx, cid)?;
-                Self::sync_candidate_fts_conn(&tx, cid)?;
-                updated += 1;
+                diffs.push((cid, new_tags, new_title, new_company));
             }
+        }
+
+        if diffs.is_empty() {
+            return Ok(0);
+        }
+
+        let updated = diffs.len();
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+
+        for (cid, new_tags, new_title, new_company) in diffs {
+            tx.execute(
+                "UPDATE candidate_profiles
+                 SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?4",
+                params![new_tags, new_title, new_company, cid],
+            )?;
+            Self::sync_candidate_tags_from_profile_conn(&tx, cid)?;
+            Self::sync_candidate_fts_conn(&tx, cid)?;
         }
 
         tx.commit()?;
         Ok(updated)
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Transactional Partial-Update Helpers
+    // ─────────────────────────────────────────────────────────────
+
+    fn query_client_conn(conn: &Connection, id: i64) -> Result<Option<Client>> {
+        conn.query_row(
+            r#"
+            SELECT id, name, website, contact_name, contact_email, contact_phone,
+                   fee_percentage, notes, default_pipeline_stages, status, created_at, updated_at
+            FROM clients
+            WHERE id = ?1
+            "#,
+            params![id],
+            |row| {
+                let default_stages_json: Option<String> = row.get(8)?;
+                let default_pipeline_stages =
+                    default_stages_json.and_then(|s| serde_json::from_str(&s).ok());
+                Ok(Client {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    website: row.get(2)?,
+                    contact_name: row.get(3)?,
+                    contact_email: row.get(4)?,
+                    contact_phone: row.get(5)?,
+                    fee_percentage: row.get(6)?,
+                    notes: row.get(7)?,
+                    default_pipeline_stages,
+                    status: row.get(9)?,
+                    created_at: row.get(10)?,
+                    updated_at: row.get(11)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub(crate) fn patch_client_tx<E>(
+        &self,
+        id: i64,
+        merge: impl FnOnce(Option<Client>) -> std::result::Result<UpdateClient, E>,
+        map_err: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<Client, E> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
+        let existing = Self::query_client_conn(&tx, id).map_err(&map_err)?;
+        let merged = merge(existing)?;
+        let affected = tx
+            .execute(
+                r#"
+                UPDATE clients
+                SET name = ?1,
+                    website = ?2,
+                    contact_name = ?3,
+                    contact_email = ?4,
+                    contact_phone = ?5,
+                    fee_percentage = ?6,
+                    notes = ?7,
+                    status = COALESCE(?8, status),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?9
+                "#,
+                params![
+                    merged.name.trim(),
+                    merged.website,
+                    merged.contact_name,
+                    merged.contact_email,
+                    merged.contact_phone,
+                    merged.fee_percentage,
+                    merged.notes,
+                    merged.status,
+                    id,
+                ],
+            )
+            .map_err(|e| map_err(e.into()))?;
+        if affected == 0 {
+            return Err(map_err(anyhow::anyhow!("Client {id} not found")));
+        }
+        let updated = Self::query_client_conn(&tx, id)
+            .map_err(&map_err)?
+            .ok_or_else(|| map_err(anyhow::anyhow!("Updated client {id} not found")))?;
+        tx.commit().map_err(|e| map_err(e.into()))?;
+        Ok(updated)
+    }
+
+    pub(crate) fn patch_job_tx<E>(
+        &self,
+        id: i64,
+        merge: impl FnOnce(Option<Job>) -> std::result::Result<UpdateJob, E>,
+        map_err: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<Job, E> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
+        let existing = Self::get_job_conn(&tx, id).map_err(&map_err)?;
+        let merged = merge(existing)?;
+        let updated = Self::update_job_conn(&tx, id, &merged).map_err(&map_err)?;
+        tx.commit().map_err(|e| map_err(e.into()))?;
+        Ok(updated)
+    }
+
+    pub(crate) fn patch_candidate_tx<E>(
+        &self,
+        id: i64,
+        merge: impl FnOnce(Option<CandidateProfile>) -> std::result::Result<UpdateCandidateProfile, E>,
+        map_err: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<CandidateProfile, E> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
+        let existing = Self::get_candidate_profile_conn(&tx, id).map_err(&map_err)?;
+        let merged = merge(existing)?;
+        let updated = Self::update_candidate_profile_conn(&tx, id, &merged).map_err(&map_err)?;
+        tx.commit().map_err(|e| map_err(e.into()))?;
+        Ok(updated)
+    }
+
+    pub(crate) fn patch_candidate_note_tx<E>(
+        &self,
+        note_id: i64,
+        content: Option<&str>,
+        job_application_id: Option<Option<i64>>,
+        pinned: Option<bool>,
+        map_err: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<CandidateNote, E> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
+        let existing: Option<(i64, Option<i64>, String, bool)> = tx
+            .query_row(
+                "SELECT candidate_profile_id, job_application_id, content, pinned FROM candidate_notes WHERE id = ?1",
+                params![note_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, i64>(3)? != 0)),
+            )
+            .optional()
+            .map_err(|e| map_err(e.into()))?;
+        let (_candidate_profile_id, cur_app_id, cur_content, cur_pinned) =
+            existing.ok_or_else(|| map_err(anyhow::anyhow!("Note {note_id} not found")))?;
+
+        let next_content = content.unwrap_or(&cur_content);
+        let next_app_id = match job_application_id {
+            None => cur_app_id,
+            Some(v) => v,
+        };
+        let next_pinned = pinned.unwrap_or(cur_pinned);
+
+        tx.execute(
+            "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3 WHERE id = ?4",
+            params![next_content, next_app_id, next_pinned as i64, note_id],
+        )
+        .map_err(|e| map_err(e.into()))?;
+
+        let updated = tx
+            .query_row(
+                "SELECT id, candidate_profile_id, job_application_id, content, pinned, created_at FROM candidate_notes WHERE id = ?1",
+                params![note_id],
+                |row| {
+                    Ok(CandidateNote {
+                        id: row.get(0)?,
+                        candidate_profile_id: row.get(1)?,
+                        job_application_id: row.get(2)?,
+                        content: row.get(3)?,
+                        pinned: row.get::<_, i64>(4)? != 0,
+                        created_at: row.get(5)?,
+                    })
+                },
+            )
+            .map_err(|e| map_err(e.into()))?;
+        tx.commit().map_err(|e| map_err(e.into()))?;
+        Ok(updated)
+    }
+
+    fn patch_simple_note_tx<E>(
+        &self,
+        table: &str,
+        fk_col: &str,
+        note_id: i64,
+        content: Option<&str>,
+        pinned: Option<bool>,
+        not_found_label: &str,
+        map_err: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<(i64, i64, String, bool, chrono::DateTime<chrono::Utc>), E> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
+        let select_existing_sql =
+            format!("SELECT content, pinned FROM {table} WHERE id = ?1");
+        let existing: Option<(String, bool)> = tx
+            .query_row(&select_existing_sql, params![note_id], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))
+            })
+            .optional()
+            .map_err(|e| map_err(e.into()))?;
+        let (cur_content, cur_pinned) =
+            existing.ok_or_else(|| map_err(anyhow::anyhow!("{not_found_label} {note_id} not found")))?;
+
+        let next_content = content.unwrap_or(&cur_content);
+        let next_pinned = pinned.unwrap_or(cur_pinned);
+
+        let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2 WHERE id = ?3");
+        tx.execute(&update_sql, params![next_content, next_pinned as i64, note_id])
+            .map_err(|e| map_err(e.into()))?;
+
+        let select_sql =
+            format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1");
+        let row = tx
+            .query_row(&select_sql, params![note_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?))
+            })
+            .map_err(|e| map_err(e.into()))?;
+        tx.commit().map_err(|e| map_err(e.into()))?;
+        Ok(row)
+    }
+
+    pub(crate) fn patch_client_note_tx<E>(
+        &self,
+        note_id: i64,
+        content: Option<&str>,
+        pinned: Option<bool>,
+        map_err: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<ClientNote, E> {
+        let (id, client_id, content, pinned, created_at) = self.patch_simple_note_tx(
+            "client_notes",
+            "client_id",
+            note_id,
+            content,
+            pinned,
+            "Note",
+            map_err,
+        )?;
+        Ok(ClientNote {
+            id,
+            client_id,
+            content,
+            pinned,
+            created_at,
+        })
+    }
+
+    pub(crate) fn patch_job_note_tx<E>(
+        &self,
+        note_id: i64,
+        content: Option<&str>,
+        pinned: Option<bool>,
+        map_err: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<JobNote, E> {
+        let (id, job_id, content, pinned, created_at) = self.patch_simple_note_tx(
+            "job_notes",
+            "job_id",
+            note_id,
+            content,
+            pinned,
+            "Note",
+            map_err,
+        )?;
+        Ok(JobNote {
+            id,
+            job_id,
+            content,
+            pinned,
+            created_at,
+        })
+    }
+
+    pub(crate) fn patch_event_note_tx<E>(
+        &self,
+        note_id: i64,
+        content: Option<&str>,
+        pinned: Option<bool>,
+        map_err: impl Fn(anyhow::Error) -> E,
+    ) -> std::result::Result<EventNote, E> {
+        let (id, calendar_event_id, content, pinned, created_at) = self.patch_simple_note_tx(
+            "event_notes",
+            "calendar_event_id",
+            note_id,
+            content,
+            pinned,
+            "Event note",
+            map_err,
+        )?;
+        Ok(EventNote {
+            id,
+            calendar_event_id,
+            content,
+            pinned,
+            created_at,
+        })
     }
 }
 
@@ -804,5 +1210,365 @@ mod tests {
         .join();
 
         drop(db.write_conn());
+    }
+
+    #[test]
+    fn required_indexes_exist_on_fresh_and_migrated_dbs() -> Result<()> {
+        let expected = [
+            "idx_jobs_client_id",
+            "idx_jobs_status",
+            "idx_candidate_profiles_status_created_at",
+            "idx_candidate_profiles_source_status",
+            "idx_candidate_profiles_source_id",
+            "idx_job_applications_candidate_profile_id",
+            "idx_job_applications_current_stage_id",
+            "idx_candidate_resumes_candidate_uploaded",
+            "idx_candidate_notes_candidate_profile_id",
+            "idx_candidate_notes_job_application_id",
+            "idx_client_notes_client_id",
+            "idx_job_notes_job_id",
+            "idx_event_notes_calendar_event_id",
+            "idx_candidate_tags_tag_id",
+            "idx_calendar_events_job_application_id",
+            "idx_calendar_events_client_id",
+        ];
+
+        let check_indexes = |db: &Database| -> Result<()> {
+            let conn = db.read_conn();
+            let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'index'")?;
+            let names: HashSet<String> = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<HashSet<_>>>()?;
+            for idx in expected {
+                assert!(names.contains(idx), "missing index {idx}");
+            }
+            Ok(())
+        };
+
+        let fresh = Database::open_in_memory()?;
+        check_indexes(&fresh)?;
+
+        let legacy_conn = Connection::open_in_memory()?;
+        let (tables_sql, _) = DEFAULT_SCHEMA
+            .split_once("-- [INDEXES]")
+            .unwrap_or((DEFAULT_SCHEMA, ""));
+        legacy_conn.execute_batch(tables_sql)?;
+        legacy_conn.execute_batch("PRAGMA user_version = 2;")?;
+        let migrated = Database::new(legacy_conn)?;
+        check_indexes(&migrated)?;
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_swap_migration_validation_and_status_sync() -> Result<()> {
+        use crate::models::{
+            StageDeleteMigration, NewClient, NewJob, NewJobApplication, StageType,
+            UpdateJobPipeline, UpdatePipelineStageInput,
+        };
+
+        let db = Database::open_in_memory()?;
+        let client = db.create_client(&NewClient {
+            name: "Acme".into(),
+            website: None,
+            contact_name: None,
+            contact_email: None,
+            contact_phone: None,
+            fee_percentage: None,
+            notes: None,
+        })?;
+        let job1 = db.create_job(&NewJob {
+            client_id: client.id,
+            title: "Job 1".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })?;
+        let job2 = db.create_job(&NewJob {
+            client_id: client.id,
+            title: "Job 2".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })?;
+
+        let stages1 = db.list_stages_for_job(job1.id)?;
+        let stages2 = db.list_stages_for_job(job2.id)?;
+        let screening = stages1.iter().find(|s| s.name == "Screening").unwrap().clone();
+        let interview = stages1.iter().find(|s| s.name == "Interview").unwrap().clone();
+        let shortlisted = stages1.iter().find(|s| s.name == "Shortlisted").unwrap().clone();
+        let offer = stages1.iter().find(|s| s.name == "Offer").unwrap().clone();
+        let hired = stages1.iter().find(|s| s.stage_type == StageType::Hired).unwrap().clone();
+        let other_stage = stages2.iter().find(|s| s.name == "Screening").unwrap().clone();
+
+        // Swapping stages & inserting a new middle stage must not collide on UNIQUE(job_id, position)
+        let swapped = db.update_job_pipeline(
+            job1.id,
+            &UpdateJobPipeline {
+                stages: vec![
+                    UpdatePipelineStageInput {
+                        id: None,
+                        name: "Phone Screen".into(),
+                        stage_type: StageType::Screening,
+                    },
+                    UpdatePipelineStageInput {
+                        id: Some(interview.id),
+                        name: "Interview".into(),
+                        stage_type: StageType::Interview,
+                    },
+                    UpdatePipelineStageInput {
+                        id: Some(screening.id),
+                        name: "Screening".into(),
+                        stage_type: StageType::Screening,
+                    },
+                    UpdatePipelineStageInput {
+                        id: Some(shortlisted.id),
+                        name: "Shortlisted".into(),
+                        stage_type: StageType::Shortlisted,
+                    },
+                    UpdatePipelineStageInput {
+                        id: Some(offer.id),
+                        name: "Offer".into(),
+                        stage_type: StageType::Offer,
+                    },
+                ],
+                save_as_client_default: false,
+                delete_stage_migrations: vec![],
+            },
+        )?;
+        assert_eq!(swapped[1].name, "Phone Screen");
+        assert_eq!(swapped[2].id, interview.id);
+        assert_eq!(swapped[3].id, screening.id);
+
+        // Reject cross-job migration target
+        let err_cross_job = db.update_job_pipeline(
+            job1.id,
+            &UpdateJobPipeline {
+                stages: vec![
+                    UpdatePipelineStageInput {
+                        id: Some(interview.id),
+                        name: "Interview".into(),
+                        stage_type: StageType::Interview,
+                    },
+                ],
+                save_as_client_default: false,
+                delete_stage_migrations: vec![StageDeleteMigration {
+                    stage_id: screening.id,
+                    move_to_stage_id: Some(other_stage.id),
+                }],
+            },
+        );
+        assert!(err_cross_job.is_err());
+
+        // Reject migrating to a deleted stage
+        let err_deleted_target = db.update_job_pipeline(
+            job1.id,
+            &UpdateJobPipeline {
+                stages: vec![
+                    UpdatePipelineStageInput {
+                        id: Some(interview.id),
+                        name: "Interview".into(),
+                        stage_type: StageType::Interview,
+                    },
+                ],
+                save_as_client_default: false,
+                delete_stage_migrations: vec![StageDeleteMigration {
+                    stage_id: screening.id,
+                    move_to_stage_id: Some(offer.id),
+                }],
+            },
+        );
+        assert!(err_deleted_target.is_err());
+
+        // Reject updating a stage ID belonging to another job
+        let err_wrong_stage = db.update_job_pipeline(
+            job1.id,
+            &UpdateJobPipeline {
+                stages: vec![UpdatePipelineStageInput {
+                    id: Some(other_stage.id),
+                    name: "Hijacked".into(),
+                    stage_type: StageType::Screening,
+                }],
+                save_as_client_default: false,
+                delete_stage_migrations: vec![],
+            },
+        );
+        assert!(err_wrong_stage.is_err());
+
+        // Migrating candidates from deleted stage to Hired syncs status to 'hired'
+        let cand = db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "Maya".into(),
+            last_name: "Lin".into(),
+            email: Some("maya@example.com".into()),
+            ..Default::default()
+        })?;
+        let app = db.submit_candidate_to_job(&NewJobApplication {
+            job_id: job1.id,
+            candidate_profile_id: cand.id,
+            current_stage_id: Some(screening.id),
+            stage_position: Some(0),
+            rating: None,
+            status: Some("active".into()),
+        })?;
+
+        db.update_job_pipeline(
+            job1.id,
+            &UpdateJobPipeline {
+                stages: vec![UpdatePipelineStageInput {
+                    id: Some(interview.id),
+                    name: "Interview".into(),
+                    stage_type: StageType::Interview,
+                }],
+                save_as_client_default: false,
+                delete_stage_migrations: vec![StageDeleteMigration {
+                    stage_id: screening.id,
+                    move_to_stage_id: Some(hired.id),
+                }],
+            },
+        )?;
+
+        let (stage_id, status): (i64, String) = db.read_conn().query_row(
+            "SELECT current_stage_id, status FROM job_applications WHERE id = ?1",
+            params![app.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(stage_id, hired.id);
+        assert_eq!(status, "hired");
+
+        Ok(())
+    }
+
+    #[test]
+    fn move_candidate_stage_reorders_hired_and_rejected_columns() -> Result<()> {
+        use crate::models::{NewClient, NewJob, NewJobApplication, StageType};
+
+        let db = Database::open_in_memory()?;
+        let client = db.create_client(&NewClient {
+            name: "Reorder Co".into(),
+            website: None,
+            contact_name: None,
+            contact_email: None,
+            contact_phone: None,
+            fee_percentage: None,
+            notes: None,
+        })?;
+        let job = db.create_job(&NewJob {
+            client_id: client.id,
+            title: "Engineer".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })?;
+        let stages = db.list_stages_for_job(job.id)?;
+        let hired = stages.iter().find(|s| s.stage_type == StageType::Hired).unwrap();
+
+        let c1 = db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "First".into(),
+            last_name: "Hire".into(),
+            email: Some("h1@example.com".into()),
+            ..Default::default()
+        })?;
+        let c2 = db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "Second".into(),
+            last_name: "Hire".into(),
+            email: Some("h2@example.com".into()),
+            ..Default::default()
+        })?;
+
+        let a1 = db.submit_candidate_to_job(&NewJobApplication {
+            job_id: job.id,
+            candidate_profile_id: c1.id,
+            current_stage_id: Some(hired.id),
+            stage_position: Some(0),
+            rating: None,
+            status: Some("hired".into()),
+        })?;
+        let a2 = db.submit_candidate_to_job(&NewJobApplication {
+            job_id: job.id,
+            candidate_profile_id: c2.id,
+            current_stage_id: Some(hired.id),
+            stage_position: Some(1),
+            rating: None,
+            status: Some("hired".into()),
+        })?;
+
+        db.move_candidate_stage(a2.id, hired.id, 0)?;
+
+        let p1: i32 = db.read_conn().query_row(
+            "SELECT stage_position FROM job_applications WHERE id = ?1",
+            params![a1.id],
+            |r| r.get(0),
+        )?;
+        let p2: i32 = db.read_conn().query_row(
+            "SELECT stage_position FROM job_applications WHERE id = ?1",
+            params![a2.id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(p2, 0);
+        assert_eq!(p1, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_create_and_update_populate_source_id() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        let created = db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "Dev".into(),
+            last_name: "One".into(),
+            source: Some("custom_portal".into()),
+            ..Default::default()
+        })?;
+        let (src, src_id): (String, Option<i64>) = db.read_conn().query_row(
+            "SELECT source, source_id FROM candidate_profiles WHERE id = ?1",
+            params![created.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(src, "custom_portal");
+        assert!(src_id.is_some());
+
+        db.update_candidate_profile(
+            created.id,
+            &UpdateCandidateProfile {
+                first_name: "Dev".into(),
+                last_name: "One".into(),
+                source: Some("another_board".into()),
+                ..Default::default()
+            },
+        )?;
+        let (src2, src_id2): (String, Option<i64>) = db.read_conn().query_row(
+            "SELECT source, source_id FROM candidate_profiles WHERE id = ?1",
+            params![created.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(src2, "another_board");
+        assert!(src_id2.is_some());
+        assert_ne!(src_id, src_id2);
+        Ok(())
     }
 }

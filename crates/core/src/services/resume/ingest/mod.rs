@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::path::Path;
 
 use serde::Serialize;
 
@@ -31,9 +30,9 @@ pub(super) fn non_empty_json<T: Serialize>(items: &[T]) -> Option<String> {
 }
 
 pub(super) fn sanitize_resume_filename(name: &str, fallback: &str) -> String {
-    let base = Path::new(name)
-        .file_name()
-        .and_then(|n| n.to_str())
+    let base = name
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
         .unwrap_or(fallback);
     let sanitized: String = base
         .chars()
@@ -234,6 +233,10 @@ mod tests {
             "passwd"
         );
         assert_eq!(
+            sanitize_resume_filename("..\\..\\windows\\resume.pdf", "resume"),
+            "resume.pdf"
+        );
+        assert_eq!(
             sanitize_resume_filename("/tmp/sub/Jane Doe (2025).pdf", "resume"),
             "Jane_Doe__2025_.pdf"
         );
@@ -241,5 +244,6 @@ mod tests {
         assert_eq!(sanitize_resume_filename(".", "resume"), "resume");
         assert_eq!(sanitize_resume_filename("", "resume"), "resume");
         assert_eq!(sanitize_resume_filename("/", "resume"), "resume");
+        assert_eq!(sanitize_resume_filename("\\", "resume"), "resume");
     }
 }

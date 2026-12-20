@@ -44,11 +44,11 @@ function promptForAuthToken(): Promise<string | null> {
   return authPromptPromise;
 }
 
-export async function apiFetch<T>(
+export async function apiFetchRaw(
   path: string,
   init?: RequestInit,
   allowAuthPrompt = true
-): Promise<T> {
+): Promise<Response> {
   const headers = new Headers(init?.headers);
   const token = getStoredAuthToken();
   if (token && !headers.has("Authorization")) {
@@ -61,7 +61,7 @@ export async function apiFetch<T>(
     const resolvedToken =
       currentToken && currentToken !== token ? currentToken : await promptForAuthToken();
     if (resolvedToken) {
-      return apiFetch<T>(path, init, false);
+      return apiFetchRaw(path, init, false);
     }
   }
 
@@ -76,6 +76,15 @@ export async function apiFetch<T>(
     }
     throw new Error(msg);
   }
+  return res;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init?: RequestInit,
+  allowAuthPrompt = true
+): Promise<T> {
+  const res = await apiFetchRaw(path, init, allowAuthPrompt);
   if (res.status === 204) {
     return undefined as T;
   }
@@ -83,7 +92,18 @@ export async function apiFetch<T>(
   if (!text) {
     return undefined as T;
   }
-  return JSON.parse(text) as T;
+  const contentType = res.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.includes("text/html")) {
+    throw new Error(`Expected JSON response from ${path}, received HTML (${res.status})`);
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    const preview = text.trim().slice(0, 120);
+    throw new Error(
+      `Expected JSON response from ${path}, received invalid JSON (${contentType || "unknown content-type"}): ${preview}`
+    );
+  }
 }
 
 export function apiJson<T>(path: string, method: string, body?: unknown): Promise<T> {

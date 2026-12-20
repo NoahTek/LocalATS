@@ -15,21 +15,25 @@ use super::super::{
     parse_candidate_metadata_with_aliases, resolve_ocr_engine, CommitIngestResult,
     CommitResumeItem, IngestedCandidateRecord, ParsedResume,
 };
-use super::staging::{cleanup_staged_file_if_managed, get_resume_staging_dir, is_in_staging_dir};
+use super::staging::{
+    cleanup_staged_file_if_managed, get_resume_staging_dir, is_in_staging_dir,
+    is_supported_resume_ext,
+};
 use super::{
     build_merged_profile_update, non_empty_json, sanitize_resume_filename, CandidateProfilePatch,
 };
 
 fn is_unique_constraint_error(err: &anyhow::Error) -> bool {
-    if let Some(rusqlite::Error::SqliteFailure(sqlite_err, _)) =
-        err.downcast_ref::<rusqlite::Error>()
+    if let Some(rusqlite::Error::SqliteFailure(sqlite_err, _)) = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
     {
         return matches!(
             sqlite_err.extended_code,
             rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
-        ) || sqlite_err.code == rusqlite::ErrorCode::ConstraintViolation;
+        );
     }
-    err.to_string().contains("UNIQUE constraint failed")
+    false
 }
 
 fn update_existing_from_commit_item(
@@ -210,7 +214,7 @@ pub fn commit_reviewed_resumes_checked(
                 languages_json: non_empty_json(&item.languages),
                 source: Some(source_str.clone()),
                 tags: clean_tags.clone(),
-                notes: Some(format!("Ingested from {} ({} chars).", item.file_name, raw_text.len())),
+                notes: Some(format!("Ingested from {} ({} chars).", safe_file_name, raw_text.len())),
             };
 
             match db.create_candidate_profile(&new_profile) {
@@ -273,13 +277,14 @@ pub fn commit_reviewed_resumes_checked(
 
         let mut resume = match db.add_resume(
             profile.id,
-            &item.file_name,
+            &safe_file_name,
             target_path_str,
             file_size,
             Some(&raw_text),
         ) {
             Ok(r) => r,
             Err(err) => {
+                let _ = fs::remove_file(&target_path);
                 errors.push(format!("{}: {}", item.file_name, err));
                 continue;
             }
@@ -334,9 +339,10 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("resume.pdf");
+    let safe_name = sanitize_resume_filename(original_name, "resume.pdf");
 
     let storage_dir = get_resume_storage_dir()?;
-    let docx_name = super::super::extract::normalized_docx_display_name(original_name);
+    let docx_name = super::super::extract::normalized_docx_display_name(&safe_name);
     let docx_target = storage_dir.join(format!("{}_{}", Uuid::new_v4(), docx_name));
 
     let (raw_text, parsed, stored_name, target_path, file_size) =
@@ -373,19 +379,12 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
             let parsed = parse_candidate_metadata_with_aliases(&raw_text, original_name, &aliases);
 
             // 3. Save copy to persistent resume directory
-            let safe_name = sanitize_resume_filename(original_name, "resume.pdf");
             let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_name);
             let target_path = storage_dir.join(&unique_filename);
             fs::copy(file_path, &target_path)
                 .with_context(|| format!("Failed to copy resume to {:?}", target_path))?;
 
-            (
-                raw_text,
-                parsed,
-                original_name.to_string(),
-                target_path,
-                file_size,
-            )
+            (raw_text, parsed, safe_name, target_path, file_size)
         };
 
     let res: Result<(CandidateProfile, CandidateResume)> = (|| {
@@ -470,8 +469,19 @@ pub fn open_resume_in_external_viewer(resume_path: &Path) -> Result<()> {
     if !resume_path.exists() {
         anyhow::bail!("Resume file does not exist at {:?}", resume_path);
     }
-    open::that(resume_path)
-        .with_context(|| format!("Failed to launch external viewer for {:?}", resume_path))?;
+    let storage_dir = get_resume_storage_dir()?;
+    let canonical_storage = storage_dir.canonicalize().unwrap_or(storage_dir);
+    let canonical_path = resume_path
+        .canonicalize()
+        .with_context(|| format!("Failed to resolve resume path {:?}", resume_path))?;
+    if !canonical_path.starts_with(&canonical_storage) {
+        anyhow::bail!("Refusing to open file outside managed resume storage directory");
+    }
+    if !canonical_path.is_file() || !is_supported_resume_ext(&canonical_path) {
+        anyhow::bail!("Refusing to open unsupported resume file type");
+    }
+    open::that(&canonical_path)
+        .with_context(|| format!("Failed to launch external viewer for {:?}", canonical_path))?;
     Ok(())
 }
 
@@ -494,5 +504,57 @@ pub fn delete_stored_resume_files(paths: &[String]) {
         if canonical.starts_with(&canonical_storage) {
             let _ = fs::remove_file(canonical);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_unique_constraint_error_matches_only_unique_and_primary_key() {
+        let unique_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+            },
+            None,
+        ));
+        let pk_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY,
+            },
+            None,
+        ));
+        let check_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_CHECK,
+            },
+            None,
+        ));
+        let text_err = anyhow::anyhow!("UNIQUE constraint failed: fake");
+
+        assert!(is_unique_constraint_error(&unique_err));
+        assert!(is_unique_constraint_error(&pk_err));
+        assert!(!is_unique_constraint_error(&check_err));
+        assert!(!is_unique_constraint_error(&text_err));
+    }
+
+    #[test]
+    fn open_resume_in_external_viewer_rejects_outside_and_bad_ext() {
+        let outside = std::env::temp_dir().join(format!("localats_ext_{}.pdf", Uuid::new_v4()));
+        fs::write(&outside, b"%PDF-1.4").unwrap();
+        let err = open_resume_in_external_viewer(&outside).unwrap_err();
+        let _ = fs::remove_file(&outside);
+        assert!(err.to_string().contains("outside managed resume storage"));
+
+        let storage = get_resume_storage_dir().unwrap();
+        let bad_ext = storage.join(format!("localats_bad_{}.sh", Uuid::new_v4()));
+        fs::write(&bad_ext, b"#!/bin/sh\n").unwrap();
+        let err = open_resume_in_external_viewer(&bad_ext).unwrap_err();
+        let _ = fs::remove_file(&bad_ext);
+        assert!(err.to_string().contains("unsupported resume file type"));
     }
 }

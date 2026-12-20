@@ -49,7 +49,7 @@ pub(super) fn extract_digital_pdf_text(path: &Path) -> (String, Option<anyhow::E
 
     if digital_text.is_empty() {
         let mut pdftotext_cmd = std::process::Command::new("pdftotext");
-        pdftotext_cmd.arg("-layout").arg(path).arg("-");
+        pdftotext_cmd.arg("-layout").arg("--").arg(path).arg("-");
         if let Ok(output) = run_command_with_timeout(&mut pdftotext_cmd, Duration::from_secs(30)) {
             if output.status.success() {
                 let text = String::from_utf8_lossy(&output.stdout);

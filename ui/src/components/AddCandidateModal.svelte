@@ -96,8 +96,8 @@
           notes: notes.trim() || null,
         });
       }
-    } catch (err) {
-      ats.showNotice("error", `Failed to ${editingCandidate ? "update" : "add"} candidate: ${String(err)}`);
+    } catch {
+      // Error notice is displayed by store action
     } finally {
       saving = false;
     }
@@ -129,37 +129,44 @@
       <div class="grid grid-cols-2 gap-3 p-5 text-xs">
         <input
           required
+          aria-label="First name"
           bind:value={firstName}
           placeholder="First name *"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Last name"
           bind:value={lastName}
           placeholder="Last name"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
           type="email"
+          aria-label="Email"
           bind:value={email}
           placeholder="Email"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Phone"
           bind:value={phone}
           placeholder="Phone"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Current title"
           bind:value={currentTitle}
           placeholder="Current title"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Current company"
           bind:value={currentCompany}
           placeholder="Current company"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="LinkedIn URL"
           bind:value={linkedinUrl}
           placeholder="LinkedIn URL"
           class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -170,17 +177,20 @@
           options={ats.sources.map((s) => ({ value: s.key, label: s.label }))}
         />
         <input
+          aria-label="Location"
           bind:value={location}
           placeholder="Location"
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <input
+          aria-label="Skills / tags"
           bind:value={tags}
           placeholder="Skills / tags (comma-separated, e.g. Rust, SQLite, AWS)"
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
         />
         <textarea
           rows="2"
+          aria-label="Recruiter summary / notes"
           bind:value={notes}
           placeholder="Recruiter summary / notes..."
           class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"

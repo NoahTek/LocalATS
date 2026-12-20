@@ -98,11 +98,13 @@
     </div>
 
     <!-- Sub-tabs -->
-    <div class="mt-3 flex gap-1.5">
+    <div role="tablist" aria-label="Candidate inspector tabs" class="mt-3 flex gap-1.5">
       {#each subTabs as tab (tab.id)}
         {@const active = ats.inspectorTab === tab.id}
         <button
           type="button"
+          role="tab"
+          aria-selected={active}
           onclick={() => (ats.inspectorTab = tab.id)}
           class={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition ${
             active

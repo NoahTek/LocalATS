@@ -15,14 +15,12 @@ export interface SaveTextFileOptions {
  */
 export async function saveTextFile(opts: SaveTextFileOptions): Promise<boolean> {
   if (isTauri) {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const chosenPath = await save({
-      defaultPath: opts.filename,
-      filters: [opts.tauriFilter],
+    return tauriInvoke<boolean>("save_text_file", {
+      contents: opts.contents,
+      filename: opts.filename,
+      filterName: opts.tauriFilter.name,
+      filterExtensions: opts.tauriFilter.extensions,
     });
-    if (!chosenPath) return false;
-    await tauriInvoke("save_text_file", { path: chosenPath, contents: opts.contents });
-    return true;
   }
 
   const blob = new Blob([opts.contents], { type: opts.mimeType });

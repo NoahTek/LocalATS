@@ -34,8 +34,8 @@
       await ats.updateCandidateResumeText(candidateId, resume.id, draftText);
       onSaved();
       ats.showNotice("success", `Updated ${resume.file_name}.`);
-    } catch (e) {
-      ats.showNotice("error", `Failed to save CV text: ${String(e)}`);
+    } catch {
+      // Error notice is displayed by store action
     } finally {
       savingCv = false;
     }

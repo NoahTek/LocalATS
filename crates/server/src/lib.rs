@@ -2,13 +2,21 @@ mod common;
 mod routes;
 
 use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{delete, get, patch, post, put};
-use axum::Router;
+use axum::{Json, Router};
 
 pub use common::ServerState;
 use common::security_guard;
 use routes::{assets, calendar, candidates, clients, jobs, resumes};
+
+async fn api_not_found() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({ "error": "API endpoint not found" })),
+    )
+}
 
 /// Build the Axum router with all `/api/*` endpoints and embedded static SPA fallback.
 pub fn build_router(state: ServerState) -> Router {
@@ -89,6 +97,7 @@ pub fn build_router(state: ServerState) -> Router {
             "/event-notes/{id}",
             patch(calendar::update_event_note_handler).delete(calendar::delete_event_note_handler),
         )
+        .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(state.clone(), security_guard));
 
     Router::new()

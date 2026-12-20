@@ -45,12 +45,13 @@ pub(super) fn screenshot_pdf_pages(
     let mut shot_cmd = std::process::Command::new(lit_bin);
     shot_cmd
         .arg("screenshot")
-        .arg(path)
         .arg("-o")
         .arg(out_dir)
         .arg("--dpi")
         .arg("250")
-        .arg("-q");
+        .arg("-q")
+        .arg("--")
+        .arg(path);
     let Ok(shot_out) = run_command_with_timeout(&mut shot_cmd, Duration::from_secs(60)) else {
         return ScreenshotOutcome {
             pages: Vec::new(),
@@ -93,8 +94,6 @@ pub(super) fn run_lit_batch_parse_dir(
 ) -> bool {
     let mut cmd = std::process::Command::new(lit_bin);
     cmd.arg("batch-parse")
-        .arg(in_dir)
-        .arg(out_dir)
         .arg("--format")
         .arg("markdown")
         .arg("--ocr-backend")
@@ -103,6 +102,7 @@ pub(super) fn run_lit_batch_parse_dir(
     if recursive {
         cmd.arg("--recursive");
     }
+    cmd.arg("--").arg(in_dir).arg(out_dir);
     let timeout = Duration::from_secs(if recursive { 300 } else { 180 });
     run_command_with_timeout(&mut cmd, timeout)
         .map(|out| out.status.success())
@@ -163,12 +163,13 @@ pub(super) fn run_indra_ocr(path: &Path) -> Option<String> {
     let indra_bin = find_cli_binary("indra-ocr")?;
     let mut indra_cmd = std::process::Command::new(&indra_bin);
     indra_cmd
-        .arg(path)
         .arg("--format")
         .arg("md")
         .arg("--mode")
         .arg("ocr")
-        .arg("--keep-furniture");
+        .arg("--keep-furniture")
+        .arg("--")
+        .arg(path);
     let out = run_command_with_timeout(&mut indra_cmd, Duration::from_secs(60)).ok()?;
     if !out.status.success() {
         return None;

@@ -60,6 +60,18 @@
   }
 
   $effect(() => {
+    void searchQuery;
+    activeIndex = 0;
+  });
+
+  $effect(() => {
+    const maxIndex = Math.max(0, filteredOptions.length - 1);
+    if (activeIndex > maxIndex) {
+      activeIndex = maxIndex;
+    }
+  });
+
+  $effect(() => {
     if (open && searchable && searchInputEl) {
       searchInputEl.focus();
     }
@@ -96,7 +108,8 @@
         }
       } else if (e.key === "Enter" && open) {
         e.preventDefault();
-        const opt = filteredOptions[activeIndex];
+        const clamped = Math.min(activeIndex, Math.max(0, filteredOptions.length - 1));
+        const opt = filteredOptions[clamped];
         if (opt) pickOption(opt);
       }
     };

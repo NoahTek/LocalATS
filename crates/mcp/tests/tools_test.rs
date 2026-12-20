@@ -69,7 +69,6 @@ async fn test_end_to_end_recruiting_workflow() {
         "create_client",
         json!({
             "name": "Acme Robotics",
-            "industry": "Robotics",
             "website": "https://acme.example.com"
         }),
     )
@@ -100,8 +99,7 @@ async fn test_end_to_end_recruiting_workflow() {
             "first_name": "Grace",
             "last_name": "Hopper",
             "email": "grace@example.com",
-            "headline": "Compiler Architect",
-            "skills": "Rust, SQLite",
+            "current_title": "Compiler Architect",
             "tags": "systems, compiler"
         }),
     )
@@ -165,7 +163,7 @@ async fn test_end_to_end_recruiting_workflow() {
         json!({
             "candidate_id": candidate_id,
             "content": "Strong systems background.",
-            "is_pinned": true
+            "pinned": true
         }),
     )
     .await
@@ -180,7 +178,7 @@ async fn test_end_to_end_recruiting_workflow() {
             "event_type": "interview",
             "starts_at": "2026-12-21T15:00:00Z",
             "ends_at": "2026-12-21T16:00:00Z",
-            "candidate_id": candidate_id,
+            "candidate_profile_id": candidate_id,
             "job_id": job_id
         }),
     )
@@ -240,7 +238,7 @@ async fn test_partial_updates_preserve_omitted_and_clear_null_fields() {
         "create_client",
         json!({
             "name": "Beta Corp",
-            "industry": "FinTech",
+            "contact_email": "ops@beta.example.com",
             "website": "https://beta.example.com"
         }),
     )
@@ -253,14 +251,14 @@ async fn test_partial_updates_preserve_omitted_and_clear_null_fields() {
         "update_client",
         json!({
             "client_id": client_id,
-            "industry": null
+            "contact_email": null
         }),
     )
     .await
     .expect("update_client");
     assert_eq!(updated_client["name"], "Beta Corp");
     assert_eq!(updated_client["website"], "https://beta.example.com");
-    assert!(updated_client["industry"].is_null());
+    assert!(updated_client["contact_email"].is_null());
 
     // Job partial update
     let job = call_tool(
@@ -395,4 +393,276 @@ async fn test_destructive_confirmation_guard() {
     )
     .await
     .expect("delete_client with confirm");
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Write a minimal valid uncompressed (STORE) ZIP containing `word/document.xml`.
+fn write_minimal_docx(path: &std::path::Path, text: &str) {
+    let name = b"word/document.xml";
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body>
+</w:document>"#
+    );
+    let data = xml.as_bytes();
+    let crc = crc32(data);
+    let len = data.len() as u32;
+    let name_len = name.len() as u16;
+
+    let mut out = Vec::new();
+    // Local file header
+    out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    out.extend_from_slice(&0u16.to_le_bytes()); // flags
+    out.extend_from_slice(&0u16.to_le_bytes()); // method STORE
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&name_len.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    out.extend_from_slice(name);
+    out.extend_from_slice(data);
+
+    let cd_offset = out.len() as u32;
+    // Central directory header
+    out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes()); // version made by
+    out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    out.extend_from_slice(&0u16.to_le_bytes()); // flags
+    out.extend_from_slice(&0u16.to_le_bytes()); // method STORE
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&name_len.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk start
+    out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+    out.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+    out.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+    out.extend_from_slice(name);
+
+    let cd_size = (out.len() as u32) - cd_offset;
+    // End of central directory record
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd disk
+    out.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+    out.extend_from_slice(&1u16.to_le_bytes()); // total entries
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    std::fs::write(path, out).expect("write minimal docx");
+}
+
+#[tokio::test]
+async fn test_preview_and_commit_ingest_resumes_direct_file() {
+    let (dir, state) = setup_state("preview_commit_docx");
+    let docx_path = dir.path.join("jane_doe_resume.docx");
+    write_minimal_docx(
+        &docx_path,
+        "Jane Doe | jane.doe@example.com | Senior Rust Developer",
+    );
+
+    let preview = call_tool(
+        &state,
+        "preview_ingest_resumes",
+        json!({
+            "paths": [docx_path.to_str().unwrap()],
+            "include_resume_text": true
+        }),
+    )
+    .await
+    .expect("preview_ingest_resumes");
+
+    let items = preview["items"].as_array().expect("preview items array");
+    assert_eq!(items.len(), 1, "expected 1 preview item: {preview}");
+    let item = &items[0];
+    let staged_path = item["staged_path"].as_str().expect("staged_path");
+    assert!(!staged_path.is_empty());
+
+    let commit = call_tool(
+        &state,
+        "commit_ingest_resumes",
+        json!({
+            "items": [{
+                "staged_path": staged_path,
+                "file_name": item["file_name"].as_str().unwrap_or("jane_doe_resume.docx"),
+                "first_name": "Jane",
+                "last_name": "Doe",
+                "email": "jane.doe@example.com",
+                "update_if_duplicate": false
+            }]
+        }),
+    )
+    .await
+    .expect("commit_ingest_resumes");
+
+    assert_eq!(commit["created"].as_u64(), Some(1), "commit response: {commit}");
+    assert_eq!(commit["errors"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn test_note_partial_updates_preserve_omitted_fields() {
+    let (_dir, state) = setup_state("note_partial_updates");
+
+    let client = call_tool(&state, "create_client", json!({ "name": "Note Corp" }))
+        .await
+        .expect("create_client");
+    let client_id = client["id"].as_i64().unwrap();
+
+    let job = call_tool(
+        &state,
+        "create_job",
+        json!({ "title": "QA Lead", "client_id": client_id }),
+    )
+    .await
+    .expect("create_job");
+    let job_id = job["job"]["id"].as_i64().unwrap();
+
+    let cand = call_tool(
+        &state,
+        "create_candidate",
+        json!({ "first_name": "Ada", "last_name": "Notes" }),
+    )
+    .await
+    .expect("create_candidate");
+    let cand_id = cand["id"].as_i64().unwrap();
+
+    let app = call_tool(
+        &state,
+        "submit_candidate_to_job",
+        json!({ "candidate_profile_id": cand_id, "job_id": job_id }),
+    )
+    .await
+    .expect("submit_candidate_to_job");
+    let app_id = app["id"].as_i64().unwrap();
+
+    let event = call_tool(
+        &state,
+        "create_calendar_event",
+        json!({
+            "title": "Sync",
+            "event_type": "interview",
+            "starts_at": "2026-12-22T10:00:00Z",
+            "ends_at": "2026-12-22T11:00:00Z"
+        }),
+    )
+    .await
+    .expect("create_calendar_event");
+    let event_id = event["id"].as_i64().unwrap();
+
+    // Candidate note: preserve pinned and job_application_id when omitted
+    let c_note = call_tool(
+        &state,
+        "add_candidate_note",
+        json!({
+            "candidate_id": cand_id,
+            "content": "initial candidate note",
+            "pinned": true,
+            "job_application_id": app_id
+        }),
+    )
+    .await
+    .expect("add_candidate_note");
+    let c_note_id = c_note["id"].as_i64().unwrap();
+
+    let c_note_updated = call_tool(
+        &state,
+        "update_candidate_note",
+        json!({
+            "note_id": c_note_id,
+            "content": "updated candidate note"
+        }),
+    )
+    .await
+    .expect("update_candidate_note");
+    assert_eq!(c_note_updated["content"], "updated candidate note");
+    assert_eq!(c_note_updated["pinned"], true);
+    assert_eq!(c_note_updated["job_application_id"].as_i64(), Some(app_id));
+
+    // Client note: preserve pinned
+    let cl_note = call_tool(
+        &state,
+        "add_client_note",
+        json!({ "client_id": client_id, "content": "initial client note", "pinned": true }),
+    )
+    .await
+    .expect("add_client_note");
+    let cl_note_id = cl_note["id"].as_i64().unwrap();
+    let cl_note_updated = call_tool(
+        &state,
+        "update_client_note",
+        json!({ "note_id": cl_note_id, "content": "updated client note" }),
+    )
+    .await
+    .expect("update_client_note");
+    assert_eq!(cl_note_updated["content"], "updated client note");
+    assert_eq!(cl_note_updated["pinned"], true);
+
+    // Job note: preserve pinned
+    let j_note = call_tool(
+        &state,
+        "add_job_note",
+        json!({ "job_id": job_id, "content": "initial job note", "pinned": true }),
+    )
+    .await
+    .expect("add_job_note");
+    let j_note_id = j_note["id"].as_i64().unwrap();
+    let j_note_updated = call_tool(
+        &state,
+        "update_job_note",
+        json!({ "note_id": j_note_id, "content": "updated job note" }),
+    )
+    .await
+    .expect("update_job_note");
+    assert_eq!(j_note_updated["content"], "updated job note");
+    assert_eq!(j_note_updated["pinned"], true);
+
+    // Event note: preserve pinned
+    let e_note = call_tool(
+        &state,
+        "add_event_note",
+        json!({ "event_id": event_id, "content": "initial event note", "pinned": true }),
+    )
+    .await
+    .expect("add_event_note");
+    let e_note_id = e_note["id"].as_i64().unwrap();
+    let e_note_updated = call_tool(
+        &state,
+        "update_event_note",
+        json!({ "note_id": e_note_id, "content": "updated event note" }),
+    )
+    .await
+    .expect("update_event_note");
+    assert_eq!(e_note_updated["content"], "updated event note");
+    assert_eq!(e_note_updated["pinned"], true);
+}
+
+#[tokio::test]
+async fn test_unknown_tool_returns_invalid_params() {
+    let (_dir, state) = setup_state("unknown_tool");
+    let req = CallToolRequestParams::new("nonexistent_tool").with_arguments(JsonObject::new());
+    let err = tools::call_tool(&state, req)
+        .await
+        .expect_err("unknown tool should return error");
+    assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert_eq!(err.code.0, -32602);
 }

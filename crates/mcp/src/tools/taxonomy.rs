@@ -29,6 +29,7 @@ pub async fn create_source(
     state: &McpState,
     req: CreateSourceRequest,
 ) -> Result<CandidateSourceDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let source = ats::create_source(&db, &req.label)?;
@@ -41,6 +42,7 @@ pub async fn update_source(
     state: &McpState,
     req: UpdateSourceRequest,
 ) -> Result<CandidateSourceDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let source = ats::update_source(&db, req.source_id, &req.label)?;
@@ -53,6 +55,7 @@ pub async fn delete_source(
     state: &McpState,
     req: DeleteSourceRequest,
 ) -> Result<DeleteSourceResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             ats::delete_source(&db, req.source_id)?;
@@ -83,6 +86,7 @@ pub async fn create_tag(
     state: &McpState,
     req: CreateTagRequest,
 ) -> Result<TagRecordDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let tag = ats::create_tag(&db, &req.name)?;
@@ -95,6 +99,7 @@ pub async fn update_tag(
     state: &McpState,
     req: UpdateTagRequest,
 ) -> Result<TagRecordDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let tag = ats::update_tag(&db, req.tag_id, &req.name)?;
@@ -107,6 +112,7 @@ pub async fn delete_tag(
     state: &McpState,
     req: DeleteTagRequest,
 ) -> Result<DeleteTagResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             ats::delete_tag(&db, req.tag_id)?;
@@ -137,6 +143,7 @@ pub async fn upsert_skill_alias(
     state: &McpState,
     req: UpsertSkillAliasRequest,
 ) -> Result<CustomSkillAliasDto, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let category = req.category.unwrap_or_default();
@@ -159,6 +166,7 @@ pub async fn delete_skill_alias(
     state: &McpState,
     req: DeleteSkillAliasRequest,
 ) -> Result<DeleteSkillAliasResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let deleted = ats::delete_skill_alias(&db, &req.surface_form)?;
@@ -208,6 +216,7 @@ pub async fn retag_all_candidates(
     state: &McpState,
     _req: EmptyInput,
 ) -> Result<RetagAllCandidatesResponse, McpAppError> {
+    state.ensure_writable()?;
     state
         .run_blocking(move |db| {
             let updated = ats::retag_all_candidates(&db)?;

@@ -113,8 +113,8 @@
     try {
       await ats.reparseCandidateResume(candidateId, activeResume.id, reparseEngine);
       ats.showNotice("success", `Re-parsed ${activeResume.file_name} with ${reparseEngine}.`);
-    } catch (e) {
-      ats.showNotice("error", `Re-parse failed: ${String(e)}`);
+    } catch {
+      // Error notice is displayed by store action
     } finally {
       reparsingCv = false;
     }

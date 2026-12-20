@@ -1,8 +1,12 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use localats_core::db::Database;
 use localats_core::run_startup_maintenance;
+use localats_core::services::resume::cleanup_stale_staging_dirs;
 use localats_server::{build_router, ServerState};
+
+const STAGING_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
@@ -15,14 +19,46 @@ async fn main() -> anyhow::Result<()> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    if !loopback_only && auth_token.is_none() {
-        eprintln!(
-            "WARNING: LocalATS server is binding to non-loopback address {addr} without LOCALATS_TOKEN set!"
-        );
+    let allow_insecure_bind = std::env::var("LOCALATS_ALLOW_INSECURE_BIND")
+        .ok()
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
+
+    if !loopback_only {
+        if auth_token.is_none() && !allow_insecure_bind {
+            anyhow::bail!(
+                "Refusing to bind to non-loopback address {addr} without LOCALATS_TOKEN set. \
+                 Set LOCALATS_TOKEN for authenticated access, or set LOCALATS_ALLOW_INSECURE_BIND=1 to override."
+            );
+        }
+        if auth_token.is_none() {
+            eprintln!(
+                "WARNING: LocalATS server is binding to non-loopback address {addr} without LOCALATS_TOKEN \
+                 (allowed via LOCALATS_ALLOW_INSECURE_BIND=1)!"
+            );
+        } else {
+            eprintln!(
+                "WARNING: LocalATS server is serving plain HTTP on non-loopback address {addr} with LOCALATS_TOKEN. \
+                 Use TLS via a reverse proxy to protect bearer tokens in transit."
+            );
+        }
     }
 
     let db = Database::open_default()?;
     run_startup_maintenance(&db)?;
+
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(STAGING_CLEANUP_INTERVAL);
+        // First tick fires immediately; skip it because startup maintenance just ran cleanup.
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let _ = tokio::task::spawn_blocking(|| {
+                cleanup_stale_staging_dirs(STAGING_CLEANUP_INTERVAL);
+            })
+            .await;
+        }
+    });
 
     let state = ServerState {
         db,

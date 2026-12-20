@@ -196,11 +196,31 @@ async fn test_server_info_tools_resources_and_prompts() {
         let read_res = client
             .request("resources/read", json!({ "uri": uri }))
             .await;
-        assert!(
-            read_res["result"]["contents"].as_array().is_some(),
-            "expected contents for {uri}: {read_res}"
+        let contents = read_res["result"]["contents"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected contents for {uri}: {read_res}"));
+        assert_eq!(
+            contents[0]["mimeType"].as_str(),
+            Some("application/json"),
+            "expected application/json mimeType for {uri}: {read_res}"
         );
     }
+
+    // 4b. text_resource returns text/plain mimeType
+    let resume_text_res = client
+        .request(
+            "resources/read",
+            json!({ "uri": "localats://candidates/1/resume" }),
+        )
+        .await;
+    let resume_contents = resume_text_res["result"]["contents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected contents for resume text: {resume_text_res}"));
+    assert_eq!(
+        resume_contents[0]["mimeType"].as_str(),
+        Some("text/plain"),
+        "expected text/plain mimeType for resume text: {resume_text_res}"
+    );
 
     // Create a job & candidate so we can test templated resources and prompts
     let create_client = client
@@ -289,6 +309,17 @@ async fn test_server_info_tools_resources_and_prompts() {
         .request("resources/read", json!({ "uri": "localats://jobs/999999" }))
         .await;
     assert!(missing_job.get("error").is_some());
+
+    // parse_resource_id rejects 0 and negative IDs
+    for bad_uri in ["localats://jobs/0", "localats://jobs/-1"] {
+        let bad_id = client
+            .request("resources/read", json!({ "uri": bad_uri }))
+            .await;
+        assert!(
+            bad_id.get("error").is_some(),
+            "expected error for invalid resource ID {bad_uri}: {bad_id}"
+        );
+    }
 
     // 7. prompts/list
     let prompts_resp = client.request("prompts/list", json!({})).await;

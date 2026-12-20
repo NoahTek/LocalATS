@@ -8,7 +8,7 @@ use localats_core::models::{
 use localats_core::services::ats::{self, CandidateDetails};
 use serde::Deserialize;
 
-use crate::common::{run_blocking, ApiError, ServerState, UpdateNoteBody};
+use crate::common::{map_ats_err, map_db_err, run_blocking, ApiError, ServerState, UpdateNoteBody};
 
 #[derive(Deserialize)]
 pub(crate) struct MoveStageBody {
@@ -67,8 +67,7 @@ pub(crate) async fn submit_candidate_to_job(
     Json(application): Json<NewJobApplication>,
 ) -> Result<Json<JobApplication>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.submit_candidate_to_job(&application)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.submit_candidate_to_job(&application).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -85,7 +84,7 @@ pub(crate) async fn move_candidate_stage(
             body.target_stage_id,
             body.new_position.unwrap_or(0),
         )
-        .map_err(|e| ApiError::bad_request(e.to_string()))
+        .map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -98,7 +97,7 @@ pub(crate) async fn update_application_rating(
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
         db.update_application_rating(application_id, body.rating)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+            .map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -111,7 +110,7 @@ pub(crate) async fn update_application_status(
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
         db.update_application_status(application_id, &body.status)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+            .map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -123,7 +122,7 @@ pub(crate) async fn list_candidates(
 ) -> Result<Json<Vec<CandidateProfile>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
         db.list_candidate_profiles(query.source.as_deref())
-            .map_err(|e| ApiError::internal(e.to_string()))
+            .map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -136,7 +135,7 @@ pub(crate) async fn search_candidates(
     let q = query.q.unwrap_or_default();
     let limit = query.limit.map(|l| l.clamp(1, 500));
     let res = run_blocking(&state.db, move |db| {
-        ats::search_candidates(&db, &q, limit).map_err(ApiError::internal)
+        ats::search_candidates(&db, &q, limit).map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))
@@ -150,7 +149,7 @@ pub(crate) async fn query_talent_pool(
     let limit = query.limit.unwrap_or(200).clamp(1, 500);
     let res = run_blocking(&state.db, move |db| {
         db.query_talent_pool(&q, query.source.as_deref(), limit, query.status.as_deref())
-            .map_err(|e| ApiError::internal(e.to_string()))
+            .map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -161,8 +160,7 @@ pub(crate) async fn create_candidate(
     Json(profile): Json<NewCandidateProfile>,
 ) -> Result<Json<CandidateProfile>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.create_candidate_profile(&profile)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.create_candidate_profile(&profile).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -174,7 +172,7 @@ pub(crate) async fn get_candidate_details(
 ) -> Result<Json<CandidateDetails>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
         ats::get_candidate_details(&db, candidate_id)
-            .map_err(ApiError::internal)?
+            .map_err(map_ats_err)?
             .ok_or_else(|| ApiError::not_found(format!("Candidate #{candidate_id} not found")))
     })
     .await?;
@@ -187,7 +185,7 @@ pub(crate) async fn update_candidate(
     Json(profile): Json<UpdateCandidateProfile>,
 ) -> Result<Json<CandidateProfile>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_candidate(&db, candidate_id, profile).map_err(ApiError::bad_request)
+        ats::update_candidate(&db, candidate_id, profile).map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))
@@ -198,7 +196,7 @@ pub(crate) async fn delete_candidate(
     AxumPath(candidate_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_candidate(&db, candidate_id).map_err(ApiError::internal)
+        ats::delete_candidate(&db, candidate_id).map_err(map_ats_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -208,8 +206,7 @@ pub(crate) async fn retag_all_candidates_handler(
     State(state): State<ServerState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let updated = run_blocking(&state.db, move |db| {
-        db.retag_all_candidates()
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.retag_all_candidates().map_err(map_db_err)
     })
     .await?;
     Ok(Json(serde_json::json!({ "updated": updated })))
@@ -228,7 +225,7 @@ pub(crate) async fn add_note(
             &body.content,
             body.pinned.unwrap_or(false),
         )
-        .map_err(ApiError::bad_request)
+        .map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))
@@ -247,7 +244,7 @@ pub(crate) async fn update_note(
             body.job_application_id,
             body.pinned.unwrap_or(false),
         )
-        .map_err(ApiError::bad_request)
+        .map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))
@@ -258,8 +255,7 @@ pub(crate) async fn delete_note(
     AxumPath(note_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        db.delete_note(note_id)
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.delete_note(note_id).map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -270,7 +266,7 @@ pub(crate) async fn delete_job_application(
     AxumPath(application_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_job_application(&db, application_id).map_err(ApiError::bad_request)
+        ats::delete_job_application(&db, application_id).map_err(map_ats_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -280,8 +276,7 @@ pub(crate) async fn list_sources(
     State(state): State<ServerState>,
 ) -> Result<Json<Vec<CandidateSource>>, ApiError> {
     let sources = run_blocking(&state.db, move |db| {
-        db.list_candidate_sources()
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_candidate_sources().map_err(map_db_err)
     })
     .await?;
     Ok(Json(sources))
@@ -293,7 +288,7 @@ pub(crate) async fn create_source(
 ) -> Result<Json<CandidateSource>, ApiError> {
     let source = run_blocking(&state.db, move |db| {
         db.create_candidate_source(&payload.label)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+            .map_err(map_db_err)
     })
     .await?;
     Ok(Json(source))
@@ -306,7 +301,7 @@ pub(crate) async fn update_source(
 ) -> Result<Json<CandidateSource>, ApiError> {
     let source = run_blocking(&state.db, move |db| {
         db.update_candidate_source(source_id, &payload.label)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+            .map_err(map_db_err)
     })
     .await?;
     Ok(Json(source))
@@ -317,8 +312,7 @@ pub(crate) async fn delete_source(
     AxumPath(source_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        db.delete_candidate_source(source_id)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.delete_candidate_source(source_id).map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -328,8 +322,7 @@ pub(crate) async fn list_tags(
     State(state): State<ServerState>,
 ) -> Result<Json<Vec<TagRecord>>, ApiError> {
     let tags = run_blocking(&state.db, move |db| {
-        db.list_tags()
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_tags().map_err(map_db_err)
     })
     .await?;
     Ok(Json(tags))
@@ -340,8 +333,7 @@ pub(crate) async fn create_tag(
     Json(payload): Json<TagNamePayload>,
 ) -> Result<Json<TagRecord>, ApiError> {
     let tag = run_blocking(&state.db, move |db| {
-        db.create_tag(&payload.name)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.create_tag(&payload.name).map_err(map_db_err)
     })
     .await?;
     Ok(Json(tag))
@@ -353,8 +345,7 @@ pub(crate) async fn update_tag(
     Json(payload): Json<TagNamePayload>,
 ) -> Result<Json<TagRecord>, ApiError> {
     let tag = run_blocking(&state.db, move |db| {
-        db.update_tag(tag_id, &payload.name)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.update_tag(tag_id, &payload.name).map_err(map_db_err)
     })
     .await?;
     Ok(Json(tag))
@@ -365,8 +356,7 @@ pub(crate) async fn delete_tag(
     AxumPath(tag_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        db.delete_tag(tag_id)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.delete_tag(tag_id).map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

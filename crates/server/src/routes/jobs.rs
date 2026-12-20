@@ -5,7 +5,7 @@ use localats_core::models::{Job, JobNote, NewJob, PipelineStage, UpdateJob, Upda
 use localats_core::services::ats::{self, JobBoardData};
 use serde::Deserialize;
 
-use crate::common::{map_ats_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
+use crate::common::{map_ats_err, map_db_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
 
 #[derive(Deserialize)]
 pub(crate) struct ListJobsQuery {
@@ -17,8 +17,7 @@ pub(crate) async fn list_jobs(
     Query(query): Query<ListJobsQuery>,
 ) -> Result<Json<Vec<Job>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.list_jobs(query.client_id)
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_jobs(query.client_id).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -29,8 +28,7 @@ pub(crate) async fn list_archived_jobs(
     Query(query): Query<ListJobsQuery>,
 ) -> Result<Json<Vec<Job>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.list_archived_jobs(query.client_id)
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_archived_jobs(query.client_id).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -41,8 +39,7 @@ pub(crate) async fn create_job(
     Json(job): Json<NewJob>,
 ) -> Result<Json<Job>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.create_job(&job)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.create_job(&job).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -76,13 +73,11 @@ pub(crate) async fn get_job_board(
     AxumPath(job_id): AxumPath<i64>,
 ) -> Result<Json<JobBoardData>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        let job = db
-            .get_job(job_id)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let job = db.get_job(job_id).map_err(map_db_err)?;
         if job.is_none() {
             return Err(ApiError::not_found(format!("Job #{job_id} not found")));
         }
-        ats::get_job_board(&db, job_id).map_err(ApiError::internal)
+        ats::get_job_board(&db, job_id).map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))
@@ -94,8 +89,7 @@ pub(crate) async fn update_job_pipeline(
     Json(req): Json<UpdateJobPipeline>,
 ) -> Result<Json<Vec<PipelineStage>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.update_job_pipeline(job_id, &req)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.update_job_pipeline(job_id, &req).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -106,8 +100,7 @@ pub(crate) async fn list_job_notes(
     AxumPath(job_id): AxumPath<i64>,
 ) -> Result<Json<Vec<JobNote>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.list_job_notes(job_id)
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_job_notes(job_id).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -120,7 +113,7 @@ pub(crate) async fn add_job_note(
 ) -> Result<Json<JobNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
         ats::add_job_note(&db, job_id, &body.content, body.pinned.unwrap_or(false))
-            .map_err(ApiError::bad_request)
+            .map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))
@@ -144,8 +137,7 @@ pub(crate) async fn delete_job_note(
     AxumPath(note_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        db.delete_job_note(note_id)
-            .map_err(|e| map_ats_err(e.to_string()))
+        db.delete_job_note(note_id).map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

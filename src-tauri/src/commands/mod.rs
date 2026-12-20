@@ -291,10 +291,12 @@ mod tests {
 
         let candidates = db.list_candidate_profiles(None).unwrap();
         assert!(candidates.len() >= 2);
-        let cand_id = candidates[0].id;
-        let other_cand_id = candidates[1].id;
-
-        let details = ats::get_candidate_details(&db, cand_id).unwrap().unwrap();
+        let (cand_id, details) = candidates
+            .iter()
+            .filter_map(|c| ats::get_candidate_details(&db, c.id).ok().flatten().map(|d| (c.id, d)))
+            .find(|(_, d)| !d.resumes.is_empty())
+            .expect("expected at least one seeded candidate with a resume");
+        let other_cand_id = candidates.iter().find(|c| c.id != cand_id).unwrap().id;
         let resume_id = details.resumes[0].id;
 
         // Verify ownership check passes for matching candidate and updates raw_text + parse_method
@@ -314,5 +316,94 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!other_details.resumes.iter().any(|r| r.id == resume_id));
+    }
+
+    #[test]
+    fn test_tauri_conf_json_valid_no_duplicate_keys_and_csp() {
+        use std::collections::HashSet;
+        use std::fmt;
+
+        struct NoDupKeys;
+
+        impl<'de> serde::de::Deserialize<'de> for NoDupKeys {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct V;
+                impl<'de> serde::de::Visitor<'de> for V {
+                    type Value = NoDupKeys;
+
+                    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                        f.write_str("any valid JSON value without duplicate object keys")
+                    }
+
+                    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                        Ok(NoDupKeys)
+                    }
+                    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                        Ok(NoDupKeys)
+                    }
+                    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                        Ok(NoDupKeys)
+                    }
+                    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                        Ok(NoDupKeys)
+                    }
+                    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                        Ok(NoDupKeys)
+                    }
+                    fn visit_none<E>(self) -> Result<Self::Value, E> {
+                        Ok(NoDupKeys)
+                    }
+                    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                        Ok(NoDupKeys)
+                    }
+                    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::SeqAccess<'de>,
+                    {
+                        while seq.next_element::<NoDupKeys>()?.is_some() {}
+                        Ok(NoDupKeys)
+                    }
+                    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::MapAccess<'de>,
+                    {
+                        let mut seen = HashSet::new();
+                        while let Some(key) = map.next_key::<String>()? {
+                            if !seen.insert(key.clone()) {
+                                return Err(serde::de::Error::custom(format!(
+                                    "duplicate JSON key: {key}"
+                                )));
+                            }
+                            let _: NoDupKeys = map.next_value()?;
+                        }
+                        Ok(NoDupKeys)
+                    }
+                }
+                deserializer.deserialize_any(V)
+            }
+        }
+
+        let raw = include_str!("../../tauri.conf.json");
+
+        // Ensure no duplicate keys in any object
+        let _: NoDupKeys = serde_json::from_str(raw)
+            .expect("tauri.conf.json must be valid JSON without duplicate keys");
+
+        // Parse as Value and verify non-null non-empty app.security.csp
+        let val: serde_json::Value =
+            serde_json::from_str(raw).expect("tauri.conf.json must parse as JSON");
+        let csp = val
+            .get("app")
+            .and_then(|a| a.get("security"))
+            .and_then(|s| s.get("csp"))
+            .and_then(|c| c.as_str())
+            .expect("app.security.csp must be a non-null string");
+        assert!(
+            !csp.trim().is_empty(),
+            "app.security.csp must not be empty"
+        );
     }
 }

@@ -543,11 +543,21 @@ async fn test_update_candidate_resume_text_endpoint() {
 
     let candidates = db.list_candidate_profiles(None).expect("list candidates");
     assert!(candidates.len() >= 2);
-    let candidate_id = candidates[0].id;
-    let other_candidate_id = candidates[1].id;
-    let details = localats_core::services::ats::get_candidate_details(&db, candidate_id)
-        .expect("get details")
-        .expect("candidate exists");
+    let (candidate_id, details) = candidates
+        .iter()
+        .filter_map(|c| {
+            localats_core::services::ats::get_candidate_details(&db, c.id)
+                .ok()
+                .flatten()
+                .map(|d| (c.id, d))
+        })
+        .find(|(_, d)| !d.resumes.is_empty())
+        .expect("expected at least one seeded candidate with a resume");
+    let other_candidate_id = candidates
+        .iter()
+        .find(|c| c.id != candidate_id)
+        .expect("other candidate")
+        .id;
     let resume_id = details.resumes[0].id;
 
     let app = localats_server::build_router(ServerState {
@@ -610,7 +620,7 @@ async fn test_update_candidate_resume_text_endpoint() {
 
 #[tokio::test]
 async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
-    // 1. OPTIONS preflight allowed when Bearer auth is enabled
+    // 1. Unauthenticated OPTIONS is rejected with 401 when Bearer auth is enabled
     let (auth_app, _db, _dir, _guard) = setup_test_app(Some("secret-token"), true).await;
     let res = auth_app
         .clone()
@@ -625,7 +635,7 @@ async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
         )
         .await
         .unwrap();
-    assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
     // 2. Missing candidate / job board / calendar event / event note return 404 JSON
     let res = auth_app
@@ -724,4 +734,116 @@ async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let ocr_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(ocr_json["engine"], "off");
+}
+
+#[tokio::test]
+async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_traversal() {
+    let (app, db, dir, _guard) = setup_test_app(None, false).await;
+
+    // 1. GET /api/nonexistent returns JSON 404 (not SPA HTML 200)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/nonexistent")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let content_type = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.contains("application/json"),
+        "expected JSON content-type for /api/nonexistent, got {content_type}"
+    );
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let err_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(err_json["error"].is_string());
+
+    // 2. Dot-in-route SPA path returns index.html 200
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/candidates/john.doe")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let content_type = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.contains("text/html"),
+        "expected HTML content-type for SPA dot route, got {content_type}"
+    );
+
+    // 3. Security headers present on responses
+    assert_eq!(
+        res.headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        res.headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    assert_eq!(
+        res.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert!(
+        res.headers().get("content-security-policy").is_some(),
+        "expected Content-Security-Policy header"
+    );
+
+    // 4. serve_resume_file rejects a stored DB path outside managed storage with 403
+    let outside_file = dir.path().join("outside_secret.pdf");
+    std::fs::write(&outside_file, b"%PDF-1.4 secret").expect("write outside file");
+
+    let candidate = db
+        .create_candidate_profile(&localats_core::models::NewCandidateProfile {
+            first_name: "Eve".to_string(),
+            last_name: "Traversal".to_string(),
+            email: Some("eve@example.com".to_string()),
+            ..Default::default()
+        })
+        .expect("create candidate");
+    let resume = db
+        .add_resume(
+            candidate.id,
+            "outside_secret.pdf",
+            outside_file.to_str().unwrap(),
+            Some(15),
+            Some("secret text"),
+        )
+        .expect("create resume pointing outside managed storage");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/resumes/{}/file", resume.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }

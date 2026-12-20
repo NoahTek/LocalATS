@@ -1,4 +1,4 @@
-import { apiFetch, apiJson, isTauri, tauriInvoke, toResumeFormData } from "./client.ts";
+import { apiFetch, apiFetchRaw, apiJson, isTauri, tauriInvoke, toResumeFormData } from "./client.ts";
 import type {
   CandidateDetails,
   CandidateResume,
@@ -45,19 +45,25 @@ export const resumesApi = {
     resume: Pick<CandidateResume, "id" | "file_path" | "file_name">
   ) => {
     if (isTauri) {
-      return tauriInvoke<void>("open_resume_external", { filePath: resume.file_path });
+      return tauriInvoke<void>("open_resume_external", { resumeId: resume.id });
     }
-    const url = `/api/resumes/${resume.id}/file`;
-    if (resume.file_name.toLowerCase().endsWith(".pdf")) {
-      window.open(url, "_blank", "noopener,noreferrer");
-      return;
+    const res = await apiFetchRaw(`/api/resumes/${resume.id}/file`);
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      if (resume.file_name.toLowerCase().endsWith(".pdf")) {
+        window.open(objectUrl, "_blank", "noopener,noreferrer");
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = resume.file_name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
     }
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = resume.file_name;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
   },
 
   getOcrEngine: async (): Promise<string> => {

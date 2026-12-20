@@ -1,0 +1,398 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use localats_core::{db::Database, init_app_runtime};
+use localats_mcp::{McpState, tools};
+use rmcp::model::{CallToolRequestParams, JsonObject};
+use serde_json::{Value, json};
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "localats_mcp_tools_{prefix}_{}_{}",
+            std::process::id(),
+            id
+        ));
+        std::fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn setup_state(prefix: &str) -> (TempDirGuard, McpState) {
+    let dir = TempDirGuard::new(prefix);
+    let db_path = dir.path.join("tools_test.db");
+    let db = Database::open(&db_path).expect("open sqlite db");
+    init_app_runtime(&db, false).expect("init_app_runtime");
+    (dir, McpState::new(db, false))
+}
+
+async fn call_tool(state: &McpState, name: &'static str, args: Value) -> Result<Value, String> {
+    let obj: JsonObject = match args {
+        Value::Object(map) => map,
+        _ => panic!("args must be a JSON object"),
+    };
+    let req = CallToolRequestParams::new(name).with_arguments(obj);
+    let res = tools::call_tool(state, req)
+        .await
+        .map_err(|e| format!("{:?}: {}", e.code, e.message))?;
+
+    let text = res
+        .content
+        .first()
+        .and_then(|c| c.as_text())
+        .map(|t| t.text.clone())
+        .unwrap_or_default();
+
+    serde_json::from_str(&text).map_err(|e| format!("Failed to parse tool JSON '{text}': {e}"))
+}
+
+#[tokio::test]
+async fn test_end_to_end_recruiting_workflow() {
+    let (_dir, state) = setup_state("e2e_workflow");
+
+    // 1. create_client
+    let client = call_tool(
+        &state,
+        "create_client",
+        json!({
+            "name": "Acme Robotics",
+            "industry": "Robotics",
+            "website": "https://acme.example.com"
+        }),
+    )
+    .await
+    .expect("create_client");
+    let client_id = client["id"].as_i64().unwrap();
+
+    // 2. create_job
+    let job = call_tool(
+        &state,
+        "create_job",
+        json!({
+            "title": "Senior Rust Engineer",
+            "client_id": client_id,
+            "location": "Remote",
+            "status": "open"
+        }),
+    )
+    .await
+    .expect("create_job");
+    let job_id = job["job"]["id"].as_i64().unwrap();
+
+    // 3. create_candidate
+    let candidate = call_tool(
+        &state,
+        "create_candidate",
+        json!({
+            "first_name": "Grace",
+            "last_name": "Hopper",
+            "email": "grace@example.com",
+            "headline": "Compiler Architect",
+            "skills": "Rust, SQLite",
+            "tags": "systems, compiler"
+        }),
+    )
+    .await
+    .expect("create_candidate");
+    let candidate_id = candidate["id"].as_i64().unwrap();
+
+    // 4. submit_candidate_to_job
+    let application = call_tool(
+        &state,
+        "submit_candidate_to_job",
+        json!({
+            "candidate_profile_id": candidate_id,
+            "job_id": job_id
+        }),
+    )
+    .await
+    .expect("submit_candidate_to_job");
+    let application_id = application["id"].as_i64().unwrap();
+
+    // Fetch job board to find a target stage_id
+    let board_before = call_tool(&state, "get_job_board", json!({ "job_id": job_id }))
+        .await
+        .expect("get_job_board");
+    let stages = board_before["stages"].as_array().unwrap();
+    assert!(stages.len() >= 2, "expected default pipeline stages");
+    let target_stage_id = stages[1]["id"]
+        .as_i64()
+        .or_else(|| stages[1]["stage"]["id"].as_i64())
+        .unwrap_or_else(|| panic!("missing stage id in board: {}", stages[1]));
+
+    // 5. move_candidate_stage
+    let _moved = call_tool(
+        &state,
+        "move_candidate_stage",
+        json!({
+            "application_id": application_id,
+            "target_stage_id": target_stage_id
+        }),
+    )
+    .await
+    .expect("move_candidate_stage");
+
+    // 6. update_application_rating
+    let rated = call_tool(
+        &state,
+        "update_application_rating",
+        json!({
+            "application_id": application_id,
+            "rating": 5
+        }),
+    )
+    .await
+    .expect("update_application_rating");
+    assert_eq!(rated["rating"].as_i64(), Some(5));
+
+    // 7. add_candidate_note
+    let _note = call_tool(
+        &state,
+        "add_candidate_note",
+        json!({
+            "candidate_id": candidate_id,
+            "content": "Strong systems background.",
+            "is_pinned": true
+        }),
+    )
+    .await
+    .expect("add_candidate_note");
+
+    // 8. create_calendar_event
+    let _event = call_tool(
+        &state,
+        "create_calendar_event",
+        json!({
+            "title": "Technical Screen - Grace Hopper",
+            "event_type": "interview",
+            "starts_at": "2026-12-21T15:00:00Z",
+            "ends_at": "2026-12-21T16:00:00Z",
+            "candidate_id": candidate_id,
+            "job_id": job_id
+        }),
+    )
+    .await
+    .expect("create_calendar_event");
+
+    // 9. search_candidates / get_job_board / get_overview
+    let search = call_tool(
+        &state,
+        "search_candidates",
+        json!({ "query": "Hopper" }),
+    )
+    .await
+    .expect("search_candidates");
+    let items = search["candidates"].as_array().unwrap();
+    assert!(
+        items.iter().any(|c| c["id"].as_i64() == Some(candidate_id)),
+        "expected Grace Hopper in search results: {search}"
+    );
+
+    let board_after = call_tool(&state, "get_job_board", json!({ "job_id": job_id }))
+        .await
+        .expect("get_job_board after");
+    let stage_cards = board_after["cards"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing cards in board_after: {board_after}"));
+    assert!(
+        stage_cards.iter().any(|c| {
+            (c["candidate_id"].as_i64() == Some(candidate_id)
+                || c["candidate_profile_id"].as_i64() == Some(candidate_id))
+                && c["stage_id"].as_i64() == Some(target_stage_id)
+        }),
+        "expected candidate card in target stage: {board_after}"
+    );
+
+    let overview = call_tool(&state, "get_overview", json!({}))
+        .await
+        .expect("get_overview");
+    let overview_jobs = overview["jobs"]
+        .as_array()
+        .or_else(|| overview["boards"].as_array())
+        .unwrap_or_else(|| panic!("missing jobs/boards in overview: {overview}"));
+    assert!(
+        overview_jobs.iter().any(|j| j["id"].as_i64() == Some(job_id)
+            || j["job"]["id"].as_i64() == Some(job_id)),
+        "expected job in overview: {overview}"
+    );
+}
+
+#[tokio::test]
+async fn test_partial_updates_preserve_omitted_and_clear_null_fields() {
+    let (_dir, state) = setup_state("partial_updates");
+
+    // Client partial update
+    let client = call_tool(
+        &state,
+        "create_client",
+        json!({
+            "name": "Beta Corp",
+            "industry": "FinTech",
+            "website": "https://beta.example.com"
+        }),
+    )
+    .await
+    .expect("create_client");
+    let client_id = client["id"].as_i64().unwrap();
+
+    let updated_client = call_tool(
+        &state,
+        "update_client",
+        json!({
+            "client_id": client_id,
+            "industry": null
+        }),
+    )
+    .await
+    .expect("update_client");
+    assert_eq!(updated_client["name"], "Beta Corp");
+    assert_eq!(updated_client["website"], "https://beta.example.com");
+    assert!(updated_client["industry"].is_null());
+
+    // Job partial update
+    let job = call_tool(
+        &state,
+        "create_job",
+        json!({
+            "title": "Staff Engineer",
+            "client_id": client_id,
+            "location": "NYC",
+            "description": "Build distributed systems"
+        }),
+    )
+    .await
+    .expect("create_job");
+    let job_id = job["job"]["id"].as_i64().unwrap();
+
+    let updated_job = call_tool(
+        &state,
+        "update_job",
+        json!({
+            "job_id": job_id,
+            "location": null
+        }),
+    )
+    .await
+    .expect("update_job");
+    let updated_job_obj = if updated_job.get("job").is_some() {
+        &updated_job["job"]
+    } else {
+        &updated_job
+    };
+    assert_eq!(updated_job_obj["title"], "Staff Engineer");
+    assert_eq!(updated_job_obj["description"], "Build distributed systems");
+    assert!(updated_job_obj["location"].is_null());
+
+    // Candidate partial update
+    let cand = call_tool(
+        &state,
+        "create_candidate",
+        json!({
+            "first_name": "Alan",
+            "last_name": "Turing",
+            "email": "alan@example.com",
+            "phone": "+1-555-0100",
+            "location": "London"
+        }),
+    )
+    .await
+    .expect("create_candidate");
+    let cand_id = cand["id"].as_i64().unwrap();
+
+    let updated_cand = call_tool(
+        &state,
+        "update_candidate",
+        json!({
+            "candidate_id": cand_id,
+            "phone": null
+        }),
+    )
+    .await
+    .expect("update_candidate");
+    assert_eq!(updated_cand["first_name"], "Alan");
+    assert_eq!(updated_cand["location"], "London");
+    assert!(updated_cand["phone"].is_null());
+}
+
+#[tokio::test]
+async fn test_destructive_confirmation_guard() {
+    let (_dir, state) = setup_state("delete_guard");
+
+    let client = call_tool(&state, "create_client", json!({ "name": "Temp Client" }))
+        .await
+        .expect("create_client");
+    let client_id = client["id"].as_i64().unwrap();
+
+    let job = call_tool(
+        &state,
+        "create_job",
+        json!({ "title": "Temp Job", "client_id": client_id }),
+    )
+    .await
+    .expect("create_job");
+    let job_id = job["job"]["id"].as_i64().unwrap();
+
+    let cand = call_tool(
+        &state,
+        "create_candidate",
+        json!({ "first_name": "Temp", "last_name": "Candidate" }),
+    )
+    .await
+    .expect("create_candidate");
+    let cand_id = cand["id"].as_i64().unwrap();
+
+    // Without confirm: true -> must be rejected
+    assert!(
+        call_tool(&state, "delete_candidate", json!({ "candidate_id": cand_id }))
+            .await
+            .is_err()
+    );
+    assert!(
+        call_tool(&state, "delete_job", json!({ "job_id": job_id }))
+            .await
+            .is_err()
+    );
+    assert!(
+        call_tool(&state, "delete_client", json!({ "client_id": client_id }))
+            .await
+            .is_err()
+    );
+
+    // With confirm: true -> must succeed
+    call_tool(
+        &state,
+        "delete_candidate",
+        json!({ "candidate_id": cand_id, "confirm": true }),
+    )
+    .await
+    .expect("delete_candidate with confirm");
+
+    call_tool(
+        &state,
+        "delete_job",
+        json!({ "job_id": job_id, "confirm": true }),
+    )
+    .await
+    .expect("delete_job with confirm");
+
+    call_tool(
+        &state,
+        "delete_client",
+        json!({ "client_id": client_id, "confirm": true }),
+    )
+    .await
+    .expect("delete_client with confirm");
+}

@@ -2,6 +2,7 @@
 members = [
     "crates/core",
     "crates/server",
+    "crates/mcp",
     "src-tauri",
 ]
 resolver = "2"

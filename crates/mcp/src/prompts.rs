@@ -1,0 +1,1011 @@
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+use chrono::{Duration, Utc};
+use localats_core::models::{
+    CalendarEventFilter, CalendarEventItem, CandidateBoardCard, CandidateNote,
+    CandidatePoolEntry, Client, EventNote, Job, JobNote, JobStatus, PipelineStage, StageType,
+};
+use localats_core::services::ats::{self, CandidateDetails};
+use rmcp::ErrorData as McpProtocolError;
+use rmcp::model::{
+    GetPromptResult, JsonObject, Prompt, PromptArgument, PromptMessage, Role,
+};
+use serde_json::Value;
+
+use crate::dto::{DEFAULT_GET_RESUME_TEXT_CHARS, truncate_chars};
+use crate::error::McpAppError;
+use crate::state::McpState;
+
+const DEFAULT_SEARCH_LIMIT: usize = 20;
+const MAX_SEARCH_LIMIT: usize = 100;
+const DEFAULT_DAYS_LOOKAHEAD: usize = 7;
+const MAX_DAYS_LOOKAHEAD: usize = 90;
+const DEFAULT_SHORTLIST_STAGE_TYPES: &str = "shortlisted,interview,offer";
+
+/// Grounded recruiting workflow prompts advertised by `prompts/list`.
+pub fn list_prompts() -> Vec<Prompt> {
+    vec![
+        Prompt::new(
+            "screen_candidates_for_job",
+            Some(
+                "Assemble a job requisition, client context, current pipeline board, and optional talent-pool search matches to score candidate fit.",
+            ),
+            Some(vec![
+                PromptArgument::new("job_id")
+                    .with_description("Target job requisition ID.")
+                    .with_required(true),
+                PromptArgument::new("search_query")
+                    .with_description("Optional FTS5 search query to discover additional bench candidates.")
+                    .with_required(false),
+                PromptArgument::new("limit")
+                    .with_description("Maximum search matches to include (default 20).")
+                    .with_required(false),
+            ]),
+        )
+        .with_title("Screen Candidates for Job"),
+        Prompt::new(
+            "interview_prep_brief",
+            Some(
+                "Assemble a candidate dossier, latest resume excerpt, target job requisition, and linked calendar events into an interviewer prep brief.",
+            ),
+            Some(vec![
+                PromptArgument::new("candidate_id")
+                    .with_description("Target candidate profile ID.")
+                    .with_required(true),
+                PromptArgument::new("job_id")
+                    .with_description("Optional job ID (auto-selected if candidate has 1 active submission).")
+                    .with_required(false),
+                PromptArgument::new("event_id")
+                    .with_description("Optional calendar event ID to include interview logistics and notes.")
+                    .with_required(false),
+            ]),
+        )
+        .with_title("Interview Prep Brief"),
+        Prompt::new(
+            "pipeline_status_digest",
+            Some(
+                "Generate an executive recruiting digest across active jobs, stage bottlenecks, aging candidates, and upcoming calendar events.",
+            ),
+            Some(vec![
+                PromptArgument::new("client_id")
+                    .with_description("Optional client ID to scope the digest.")
+                    .with_required(false),
+                PromptArgument::new("days_lookahead")
+                    .with_description("Calendar lookahead window in days (default 7).")
+                    .with_required(false),
+            ]),
+        )
+        .with_title("Pipeline Status Digest"),
+        Prompt::new(
+            "client_shortlist_summary",
+            Some(
+                "Compile a client-ready candidate shortlist summary for a job requisition filtered by pipeline stage types and minimum rating.",
+            ),
+            Some(vec![
+                PromptArgument::new("job_id")
+                    .with_description("Target job requisition ID.")
+                    .with_required(true),
+                PromptArgument::new("stage_types")
+                    .with_description("Comma-separated stage types to include (default 'shortlisted,interview,offer').")
+                    .with_required(false),
+                PromptArgument::new("min_rating")
+                    .with_description("Optional minimum application rating (1..=5).")
+                    .with_required(false),
+            ]),
+        )
+        .with_title("Client Shortlist Summary"),
+    ]
+}
+
+// ─────────────────────────────────────────────────────────────
+// Argument Parsing & Validation Helpers
+// ─────────────────────────────────────────────────────────────
+
+fn parse_i64_value(val: &Value, key: &str) -> Result<i64, McpAppError> {
+    match val {
+        Value::Number(n) => n.as_i64().ok_or_else(|| {
+            McpAppError::validation(format!("Argument '{key}' must be an integer."))
+        }),
+        Value::String(s) => s.trim().parse::<i64>().map_err(|_| {
+            McpAppError::validation(format!(
+                "Argument '{key}' must be an integer (got '{s}')."
+            ))
+        }),
+        _ => Err(McpAppError::validation(format!(
+            "Argument '{key}' must be an integer or numeric string."
+        ))),
+    }
+}
+
+fn arg_required_i64(args: &JsonObject, key: &str) -> Result<i64, McpAppError> {
+    let val = args
+        .get(key)
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| McpAppError::validation(format!("Missing required argument '{key}'.")))?;
+    let id = parse_i64_value(val, key)?;
+    if id <= 0 {
+        return Err(McpAppError::validation(format!(
+            "Argument '{key}' must be a positive integer (got {id})."
+        )));
+    }
+    Ok(id)
+}
+
+fn arg_optional_i64(args: &JsonObject, key: &str) -> Result<Option<i64>, McpAppError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
+        Some(val) => {
+            let id = parse_i64_value(val, key)?;
+            if id <= 0 {
+                return Err(McpAppError::validation(format!(
+                    "Argument '{key}' must be a positive integer (got {id})."
+                )));
+            }
+            Ok(Some(id))
+        }
+    }
+}
+
+fn arg_optional_usize_bounded(
+    args: &JsonObject,
+    key: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, McpAppError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(default),
+        Some(val) => {
+            let parsed = parse_i64_value(val, key)?;
+            if parsed < min as i64 || parsed > max as i64 {
+                return Err(McpAppError::validation(format!(
+                    "Argument '{key}' must be between {min} and {max} (got {parsed})."
+                )));
+            }
+            Ok(parsed as usize)
+        }
+    }
+}
+
+fn arg_optional_string(args: &JsonObject, key: &str) -> Result<Option<String>, McpAppError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => Err(McpAppError::validation(format!(
+            "Argument '{key}' must be a string."
+        ))),
+    }
+}
+
+fn parse_stage_types_csv(raw: Option<String>) -> Result<Vec<StageType>, McpAppError> {
+    let csv = raw.unwrap_or_else(|| DEFAULT_SHORTLIST_STAGE_TYPES.to_string());
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for token in csv.split(',') {
+        let trimmed = token.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let st = match trimmed.as_str() {
+            "applied" => StageType::Applied,
+            "screening" => StageType::Screening,
+            "interview" => StageType::Interview,
+            "shortlisted" => StageType::Shortlisted,
+            "offer" => StageType::Offer,
+            "hired" => StageType::Hired,
+            "rejected" => StageType::Rejected,
+            other => {
+                return Err(McpAppError::validation(format!(
+                    "Invalid stage_type '{other}' in 'stage_types'. Allowed values: applied, screening, interview, shortlisted, offer, hired, rejected."
+                )));
+            }
+        };
+        if seen.insert(trimmed) {
+            out.push(st);
+        }
+    }
+
+    if out.is_empty() {
+        return Err(McpAppError::validation(
+            "Argument 'stage_types' must contain at least one valid stage type.",
+        ));
+    }
+    Ok(out)
+}
+
+// ─────────────────────────────────────────────────────────────
+// Formatting Helpers
+// ─────────────────────────────────────────────────────────────
+
+fn format_salary(job: &Job) -> String {
+    match (job.salary_min, job.salary_max) {
+        (Some(min), Some(max)) => format!("{min:.0} - {max:.0} {}", job.currency),
+        (Some(min), None) => format!("{min:.0}+ {}", job.currency),
+        (None, Some(max)) => format!("Up to {max:.0} {}", job.currency),
+        (None, None) => "Unspecified".to_string(),
+    }
+}
+
+fn format_job_section(out: &mut String, job: &Job, client: Option<&Client>, notes: &[JobNote]) {
+    let _ = writeln!(out, "## Job Requisition: {} (ID: {})", job.title, job.id);
+    if let Some(c) = client {
+        let fee = job
+            .fee_percentage
+            .or(c.fee_percentage)
+            .map(|f| format!("{f:.1}%"))
+            .unwrap_or_else(|| "Unspecified".to_string());
+        let _ = writeln!(out, "- **Client:** {} (ID: {}, Fee: {})", c.name, c.id, fee);
+    }
+    let _ = writeln!(out, "- **Status:** {}", job.status);
+    let _ = writeln!(out, "- **Employment Type:** {}", job.employment_type);
+    if let Some(dept) = &job.department {
+        let _ = writeln!(out, "- **Department:** {dept}");
+    }
+    if let Some(loc) = &job.location {
+        let _ = writeln!(out, "- **Location:** {loc}");
+    }
+    let _ = writeln!(out, "- **Compensation:** {}", format_salary(job));
+    if let Some(desc) = &job.description {
+        let trimmed = desc.trim();
+        if !trimmed.is_empty() {
+            let _ = writeln!(out, "\n### Job Description\n{trimmed}");
+        }
+    }
+    if !notes.is_empty() {
+        let _ = writeln!(out, "\n### Job Notes");
+        for note in notes {
+            let pin = if note.pinned { "[PINNED] " } else { "" };
+            let _ = writeln!(
+                out,
+                "- {}{} ({})",
+                pin,
+                note.content.trim(),
+                note.created_at.format("%Y-%m-%d")
+            );
+        }
+    }
+}
+
+/// Render a grounded recruiting workflow prompt by name.
+pub async fn get_prompt(
+    state: &McpState,
+    name: &str,
+    arguments: Option<JsonObject>,
+) -> Result<GetPromptResult, McpProtocolError> {
+    let args = arguments.unwrap_or_default();
+    let result = match name {
+        "screen_candidates_for_job" => prompt_screen_candidates(state, &args).await,
+        "interview_prep_brief" => prompt_interview_prep(state, &args).await,
+        "pipeline_status_digest" => prompt_pipeline_digest(state, &args).await,
+        "client_shortlist_summary" => prompt_client_shortlist(state, &args).await,
+        _ => Err(McpAppError::validation(format!("Unknown prompt: '{name}'."))),
+    };
+    result.map_err(Into::into)
+}
+
+// ─────────────────────────────────────────────────────────────
+// Prompt 1: screen_candidates_for_job
+// ─────────────────────────────────────────────────────────────
+
+struct ScreenCandidatesContext {
+    job: Job,
+    client: Client,
+    notes: Vec<JobNote>,
+    stages: Vec<PipelineStage>,
+    cards: Vec<CandidateBoardCard>,
+    pool_matches: Vec<CandidatePoolEntry>,
+}
+
+async fn prompt_screen_candidates(
+    state: &McpState,
+    args: &JsonObject,
+) -> Result<GetPromptResult, McpAppError> {
+    let job_id = arg_required_i64(args, "job_id")?;
+    let search_query = arg_optional_string(args, "search_query")?;
+    let limit = arg_optional_usize_bounded(args, "limit", DEFAULT_SEARCH_LIMIT, 1, MAX_SEARCH_LIMIT)?;
+    let search_query_for_db = search_query.clone();
+
+    let ctx = state
+        .run_blocking(move |db| {
+            let job = ats::get_job(&db, job_id)?;
+            let client = ats::get_client(&db, job.client_id)?;
+            let notes = ats::list_job_notes(&db, job_id)?;
+            let board = ats::get_job_board(&db, job_id).map_err(|e| ats::map_ats_err_str(&e))?;
+
+            let pool_matches = if let Some(ref query) = search_query_for_db {
+                let submitted_ids: HashSet<i64> = board
+                    .cards
+                    .iter()
+                    .map(|c| c.candidate_profile_id)
+                    .collect();
+                let fetch_limit = limit.saturating_add(submitted_ids.len());
+                let (entries, _) = ats::query_talent_pool_paged(
+                    &db,
+                    query,
+                    None,
+                    Some("active"),
+                    fetch_limit,
+                    0,
+                )?;
+                entries
+                    .into_iter()
+                    .filter(|e| !submitted_ids.contains(&e.profile.id))
+                    .take(limit)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            Ok(ScreenCandidatesContext {
+                job,
+                client,
+                notes,
+                stages: board.stages,
+                cards: board.cards,
+                pool_matches,
+            })
+        })
+        .await?;
+
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "You are an expert technical recruiter. Evaluate candidate fit for the following job requisition using only the grounded ATS data below.\n"
+    );
+    format_job_section(&mut text, &ctx.job, Some(&ctx.client), &ctx.notes);
+
+    let mut cards_by_stage: HashMap<i64, Vec<&CandidateBoardCard>> = HashMap::new();
+    for card in &ctx.cards {
+        cards_by_stage.entry(card.stage_id).or_default().push(card);
+    }
+
+    let _ = writeln!(
+        text,
+        "\n## Current Pipeline Board ({} candidates across {} stages)",
+        ctx.cards.len(),
+        ctx.stages.len()
+    );
+    for stage in &ctx.stages {
+        let stage_cards = cards_by_stage.get(&stage.id).map(Vec::as_slice).unwrap_or(&[]);
+        let _ = writeln!(
+            text,
+            "\n### Stage: {} (type: {}, ID: {}, count: {})",
+            stage.name,
+            stage.stage_type,
+            stage.id,
+            stage_cards.len()
+        );
+        for card in stage_cards {
+            let role = match (&card.current_title, &card.current_company) {
+                (Some(t), Some(c)) => format!("{t} @ {c}"),
+                (Some(t), None) => t.clone(),
+                (None, Some(c)) => c.clone(),
+                (None, None) => "Title/Company unspecified".to_string(),
+            };
+            let rating = card
+                .rating
+                .map(|r| format!("{r}/5"))
+                .unwrap_or_else(|| "Unrated".to_string());
+            let tags = card.tags.as_deref().unwrap_or("None");
+            let _ = writeln!(
+                text,
+                "- **{}** (Candidate ID: {}, Application ID: {}, Role: {}, Rating: {}, Days in stage: {}, Tags: {})",
+                card.full_name,
+                card.candidate_profile_id,
+                card.application_id,
+                role,
+                rating,
+                card.days_in_stage,
+                tags
+            );
+            for note in card.notes.iter().take(3) {
+                let pin = if note.pinned { "[PINNED] " } else { "" };
+                let _ = writeln!(text, "  - Note: {}{}", pin, note.content.trim());
+            }
+        }
+    }
+
+    if let Some(query) = search_query {
+        let _ = writeln!(
+            text,
+            "\n## Talent Pool Search Matches for \"{query}\" ({} unsubmitted matches)",
+            ctx.pool_matches.len()
+        );
+        if ctx.pool_matches.is_empty() {
+            let _ = writeln!(text, "No additional unsubmitted active candidates matched.");
+        } else {
+            for entry in &ctx.pool_matches {
+                let p = &entry.profile;
+                let exp = p
+                    .total_experience_years
+                    .map(|y| format!("{y:.1} yrs"))
+                    .unwrap_or_else(|| "Unspecified".to_string());
+                let _ = writeln!(
+                    text,
+                    "- **{}** (Candidate ID: {}, Title: {}, Company: {}, Experience: {}, Tags: {})",
+                    p.full_name(),
+                    p.id,
+                    p.current_title.as_deref().unwrap_or("N/A"),
+                    p.current_company.as_deref().unwrap_or("N/A"),
+                    exp,
+                    p.tags.as_deref().unwrap_or("None")
+                );
+                if let Some(snippet) = &entry.cv_snippet {
+                    let _ = writeln!(text, "  - CV Snippet: {}", snippet.trim());
+                }
+            }
+        }
+    }
+
+    let _ = writeln!(
+        text,
+        "\n## Instructions\nProvide:\n1. A structured fit scorecard for each pipeline candidate and talent-pool match against the job requirements.\n2. Specific strengths, gaps/risks, and questions to verify.\n3. Recommended rating (1-5) and concrete next actions (stage moves for existing applications or new submissions for bench matches)."
+    );
+
+    Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
+        .with_description(format!(
+            "Screening brief for job '{}' (ID: {}).",
+            ctx.job.title, ctx.job.id
+        )))
+}
+
+// ─────────────────────────────────────────────────────────────
+// Prompt 2: interview_prep_brief
+// ─────────────────────────────────────────────────────────────
+
+struct InterviewPrepContext {
+    details: CandidateDetails,
+    latest_resume: Option<(String, String, usize, bool)>, // (file_name, text, total_chars, truncated)
+    target_job: Option<(Job, Vec<JobNote>)>,
+    events: Vec<(CalendarEventItem, Vec<EventNote>)>,
+}
+
+async fn prompt_interview_prep(
+    state: &McpState,
+    args: &JsonObject,
+) -> Result<GetPromptResult, McpAppError> {
+    let candidate_id = arg_required_i64(args, "candidate_id")?;
+    let job_id_arg = arg_optional_i64(args, "job_id")?;
+    let event_id_arg = arg_optional_i64(args, "event_id")?;
+
+    let ctx = state
+        .run_blocking(move |db| {
+            let details = ats::get_candidate_details(&db, candidate_id)
+                .map_err(|e| ats::map_ats_err_str(&e))?
+                .ok_or_else(|| {
+                    McpAppError::not_found(format!("Candidate {candidate_id} not found"))
+                })?;
+
+            let latest_resume = match ats::get_latest_resume_for_candidate(&db, candidate_id) {
+                Ok(resume) => {
+                    let raw = resume.raw_text.unwrap_or_default();
+                    let total_chars = raw.chars().count();
+                    if raw.trim().is_empty() {
+                        None
+                    } else {
+                        let (excerpt, truncated) =
+                            truncate_chars(&raw, DEFAULT_GET_RESUME_TEXT_CHARS);
+                        Some((resume.file_name, excerpt, total_chars, truncated))
+                    }
+                }
+                Err(ats::AtsError::NotFound(_)) => None,
+                Err(e) => return Err(e.into()),
+            };
+
+            let resolved_job_id = match job_id_arg {
+                Some(jid) => Some(jid),
+                None => {
+                    let active_subs: Vec<i64> = details
+                        .submissions
+                        .iter()
+                        .filter(|s| s.status.eq_ignore_ascii_case("active"))
+                        .map(|s| s.job_id)
+                        .collect();
+                    if active_subs.len() == 1 {
+                        Some(active_subs[0])
+                    } else {
+                        None
+                    }
+                }
+            };
+
+            let target_job = if let Some(jid) = resolved_job_id {
+                let job = ats::get_job(&db, jid)?;
+                let notes = ats::list_job_notes(&db, jid)?;
+                Some((job, notes))
+            } else {
+                None
+            };
+
+            let mut events = Vec::new();
+            let mut seen_event_ids = HashSet::new();
+            if let Some(eid) = event_id_arg {
+                let ev = ats::get_calendar_event(&db, eid)?;
+                let notes = ats::list_event_notes(&db, eid)?;
+                seen_event_ids.insert(ev.id);
+                events.push((ev, notes));
+            }
+            let candidate_events = ats::list_calendar_events(
+                &db,
+                &CalendarEventFilter {
+                    candidate_profile_id: Some(candidate_id),
+                    ..Default::default()
+                },
+            )?;
+            for ev in candidate_events {
+                if seen_event_ids.insert(ev.id) {
+                    let notes = ats::list_event_notes(&db, ev.id)?;
+                    events.push((ev, notes));
+                }
+            }
+
+            Ok(InterviewPrepContext {
+                details,
+                latest_resume,
+                target_job,
+                events,
+            })
+        })
+        .await?;
+
+    let p = &ctx.details.profile;
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "You are an expert recruiting partner preparing an interviewer brief. Use only the grounded ATS data below.\n"
+    );
+
+    let _ = writeln!(
+        text,
+        "## Candidate Profile: {} (ID: {})",
+        p.full_name(),
+        p.id
+    );
+    let _ = writeln!(
+        text,
+        "- **Current Role:** {} @ {}",
+        p.current_title.as_deref().unwrap_or("Unspecified"),
+        p.current_company.as_deref().unwrap_or("Unspecified")
+    );
+    if let Some(loc) = &p.location {
+        let _ = writeln!(text, "- **Location:** {loc}");
+    }
+    if let Some(exp) = p.total_experience_years {
+        let _ = writeln!(text, "- **Total Experience:** {exp:.1} years");
+    }
+    if let Some(edu) = &p.highest_education {
+        let _ = writeln!(text, "- **Highest Education:** {edu}");
+    }
+    if let Some(tags) = &p.tags {
+        let _ = writeln!(text, "- **Skills / Tags:** {tags}");
+    }
+    if let Some(bio) = &p.notes {
+        let _ = writeln!(text, "- **Profile Summary Notes:** {}", bio.trim());
+    }
+    if let Some(exp_json) = &p.experiences_json {
+        let _ = writeln!(text, "- **Parsed Experiences:** {exp_json}");
+    }
+    if let Some(edu_json) = &p.educations_json {
+        let _ = writeln!(text, "- **Parsed Education:** {edu_json}");
+    }
+
+    if !ctx.details.submissions.is_empty() {
+        let _ = writeln!(text, "\n### Submissions");
+        for sub in &ctx.details.submissions {
+            let _ = writeln!(
+                text,
+                "- Job: {} (ID: {}, Client: {}) | Stage: {} | Status: {} | Rating: {}",
+                sub.job_title,
+                sub.job_id,
+                sub.client_name,
+                sub.stage_name.as_deref().unwrap_or("Unstaged"),
+                sub.status,
+                sub.rating
+                    .map(|r| format!("{r}/5"))
+                    .unwrap_or_else(|| "Unrated".to_string())
+            );
+        }
+    }
+
+    if !ctx.details.notes.is_empty() {
+        let _ = writeln!(text, "\n### Candidate Notes");
+        for note in &ctx.details.notes {
+            let pin = if note.pinned { "[PINNED] " } else { "" };
+            let _ = writeln!(
+                text,
+                "- {}{} ({})",
+                pin,
+                note.content.trim(),
+                note.created_at.format("%Y-%m-%d")
+            );
+        }
+    }
+
+    if let Some((file_name, excerpt, total_chars, truncated)) = &ctx.latest_resume {
+        let _ = writeln!(
+            text,
+            "\n## Latest Resume: {file_name} ({total_chars} chars{})",
+            if *truncated { ", truncated to 12,000 chars" } else { "" }
+        );
+        let _ = writeln!(text, "```text\n{excerpt}\n```");
+    } else {
+        let _ = writeln!(text, "\n## Latest Resume\nNo extracted resume text available.");
+    }
+
+    if let Some((job, notes)) = &ctx.target_job {
+        let _ = writeln!(text);
+        format_job_section(&mut text, job, None, notes);
+    }
+
+    if !ctx.events.is_empty() {
+        let _ = writeln!(text, "\n## Linked Calendar Events");
+        for (ev, notes) in &ctx.events {
+            let _ = writeln!(
+                text,
+                "- **{}** (Event ID: {}, Type: {}, Status: {}, Starts: {}, Location: {})",
+                ev.title,
+                ev.id,
+                ev.event_type.as_str(),
+                ev.status.as_str(),
+                ev.starts_at.to_rfc3339(),
+                ev.location.as_deref().unwrap_or("Unspecified")
+            );
+            if let Some(desc) = &ev.description {
+                let _ = writeln!(text, "  - Description: {}", desc.trim());
+            }
+            for note in notes {
+                let pin = if note.pinned { "[PINNED] " } else { "" };
+                let _ = writeln!(text, "  - Note: {}{}", pin, note.content.trim());
+            }
+        }
+    }
+
+    let _ = writeln!(
+        text,
+        "\n## Instructions\nProduce an actionable interviewer prep brief covering:\n1. Candidate snapshot & career trajectory highlights.\n2. Alignment and potential gaps relative to the target job.\n3. Targeted technical and behavioral verification questions.\n4. Areas to probe (including any timeline, scope, or compensation/logistics items) and interview logistics."
+    );
+
+    Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
+        .with_description(format!(
+            "Interview prep brief for {} (ID: {}).",
+            p.full_name(),
+            p.id
+        )))
+}
+
+// ─────────────────────────────────────────────────────────────
+// Prompt 3: pipeline_status_digest
+// ─────────────────────────────────────────────────────────────
+
+struct PipelineDigestContext {
+    client: Option<Client>,
+    jobs: Vec<Job>,
+    boards: HashMap<i64, ats::JobBoardData>,
+    upcoming_events: Vec<CalendarEventItem>,
+    days_lookahead: usize,
+}
+
+async fn prompt_pipeline_digest(
+    state: &McpState,
+    args: &JsonObject,
+) -> Result<GetPromptResult, McpAppError> {
+    let client_id = arg_optional_i64(args, "client_id")?;
+    let days_lookahead = arg_optional_usize_bounded(
+        args,
+        "days_lookahead",
+        DEFAULT_DAYS_LOOKAHEAD,
+        1,
+        MAX_DAYS_LOOKAHEAD,
+    )?;
+
+    let ctx = state
+        .run_blocking(move |db| {
+            let client = if let Some(cid) = client_id {
+                Some(ats::get_client(&db, cid)?)
+            } else {
+                None
+            };
+
+            let overview = ats::get_overview_data(&db).map_err(|e| ats::map_ats_err_str(&e))?;
+            let jobs: Vec<Job> = overview
+                .jobs
+                .into_iter()
+                .filter(|j| client_id.map_or(true, |cid| j.client_id == cid))
+                .collect();
+
+            let now = Utc::now();
+            let end = now + Duration::days(days_lookahead as i64);
+            let upcoming_events = ats::list_calendar_events(
+                &db,
+                &CalendarEventFilter {
+                    start: Some(now),
+                    end: Some(end),
+                    client_id,
+                    ..Default::default()
+                },
+            )?;
+
+            Ok(PipelineDigestContext {
+                client,
+                jobs,
+                boards: overview.boards,
+                upcoming_events,
+                days_lookahead,
+            })
+        })
+        .await?;
+
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "You are a recruiting operations lead preparing an executive pipeline status digest. Use only the grounded ATS data below.\n"
+    );
+
+    if let Some(c) = &ctx.client {
+        let _ = writeln!(text, "## Scope: Client {} (ID: {})", c.name, c.id);
+    } else {
+        let _ = writeln!(text, "## Scope: All Active Clients & Jobs");
+    }
+    let _ = writeln!(
+        text,
+        "- **Non-Archived Jobs:** {}\n- **Calendar Lookahead:** Next {} days",
+        ctx.jobs.len(),
+        ctx.days_lookahead
+    );
+
+    let _ = writeln!(text, "\n## Jobs & Pipeline Breakdown");
+    for job in &ctx.jobs {
+        let _ = writeln!(
+            text,
+            "\n### {} (Job ID: {}, Client ID: {}, Status: {})",
+            job.title, job.id, job.client_id, job.status
+        );
+        if let Some(board) = ctx.boards.get(&job.id) {
+            let mut by_stage: HashMap<i64, Vec<&CandidateBoardCard>> = HashMap::new();
+            for card in &board.cards {
+                by_stage.entry(card.stage_id).or_default().push(card);
+            }
+            let _ = writeln!(text, "- **Total Active Cards:** {}", board.cards.len());
+            for stage in &board.stages {
+                let cards = by_stage.get(&stage.id).map(Vec::as_slice).unwrap_or(&[]);
+                let _ = writeln!(
+                    text,
+                    "  - {} ({}): {} candidates",
+                    stage.name,
+                    stage.stage_type,
+                    cards.len()
+                );
+            }
+            let mut aging: Vec<&CandidateBoardCard> = board
+                .cards
+                .iter()
+                .filter(|c| c.days_in_stage >= 7)
+                .collect();
+            aging.sort_by(|a, b| b.days_in_stage.cmp(&a.days_in_stage));
+            if !aging.is_empty() {
+                let _ = writeln!(text, "- **Aging Candidates (>= 7 days in stage):**");
+                for card in aging.into_iter().take(10) {
+                    let _ = writeln!(
+                        text,
+                        "  - {} (Candidate ID: {}, App ID: {}): {} days in stage",
+                        card.full_name,
+                        card.candidate_profile_id,
+                        card.application_id,
+                        card.days_in_stage
+                    );
+                }
+            }
+        } else if job.status == JobStatus::Open {
+            let _ = writeln!(text, "- Board omitted (beyond 24 open-job overview cap).");
+        }
+    }
+
+    let _ = writeln!(
+        text,
+        "\n## Upcoming Calendar Events (Next {} Days: {})",
+        ctx.days_lookahead,
+        ctx.upcoming_events.len()
+    );
+    if ctx.upcoming_events.is_empty() {
+        let _ = writeln!(text, "No scheduled events in the lookahead window.");
+    } else {
+        for ev in &ctx.upcoming_events {
+            let _ = writeln!(
+                text,
+                "- {} | **{}** (Type: {}, Status: {}, Candidate: {}, Job: {}, Client: {})",
+                ev.starts_at.format("%Y-%m-%d %H:%M UTC"),
+                ev.title,
+                ev.event_type.as_str(),
+                ev.status.as_str(),
+                ev.candidate_name.as_deref().unwrap_or("N/A"),
+                ev.job_title.as_deref().unwrap_or("N/A"),
+                ev.client_name.as_deref().unwrap_or("N/A")
+            );
+        }
+    }
+
+    let _ = writeln!(
+        text,
+        "\n## Instructions\nGenerate an executive recruiting digest highlighting:\n1. Stage bottlenecks and pipeline conversion health.\n2. Stale/aging candidates needing immediate follow-up.\n3. Open requisitions summary.\n4. Upcoming interviews and deadlines requiring preparation."
+    );
+
+    Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
+        .with_description(format!(
+            "Pipeline status digest ({} jobs, {}-day lookahead).",
+            ctx.jobs.len(),
+            ctx.days_lookahead
+        )))
+}
+
+// ─────────────────────────────────────────────────────────────
+// Prompt 4: client_shortlist_summary
+// ─────────────────────────────────────────────────────────────
+
+struct ShortlistCandidate {
+    card: CandidateBoardCard,
+    stage: PipelineStage,
+    details: CandidateDetails,
+}
+
+struct ClientShortlistContext {
+    client: Client,
+    job: Job,
+    stage_types: Vec<StageType>,
+    min_rating: Option<i32>,
+    candidates: Vec<ShortlistCandidate>,
+}
+
+async fn prompt_client_shortlist(
+    state: &McpState,
+    args: &JsonObject,
+) -> Result<GetPromptResult, McpAppError> {
+    let job_id = arg_required_i64(args, "job_id")?;
+    let stage_types = parse_stage_types_csv(arg_optional_string(args, "stage_types")?)?;
+    let min_rating = match arg_optional_i64(args, "min_rating")? {
+        None => None,
+        Some(r) if (1..=5).contains(&r) => Some(r as i32),
+        Some(r) => {
+            return Err(McpAppError::validation(format!(
+                "Argument 'min_rating' must be between 1 and 5 (got {r})."
+            )));
+        }
+    };
+
+    let stage_types_for_db = stage_types.clone();
+    let ctx = state
+        .run_blocking(move |db| {
+            let job = ats::get_job(&db, job_id)?;
+            let client = ats::get_client(&db, job.client_id)?;
+            let board = ats::get_job_board(&db, job_id).map_err(|e| ats::map_ats_err_str(&e))?;
+
+            let stage_map: HashMap<i64, PipelineStage> =
+                board.stages.into_iter().map(|s| (s.id, s)).collect();
+
+            let mut candidates = Vec::new();
+            for card in board.cards {
+                let Some(stage) = stage_map.get(&card.stage_id).cloned() else {
+                    continue;
+                };
+                if !stage_types_for_db.contains(&stage.stage_type) {
+                    continue;
+                }
+                if let Some(min_r) = min_rating {
+                    if card.rating.unwrap_or(0) < min_r {
+                        continue;
+                    }
+                }
+                if let Some(details) = ats::get_candidate_details(&db, card.candidate_profile_id)
+                    .map_err(|e| ats::map_ats_err_str(&e))?
+                {
+                    candidates.push(ShortlistCandidate {
+                        card,
+                        stage,
+                        details,
+                    });
+                }
+            }
+
+            Ok(ClientShortlistContext {
+                client,
+                job,
+                stage_types: stage_types_for_db,
+                min_rating,
+                candidates,
+            })
+        })
+        .await?;
+
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "You are an executive search partner compiling a client-ready candidate shortlist summary. Use only the grounded ATS data below.\n"
+    );
+    format_job_section(&mut text, &ctx.job, Some(&ctx.client), &[]);
+
+    let stage_filter_str: Vec<String> = ctx.stage_types.iter().map(ToString::to_string).collect();
+    let _ = writeln!(
+        text,
+        "\n## Shortlist Filter\n- **Stage Types:** {}\n- **Minimum Rating:** {}\n- **Matching Candidates:** {}",
+        stage_filter_str.join(", "),
+        ctx.min_rating
+            .map(|r| format!("{r}/5"))
+            .unwrap_or_else(|| "None".to_string()),
+        ctx.candidates.len()
+    );
+
+    if ctx.candidates.is_empty() {
+        let _ = writeln!(
+            text,
+            "\nNo candidates on this job board matched the requested stage types and rating filter."
+        );
+    } else {
+        for item in &ctx.candidates {
+            let p = &item.details.profile;
+            let _ = writeln!(
+                text,
+                "\n### {} (Candidate ID: {}, Stage: {} [{}], Rating: {}, Days in Stage: {})",
+                p.full_name(),
+                p.id,
+                item.stage.name,
+                item.stage.stage_type,
+                item.card
+                    .rating
+                    .map(|r| format!("{r}/5"))
+                    .unwrap_or_else(|| "Unrated".to_string()),
+                item.card.days_in_stage
+            );
+            let _ = writeln!(
+                text,
+                "- **Current Role:** {} @ {}",
+                p.current_title.as_deref().unwrap_or("Unspecified"),
+                p.current_company.as_deref().unwrap_or("Unspecified")
+            );
+            if let Some(loc) = &p.location {
+                let _ = writeln!(text, "- **Location:** {loc}");
+            }
+            if let Some(exp) = p.total_experience_years {
+                let _ = writeln!(text, "- **Total Experience:** {exp:.1} years");
+            }
+            if let Some(edu) = &p.highest_education {
+                let _ = writeln!(text, "- **Education:** {edu}");
+            }
+            if let Some(tags) = &p.tags {
+                let _ = writeln!(text, "- **Skills / Tags:** {tags}");
+            }
+            if let Some(exp_json) = &p.experiences_json {
+                let _ = writeln!(text, "- **Experiences:** {exp_json}");
+            }
+            let pinned_notes: Vec<&CandidateNote> =
+                item.details.notes.iter().filter(|n| n.pinned).collect();
+            if !pinned_notes.is_empty() {
+                let _ = writeln!(text, "- **Pinned Recruiter Notes:**");
+                for note in pinned_notes {
+                    let _ = writeln!(text, "  - {}", note.content.trim());
+                }
+            }
+        }
+    }
+
+    let _ = writeln!(
+        text,
+        "\n## Instructions\nWrite a polished, client-ready shortlist brief comparing the top candidates, highlighting key strengths, location/compensation alignment, and recommended next scheduling steps."
+    );
+
+    Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
+        .with_description(format!(
+            "Client shortlist summary for '{}' ({} candidates).",
+            ctx.job.title,
+            ctx.candidates.len()
+        )))
+}

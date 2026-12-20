@@ -40,8 +40,13 @@ pnpm server:build
 
 - `crates/core` — Domain logic, SQLite storage, FTS5 search, and resume text extraction (`localats-core`)
 - `crates/server` — Standalone HTTP server with embedded UI (`localats-server`)
+- `crates/mcp` — Model Context Protocol (MCP) server for AI assistants (`localats-mcp`)
 - `src-tauri` — Tauri v2 desktop application shell
 - `ui/` — Frontend web application (`localats-ui`)
+
+## MCP Server
+
+LocalATS includes a standalone MCP server (`localats-mcp`) supporting `stdio` and Streamable HTTP (`/mcp`) transports, `--read-only` mode, `localats://*` resources, and recruiter workflow prompts. See [docs/mcp-usage.md](docs/mcp-usage.md) for build instructions, CLI flags, environment variables, and client configurations (Claude Desktop, Cursor, T3 Code / Claude Code).
 
 ## Development
 

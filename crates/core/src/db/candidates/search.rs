@@ -285,92 +285,108 @@ impl Database {
         limit: usize,
         status_filter: Option<&str>,
     ) -> Result<Vec<CandidatePoolEntry>> {
+        let (entries, _) = self.query_talent_pool_paged(query, source_filter, status_filter, limit, 0)?;
+        Ok(entries)
+    }
+
+    /// Query the Talent Pool with SQL `LIMIT` + `OFFSET` pagination, returning `(entries, has_more)`.
+    pub fn query_talent_pool_paged(
+        &self,
+        query: &str,
+        source_filter: Option<&str>,
+        status_filter: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<CandidatePoolEntry>, bool)> {
+        if limit == 0 {
+            return Ok((Vec::new(), false));
+        }
+
         let target_status = match status_filter {
             Some("archived") => "archived",
             _ => "active",
         };
+        let fetch_limit = limit.saturating_add(1) as i64;
+        let offset_i64 = offset as i64;
         let fts_query_opt = Self::build_fts_query(query);
         let conn = self.read_conn();
 
-        let Some(fts_query) = fts_query_opt else {
-            let mut entries = Vec::new();
-            if let Some(src) = source_filter {
-                let sql = format!(
-                    r#"
-                    SELECT {CANDIDATE_PROFILE_P_COLS},
-                           (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
-                    FROM candidate_profiles p
-                    WHERE p.source = ?1 AND p.status = ?2
-                    ORDER BY p.created_at DESC
-                    LIMIT ?3
-                    "#
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params![src, target_status, limit as i64], |row| {
+        let mut entries = if let Some(fts_query) = fts_query_opt {
+            let sql = format!(
+                r#"
+                SELECT {CANDIDATE_PROFILE_P_COLS},
+                       snippet(candidate_search_fts, 5, '[[', ']]', '...', 16) AS cv_snippet,
+                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+                FROM candidate_search_fts f
+                JOIN candidate_profiles p ON f.candidate_profile_id = p.id
+                WHERE candidate_search_fts MATCH ?1
+                  AND (?2 IS NULL OR p.source = ?2)
+                  AND p.status = ?3
+                ORDER BY rank
+                LIMIT ?4 OFFSET ?5
+                "#
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(
+                params![fts_query, source_filter, target_status, fetch_limit, offset_i64],
+                |row| {
+                    let raw_snip: Option<String> = row.get(22)?;
+                    let cv_snippet = raw_snip.filter(|s| s.contains("[[") && s.contains("]]"));
                     Ok(CandidatePoolEntry {
                         profile: map_candidate_profile_row(row)?,
-                        cv_snippet: None,
-                        submission_count: row.get(22)?,
+                        cv_snippet,
+                        submission_count: row.get(23)?,
                     })
-                })?;
-                for r in rows {
-                    entries.push(r?);
-                }
-            } else {
-                let sql = format!(
-                    r#"
-                    SELECT {CANDIDATE_PROFILE_P_COLS},
-                           (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
-                    FROM candidate_profiles p
-                    WHERE p.status = ?1
-                    ORDER BY p.created_at DESC
-                    LIMIT ?2
-                    "#
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params![target_status, limit as i64], |row| {
-                    Ok(CandidatePoolEntry {
-                        profile: map_candidate_profile_row(row)?,
-                        cv_snippet: None,
-                        submission_count: row.get(22)?,
-                    })
-                })?;
-                for r in rows {
-                    entries.push(r?);
-                }
-            }
-            return Ok(entries);
-        };
-
-        let sql = format!(
-            r#"
-            SELECT {CANDIDATE_PROFILE_P_COLS},
-                   snippet(candidate_search_fts, 5, '[[', ']]', '...', 16) AS cv_snippet,
-                   (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
-            FROM candidate_search_fts f
-            JOIN candidate_profiles p ON f.candidate_profile_id = p.id
-            WHERE candidate_search_fts MATCH ?1
-              AND (?2 IS NULL OR p.source = ?2)
-              AND p.status = ?3
-            ORDER BY rank
-            LIMIT ?4
-            "#
-        );
-        let mut stmt = conn.prepare(&sql)?;
-
-        let entries = stmt
-            .query_map(params![fts_query, source_filter, target_status, limit as i64], |row| {
-                let raw_snip: Option<String> = row.get(22)?;
-                let cv_snippet = raw_snip.filter(|s| s.contains("[[") && s.contains("]]"));
+                },
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        } else if let Some(src) = source_filter {
+            let sql = format!(
+                r#"
+                SELECT {CANDIDATE_PROFILE_P_COLS},
+                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+                FROM candidate_profiles p
+                WHERE p.source = ?1 AND p.status = ?2
+                ORDER BY p.created_at DESC, p.id DESC
+                LIMIT ?3 OFFSET ?4
+                "#
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![src, target_status, fetch_limit, offset_i64], |row| {
                 Ok(CandidatePoolEntry {
                     profile: map_candidate_profile_row(row)?,
-                    cv_snippet,
-                    submission_count: row.get(23)?,
+                    cv_snippet: None,
+                    submission_count: row.get(22)?,
                 })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            let sql = format!(
+                r#"
+                SELECT {CANDIDATE_PROFILE_P_COLS},
+                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+                FROM candidate_profiles p
+                WHERE p.status = ?1
+                ORDER BY p.created_at DESC, p.id DESC
+                LIMIT ?2 OFFSET ?3
+                "#
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![target_status, fetch_limit, offset_i64], |row| {
+                Ok(CandidatePoolEntry {
+                    profile: map_candidate_profile_row(row)?,
+                    cv_snippet: None,
+                    submission_count: row.get(22)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
 
-        Ok(entries)
+        let has_more = entries.len() > limit;
+        if has_more {
+            entries.truncate(limit);
+        }
+        Ok((entries, has_more))
     }
 }
 

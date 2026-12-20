@@ -57,6 +57,10 @@
         if (seq === requestSeq) {
           candidateResults = res;
         }
+      } catch {
+        if (seq === requestSeq) {
+          candidateResults = [];
+        }
       } finally {
         if (seq === requestSeq) {
           loadingCandidates = false;

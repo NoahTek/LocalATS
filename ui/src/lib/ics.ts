@@ -1,5 +1,6 @@
 import { isTauri, type CalendarEventItem } from "./api.ts";
 import { saveTextFile } from "./download.ts";
+import { isSafeHttpUrl } from "./format.ts";
 
 function formatIcsUtc(iso: string): string {
   const d = new Date(iso);
@@ -72,6 +73,9 @@ function buildVEventLines(event: CalendarEventItem): string[] {
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
+  if (!isSafeHttpUrl(url)) {
+    throw new Error("Blocked unsafe external URL");
+  }
   if (isTauri) {
     const { openUrl } = await import("@tauri-apps/plugin-opener");
     await openUrl(url);

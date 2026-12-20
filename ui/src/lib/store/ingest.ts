@@ -32,6 +32,13 @@ async function handlePreviewResult(ctx: AtsStoreContext, preview: PreviewIngestR
 
   if (ctx.skipReviewOnMultiIngest) {
     const autoCommit = toAutoCommitItems(editableItems);
+    if (autoCommit.length === 0) {
+      ctx.showNotice(
+        "error",
+        preview.errors[0] ?? "No resumes could be extracted from selection."
+      );
+      return;
+    }
     await commitReviewedIngest(ctx, autoCommit, "bulk_sourcing", null);
     return;
   }

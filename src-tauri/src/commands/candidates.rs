@@ -26,6 +26,7 @@ pub async fn search_candidates(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<CandidateProfile>, String> {
+    let limit = limit.map(|l| l.clamp(1, 500));
     run_db(db, move |db| ats::search_candidates(db, &query, limit)).await
 }
 
@@ -37,11 +38,12 @@ pub async fn query_talent_pool(
     limit: Option<usize>,
     status_filter: Option<String>,
 ) -> Result<Vec<CandidatePoolEntry>, String> {
+    let limit = limit.unwrap_or(200).clamp(1, 500);
     run_db(db, move |db| {
         db.query_talent_pool(
             &query,
             source_filter.as_deref(),
-            limit.unwrap_or(200),
+            limit,
             status_filter.as_deref(),
         )
         .map_err(err_str)
@@ -122,9 +124,36 @@ pub async fn delete_candidate_resume(
 }
 
 #[tauri::command]
-pub async fn save_text_file(path: String, contents: String) -> Result<(), String> {
+pub async fn save_text_file(
+    app: tauri::AppHandle,
+    contents: String,
+    filename: String,
+    filter_name: Option<String>,
+    filter_extensions: Option<Vec<String>>,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let safe_filename = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("export.txt")
+        .to_string();
+
     tauri::async_runtime::spawn_blocking(move || {
-        std::fs::write(&path, contents).map_err(|e| e.to_string())
+        let mut builder = app.dialog().file().set_file_name(&safe_filename);
+        if let (Some(name), Some(exts)) = (filter_name.as_deref(), filter_extensions.as_deref()) {
+            let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+            if !ext_refs.is_empty() {
+                builder = builder.add_filter(name, &ext_refs);
+            }
+        }
+        let Some(file_path) = builder.blocking_save_file() else {
+            return Ok(false);
+        };
+        let path = file_path.into_path().map_err(|e| e.to_string())?;
+        std::fs::write(&path, contents).map_err(|e| e.to_string())?;
+        Ok(true)
     })
     .await
     .map_err(|e| e.to_string())?

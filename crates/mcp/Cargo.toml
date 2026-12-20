@@ -1,0 +1,19 @@
+[package]
+name = "localats-mcp"
+version = "0.1.0"
+edition = "2021"
+description = "MCP server for LocalATS exposing ATS capabilities over stdio and Streamable HTTP"
+
+[dependencies]
+localats-core = { path = "../core" }
+rmcp = { version = "3.16.0", features = ["server", "macros", "schemars", "transport-io", "transport-streamable-http-server"] }
+schemars = "1.2.3"
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "io-std"] }
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1.0"

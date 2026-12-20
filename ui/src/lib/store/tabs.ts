@@ -99,6 +99,11 @@ export async function openJobTab(
       if (!isCurrentRequest(ctx, `job:${jobId}`, reqId) || !ctx.openJobIds.includes(jobId)) return;
       const nextCache = { ...ctx.allJobsCache };
       for (const j of all) nextCache[j.id] = j;
+      if (!(jobId in nextCache)) {
+        const archived = await api.listArchivedJobs(null);
+        if (!isCurrentRequest(ctx, `job:${jobId}`, reqId) || !ctx.openJobIds.includes(jobId)) return;
+        for (const j of archived) nextCache[j.id] = j;
+      }
       ctx.allJobsCache = nextCache;
     }
     const [board, notes, attachments] = await Promise.all([

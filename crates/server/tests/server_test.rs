@@ -253,7 +253,7 @@ async fn test_spa_and_crud_endpoints() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -625,7 +625,7 @@ async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
         )
         .await
         .unwrap();
-    assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
     // 2. Missing candidate / job board / calendar event / event note return 404 JSON
     let res = auth_app
@@ -1022,5 +1022,117 @@ async fn test_resume_file_endpoint_rejects_path_outside_storage_dir() {
         )
         .await
         .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_traversal() {
+    let (app, db, dir, _guard) = setup_test_app(None, false).await;
+
+    // 1. GET /api/nonexistent returns JSON 404 (not SPA HTML 200)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/nonexistent")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let content_type = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.contains("application/json"),
+        "expected JSON content-type for /api/nonexistent, got {content_type}"
+    );
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let err_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(err_json["error"].is_string());
+
+    // 2. Dot-in-route SPA path returns index.html 200
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/candidates/john.doe")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let content_type = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.contains("text/html"),
+        "expected HTML content-type for SPA dot route, got {content_type}"
+    );
+
+    // 3. Security headers present on responses
+    assert_eq!(
+        res.headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        res.headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    assert_eq!(
+        res.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert!(
+        res.headers().get("content-security-policy").is_some(),
+        "expected Content-Security-Policy header"
+    );
+
+    // 4. serve_resume_file rejects a stored DB path outside managed storage with 403
+    let outside_file = dir.path().join("outside_secret.pdf");
+    std::fs::write(&outside_file, b"%PDF-1.4 secret").expect("write outside file");
+
+    let candidate = db
+        .create_candidate_profile(&localats_core::models::NewCandidateProfile {
+            first_name: "Eve".to_string(),
+            last_name: "Traversal".to_string(),
+            email: Some("eve@example.com".to_string()),
+            ..Default::default()
+        })
+        .expect("create candidate");
+    let resume = db
+        .add_resume(
+            candidate.id,
+            "outside_secret.pdf",
+            outside_file.to_str().unwrap(),
+            Some(15),
+            Some("secret text"),
+        )
+        .expect("create resume pointing outside managed storage");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/resumes/{}/file", resume.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }

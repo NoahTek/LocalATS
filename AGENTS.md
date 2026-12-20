@@ -15,6 +15,7 @@
 
 ## Verification
 - Run `cargo test` for Rust changes and `pnpm ui:check` for frontend changes.
+- Run `pnpm ui:build` (or build `ui/dist`) before `cargo test --workspace`, because `localats-server` embeds `ui/dist` via `rust-embed`.
 
 ## Low Thinking Level Tasks
 Use a **low** thinking level (or lightweight subagent) for routine, deterministic tasks in this repo:

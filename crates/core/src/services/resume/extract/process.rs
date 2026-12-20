@@ -3,6 +3,22 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+const MAX_COMMAND_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
 pub(super) fn find_cli_binary(name: &str) -> Option<PathBuf> {
     let exe_suffix = std::env::consts::EXE_SUFFIX;
     let exe_name = if !exe_suffix.is_empty() && !name.ends_with(exe_suffix) {
@@ -13,12 +29,12 @@ pub(super) fn find_cli_binary(name: &str) -> Option<PathBuf> {
 
     let find_in_dir = |dir: &Path| -> Option<PathBuf> {
         let cand = dir.join(name);
-        if cand.is_file() {
+        if is_executable_file(&cand) {
             return Some(cand);
         }
         if let Some(ref exe) = exe_name {
             let exe_cand = dir.join(exe);
-            if exe_cand.is_file() {
+            if is_executable_file(&exe_cand) {
                 return Some(exe_cand);
             }
         }
@@ -71,15 +87,15 @@ pub(super) fn run_command_with_timeout(
 
     let stdout_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
+        if let Some(pipe) = stdout_pipe {
+            let _ = pipe.take(MAX_COMMAND_OUTPUT_BYTES).read_to_end(&mut buf);
         }
         buf
     });
     let stderr_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
+        if let Some(pipe) = stderr_pipe {
+            let _ = pipe.take(MAX_COMMAND_OUTPUT_BYTES).read_to_end(&mut buf);
         }
         buf
     });
@@ -142,5 +158,19 @@ mod tests {
             err.to_string().contains("timed out"),
             "unexpected error: {err}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_executable_file_checks_unix_mode_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tool");
+        std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&file));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&file));
     }
 }

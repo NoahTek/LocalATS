@@ -76,7 +76,6 @@ async function apiFetchRaw(
     }
     throw new Error(msg);
   }
-
   return res;
 }
 
@@ -93,7 +92,18 @@ export async function apiFetch<T>(
   if (!text) {
     return undefined as T;
   }
-  return JSON.parse(text) as T;
+  const contentType = res.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.includes("text/html")) {
+    throw new Error(`Expected JSON response from ${path}, received HTML (${res.status})`);
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    const preview = text.trim().slice(0, 120);
+    throw new Error(
+      `Expected JSON response from ${path}, received invalid JSON (${contentType || "unknown content-type"}): ${preview}`
+    );
+  }
 }
 
 export async function apiFetchBlob(path: string, init?: RequestInit): Promise<Blob> {

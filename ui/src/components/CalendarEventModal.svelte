@@ -47,12 +47,14 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
 
-  function localInputToIso(val: string, isAllDay: boolean): string {
-    if (isAllDay) {
-      const [y, m, d] = val.split("-").map(Number);
-      return new Date(y, (m || 1) - 1, d || 1, 9, 0, 0).toISOString();
-    }
-    return new Date(val).toISOString();
+  function localInputToIso(val: string, isAllDay: boolean): string | null {
+    const d = isAllDay
+      ? (() => {
+          const [y, m, day] = val.split("-").map(Number);
+          return new Date(y, (m || 1) - 1, day || 1, 9, 0, 0);
+        })()
+      : new Date(val);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : null;
   }
 
   $effect(() => {
@@ -164,6 +166,7 @@
   const isStartInPast = $derived.by(() => {
     if (!startsLocal || status !== "scheduled") return false;
     const iso = localInputToIso(startsLocal, allDay);
+    if (!iso) return false;
     return new Date(iso).getTime() < Date.now();
   });
 
@@ -199,7 +202,15 @@
     }
 
     const startsIso = localInputToIso(startsLocal, allDay);
+    if (!startsIso) {
+      errorMsg = "Start date/time is invalid.";
+      return;
+    }
     const endsIso = endsLocal ? localInputToIso(endsLocal, allDay) : null;
+    if (endsLocal && !endsIso) {
+      errorMsg = "End date/time is invalid.";
+      return;
+    }
     if (endsIso && new Date(endsIso) < new Date(startsIso)) {
       errorMsg = "End time cannot be before start time.";
       return;
@@ -244,6 +255,7 @@
     errorMsg = null;
     try {
       await api.deleteCalendarEvent(editingEvent.id);
+      ats.closeEventTab(editingEvent.id);
       ats.showNotice("success", "Calendar event deleted.");
       ats.bumpCalendarRefresh();
       ats.closeCalendarEventModal();

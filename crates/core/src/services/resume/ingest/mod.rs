@@ -217,6 +217,10 @@ mod tests {
             "passwd"
         );
         assert_eq!(
+            sanitize_resume_filename("..\\..\\windows\\resume.pdf", "resume"),
+            "resume.pdf"
+        );
+        assert_eq!(
             sanitize_resume_filename("/tmp/sub/Jane Doe (2025).pdf", "resume"),
             "Jane_Doe__2025_.pdf"
         );
@@ -224,5 +228,6 @@ mod tests {
         assert_eq!(sanitize_resume_filename(".", "resume"), "resume");
         assert_eq!(sanitize_resume_filename("", "resume"), "resume");
         assert_eq!(sanitize_resume_filename("/", "resume"), "resume");
+        assert_eq!(sanitize_resume_filename("\\", "resume"), "resume");
     }
 }

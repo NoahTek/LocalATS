@@ -212,19 +212,24 @@ export async function updateApplicationStatus(
 }
 
 export async function createJob(ctx: AtsStoreContext, payload: NewJob) {
-  const job = await api.createJob(payload);
-  if (ctx.selectedClientId !== null && ctx.selectedClientId !== job.client_id) {
-    ctx.selectedClientId = job.client_id;
-  }
-  await ctx.refreshJobs();
-  await ctx.selectJob(job.id);
-  if (ctx.openClientIds.includes(job.client_id)) {
-    const clientJobs = await api.listJobs(job.client_id);
-    ctx.clientJobsCache = { ...ctx.clientJobsCache, [job.client_id]: clientJobs };
-  }
-  await ctx.openJobTab(job.id, { focus: true });
-  ctx.showNotice("success", `Requisition "${job.title}" created.`);
-  return job;
+  return ctx.runAction(
+    "Failed to create requisition",
+    async () => {
+      const job = await api.createJob(payload);
+      if (ctx.selectedClientId !== null && ctx.selectedClientId !== job.client_id) {
+        ctx.selectedClientId = job.client_id;
+      }
+      await ctx.refreshJobs();
+      await ctx.selectJob(job.id);
+      if (ctx.openClientIds.includes(job.client_id)) {
+        const clientJobs = await api.listJobs(job.client_id);
+        ctx.clientJobsCache = { ...ctx.clientJobsCache, [job.client_id]: clientJobs };
+      }
+      await ctx.openJobTab(job.id, { focus: true });
+      return job;
+    },
+    { successMessage: (j) => `Requisition "${j.title}" created.`, rethrow: true }
+  );
 }
 
 export async function updateJob(ctx: AtsStoreContext, jobId: number, payload: UpdateJob) {

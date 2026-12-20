@@ -92,9 +92,27 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        // If current_stage_id is not provided, default to the job's initial stage (position 0)
+        // If current_stage_id is not provided, default to the job's initial stage (position 0).
+        // When provided, verify the stage exists and belongs to the target job.
         let stage_id: Option<i64> = match app.current_stage_id {
-            Some(id) => Some(id),
+            Some(id) => {
+                let stage_job_id: i64 = tx
+                    .query_row(
+                        "SELECT job_id FROM pipeline_stages WHERE id = ?1",
+                        params![id],
+                        |row| row.get(0),
+                    )
+                    .with_context(|| format!("Pipeline stage {} not found", id))?;
+                if stage_job_id != app.job_id {
+                    anyhow::bail!(
+                        "Invalid stage: pipeline stage {} belongs to job {}, not job {}",
+                        id,
+                        stage_job_id,
+                        app.job_id
+                    );
+                }
+                Some(id)
+            }
             None => {
                 tx.query_row(
                     "SELECT id FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC LIMIT 1",
@@ -162,13 +180,22 @@ impl Database {
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
-        let target_stage_type: String = tx
+        let (target_stage_job_id, target_stage_type): (i64, String) = tx
             .query_row(
-                "SELECT stage_type FROM pipeline_stages WHERE id = ?1",
+                "SELECT job_id, stage_type FROM pipeline_stages WHERE id = ?1",
                 params![target_stage_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .with_context(|| format!("Pipeline stage {} not found", target_stage_id))?;
+
+        if target_stage_job_id != job_id {
+            anyhow::bail!(
+                "Invalid stage: pipeline stage {} belongs to job {}, not application job {}",
+                target_stage_id,
+                target_stage_job_id,
+                job_id
+            );
+        }
 
         let synced_status = match target_stage_type.as_str() {
             "hired" => "hired",
@@ -182,7 +209,7 @@ impl Database {
                 SELECT id FROM job_applications
                 WHERE job_id = ?1
                   AND current_stage_id = ?2
-                  AND status = 'active'
+                  AND status != 'withdrawn'
                   AND id != ?3
                 ORDER BY stage_position ASC, updated_at DESC
                 "#,
@@ -231,7 +258,7 @@ impl Database {
                     SELECT id FROM job_applications
                     WHERE job_id = ?1
                       AND current_stage_id = ?2
-                      AND status = 'active'
+                      AND status != 'withdrawn'
                     ORDER BY stage_position ASC, updated_at DESC
                     "#,
                 )?;

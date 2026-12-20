@@ -1,4 +1,5 @@
 import { api, type NewClient, type UpdateClient } from "../api";
+import { omitKey } from "../store-types";
 import type { AtsStoreContext } from "./context";
 
 export async function refreshClients(ctx: AtsStoreContext, autoSelectFirst = false) {
@@ -35,6 +36,8 @@ export async function archiveClient(ctx: AtsStoreContext, clientId: number) {
         notes: client.notes,
         status: "archived",
       });
+      ctx.closeClientTab(clientId);
+      ctx.clientJobsCache = omitKey(ctx.clientJobsCache, clientId);
       await ctx.refreshClients();
     },
     { successMessage: `Archived ${client.name}.` }

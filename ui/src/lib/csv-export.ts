@@ -2,7 +2,9 @@ import type { CandidatePoolEntry } from "./api";
 import { saveTextFile } from "./download";
 
 function csvEscape(value: string | number | null | undefined): string {
-  const str = value === null || value === undefined ? "" : String(value);
+  const raw = value === null || value === undefined ? "" : String(value);
+  const str =
+    /^[=+\-@\t\r]/.test(raw) || /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

@@ -14,7 +14,25 @@ fn normalize_optional_email(email: Option<&str>) -> Option<String> {
 }
 
 impl Database {
-    fn get_candidate_profile_conn(conn: &Connection, id: i64) -> Result<Option<CandidateProfile>> {
+    fn resolve_or_create_source_id_conn(conn: &Connection, source: &str) -> Result<i64> {
+        let trimmed = source.trim();
+        let key = if trimmed.is_empty() { "direct" } else { trimmed };
+        conn.execute(
+            "INSERT OR IGNORE INTO candidate_sources (key, label, is_default) VALUES (?1, ?2, 0)",
+            params![key, key],
+        )?;
+        let source_id: i64 = conn.query_row(
+            "SELECT id FROM candidate_sources WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )?;
+        Ok(source_id)
+    }
+
+    pub(in crate::db) fn get_candidate_profile_conn(
+        conn: &Connection,
+        id: i64,
+    ) -> Result<Option<CandidateProfile>> {
         let sql = format!("SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
         let profile = stmt.query_row(params![id], map_candidate_profile_row).optional()?;
@@ -24,13 +42,20 @@ impl Database {
     pub fn create_candidate_profile(&self, p: &NewCandidateProfile) -> Result<CandidateProfile> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
-        let source = p.source.clone().unwrap_or_else(|| "direct".to_string());
+        let source = p
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("direct")
+            .to_string();
+        let source_id = Self::resolve_or_create_source_id_conn(&tx, &source)?;
         let normalized_email = normalize_optional_email(p.email.as_deref());
 
         tx.execute(
             r#"
-            INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, tags, notes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, source_id, tags, notes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
             "#,
             params![
                 p.first_name,
@@ -49,6 +74,7 @@ impl Database {
                 p.certifications_json,
                 p.languages_json,
                 source,
+                source_id,
                 p.tags,
                 p.notes,
             ],
@@ -63,13 +89,11 @@ impl Database {
         Ok(profile)
     }
 
-    pub fn update_candidate_profile(
-        &self,
+    pub(in crate::db) fn update_candidate_profile_conn(
+        tx: &Connection,
         id: i64,
         patch: &UpdateCandidateProfile,
     ) -> Result<CandidateProfile> {
-        let mut conn = self.write_conn();
-        let tx = conn.transaction()?;
         let source = patch
             .source
             .as_deref()
@@ -77,6 +101,7 @@ impl Database {
             .filter(|s| !s.is_empty())
             .unwrap_or("direct")
             .to_string();
+        let source_id = Self::resolve_or_create_source_id_conn(tx, &source)?;
 
         let status = patch
             .status
@@ -106,11 +131,12 @@ impl Database {
                 certifications_json = ?14,
                 languages_json = ?15,
                 source = ?16,
-                tags = ?17,
-                notes = ?18,
-                status = COALESCE(?19, status),
+                source_id = ?17,
+                tags = ?18,
+                notes = ?19,
+                status = COALESCE(?20, status),
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?20
+            WHERE id = ?21
             "#,
             params![
                 patch.first_name.trim(),
@@ -129,6 +155,7 @@ impl Database {
                 patch.certifications_json,
                 patch.languages_json,
                 source,
+                source_id,
                 patch.tags,
                 patch.notes,
                 status,
@@ -140,10 +167,19 @@ impl Database {
             anyhow::bail!("Candidate profile {} not found", id);
         }
 
-        Self::sync_candidate_tags_from_profile_conn(&tx, id)?;
-        Self::sync_candidate_fts_conn(&tx, id)?;
-        let profile = Self::get_candidate_profile_conn(&tx, id)?
-            .context("Updated candidate profile not found")?;
+        Self::sync_candidate_tags_from_profile_conn(tx, id)?;
+        Self::sync_candidate_fts_conn(tx, id)?;
+        Self::get_candidate_profile_conn(tx, id)?.context("Updated candidate profile not found")
+    }
+
+    pub fn update_candidate_profile(
+        &self,
+        id: i64,
+        patch: &UpdateCandidateProfile,
+    ) -> Result<CandidateProfile> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let profile = Self::update_candidate_profile_conn(&tx, id, patch)?;
         tx.commit()?;
         Ok(profile)
     }

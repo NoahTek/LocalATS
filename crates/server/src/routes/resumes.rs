@@ -13,10 +13,15 @@ use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
-use crate::common::{map_ats_err, run_blocking, serve_file_response, ApiError, ServerState};
+use crate::common::{
+    acquire_heavy_work_permit, map_ats_err, map_db_err, run_blocking, run_heavy_blocking,
+    serve_file_response, ApiError, ServerState,
+};
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
 const MAX_UPLOAD_FILE_BYTES: usize = 25 * 1024 * 1024;
+const MAX_FILENAME_BYTES: usize = 255;
+const ALLOWED_UPLOAD_EXTENSIONS: &[&str] = &["pdf", "doc", "docx", "rtf", "zip"];
 
 #[derive(Deserialize)]
 pub(crate) struct SetOcrEngineBody {
@@ -51,7 +56,7 @@ pub(crate) async fn reparse_staged_resume_handler(
     State(state): State<ServerState>,
     Json(body): Json<ReparseStagedBody>,
 ) -> Result<Json<resume::ResumePreviewItem>, ApiError> {
-    let res = run_blocking(&state.db, move |db| {
+    let res = run_heavy_blocking(&state.db, move |db| {
         if !resume::is_in_staging_dir(Path::new(&body.staged_path)) {
             return Err(ApiError::bad_request(
                 "Invalid or expired staged file reference",
@@ -73,9 +78,9 @@ pub(crate) async fn reparse_candidate_resume_handler(
     AxumPath((candidate_id, resume_id)): AxumPath<(i64, i64)>,
     Json(body): Json<ReparseCandidateBody>,
 ) -> Result<Json<CandidateDetails>, ApiError> {
-    let res = run_blocking(&state.db, move |db| {
+    let res = run_heavy_blocking(&state.db, move |db| {
         resume::reparse_candidate_resume(&db, candidate_id, resume_id, &body.ocr_engine)
-            .map_err(|e| map_ats_err(e.to_string()))
+            .map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -114,7 +119,7 @@ pub(crate) async fn set_ocr_engine(
     let engine_for_db = engine.clone();
     run_blocking(&state.db, move |db| {
         db.set_setting("ocr_engine", &engine_for_db)
-            .map_err(|e| ApiError::internal(e.to_string()))
+            .map_err(map_db_err)
     })
     .await?;
     Ok(Json(serde_json::json!({ "engine": engine })))
@@ -125,12 +130,20 @@ pub(crate) async fn delete_candidate_resume(
     AxumPath(resume_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_candidate_resume(&db, resume_id).map_err(ApiError::bad_request)
+        ats::delete_candidate_resume(&db, resume_id).map_err(map_ats_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn has_allowed_upload_extension(name: &str) -> bool {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    ALLOWED_UPLOAD_EXTENSIONS.contains(&ext.as_str())
+}
 struct StagingDirGuard {
     path: Option<PathBuf>,
 }
@@ -148,7 +161,13 @@ impl StagingDirGuard {
 impl Drop for StagingDirGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_dir_all(path);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(path);
+                });
+            } else {
+                let _ = std::fs::remove_dir_all(path);
+            }
         }
     }
 }
@@ -176,6 +195,11 @@ async fn stage_multipart_uploads(
             continue;
         };
         let safe_name = sanitize_filename(&raw_name, "resume.pdf", false);
+        if !has_allowed_upload_extension(&safe_name) {
+            return Err(ApiError::bad_request(format!(
+                "Unsupported file type for {safe_name}. Allowed: .pdf, .doc, .docx, .rtf, .zip"
+            )));
+        }
         let item_dir = batch_dir.join(index.to_string());
         tokio::fs::create_dir_all(&item_dir)
             .await
@@ -221,13 +245,16 @@ pub(crate) async fn ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<IngestBatchResult>, ApiError> {
+    let _permit = acquire_heavy_work_permit().await?;
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
-    let res = run_blocking(&state.db, move |db| {
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || {
         let out = ats::ingest_resumes(&db, &staged_paths);
         let _ = std::fs::remove_dir_all(&batch_dir);
-        Ok(out)
+        Ok::<_, ApiError>(out)
     })
-    .await?;
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
     Ok(Json(res))
 }
 
@@ -235,11 +262,13 @@ pub(crate) async fn preview_ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<PreviewIngestResult>, ApiError> {
+    let _permit = acquire_heavy_work_permit().await?;
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
     let has_zip = staged_paths
         .iter()
         .any(|p| p.to_ascii_lowercase().ends_with(".zip"));
-    let res = run_blocking(&state.db, move |db| {
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || {
         let out = resume::preview_resume_files(&db, &staged_paths);
         if has_zip && out.items.is_empty() {
             let _ = std::fs::remove_dir_all(&batch_dir);
@@ -256,9 +285,10 @@ pub(crate) async fn preview_ingest_resumes_multipart(
             }
             let _ = std::fs::remove_dir(&batch_dir);
         }
-        Ok(out)
+        Ok::<_, ApiError>(out)
     })
-    .await?;
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
     Ok(Json(res))
 }
 
@@ -266,7 +296,7 @@ pub(crate) async fn commit_ingest_resumes(
     State(state): State<ServerState>,
     Json(body): Json<CommitResumesBody>,
 ) -> Result<Json<CommitIngestResult>, ApiError> {
-    let res = run_blocking(&state.db, move |db| {
+    let res = run_heavy_blocking(&state.db, move |db| {
         Ok(resume::commit_reviewed_resumes_checked(
             &db,
             &body.items,
@@ -301,21 +331,29 @@ pub(crate) async fn serve_resume_file(
     AxumPath(resume_id): AxumPath<i64>,
 ) -> Result<Response, ApiError> {
     let record = run_blocking(&state.db, move |db| {
-        db.get_resume_by_id(resume_id)
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.get_resume_by_id(resume_id).map_err(map_db_err)
     })
     .await?
     .ok_or_else(|| ApiError::not_found(format!("Resume #{resume_id} not found")))?;
 
-    let path = PathBuf::from(&record.file_path);
-    if !resume::is_in_resume_storage_dir(&path) {
-        return Err(ApiError::not_found(
-            "Resume file is outside managed storage",
-        ));
-    }
+    let raw_path = PathBuf::from(&record.file_path);
+    let canonical_path = tokio::task::spawn_blocking(move || {
+        let storage_dir = resume::get_resume_storage_dir()
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let canonical_storage = std::fs::canonicalize(&storage_dir)
+            .map_err(|_| ApiError::not_found("Resume file is missing from disk"))?;
+        let canonical_file = std::fs::canonicalize(&raw_path)
+            .map_err(|_| ApiError::not_found("Resume file is missing from disk"))?;
+        if !canonical_file.starts_with(&canonical_storage) {
+            return Err(ApiError::forbidden("Resume file path is outside storage directory"));
+        }
+        Ok::<PathBuf, ApiError>(canonical_file)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
 
     let (content_type, disposition_type) = content_disposition_for_resume(&record.file_name);
     let safe_name = sanitize_filename(&record.file_name, "resume.pdf", false).replace('"', "");
 
-    serve_file_response(&path, content_type, disposition_type, &safe_name).await
+    serve_file_response(&canonical_path, content_type, disposition_type, &safe_name).await
 }

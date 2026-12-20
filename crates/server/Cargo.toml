@@ -7,7 +7,7 @@ description = "Lightweight HTTP server for running LocalATS in a web browser"
 [dependencies]
 localats-core = { path = "../core" }
 axum = { version = "0.8", features = ["multipart"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 rust-embed = "8"
 mime_guess = "2"

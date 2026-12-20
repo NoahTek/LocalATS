@@ -36,8 +36,8 @@ pub(crate) async fn serve_spa(uri: axum::http::Uri) -> impl IntoResponse {
         return asset_response(asset_path, file.data.into_owned());
     }
 
-    // SPA fallback for client routes (only if no file extension was requested)
-    if !asset_path.contains('.') {
+    // SPA fallback for client routes (only if the final path segment has no known static extension)
+    if !has_static_extension(asset_path) {
         if let Some(index) = UiAssets::get("index.html") {
             return asset_response("index.html", index.data.into_owned());
         }
@@ -45,6 +45,46 @@ pub(crate) async fn serve_spa(uri: axum::http::Uri) -> impl IntoResponse {
 
     (StatusCode::NOT_FOUND, "Not found").into_response()
 }
+
+fn has_static_extension(path: &str) -> bool {
+    let last_segment = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, ext)) = last_segment.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() || ext.is_empty() {
+        return false;
+    }
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "js" | "mjs"
+            | "cjs"
+            | "css"
+            | "html"
+            | "htm"
+            | "json"
+            | "map"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "ico"
+            | "avif"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "eot"
+            | "wasm"
+            | "txt"
+            | "xml"
+            | "webmanifest"
+            | "pdf"
+    )
+}
+
+const SPA_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
     let mime = mime_guess::from_path(path).first_or_octet_stream();
@@ -62,6 +102,15 @@ fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(SPA_CONTENT_SECURITY_POLICY),
     );
 
     (headers, bytes).into_response()

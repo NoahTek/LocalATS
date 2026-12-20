@@ -238,3 +238,37 @@ CREATE INDEX IF NOT EXISTS idx_calendar_events_candidate
     ON calendar_events(candidate_profile_id);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_job
     ON calendar_events(job_id);
+
+-- [INDEXES]
+CREATE INDEX IF NOT EXISTS idx_jobs_client_id
+    ON jobs(client_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_status
+    ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_candidate_profiles_status_created_at
+    ON candidate_profiles(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_candidate_profiles_source_status
+    ON candidate_profiles(source, status);
+CREATE INDEX IF NOT EXISTS idx_candidate_profiles_source_id
+    ON candidate_profiles(source_id);
+CREATE INDEX IF NOT EXISTS idx_job_applications_candidate_profile_id
+    ON job_applications(candidate_profile_id);
+CREATE INDEX IF NOT EXISTS idx_job_applications_current_stage_id
+    ON job_applications(current_stage_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_resumes_candidate_uploaded
+    ON candidate_resumes(candidate_profile_id, uploaded_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_candidate_notes_candidate_profile_id
+    ON candidate_notes(candidate_profile_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_notes_job_application_id
+    ON candidate_notes(job_application_id);
+CREATE INDEX IF NOT EXISTS idx_client_notes_client_id
+    ON client_notes(client_id);
+CREATE INDEX IF NOT EXISTS idx_job_notes_job_id
+    ON job_notes(job_id);
+CREATE INDEX IF NOT EXISTS idx_event_notes_calendar_event_id
+    ON event_notes(calendar_event_id);
+CREATE INDEX IF NOT EXISTS idx_candidate_tags_tag_id
+    ON candidate_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_calendar_events_job_application_id
+    ON calendar_events(job_application_id);
+CREATE INDEX IF NOT EXISTS idx_calendar_events_client_id
+    ON calendar_events(client_id);

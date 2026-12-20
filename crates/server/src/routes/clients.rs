@@ -4,14 +4,13 @@ use axum::Json;
 use localats_core::models::{Client, ClientNote, NewClient, UpdateClient};
 use localats_core::services::ats;
 
-use crate::common::{map_ats_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
+use crate::common::{map_ats_err, map_db_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
 
 pub(crate) async fn list_clients(
     State(state): State<ServerState>,
 ) -> Result<Json<Vec<Client>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.list_clients()
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_clients().map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -21,8 +20,7 @@ pub(crate) async fn list_archived_clients(
     State(state): State<ServerState>,
 ) -> Result<Json<Vec<Client>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.list_archived_clients()
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_archived_clients().map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -33,8 +31,7 @@ pub(crate) async fn create_client(
     Json(client): Json<NewClient>,
 ) -> Result<Json<Client>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.create_client(&client)
-            .map_err(|e| ApiError::bad_request(e.to_string()))
+        db.create_client(&client).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -68,8 +65,7 @@ pub(crate) async fn list_client_notes(
     AxumPath(client_id): AxumPath<i64>,
 ) -> Result<Json<Vec<ClientNote>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.list_client_notes(client_id)
-            .map_err(|e| ApiError::internal(e.to_string()))
+        db.list_client_notes(client_id).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -82,7 +78,7 @@ pub(crate) async fn add_client_note(
 ) -> Result<Json<ClientNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
         ats::add_client_note(&db, client_id, &body.content, body.pinned.unwrap_or(false))
-            .map_err(ApiError::bad_request)
+            .map_err(map_ats_err)
     })
     .await?;
     Ok(Json(res))
@@ -106,8 +102,7 @@ pub(crate) async fn delete_client_note(
     AxumPath(note_id): AxumPath<i64>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        db.delete_client_note(note_id)
-            .map_err(|e| map_ats_err(e.to_string()))
+        db.delete_client_note(note_id).map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

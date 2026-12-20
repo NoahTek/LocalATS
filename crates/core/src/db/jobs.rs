@@ -156,7 +156,7 @@ impl Database {
         ]
     }
 
-    fn get_job_conn(conn: &Connection, id: i64) -> Result<Option<Job>> {
+    pub(super) fn get_job_conn(conn: &Connection, id: i64) -> Result<Option<Job>> {
         let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
         let job = stmt.query_row(params![id], Self::map_job_row).optional()?;
@@ -228,9 +228,7 @@ impl Database {
         self.query_jobs_by_status_clause(client_id, "status = 'archived'")
     }
 
-    pub fn update_job(&self, id: i64, patch: &UpdateJob) -> Result<Job> {
-        let mut conn = self.write_conn();
-        let tx = conn.transaction()?;
+    pub(super) fn update_job_conn(tx: &Connection, id: i64, patch: &UpdateJob) -> Result<Job> {
         let emp_type = patch.employment_type.as_ref().map(|e| e.to_string());
         let status = patch.status.as_ref().map(|s| s.to_string());
 
@@ -283,8 +281,13 @@ impl Database {
             )?;
         }
 
-        let updated = Self::get_job_conn(&tx, id)?
-            .context("Updated job not found")?;
+        Self::get_job_conn(tx, id)?.context("Updated job not found")
+    }
+
+    pub fn update_job(&self, id: i64, patch: &UpdateJob) -> Result<Job> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let updated = Self::update_job_conn(&tx, id, patch)?;
         tx.commit()?;
         Ok(updated)
     }
@@ -498,33 +501,88 @@ impl Database {
             })
             .collect();
 
+        let existing_types: HashMap<i64, &str> = existing
+            .iter()
+            .map(|(id, t)| (*id, t.as_str()))
+            .collect();
+
         let kept_ids: std::collections::HashSet<i64> =
             middle_inputs.iter().filter_map(|s| s.id).collect();
 
-        // Delete removed middle stages, migrating any candidates first
-        for (stage_id, stage_type) in &existing {
-            if stage_type == "applied" || stage_type == "hired" || stage_type == "rejected" {
-                continue;
-            }
-            if !kept_ids.contains(stage_id) {
-                let target_id = req
-                    .delete_stage_migrations
-                    .iter()
-                    .find(|m| m.stage_id == *stage_id)
-                    .and_then(|m| m.move_to_stage_id)
-                    .unwrap_or(applied_id);
+        let deleted_ids: std::collections::HashSet<i64> = existing
+            .iter()
+            .filter(|(id, stage_type)| {
+                stage_type != "applied"
+                    && stage_type != "hired"
+                    && stage_type != "rejected"
+                    && !kept_ids.contains(id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
 
-                tx.execute(
-                    "UPDATE job_applications SET current_stage_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE current_stage_id = ?2",
-                    params![target_id, stage_id],
-                )?;
-
-                tx.execute(
-                    "DELETE FROM pipeline_stages WHERE id = ?1 AND job_id = ?2",
-                    params![stage_id, job_id],
-                )?;
+        // Validate every migration target belongs to this job and is not being deleted
+        for migration in &req.delete_stage_migrations {
+            if let Some(target_id) = migration.move_to_stage_id {
+                if !existing_types.contains_key(&target_id) {
+                    anyhow::bail!(
+                        "Invalid migration target stage {}: does not belong to job {}",
+                        target_id,
+                        job_id
+                    );
+                }
+                if deleted_ids.contains(&target_id) {
+                    anyhow::bail!(
+                        "Invalid migration target stage {}: cannot migrate candidates to a deleted stage",
+                        target_id
+                    );
+                }
             }
         }
+
+        // Delete removed middle stages, migrating any candidates first
+        for stage_id in &deleted_ids {
+            let target_id = req
+                .delete_stage_migrations
+                .iter()
+                .find(|m| m.stage_id == *stage_id)
+                .and_then(|m| m.move_to_stage_id)
+                .unwrap_or(applied_id);
+            let target_stage_type = existing_types.get(&target_id).copied().unwrap_or("applied");
+
+            if matches!(target_stage_type, "hired" | "rejected") {
+                tx.execute(
+                    r#"
+                    UPDATE job_applications
+                    SET current_stage_id = ?1,
+                        status = CASE WHEN status = 'withdrawn' THEN status ELSE ?2 END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE current_stage_id = ?3 AND job_id = ?4
+                    "#,
+                    params![target_id, target_stage_type, stage_id, job_id],
+                )?;
+            } else {
+                tx.execute(
+                    r#"
+                    UPDATE job_applications
+                    SET current_stage_id = ?1,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE current_stage_id = ?2 AND job_id = ?3
+                    "#,
+                    params![target_id, stage_id, job_id],
+                )?;
+            }
+
+            tx.execute(
+                "DELETE FROM pipeline_stages WHERE id = ?1 AND job_id = ?2",
+                params![stage_id, job_id],
+            )?;
+        }
+
+        // Shift remaining stages to negative temporary offsets to avoid UNIQUE(job_id, position) collisions
+        tx.execute(
+            "UPDATE pipeline_stages SET position = -position - 10000 WHERE job_id = ?1",
+            params![job_id],
+        )?;
 
         // Update or insert middle stages
         tx.execute(
@@ -541,10 +599,13 @@ impl Database {
                 trimmed.to_string()
             };
             if let Some(id) = stage.id {
-                tx.execute(
+                let affected = tx.execute(
                     "UPDATE pipeline_stages SET name = ?1, stage_type = ?2, position = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4 AND job_id = ?5",
                     params![name, stage.stage_type.to_string(), pos, id, job_id],
                 )?;
+                if affected != 1 {
+                    anyhow::bail!("Pipeline stage {} not found for job {}", id, job_id);
+                }
             } else {
                 tx.execute(
                     "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",

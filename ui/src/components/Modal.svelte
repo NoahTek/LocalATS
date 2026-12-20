@@ -1,3 +1,7 @@
+<script module lang="ts">
+  const modalStack: symbol[] = [];
+</script>
+
 <script lang="ts">
   import type { Snippet } from "svelte";
 
@@ -41,6 +45,8 @@
   }
 
   $effect(() => {
+    const modalId = Symbol("modal");
+    modalStack.push(modalId);
     const previouslyFocused = document.activeElement as HTMLElement | null;
 
     if (dialogEl && !dialogEl.contains(document.activeElement)) {
@@ -53,6 +59,8 @@
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== modalId) return;
+
       if (e.key === "Escape" && closeOnEscape) {
         e.preventDefault();
         onClose();
@@ -87,6 +95,8 @@
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      const idx = modalStack.lastIndexOf(modalId);
+      if (idx !== -1) modalStack.splice(idx, 1);
       if (previouslyFocused && typeof previouslyFocused.focus === "function") {
         previouslyFocused.focus();
       }

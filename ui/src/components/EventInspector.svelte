@@ -14,6 +14,7 @@
     UserRound,
   } from "@lucide/svelte";
   import { api, type CalendarEventItem, type CalendarEventType } from "../lib/api";
+  import { isSafeHttpUrl } from "../lib/format";
   import { buildGoogleCalendarUrl, downloadCalendarEventIcs, openExternalUrl } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
@@ -107,7 +108,7 @@
     {#if ev.location}
       <div class="mt-2 flex items-start gap-2 text-xs text-subtext-0">
         <MapPin class="mt-0.5 size-3.5 shrink-0 text-overlay-0" />
-        {#if ev.location.startsWith("http")}
+        {#if isSafeHttpUrl(ev.location)}
           <a
             href={ev.location}
             target="_blank"

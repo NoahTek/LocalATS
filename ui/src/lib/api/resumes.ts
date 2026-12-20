@@ -46,7 +46,7 @@ export const resumesApi = {
     resume: Pick<CandidateResume, "id" | "file_path" | "file_name">
   ) => {
     if (isTauri) {
-      return tauriInvoke<void>("open_resume_external", { filePath: resume.file_path });
+      return tauriInvoke<void>("open_resume_external", { resumeId: resume.id });
     }
     return fetchAndOpenOrDownload(
       () => apiFetchBlob(`/api/resumes/${resume.id}/file`),

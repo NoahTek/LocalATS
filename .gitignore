@@ -10,3 +10,5 @@ playwright-report/
 .vite/
 /testdata1
 /testdata
+/src-tauri/binaries/
+tauri-build-override.json

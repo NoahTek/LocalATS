@@ -75,13 +75,22 @@ jobs:
           fi
           echo "value=$BUNDLE_ARGS" >> "$GITHUB_OUTPUT"
 
-          CONFIG_ARG=""
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            TAG_VERSION="${REF_NAME#v}"
-            node -e 'require("fs").writeFileSync("tauri-version-override.json", JSON.stringify({ version: process.argv[1] }))' "$TAG_VERSION"
-            CONFIG_ARG="--config tauri-version-override.json"
-          fi
-          echo "config=$CONFIG_ARG" >> "$GITHUB_OUTPUT"
+          TARGET_TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }')
+          echo "target_triple=$TARGET_TRIPLE" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs = require("fs");
+            const cfg = { bundle: { externalBin: ["binaries/localats-mcp"] } };
+            if (process.argv[1] === "push") cfg.version = process.argv[2];
+            fs.writeFileSync("tauri-build-override.json", JSON.stringify(cfg, null, 2));
+          ' "$EVENT_NAME" "${REF_NAME#v}"
+          echo "config=--config tauri-build-override.json" >> "$GITHUB_OUTPUT"
+
+      - name: Build localats-mcp sidecar
+        shell: bash
+        run: |
+          cargo build -p localats-mcp --release
+          mkdir -p src-tauri/binaries
+          cp target/release/localats-mcp.exe "src-tauri/binaries/localats-mcp-${{ steps.args.outputs.target_triple }}.exe"
 
       - name: Build & sign Tauri app
         shell: bash
@@ -100,6 +109,7 @@ jobs:
             target/release/bundle/nsis/*.exe.sig
             target/release/bundle/msi/*.msi
             target/release/bundle/msi/*.msi.sig
+            src-tauri/binaries/localats-mcp-*.exe
 
   build-linux:
     if: (github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target)
@@ -149,13 +159,22 @@ jobs:
             echo "value=--bundles deb,rpm,appimage" >> "$GITHUB_OUTPUT"
           fi
 
-          CONFIG_ARG=""
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            TAG_VERSION="${REF_NAME#v}"
-            node -e 'require("fs").writeFileSync("tauri-version-override.json", JSON.stringify({ version: process.argv[1] }))' "$TAG_VERSION"
-            CONFIG_ARG="--config tauri-version-override.json"
-          fi
-          echo "config=$CONFIG_ARG" >> "$GITHUB_OUTPUT"
+          TARGET_TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }')
+          echo "target_triple=$TARGET_TRIPLE" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs = require("fs");
+            const cfg = { bundle: { externalBin: ["binaries/localats-mcp"] } };
+            if (process.argv[1] === "push") cfg.version = process.argv[2];
+            fs.writeFileSync("tauri-build-override.json", JSON.stringify(cfg, null, 2));
+          ' "$EVENT_NAME" "${REF_NAME#v}"
+          echo "config=--config tauri-build-override.json" >> "$GITHUB_OUTPUT"
+
+      - name: Build localats-mcp sidecar
+        shell: bash
+        run: |
+          cargo build -p localats-mcp --release
+          mkdir -p src-tauri/binaries
+          cp target/release/localats-mcp "src-tauri/binaries/localats-mcp-${{ steps.args.outputs.target_triple }}"
 
       - name: Build & sign Tauri app
         shell: bash
@@ -176,6 +195,7 @@ jobs:
             target/release/bundle/rpm/*.rpm.sig
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/appimage/*.AppImage.sig
+            src-tauri/binaries/localats-mcp-*
 
   create-release:
     needs: [build-windows, build-linux]
@@ -293,7 +313,7 @@ jobs:
             fi
           fi
 
-          mapfile -t ASSETS < <(find dist-artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.sig" \))
+          mapfile -t ASSETS < <(find dist-artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.sig" -o -name "localats-mcp-*" \))
           if [[ ${#ASSETS[@]} -eq 0 ]]; then
             echo "::error::No release assets found in dist-artifacts"
             exit 1
@@ -357,10 +377,15 @@ jobs:
             manifest.pub_date = new Date().toISOString();
 
             function addPlatform(key, ext) {
-              const bin = files.find((f) => f.endsWith(ext) && !f.endsWith(`${ext}.sig`));
+              const bin = files.find(
+                (f) =>
+                  f.endsWith(ext) &&
+                  !f.endsWith(`${ext}.sig`) &&
+                  !path.basename(f).startsWith("localats-mcp-") &&
+                  files.includes(`${f}.sig`)
+              );
               if (!bin) return false;
-              const sig = files.find((f) => f === `${bin}.sig`);
-              if (!sig) return false;
+              const sig = `${bin}.sig`;
               const assetName = path.basename(bin);
               manifest.platforms[key] = {
                 signature: fs.readFileSync(sig, "utf8").trim(),

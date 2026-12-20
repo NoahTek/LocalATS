@@ -8,11 +8,12 @@ LocalATS runs natively as a desktop app (Tauri v2) or as a single-binary local w
 
 - **Ultra-low footprint**: Designed for < 100 MB RAM and smooth performance on 8 GB Windows 11 and Linux machines.
 - **Local-first storage**: All candidate data, notes, and extracted resume text live locally in SQLite (`FTS5` + `JSON1`).
-- **Pipeline & Inspector**: Track submissions across job stages, jump directly to candidates or stages, and use a resizable/maximizable candidate inspector.
+- **Pipeline & Inspector**: Track submissions across job stages with searchable candidate submission and optional ratings, jump directly to candidates or stages, and use a resizable/maximizable candidate inspector.
 - **Fast Search**: SQLite FTS5 candidate search with boolean operator support, global quick-jump search, and talent pool filtering.
-- **Resume Parsing**: Automatic text extraction for `.pdf`, `.docx`, and legacy `.doc` resumes.
+- **Resume Parsing & Attachments**: Automatic text extraction for `.pdf`, `.docx`, and legacy `.doc` resumes (with optional OCR engine selection), plus job description file attachments.
 - **Tags, Sources & CSV Export**: Normalized candidate tags, customizable candidate sources, and CSV export from the talent pool.
 - **Notes & Calendar**: Pinned and submission-tagged candidate notes, plus built-in calendar event scheduling and calendar view.
+- **Desktop & Web Auth**: Persistent window state in the Tauri desktop app, and bearer-token authentication (with an in-app auth modal) for non-loopback `localats-server` deployments.
 
 ## Installation
 
@@ -30,6 +31,17 @@ pnpm server:build
 ./target/release/localats-server
 ```
 
+### Configuration (Environment Variables)
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `LOCALATS_BIND` | Address and port for `localats-server` | `127.0.0.1:3000` |
+| `LOCALATS_TOKEN` | Bearer token required when binding to a non-loopback address (prompted via the web UI auth modal) | Unset |
+| `LOCALATS_ALLOW_INSECURE_BIND` | Set to `1` to allow unauthenticated non-loopback binding | Unset |
+| `LOCALATS_DATA_DIR` | Custom directory for the SQLite database and stored attachments | OS local data dir + `LocalATS` |
+| `LOCALATS_SEED` | Seed demo data on an empty database (`1`, `true`, `yes` to enable; any other value disables) | `true` |
+| `LOCALATS_OCR_ENGINE` | Default OCR engine for resume extraction when not overridden in app settings (e.g. `indra-ocr`, `off`) | `ocria-nano` |
+
 ## Tech Stack
 
 - **Core & Server**: Rust, `rusqlite` (bundled SQLite with FTS5), `axum`, `tokio`
@@ -46,7 +58,7 @@ pnpm server:build
 
 ## MCP Server
 
-LocalATS includes a standalone MCP server (`localats-mcp`) supporting `stdio` and Streamable HTTP (`/mcp`) transports, `--read-only` mode, `localats://*` resources, and recruiter workflow prompts. See [docs/mcp-usage.md](docs/mcp-usage.md) for build instructions, CLI flags, environment variables, and client configurations (Claude Desktop, Cursor, T3 Code / Claude Code).
+LocalATS includes a standalone MCP server (`localats-mcp`) supporting `stdio` and Streamable HTTP (`/mcp`) transports, `--read-only` mode, `localats://*` resources, and recruiter workflow prompts. Release builds bundle `localats-mcp` as a sidecar alongside the desktop installers and also publish standalone binaries on GitHub Releases. See [docs/mcp-usage.md](docs/mcp-usage.md) for build instructions, CLI flags, environment variables, and client configurations (Claude Desktop, Cursor, T3 Code / Claude Code).
 
 ## Development
 
@@ -68,9 +80,14 @@ pnpm dev
 pnpm server:dev
 pnpm ui:dev
 
-# Type-check / lint frontend and run Rust tests
+# Type-check / lint frontend and run unit/E2E tests
 pnpm ui:check
-cargo test
+pnpm ui:test
+pnpm ui:e2e
+
+# Build UI assets first when running workspace tests (localats-server embeds ui/dist)
+pnpm ui:build
+cargo test --workspace
 ```
 
 ### Building

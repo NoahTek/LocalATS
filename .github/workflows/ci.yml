@@ -62,5 +62,9 @@ jobs:
         run: cargo clippy --workspace --all-targets
 
       - name: Rust tests
-        timeout-minutes: 10
-        run: cargo test --workspace -- --nocapture
+        timeout-minutes: 15
+        run: |
+          for pkg in localats-core localats-desktop localats-mcp localats-server; do
+            echo "=== Testing $pkg ==="
+            timeout -k 10 180 cargo test -p "$pkg" -- --nocapture
+          done

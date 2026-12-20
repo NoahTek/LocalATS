@@ -62,4 +62,5 @@ jobs:
         run: cargo clippy --workspace --all-targets
 
       - name: Rust tests
-        run: cargo test --workspace
+        timeout-minutes: 10
+        run: cargo test --workspace -- --nocapture

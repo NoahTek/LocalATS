@@ -115,9 +115,17 @@ pub(super) fn run_command_with_timeout(
         if now >= deadline {
             #[cfg(unix)]
             {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &format!("-{}", child.id())])
-                    .status();
+                extern "C" {
+                    fn getpgid(pid: i32) -> i32;
+                    fn kill(pid: i32, sig: i32) -> i32;
+                }
+                if let Ok(child_pid) = i32::try_from(child.id()) {
+                    // Only signal the process group when the child is its own group leader.
+                    let pgid = unsafe { getpgid(child_pid) };
+                    if pgid == child_pid && pgid > 1 {
+                        unsafe { kill(-pgid, 9) };
+                    }
+                }
                 let _ = child.kill();
             }
             #[cfg(not(unix))]

@@ -13,8 +13,8 @@
     "windows": [
       {
         "title": "LocalATS",
-        "width": 1360,
-        "height": 840,
+        "width": 1024,
+        "height": 680,
         "minWidth": 640,
         "minHeight": 640,
         "dragDropEnabled": false

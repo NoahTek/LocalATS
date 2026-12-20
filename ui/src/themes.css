@@ -6,14 +6,6 @@
   color-scheme: light;
 }
 
-:root[data-mode="dark"] select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a6adc8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-}
-
-:root[data-mode="light"] select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235c6a72' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-}
-
 /* Everforest */
 :root[data-theme="everforest"][data-mode="dark"] {
   --color-crust: #232a2e;
@@ -31,6 +23,7 @@
   --color-sky: #83c092;
   --color-green: #a7c080;
   --color-yellow: #dbbc7f;
+  --color-amber: #e5a957;
   --color-peach: #e69875;
   --color-mauve: #d699b6;
   --color-red: #e67e80;
@@ -53,6 +46,7 @@
   --color-sky: #35a77c;
   --color-green: #728500;
   --color-yellow: #b87f00;
+  --color-amber: #c66f09;
   --color-peach: #d45b12;
   --color-mauve: #b84a94;
   --color-red: #d93f3c;
@@ -76,6 +70,7 @@
   --color-sky: #8ec07c;
   --color-green: #b8bb26;
   --color-yellow: #fabd2f;
+  --color-amber: #f59e0b;
   --color-peach: #fe8019;
   --color-mauve: #d3869b;
   --color-red: #fb4934;
@@ -98,6 +93,7 @@
   --color-sky: #427b58;
   --color-green: #79740e;
   --color-yellow: #b57614;
+  --color-amber: #b45309;
   --color-peach: #af3a03;
   --color-mauve: #8f3f71;
   --color-red: #9d0006;
@@ -121,6 +117,7 @@
   --color-sky: #89dceb;
   --color-green: #a6e3a1;
   --color-yellow: #f9e2af;
+  --color-amber: #f5c26b;
   --color-peach: #fab387;
   --color-mauve: #cba6f7;
   --color-red: #f38ba8;
@@ -143,6 +140,7 @@
   --color-sky: #0486bd;
   --color-green: #388e25;
   --color-yellow: #c47a0e;
+  --color-amber: #d16609;
   --color-peach: #dc5205;
   --color-mauve: #8839ef;
   --color-red: #d20f39;
@@ -166,6 +164,7 @@
   --color-sky: #79b8c7;
   --color-green: #6db5a0;
   --color-yellow: #f6c177;
+  --color-amber: #f0ad5e;
   --color-peach: #ea9a97;
   --color-mauve: #c4a7e7;
   --color-red: #eb6f92;
@@ -188,6 +187,7 @@
   --color-sky: #46838e;
   --color-green: #387a68;
   --color-yellow: #c87f19;
+  --color-amber: #b86714;
   --color-peach: #c25c57;
   --color-mauve: #836ba0;
   --color-red: #b44b68;
@@ -211,6 +211,7 @@
   --color-sky: #7dcfff;
   --color-green: #9ece6a;
   --color-yellow: #e0af68;
+  --color-amber: #f0a756;
   --color-peach: #ff9e64;
   --color-mauve: #bb9af7;
   --color-red: #f7768e;
@@ -233,6 +234,7 @@
   --color-sky: #007197;
   --color-green: #4d702a;
   --color-yellow: #8c6626;
+  --color-amber: #a35e12;
   --color-peach: #b15c00;
   --color-mauve: #7847bd;
   --color-red: #d92659;
@@ -256,6 +258,7 @@
   --color-sky: #8fbcbb;
   --color-green: #a3be8c;
   --color-yellow: #ebcb8b;
+  --color-amber: #dfa96e;
   --color-peach: #d08770;
   --color-mauve: #b48ead;
   --color-red: #bf616a;
@@ -278,6 +281,7 @@
   --color-sky: #2b7a78;
   --color-green: #4d7c43;
   --color-yellow: #9a6b16;
+  --color-amber: #a85c1b;
   --color-peach: #b55132;
   --color-mauve: #7d5478;
   --color-red: #a83c47;
@@ -301,6 +305,7 @@
   --color-sky: #8be9fd;
   --color-green: #50fa7b;
   --color-yellow: #f1fa8c;
+  --color-amber: #f7c768;
   --color-peach: #ffb86c;
   --color-mauve: #ff79c6;
   --color-red: #ff5555;
@@ -323,6 +328,7 @@
   --color-sky: #0e7490;
   --color-green: #1b8a44;
   --color-yellow: #9c6d0a;
+  --color-amber: #b05e0e;
   --color-peach: #c25115;
   --color-mauve: #b8297a;
   --color-red: #c92a2a;
@@ -430,6 +436,7 @@
   --color-sky: #91d7e3;
   --color-green: #a6da95;
   --color-yellow: #eed49f;
+  --color-amber: #f2be8f;
   --color-peach: #f5a97f;
   --color-mauve: #c6a0f6;
   --color-red: #ed8796;
@@ -452,6 +459,7 @@
   --color-sky: #99d1db;
   --color-green: #a6d189;
   --color-yellow: #e5c890;
+  --color-amber: #eab383;
   --color-peach: #ef9f76;
   --color-mauve: #ca9ee6;
   --color-red: #e78284;
@@ -475,6 +483,7 @@
   --color-sky: #3e8fb0;
   --color-green: #6db5a0;
   --color-yellow: #f6c177;
+  --color-amber: #f0ad5e;
   --color-peach: #ea9a97;
   --color-mauve: #c4a7e7;
   --color-red: #eb6f92;

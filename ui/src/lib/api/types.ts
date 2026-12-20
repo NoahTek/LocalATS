@@ -85,8 +85,6 @@ export interface UpdateJob {
   save_fee_as_client_default?: boolean | null;
   status?: JobStatus | null;
   description?: string | null;
-  pipeline_stages?: PipelineStageTemplate[] | null;
-  save_as_client_default?: boolean | null;
 }
 
 export interface PipelineStage {
@@ -209,10 +207,11 @@ export interface NewCandidateProfile {
   source?: string | null;
   tags?: string | null;
   notes?: string | null;
-  status?: string | null;
 }
 
-export type UpdateCandidateProfile = NewCandidateProfile;
+export interface UpdateCandidateProfile extends NewCandidateProfile {
+  status?: string | null;
+}
 
 export interface CandidateBoardCard {
   application_id: number;
@@ -258,7 +257,7 @@ export interface ClientNote {
   id: number;
   client_id: number;
   content: string;
-  pinned?: boolean;
+  pinned: boolean;
   created_at: string;
 }
 
@@ -266,7 +265,7 @@ export interface JobNote {
   id: number;
   job_id: number;
   content: string;
-  pinned?: boolean;
+  pinned: boolean;
   created_at: string;
 }
 
@@ -287,7 +286,7 @@ export interface CandidateResume {
   file_path: string;
   file_size: number | null;
   raw_text: string | null;
-  parse_method?: string;
+  parse_method: string;
   uploaded_at: string;
 }
 
@@ -332,11 +331,6 @@ export interface CandidateDetails {
 export interface IngestedResumeItem {
   profile: CandidateProfile;
   resume: CandidateResume;
-}
-
-export interface IngestBatchResult {
-  ingested: IngestedResumeItem[];
-  errors: string[];
 }
 
 export interface ResumePreviewItem {
@@ -489,6 +483,6 @@ export interface EventNote {
   id: number;
   calendar_event_id: number;
   content: string;
-  pinned?: boolean;
+  pinned: boolean;
   created_at: string;
 }

@@ -9,7 +9,7 @@
 
 ### 1.1 Workspace & Crate Layout
 
-The Cargo workspace in [Cargo.toml](/home/manu/Projects/LocalATS-mcp/Cargo.toml) currently defines three members (`crates/core`, `crates/server`, `src-tauri`) with `resolver = "2"`. We will add a fourth workspace member, `crates/mcp` (package name `localats-mcp`), structured as a **library + binary** crate:
+The Cargo workspace in [Cargo.toml](../Cargo.toml) currently defines three members (`crates/core`, `crates/server`, `src-tauri`) with `resolver = "2"`. We will add a fourth workspace member, `crates/mcp` (package name `localats-mcp`), structured as a **library + binary** crate:
 
 ```text
 Cargo.toml                  # members = ["crates/core", "crates/server", "crates/mcp", "src-tauri"]
@@ -24,7 +24,7 @@ crates/
         ├── dto.rs          # Decoupled LLM-facing request/response DTOs (serde + schemars)
         ├── error.rs        # AtsError / anyhow / JoinError -> MCP error mapping
         ├── server.rs       # rmcp ServerHandler implementation, read-only guard, annotations
-        ├── security.rs     # Streamable HTTP Host/Origin loopback + Bearer token middleware
+        ├── transport.rs    # Streamable HTTP Host/Origin loopback + Bearer token middleware
         └── tools/          # Domain-grouped MCP tool handlers (sub-phase 1B)
 ```
 
@@ -33,7 +33,7 @@ crates/
 
 #### Decision: `crates/mcp` Owns Both `stdio` and Optional Streamable HTTP (with Library Seam for `crates/server`)
 - **Primary ownership (`crates/mcp`):** `localats-mcp` owns both the primary `stdio` transport (for local MCP clients) and the optional standalone Streamable HTTP transport (`--transport http --bind 127.0.0.1:<port>`).
-- **Relation to `crates/server`:** `crates/server` ([crates/server/src/lib.rs](/home/manu/Projects/LocalATS-mcp/crates/server/src/lib.rs)) will **not** mount `/mcp` by default in Phase 1. Keeping `localats-server` focused on `/api/*` + the embedded `ui/dist` SPA avoids pulling `rmcp` and SSE session dependencies into the web UI server binary and keeps startup/CLI flags cleanly separated.
+- **Relation to `crates/server`:** `crates/server` ([crates/server/src/lib.rs](../crates/server/src/lib.rs)) will **not** mount `/mcp` by default in Phase 1. Keeping `localats-server` focused on `/api/*` + the embedded `ui/dist` SPA avoids pulling `rmcp` and SSE session dependencies into the web UI server binary and keeps startup/CLI flags cleanly separated.
 - **Future composability:** Because `crates/mcp` exposes a library (`lib.rs`) with an Axum-compatible Streamable HTTP router builder (e.g., `build_http_router(mcp_state)`), `crates/server` can optionally mount `/mcp` behind `common::security_guard` later via an opt-in Cargo feature (`mcp`) without duplicating any tool or schema code.
 
 ---
@@ -78,8 +78,8 @@ Required safeguards:
 
 #### Optional Transport: Streamable HTTP
 - Invoked with `--transport http --bind 127.0.0.1:3001` (also configurable via `LOCALATS_MCP_TRANSPORT` and `LOCALATS_BIND`, defaulting bind to `127.0.0.1:3001`).
-- Serves `rmcp`'s `StreamableHttpService` at `/mcp` (plus `GET /health` returning `{"status":"ok"}`) using Axum with graceful shutdown on `SIGINT`/`SIGTERM` (matching [crates/server/src/main.rs](/home/manu/Projects/LocalATS-mcp/crates/server/src/main.rs)).
-- **Security model (aligned with [crates/server/src/common.rs](/home/manu/Projects/LocalATS-mcp/crates/server/src/common.rs)):**
+- Serves `rmcp`'s `StreamableHttpService` at `/mcp` (plus `GET /health` returning `{"status":"ok"}`) using Axum with graceful shutdown on `SIGINT`/`SIGTERM` (matching [crates/server/src/main.rs](../crates/server/src/main.rs)).
+- **Security model (aligned with [crates/server/src/common.rs](../crates/server/src/common.rs)):**
   - **Loopback enforcement (`loopback_only = addr.ip().is_loopback()`):** When bound to a loopback IP (`127.0.0.1`, `::1`), `security_guard` rejects requests whose `Host` header is not loopback (`localhost`, `127.0.0.1`, `::1`) with `403 Forbidden` (DNS-rebinding protection), and rejects mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) carrying a non-loopback `Origin` header with `403 Forbidden` (CSRF protection).
   - **Bearer token auth (`--token` / `LOCALATS_TOKEN`):** When configured, all non-`OPTIONS` requests to `/mcp` must present `Authorization: Bearer <token>`, verified using constant-time byte comparison (`401 Unauthorized` otherwise).
   - **Non-loopback bind policy:** If `--bind` specifies a non-loopback IP without `LOCALATS_TOKEN` / `--token`, emit a prominent warning to `stderr` (or fail fast unless `--allow-insecure-bind` is explicitly passed) so an unauthenticated ATS MCP server is never silently exposed on a LAN/WAN interface.
@@ -91,13 +91,13 @@ Required safeguards:
 `localats-mcp` shares the same SQLite database (`local_ats.db`) as the Tauri desktop app (`src-tauri`) and the browser server (`localats-server`).
 
 #### Database Opening & Path Resolution
-- **Default:** `Database::open_default()` resolves `LOCALATS_DATA_DIR` (via `get_app_data_dir()` in [crates/core/src/lib.rs](/home/manu/Projects/LocalATS-mcp/crates/core/src/lib.rs)), falling back to the OS local data directory + `LocalATS/local_ats.db`.
+- **Default:** `Database::open_default()` resolves `LOCALATS_DATA_DIR` (via `get_app_data_dir()` in [crates/core/src/lib.rs](../crates/core/src/lib.rs)), falling back to the OS local data directory + `LocalATS/local_ats.db`.
 - **CLI overrides:**
   - `--data-dir <PATH>`: Sets/overrides the data directory (aligning both `local_ats.db` and resume storage/staging paths under that directory).
   - `--db-path <PATH>`: Opens a specific SQLite file via `Database::open(path)` (useful for testing, staging, or pointing at an isolated DB). Note: if `--db-path` is given without `--data-dir`, resume file operations still use `get_app_data_dir()` unless `--data-dir` is also supplied.
 
 #### WAL Concurrency Characteristics
-In [crates/core/src/db/mod.rs](/home/manu/Projects/LocalATS-mcp/crates/core/src/db/mod.rs), `Database::open()` configures:
+In [crates/core/src/db/mod.rs](../crates/core/src/db/mod.rs), `Database::open()` configures:
 - Separate `writer: Arc<Mutex<Connection>>` and `reader: Arc<Mutex<Connection>>` (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`, `PRAGMA query_only = ON`).
 - `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, `PRAGMA synchronous = NORMAL`.
 - `busy_timeout(Duration::from_secs(5))` on both connections.
@@ -108,7 +108,7 @@ Operational implications when running `localats-mcp` alongside `src-tauri` or `l
 - **Long operations** (e.g., `ingest_resumes` PDF/OCR extraction) should perform CPU-heavy file parsing *before* acquiring the DB write lock (already how `localats-core` stages/parses before DB commit) to keep write lock hold times minimal.
 
 #### Async Offloading (`spawn_blocking`)
-Because `Database` wraps `std::sync::Mutex<rusqlite::Connection>` and performs synchronous SQLite/filesystem I/O, **no `Database` or `ats::*` call may execute directly on a Tokio async worker thread**. Mirroring [crates/server/src/common.rs](/home/manu/Projects/LocalATS-mcp/crates/server/src/common.rs):
+Because `Database` wraps `std::sync::Mutex<rusqlite::Connection>` and performs synchronous SQLite/filesystem I/O, **no `Database` or `ats::*` call may execute directly on a Tokio async worker thread**. Mirroring [crates/server/src/common.rs](../crates/server/src/common.rs):
 
 ```rust
 pub(crate) async fn run_blocking<F, T>(db: &Database, f: F) -> Result<T, McpAppError>
@@ -146,7 +146,7 @@ Every tool in `crates/mcp` declares accurate MCP `ToolAnnotations` metadata so h
 - **`openWorldHint`**: `false` for all tools (operations are strictly scoped to the local SQLite database and local workspace/data files).
 
 #### 3. Explicit `confirm: true` Guardrail for Cascading Deletes
-Inspecting [crates/core/src/db/schema.sql](/home/manu/Projects/LocalATS-mcp/crates/core/src/db/schema.sql), three top-level deletes trigger broad `ON DELETE CASCADE` (and filesystem) deletions:
+Inspecting [crates/core/src/db/schema.sql](../crates/core/src/db/schema.sql), three top-level deletes trigger broad `ON DELETE CASCADE` (and filesystem) deletions:
 - `delete_client`: cascades to all `jobs`, `pipeline_stages`, `job_applications`, `client_notes`, `job_notes`, and `calendar_events` for that client.
 - `delete_job`: cascades to all `pipeline_stages`, `job_applications`, `job_notes`, and `calendar_events` for that job.
 - `delete_candidate`: cascades to `job_applications`, `candidate_resumes` (plus deletes stored resume files from disk via `resume::delete_stored_resume_files`), `candidate_notes`, `candidate_tags`, `calendar_events`, and `candidate_search_fts`.
@@ -169,7 +169,7 @@ Guardrail rule:
 | Read-only policy violation (`--read-only`) | Policy Refusal | `ErrorData::invalid_request` or `CallToolResult::error` stating server is in read-only mode | `ErrorData::invalid_request` (`-32600`) |
 | `AtsError::Internal(msg)` / `JoinError` / unexpected SQLite I/O failure | Internal Error | Log full cause to `stderr`; return sanitized `ErrorData::internal_error` (`-32603`) or `isError: true` without leaking sensitive paths | `ErrorData::internal_error` (`-32603`) |
 
-> **Note:** As part of implementation, legacy `Database::*` / `ats::*` errors mapped via `String` or `anyhow::Error` will pass through a shared classifier (similar to `map_ats_err` in [crates/server/src/common.rs](/home/manu/Projects/LocalATS-mcp/crates/server/src/common.rs), expanded to recognize SQLite `UNIQUE` / `FOREIGN KEY` / `CHECK` errors as `Validation` rather than `Internal`).
+> **Note:** As part of implementation, legacy `Database::*` / `ats::*` errors mapped via `String` or `anyhow::Error` will pass through a shared classifier (similar to `map_ats_err` in [crates/server/src/common.rs](../crates/server/src/common.rs), expanded to recognize SQLite `UNIQUE` / `FOREIGN KEY` / `CHECK` errors as `Validation` rather than `Internal`).
 
 ---
 
@@ -896,6 +896,6 @@ To make `crates/core/src/services/ats.rs` the **single source of truth** shared 
      - `ats::get_ocr_engine(db)` and `ats::set_ocr_engine(db, engine)` (validate strictly against `"ocria-nano" | "tesseract" | "indra-ocr" | "off"` rather than `OcrEngine::from_str_lossy` silently falling back to `OcriaNano`).
 
 4. **Referential Integrity & Existence Checks to Tighten in `crates/core/src/db/`:**
-   - **`move_candidate_stage` ([applications.rs](/home/manu/Projects/LocalATS-mcp/crates/core/src/db/candidates/applications.rs)):** Verify `pipeline_stages.job_id == job_applications.job_id` before moving an application so a stage ID from another job cannot corrupt the board.
-   - **`submit_candidate_to_job` ([applications.rs](/home/manu/Projects/LocalATS-mcp/crates/core/src/db/candidates/applications.rs)):** When `current_stage_id` is explicitly provided, verify that stage belongs to `app.job_id`.
+   - **`move_candidate_stage` ([applications.rs](../crates/core/src/db/candidates/applications.rs)):** Verify `pipeline_stages.job_id == job_applications.job_id` before moving an application so a stage ID from another job cannot corrupt the board.
+   - **`submit_candidate_to_job` ([applications.rs](../crates/core/src/db/candidates/applications.rs)):** When `current_stage_id` is explicitly provided, verify that stage belongs to `app.job_id`.
    - **`delete_client`, `delete_job`, `delete_candidate`, `delete_job_application`, `delete_candidate_resume`:** Ensure `AtsError::NotFound` is returned uniformly when the target ID does not exist.

@@ -198,6 +198,7 @@
             type="button"
             onclick={() => tab.open()}
             title={tab.label}
+            aria-label={tab.label}
             class={`flex w-full shrink-0 cursor-pointer items-center justify-center rounded py-1 transition ${
               tab.active
                 ? "font-semibold text-blue"

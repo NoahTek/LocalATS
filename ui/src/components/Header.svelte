@@ -15,21 +15,27 @@
   let activeIndex = $state(0);
   let candidateResults = $state<CandidateProfile[]>([]);
   let allJobs = $state<Job[]>([]);
-  let jobsLoaded = $state(false);
+  let hasFetchedJobs = $state(false);
   let loadingCandidates = $state(false);
   let inputEl: HTMLInputElement | null = null;
   let containerEl: HTMLDivElement | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let requestSeq = 0;
+  let jobsRequestSeq = 0;
 
-  async function ensureJobsLoaded() {
-    if (jobsLoaded) return;
+  async function refreshQuickJumpJobs() {
+    const seq = ++jobsRequestSeq;
     try {
-      allJobs = await api.listJobs(null);
-      jobsLoaded = true;
+      const jobs = await api.listJobs(null);
+      if (seq === jobsRequestSeq) {
+        allJobs = jobs;
+        hasFetchedJobs = true;
+      }
     } catch {
-      // Fall back to currently loaded client jobs if global fetch fails
-      allJobs = ats.jobs;
+      if (seq === jobsRequestSeq && !hasFetchedJobs) {
+        // Fall back to currently loaded client jobs if initial global fetch fails
+        allJobs = ats.jobs;
+      }
     }
   }
 
@@ -46,7 +52,7 @@
     }
 
     isOpen = true;
-    void ensureJobsLoaded();
+    void refreshQuickJumpJobs();
 
     if (searchTimer) clearTimeout(searchTimer);
     const seq = ++requestSeq;
@@ -72,7 +78,7 @@
   const matchedJobs = $derived.by(() => {
     const q = quickQuery.trim().toLowerCase();
     if (!q) return [] as Job[];
-    const source = jobsLoaded ? allJobs : ats.jobs;
+    const source = hasFetchedJobs ? allJobs : ats.jobs;
     return source
       .filter(
         (j) =>
@@ -175,7 +181,7 @@
         e.preventDefault();
         inputEl?.focus();
         inputEl?.select();
-        void ensureJobsLoaded();
+        void refreshQuickJumpJobs();
         if (quickQuery.trim()) isOpen = true;
       }
     };
@@ -218,8 +224,9 @@
       type="text"
       value={quickQuery}
       placeholder="Quick jump to candidates, jobs, clients... (Ctrl+K)"
+      aria-label="Quick jump search"
       onfocus={() => {
-        void ensureJobsLoaded();
+        void refreshQuickJumpJobs();
         if (quickQuery.trim()) isOpen = true;
       }}
       oninput={(e) => handleInput((e.currentTarget as HTMLInputElement).value)}

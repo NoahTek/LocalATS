@@ -207,6 +207,17 @@ impl Database {
         } else {
             Some(names.join(", "))
         };
+        let prev_csv: Option<String> = conn
+            .query_row(
+                "SELECT tags FROM candidate_profiles WHERE id = ?1",
+                params![candidate_id],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+        if prev_csv == csv {
+            return Ok(());
+        }
         conn.execute(
             "UPDATE candidate_profiles SET tags = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![csv, candidate_id],

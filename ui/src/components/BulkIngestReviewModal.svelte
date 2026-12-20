@@ -29,6 +29,8 @@
 
   $effect(() => {
     if (!ats.reviewModal) return;
+    source = "bulk_sourcing";
+    customSource = "";
     selectedClientId = "all";
     selectedJobId = "";
     void loadJobs("all");
@@ -129,17 +131,19 @@
     committing = true;
     try {
       const targetJob = selectedJobId ? Number(selectedJobId) : null;
-      let resolvedSource = source;
-      if (source === "__custom__") {
-        const trimmed = customSource.trim();
-        if (trimmed) {
-          const created = await ats.createSource(trimmed);
-          resolvedSource = created ? created.key : trimmed;
-        } else {
-          resolvedSource = "bulk_sourcing";
+      const customLabel = source === "__custom__" ? customSource.trim() : "";
+      const resolvedSource =
+        source === "__custom__" ? customLabel || "bulk_sourcing" : source;
+      await ats.commitReviewedIngest(toCommit, resolvedSource, targetJob);
+      if (customLabel && !ats.reviewModal) {
+        const lower = customLabel.toLowerCase();
+        const exists = ats.sources.some(
+          (s) => s.label.toLowerCase() === lower || s.key.toLowerCase() === lower
+        );
+        if (!exists) {
+          await ats.createSource(customLabel);
         }
       }
-      await ats.commitReviewedIngest(toCommit, resolvedSource, targetJob);
     } finally {
       committing = false;
     }

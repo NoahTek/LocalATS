@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::common::{
     acquire_heavy_work_permit, map_ats_err, map_db_err, run_blocking, run_heavy_blocking,
-    serve_file_response, ApiError, ServerState,
+    serve_managed_file, ApiError, ServerState, TempDirGuard,
 };
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
@@ -143,34 +143,6 @@ fn has_allowed_upload_extension(name: &str) -> bool {
         .unwrap_or_default();
     ALLOWED_UPLOAD_EXTENSIONS.contains(&ext.as_str())
 }
-struct StagingDirGuard {
-    path: Option<PathBuf>,
-}
-
-impl StagingDirGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn disarm(&mut self) -> PathBuf {
-        self.path.take().expect("staging dir already disarmed")
-    }
-}
-
-impl Drop for StagingDirGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn_blocking(move || {
-                    let _ = std::fs::remove_dir_all(path);
-                });
-            } else {
-                let _ = std::fs::remove_dir_all(path);
-            }
-        }
-    }
-}
-
 async fn stage_multipart_uploads(
     mut multipart: Multipart,
 ) -> Result<(PathBuf, Vec<String>), ApiError> {
@@ -180,7 +152,7 @@ async fn stage_multipart_uploads(
     tokio::fs::create_dir_all(&batch_dir)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to create staging dir: {e}")))?;
-    let mut guard = StagingDirGuard::new(batch_dir.clone());
+    let mut guard = TempDirGuard::new(batch_dir.clone());
 
     let mut staged_paths = Vec::new();
     let mut index = 0usize;
@@ -216,7 +188,7 @@ async fn stage_multipart_uploads(
             .await
             .map_err(|e| ApiError::bad_request(format!("Upload stream error: {e}")))?
         {
-            written += chunk.len();
+            written = written.saturating_add(chunk.len());
             if written > MAX_UPLOAD_FILE_BYTES {
                 return Err(ApiError::bad_request(format!(
                     "{safe_name} exceeds the 25 MB per-file limit"
@@ -269,7 +241,7 @@ pub(crate) async fn preview_ingest_resumes_multipart(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || {
         let out = resume::preview_resume_files(&db, &staged_paths);
-        if has_zip && out.items.is_empty() {
+        if out.items.is_empty() {
             let _ = std::fs::remove_dir_all(&batch_dir);
         } else if has_zip {
             // ZIP entries are extracted into their own staging UUID directories, so raw ZIPs can be removed immediately.
@@ -321,6 +293,7 @@ fn content_disposition_for_resume(file_name: &str) -> (&'static str, &'static st
             "attachment",
         ),
         "doc" => ("application/msword", "attachment"),
+        "rtf" => ("application/rtf", "attachment"),
         _ => ("application/octet-stream", "attachment"),
     }
 }
@@ -336,23 +309,17 @@ pub(crate) async fn serve_resume_file(
     .ok_or_else(|| ApiError::not_found(format!("Resume #{resume_id} not found")))?;
 
     let raw_path = PathBuf::from(&record.file_path);
-    let canonical_path = tokio::task::spawn_blocking(move || {
-        let storage_dir = resume::get_resume_storage_dir()
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        let canonical_storage = std::fs::canonicalize(&storage_dir)
-            .map_err(|_| ApiError::not_found("Resume file is missing from disk"))?;
-        let canonical_file = std::fs::canonicalize(&raw_path)
-            .map_err(|_| ApiError::not_found("Resume file is missing from disk"))?;
-        if !canonical_file.starts_with(&canonical_storage) {
-            return Err(ApiError::forbidden("Resume file path is outside storage directory"));
-        }
-        Ok::<PathBuf, ApiError>(canonical_file)
-    })
-    .await
-    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
-
     let (content_type, disposition_type) = content_disposition_for_resume(&record.file_name);
-    let safe_name = sanitize_filename(&record.file_name, "resume.pdf", false).replace('"', "");
+    let safe_name = sanitize_filename(&record.file_name, "resume.pdf", false);
 
-    serve_file_response(&canonical_path, content_type, disposition_type, &safe_name).await
+    serve_managed_file(
+        raw_path,
+        resume::get_resume_storage_dir,
+        "Resume file is missing from disk",
+        "Resume file path is outside storage directory",
+        content_type,
+        disposition_type,
+        &safe_name,
+    )
+    .await
 }

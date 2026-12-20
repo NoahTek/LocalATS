@@ -47,20 +47,27 @@ async fn main() -> anyhow::Result<()> {
     let db = Database::open_default()?;
     run_startup_maintenance(&db)?;
 
-    tokio::spawn(async move {
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let cleanup_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(STAGING_CLEANUP_INTERVAL);
         // First tick fires immediately; skip it because startup maintenance just ran cleanup.
         interval.tick().await;
         loop {
-            interval.tick().await;
-            let _ = tokio::task::spawn_blocking(|| {
-                cleanup_stale_staging_dirs(STAGING_CLEANUP_INTERVAL);
-                localats_core::services::files::cleanup_stale_dirs(
-                    &localats_core::get_app_data_dir().join("tmp"),
-                    STAGING_CLEANUP_INTERVAL,
-                );
-            })
-            .await;
+            tokio::select! {
+                _ = interval.tick() => {
+                    let _ = tokio::task::spawn_blocking(|| {
+                        cleanup_stale_staging_dirs(STAGING_CLEANUP_INTERVAL);
+                        localats_core::services::files::cleanup_stale_dirs(
+                            &localats_core::get_app_data_dir().join("tmp"),
+                            STAGING_CLEANUP_INTERVAL,
+                        );
+                    })
+                    .await;
+                }
+                _ = shutdown_rx.changed() => {
+                    break;
+                }
+            }
         }
     });
 
@@ -75,8 +82,13 @@ async fn main() -> anyhow::Result<()> {
     println!("LocalATS web server listening on http://{addr}");
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await?;
+
+    let _ = cleanup_handle.await;
 
     Ok(())
 }

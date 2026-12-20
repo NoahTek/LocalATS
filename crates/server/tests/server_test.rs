@@ -15,13 +15,35 @@ use localats_server::{build_router, ServerState};
 
 static DATA_DIR_LOCK: Mutex<()> = Mutex::const_new(());
 
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        if let Some(val) = self.prev.take() {
+            std::env::set_var(self.key, val);
+        } else {
+            std::env::remove_var(self.key);
+        }
+    }
+}
+
 async fn setup_test_app(
     auth_token: Option<&str>,
     loopback_only: bool,
-) -> (axum::Router, Database, TempDir, MutexGuard<'static, ()>) {
-    let guard = DATA_DIR_LOCK.lock().await;
+) -> (axum::Router, Database, TempDir, EnvVarGuard) {
+    let lock = DATA_DIR_LOCK.lock().await;
+    let prev = std::env::var_os("LOCALATS_DATA_DIR");
     let dir = tempfile::tempdir().expect("tempdir");
     std::env::set_var("LOCALATS_DATA_DIR", dir.path());
+    let guard = EnvVarGuard {
+        key: "LOCALATS_DATA_DIR",
+        prev,
+        _lock: lock,
+    };
 
     let db = Database::open_in_memory().expect("in-memory db");
     seed_sample_data_if_empty(&db).expect("seed");
@@ -1001,39 +1023,6 @@ async fn test_job_delete_cascades_attachment_file_cleanup() {
 }
 
 #[tokio::test]
-async fn test_resume_file_endpoint_rejects_path_outside_storage_dir() {
-    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
-
-    let outside_dir = tempfile::tempdir().expect("outside tempdir");
-    let outside_file = outside_dir.path().join("outside_secret.txt");
-    std::fs::write(&outside_file, b"outside data").expect("write outside file");
-
-    let candidates = db.list_candidate_profiles(None).expect("list candidates");
-    let candidate_id = candidates[0].id;
-    let resume = db
-        .add_resume(
-            candidate_id,
-            "outside_secret.txt",
-            outside_file.to_str().unwrap(),
-            Some(12),
-            Some("outside data"),
-        )
-        .expect("add resume");
-
-    let res = app
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/resumes/{}/file", resume.id))
-                .header(header::HOST, "127.0.0.1:3000")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
 async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_traversal() {
     let (app, db, dir, _guard) = setup_test_app(None, false).await;
 
@@ -1405,4 +1394,158 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
             "expected pinned=true to be preserved on PATCH {patch_uri}"
         );
     }
+}
+
+#[tokio::test]
+async fn test_patch_note_preserves_and_clears_job_application_id() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+
+    let candidates = db.list_candidate_profiles(None).expect("list candidates");
+    let candidate = &candidates[0];
+    let jobs = db.list_jobs(None).expect("list jobs");
+    let job = &jobs[0];
+    let app_record = db
+        .submit_candidate_to_job(&localats_core::models::NewJobApplication {
+            job_id: job.id,
+            candidate_profile_id: candidate.id,
+            current_stage_id: None,
+            stage_position: None,
+            rating: None,
+            status: None,
+        })
+        .expect("submit candidate");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/candidates/{}/notes", candidate.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": "Linked note",
+                        "job_application_id": app_record.id,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let note_id = created["id"].as_i64().unwrap();
+    assert_eq!(created["job_application_id"], app_record.id);
+
+    // Omitting job_application_id preserves it
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/api/notes/{note_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "content": "Updated content" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let updated: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(updated["content"], "Updated content");
+    assert_eq!(updated["job_application_id"], app_record.id);
+
+    // Explicit null clears job_application_id
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/api/notes/{note_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": "Cleared link",
+                        "job_application_id": null,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let cleared: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(cleared["job_application_id"].is_null());
+}
+
+#[tokio::test]
+async fn test_unicode_filename_content_disposition_and_content_length() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+    let (_client_id, job_id) = create_test_client_and_job(&app).await;
+
+    let pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+    let boundary = "----LocalATSUnicodePdfBoundary";
+    let mp_body = build_multipart_body(boundary, "files", "résumé_日本語.pdf", pdf_bytes);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let uploaded: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    let attachment_id = uploaded[0]["id"].as_i64().unwrap();
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/job-attachments/{attachment_id}/file"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()),
+        Some(pdf_bytes.len().to_string().as_str())
+    );
+    let disp = res
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        disp.starts_with("inline; filename=\""),
+        "expected inline disposition with ASCII fallback, got {disp}"
+    );
+    assert!(
+        disp.contains("; filename*=UTF-8''"),
+        "expected RFC 5987 filename* parameter, got {disp}"
+    );
 }

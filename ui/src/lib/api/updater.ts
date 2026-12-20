@@ -9,11 +9,45 @@ const GITHUB_LATEST_API_URL = "https://api.github.com/repos/NoahTek/LocalATS/rel
 let pendingUpdate: Update | null = null;
 
 function compareSemver(a: string, b: string): number {
-  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+  const splitVersion = (raw: string) => {
+    const withoutBuild = raw.split("+")[0] ?? "";
+    const dashIdx = withoutBuild.indexOf("-");
+    const coreStr = dashIdx === -1 ? withoutBuild : withoutBuild.slice(0, dashIdx);
+    const preStr = dashIdx === -1 ? "" : withoutBuild.slice(dashIdx + 1);
+    const core = coreStr.split(".").map((n) => parseInt(n, 10) || 0);
+    const pre = preStr ? preStr.split(".") : [];
+    return { core, pre };
+  };
+
+  const va = splitVersion(a);
+  const vb = splitVersion(b);
+  for (let i = 0; i < Math.max(va.core.length, vb.core.length); i++) {
+    const diff = (va.core[i] ?? 0) - (vb.core[i] ?? 0);
     if (diff !== 0) return diff;
+  }
+
+  if (va.pre.length === 0 && vb.pre.length === 0) return 0;
+  if (va.pre.length === 0) return 1;
+  if (vb.pre.length === 0) return -1;
+
+  for (let i = 0; i < Math.max(va.pre.length, vb.pre.length); i++) {
+    const ia = va.pre[i];
+    const ib = vb.pre[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    if (ia === ib) continue;
+    const na = /^\d+$/.test(ia);
+    const nb = /^\d+$/.test(ib);
+    if (na && nb) {
+      const diff = Number(ia) - Number(ib);
+      if (diff !== 0) return diff;
+    } else if (na) {
+      return -1;
+    } else if (nb) {
+      return 1;
+    } else {
+      return ia < ib ? -1 : 1;
+    }
   }
   return 0;
 }
@@ -85,7 +119,7 @@ export const updaterApi = {
           status: "update_available",
           currentVersion: update.currentVersion.replace(/^v/i, "").trim(),
           latestVersion: cleanLatest,
-          releaseUrl: `${RELEASES_PAGE_URL}/tag/v${cleanLatest}`,
+          releaseUrl: `${RELEASES_PAGE_URL}/tag/v${encodeURIComponent(cleanLatest)}`,
           canAutoInstall: true,
           notes: update.body ?? null,
         };

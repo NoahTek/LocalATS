@@ -37,6 +37,8 @@
   let allJobs = $state<Job[]>([]);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
+  let eventsReqId = 0;
+  let jobsReqId = 0;
   let draggedEventId = $state<number | null>(null);
   let dropTargetKey = $state<string | null>(null);
   let contextMenu = $state<{ x: number; y: number; event: CalendarEventItem } | null>(null);
@@ -99,7 +101,11 @@
       {
         label: "Add to Google Calendar",
         icon: "external",
-        onClick: () => void openExternalUrl(buildGoogleCalendarUrl(ev)),
+        onClick: () => {
+          void openExternalUrl(buildGoogleCalendarUrl(ev)).catch((err) => {
+            ats.showNotice("error", `Failed to open external URL: ${String(err)}`);
+          });
+        },
       },
       {
         label: "Delete",
@@ -165,29 +171,42 @@
   });
 
   async function loadEvents() {
+    const reqId = ++eventsReqId;
     loading = true;
     loadError = null;
     try {
-      events = await api.listCalendarEvents({
+      const nextEvents = await api.listCalendarEvents({
         start: rangeBounds.start.toISOString(),
         end: rangeBounds.end.toISOString(),
         event_type: typeFilter === "all" ? undefined : typeFilter,
         client_id: clientFilter === "all" ? undefined : Number(clientFilter),
         job_id: jobFilter === "all" ? undefined : Number(jobFilter),
       });
+      if (reqId !== eventsReqId) return;
+      events = nextEvents;
     } catch (err) {
+      if (reqId !== eventsReqId) return;
       loadError = String(err);
     } finally {
-      loading = false;
+      if (reqId === eventsReqId) {
+        loading = false;
+      }
     }
   }
 
   $effect(() => {
-    void api.listJobs(null).then((jobs) => {
-      allJobs = jobs;
-    }).catch(() => {
-      allJobs = ats.jobs;
-    });
+    void ats.jobs;
+    void ats.allJobsCache;
+    void ats.calendarRefreshTick;
+    const reqId = ++jobsReqId;
+    void api
+      .listJobs(null)
+      .then((jobs) => {
+        if (reqId === jobsReqId) allJobs = jobs;
+      })
+      .catch(() => {
+        if (reqId === jobsReqId) allJobs = ats.jobs;
+      });
   });
 
   $effect(() => {
@@ -274,14 +293,26 @@
       ? Math.max(0, new Date(ev.ends_at).getTime() - oldStart.getTime())
       : 45 * 60 * 1000;
     const nextAllDay = targetHour !== undefined ? false : ev.all_day;
-    const newEnd = ev.ends_at || nextAllDay !== ev.all_day
-      ? new Date(newStart.getTime() + durationMs).toISOString()
-      : null;
+    let newEnd: string | null = null;
+    if (ev.ends_at) {
+      if (nextAllDay) {
+        const oldEnd = new Date(ev.ends_at);
+        const dayDelta = Math.round(
+          (startOfDay(targetDay).getTime() - startOfDay(oldStart).getTime()) /
+            (24 * 60 * 60 * 1000)
+        );
+        newEnd = addDays(oldEnd, dayDelta).toISOString();
+      } else {
+        newEnd = new Date(newStart.getTime() + durationMs).toISOString();
+      }
+    } else if (nextAllDay !== ev.all_day) {
+      newEnd = new Date(newStart.getTime() + durationMs).toISOString();
+    }
 
     try {
       await api.updateCalendarEvent(ev.id, {
         starts_at: newStart.toISOString(),
-        ends_at: nextAllDay ? ev.ends_at : newEnd,
+        ends_at: newEnd,
         all_day: nextAllDay,
       });
       ats.showNotice("success", "Event rescheduled.");

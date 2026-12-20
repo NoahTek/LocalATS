@@ -107,5 +107,6 @@ export function toAutoCommitItems(items: EditablePreviewItem[]): CommitResumeIte
       tags: i.tags.trim() || null,
       update_if_duplicate: false,
       raw_text: i.raw_text || null,
+      parse_method: i.parse_method || null,
     }));
 }

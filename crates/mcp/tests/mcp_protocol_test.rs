@@ -206,11 +206,57 @@ async fn test_server_info_tools_resources_and_prompts() {
         );
     }
 
-    // 4b. text_resource returns text/plain mimeType
+    // 4b. text_resource returns text/plain mimeType (dynamically locate a seeded candidate with a resume)
+    let search_resp = client
+        .request(
+            "tools/call",
+            json!({
+                "name": "search_candidates",
+                "arguments": { "limit": 25 }
+            }),
+        )
+        .await;
+    let search_json: Value = serde_json::from_str(
+        search_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("search_candidates text"),
+    )
+    .expect("search_candidates json");
+    let candidates = search_json["candidates"]
+        .as_array()
+        .expect("candidates array");
+    let mut resume_candidate_id = None;
+    for cand in candidates {
+        let cid = cand["id"].as_i64().unwrap();
+        let details_resp = client
+            .request(
+                "tools/call",
+                json!({
+                    "name": "get_candidate_details",
+                    "arguments": { "candidate_id": cid }
+                }),
+            )
+            .await;
+        let details_json: Value = serde_json::from_str(
+            details_resp["result"]["content"][0]["text"]
+                .as_str()
+                .expect("get_candidate_details text"),
+        )
+        .expect("get_candidate_details json");
+        if details_json["resumes"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+        {
+            resume_candidate_id = Some(cid);
+            break;
+        }
+    }
+    let resume_candidate_id =
+        resume_candidate_id.expect("expected at least one seeded candidate with a resume");
     let resume_text_res = client
         .request(
             "resources/read",
-            json!({ "uri": "localats://candidates/1/resume" }),
+            json!({ "uri": format!("localats://candidates/{resume_candidate_id}/resume") }),
         )
         .await;
     let resume_contents = resume_text_res["result"]["contents"]
@@ -259,9 +305,8 @@ async fn test_server_info_tools_resources_and_prompts() {
             .unwrap(),
     )
     .unwrap();
-    let job_id = job_json["id"]
+    let job_id = job_json["job"]["id"]
         .as_i64()
-        .or_else(|| job_json["job"]["id"].as_i64())
         .unwrap_or_else(|| panic!("missing job id in create_job response: {job_json}"));
 
     let create_cand = client
@@ -490,4 +535,88 @@ fn test_stdio_framing_hygiene() {
 
     assert!(saw_init, "missing initialize response on stdout");
     assert!(saw_tools, "missing tools/list response on stdout");
+}
+
+#[tokio::test]
+async fn test_http_transport_body_limit_413() {
+    let (_dir, state) = setup_state("http_413", false, false);
+    let router = localats_mcp::build_http_router(state, None, true);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local_addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let body_len = localats_mcp::transport::MAX_REQUEST_BODY_BYTES + 1;
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect to test http server");
+    let headers = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n",
+        addr.port()
+    );
+    stream
+        .write_all(headers.as_bytes())
+        .await
+        .expect("write headers");
+
+    let chunk = vec![b'a'; 64 * 1024];
+    let mut remaining = body_len;
+    while remaining > 0 {
+        let to_send = remaining.min(chunk.len());
+        if stream.write_all(&chunk[..to_send]).await.is_err() {
+            // Server may close early with 413 as soon as it checks Content-Length.
+            break;
+        }
+        remaining -= to_send;
+    }
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader
+        .read_line(&mut status_line)
+        .await
+        .expect("read http status line");
+    assert!(
+        status_line.contains("413"),
+        "expected HTTP 413 Payload Too Large, got: {status_line:?}"
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ingest_root_symlink_escape_rejected() {
+    let dir = TempDirGuard::new("symlink_escape");
+    let allowed = dir.path.join("allowed");
+    let outside = dir.path.join("outside.txt");
+    let inside = allowed.join("valid.txt");
+    let escape_link = allowed.join("escape.txt");
+
+    std::fs::create_dir_all(&allowed).expect("create allowed root");
+    std::fs::write(&outside, "secret").expect("write outside file");
+    std::fs::write(&inside, "resume").expect("write inside file");
+    std::os::unix::fs::symlink(&outside, &escape_link).expect("create escape symlink");
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let state = McpState::new(db, false)
+        .with_ingest_roots(vec![allowed])
+        .with_require_ingest_roots(true);
+
+    assert!(
+        state
+            .resolve_allowed_ingest_path(inside.to_str().unwrap())
+            .is_ok(),
+        "file inside ingest root should be allowed"
+    );
+    assert!(
+        state
+            .resolve_allowed_ingest_path(escape_link.to_str().unwrap())
+            .is_err(),
+        "symlink escaping ingest root must be rejected"
+    );
 }

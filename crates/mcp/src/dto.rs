@@ -54,24 +54,26 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
 /// Slice `text` starting at `offset_chars` for up to `max_chars` Unicode scalar values.
 /// Returns `(slice, total_chars, has_more)`.
 pub fn slice_chars(text: &str, offset_chars: usize, max_chars: usize) -> (String, usize, bool) {
-    let total_chars = text.chars().count();
+    let mut total_chars = 0usize;
+    let mut start_byte = text.len();
+    let mut end_byte = text.len();
+    let end_char = offset_chars.saturating_add(max_chars);
+
+    for (byte_idx, _) in text.char_indices() {
+        if total_chars == offset_chars {
+            start_byte = byte_idx;
+        }
+        if total_chars == end_char {
+            end_byte = byte_idx;
+        }
+        total_chars += 1;
+    }
+
     if offset_chars >= total_chars || max_chars == 0 {
         return (String::new(), total_chars, false);
     }
 
-    let start_byte = text
-        .char_indices()
-        .nth(offset_chars)
-        .map(|(idx, _)| idx)
-        .unwrap_or(text.len());
-    let end_char = offset_chars.saturating_add(max_chars);
-    let end_byte = text
-        .char_indices()
-        .nth(end_char)
-        .map(|(idx, _)| idx)
-        .unwrap_or(text.len());
     let has_more = end_char < total_chars;
-
     (text[start_byte..end_byte].to_string(), total_chars, has_more)
 }
 
@@ -654,38 +656,22 @@ impl From<Job> for JobDto {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct JobSummaryDto {
-    pub id: i64,
-    pub client_id: i64,
-    pub title: String,
-    pub department: Option<String>,
-    pub status: JobStatusDto,
-    pub location: Option<String>,
-    pub employment_type: EmploymentTypeDto,
-    pub salary_min: Option<f64>,
-    pub salary_max: Option<f64>,
-    pub currency: String,
-    pub fee_percentage: Option<f64>,
-    pub description: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
+pub type JobSummaryDto = JobDto;
 
-impl JobSummaryDto {
+impl JobDto {
     pub fn from_job(job: &Job, include_description: bool) -> Self {
         Self {
             id: job.id,
             client_id: job.client_id,
             title: job.title.clone(),
             department: job.department.clone(),
-            status: job.status.clone().into(),
             location: job.location.clone(),
             employment_type: job.employment_type.clone().into(),
             salary_min: job.salary_min,
             salary_max: job.salary_max,
             currency: job.currency.clone(),
             fee_percentage: job.fee_percentage,
+            status: job.status.clone().into(),
             description: if include_description {
                 job.description.clone()
             } else {
@@ -1006,7 +992,7 @@ impl CandidateResumeSummaryDto {
             let (text, truncated) = truncate_chars(raw, max_resume_chars);
             (Some(text), truncated)
         } else {
-            (None, raw_text_len > 0)
+            (None, false)
         };
 
         Self {
@@ -1694,7 +1680,7 @@ impl ResumePreviewSummaryDto {
             let (text, truncated) = truncate_chars(&item.raw_text, max_resume_chars);
             (Some(text), truncated)
         } else {
-            (None, !item.raw_text.is_empty())
+            (None, false)
         };
 
         Self {

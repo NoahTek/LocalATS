@@ -116,7 +116,7 @@ pub async fn update_job_note(
     pinned: Option<bool>,
 ) -> Result<JobNote, String> {
     run_db(db, move |db| {
-        ats::update_job_note(db, note_id, &content, pinned.unwrap_or(false))
+        ats::patch_job_note(db, note_id, Some(&content), pinned).map_err(String::from)
     })
     .await
 }
@@ -137,6 +137,7 @@ pub async fn list_job_attachments(
     .await
 }
 
+// Security: desktop-only IPC command; accepts raw local paths selected via the native file dialog.
 #[tauri::command]
 pub async fn attach_job_file(
     db: State<'_, Database>,

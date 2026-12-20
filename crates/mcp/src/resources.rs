@@ -8,10 +8,12 @@ use rmcp::model::{ReadResourceResult, Resource, ResourceContents, ResourceTempla
 use serde::Serialize;
 
 use crate::dto::{
-    CandidateBoardCardDto, CandidateDetailsResponse, CustomSkillAliasDto, DEFAULT_MAX_RESUME_CHARS,
-    GetClientResponse, GetJobBoardResponse, GetJobResponse, GetOverviewResponse, JobSummaryDto,
+    CandidateBoardCardDto, CandidateDetailsResponse, CustomSkillAliasDto,
+    DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS, GetClientResponse,
+    GetJobBoardResponse, GetJobResponse, GetOverviewResponse, JobSummaryDto,
     ListCalendarEventsResponse, ListClientsResponse, ListJobsResponse, ListSourcesResponse,
-    ListTagsResponse, OverviewBoardDto, OverviewStageDto, SkillCategoryDto,
+    ListTagsResponse, MAX_LIST_LIMIT, OverviewBoardDto, OverviewStageDto, SkillCategoryDto,
+    paginate_vec, truncate_chars,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -99,6 +101,7 @@ struct SkillTaxonomyEntryView<'a> {
 struct SkillTaxonomyResource<'a> {
     entries: Vec<SkillTaxonomyEntryView<'a>>,
     custom_aliases: Vec<CustomSkillAliasDto>,
+    has_more: bool,
 }
 
 fn parse_resource_id(raw: &str, entity_label: &str) -> Result<i64, McpAppError> {
@@ -241,7 +244,8 @@ async fn read_jobs(state: &McpState, uri: &str) -> Result<ReadResourceResult, Mc
     let response = state
         .run_blocking(|db| {
             let jobs = ats::list_jobs(&db, None, Some("active"))?;
-            let projected: Vec<JobSummaryDto> = jobs
+            let (page, has_more) = paginate_vec(jobs, DEFAULT_LIST_LIMIT, 0);
+            let projected: Vec<JobSummaryDto> = page
                 .iter()
                 .map(|j| JobSummaryDto::from_job(j, false))
                 .collect();
@@ -249,7 +253,7 @@ async fn read_jobs(state: &McpState, uri: &str) -> Result<ReadResourceResult, Mc
             Ok(ListJobsResponse {
                 jobs: projected,
                 total_returned,
-                has_more: false,
+                has_more,
             })
         })
         .await?;
@@ -261,12 +265,13 @@ async fn read_clients(state: &McpState, uri: &str) -> Result<ReadResourceResult,
     let response = state
         .run_blocking(|db| {
             let clients = ats::list_clients(&db, Some("active"))?;
-            let projected: Vec<_> = clients.into_iter().map(Into::into).collect();
+            let (page, has_more) = paginate_vec(clients, DEFAULT_LIST_LIMIT, 0);
+            let projected: Vec<_> = page.into_iter().map(Into::into).collect();
             let total_returned = projected.len();
             Ok(ListClientsResponse {
                 clients: projected,
                 total_returned,
-                has_more: false,
+                has_more,
             })
         })
         .await?;
@@ -281,12 +286,13 @@ async fn read_calendar_events(
     let response = state
         .run_blocking(|db| {
             let events = ats::list_calendar_events(&db, &CalendarEventFilter::default())?;
-            let projected: Vec<_> = events.into_iter().map(Into::into).collect();
+            let (page, has_more) = paginate_vec(events, DEFAULT_LIST_LIMIT, 0);
+            let projected: Vec<_> = page.into_iter().map(Into::into).collect();
             let total_returned = projected.len();
             Ok(ListCalendarEventsResponse {
                 events: projected,
                 total_returned,
-                has_more: false,
+                has_more,
             })
         })
         .await?;
@@ -302,9 +308,11 @@ async fn read_skill_taxonomy(
         .run_blocking(|db| Ok(ats::list_skill_aliases(&db)?))
         .await?;
 
-    let entries = SkillTaxonomy::global()
-        .entries()
+    let all_entries = SkillTaxonomy::global().entries();
+    let entries_has_more = all_entries.len() > MAX_LIST_LIMIT;
+    let entries = all_entries
         .iter()
+        .take(MAX_LIST_LIMIT)
         .map(|entry| SkillTaxonomyEntryView {
             id: &entry.id,
             canonical: &entry.canonical,
@@ -315,9 +323,11 @@ async fn read_skill_taxonomy(
         })
         .collect();
 
+    let (custom_aliases, aliases_has_more) = paginate_vec(aliases, MAX_LIST_LIMIT, 0);
     let payload = SkillTaxonomyResource {
         entries,
-        custom_aliases: aliases.into_iter().map(Into::into).collect(),
+        custom_aliases: custom_aliases.into_iter().map(Into::into).collect(),
+        has_more: entries_has_more || aliases_has_more,
     };
 
     json_resource(uri, &payload)
@@ -449,7 +459,8 @@ async fn read_candidate_resume_text(
                     resume.id
                 )));
             }
-            Ok(text)
+            let (bounded, _) = truncate_chars(&text, DEFAULT_GET_RESUME_TEXT_CHARS);
+            Ok(bounded)
         })
         .await?;
 
@@ -470,7 +481,8 @@ async fn read_resume_text(
                     "Resume {resume_id} has no extracted text."
                 )));
             }
-            Ok(text)
+            let (bounded, _) = truncate_chars(&text, DEFAULT_GET_RESUME_TEXT_CHARS);
+            Ok(bounded)
         })
         .await?;
 

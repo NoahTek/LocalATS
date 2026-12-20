@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use uuid::Uuid;
 
 use crate::db::Database;
@@ -10,7 +10,9 @@ use super::super::{
     extract_text_from_file_with_method, parse_candidate_metadata_with_aliases, AuditFlag,
     OcrEngine, ResumePreviewItem,
 };
-use super::commit::{delete_stored_resume_files, get_resume_storage_dir};
+use super::commit::{
+    delete_stored_resume_files, get_resume_storage_dir, is_in_resume_storage_dir,
+};
 use super::staging::is_in_staging_dir;
 use super::{
     build_merged_profile_update, build_preview_item_from_text, preview_error_item,
@@ -96,12 +98,21 @@ pub fn reparse_candidate_resume(
         .ok_or_else(|| anyhow::anyhow!("Resume not found for candidate"))?;
 
     let path = Path::new(&target_resume.file_path);
+    if !is_in_resume_storage_dir(path) {
+        anyhow::bail!("Resume file path is outside managed resume storage directory");
+    }
     let engine = OcrEngine::from_str_lossy(ocr_engine);
 
     let storage_dir = get_resume_storage_dir()?;
-    let canonical_storage = storage_dir.canonicalize().unwrap_or_else(|_| storage_dir.clone());
+    let canonical_storage = storage_dir.canonicalize().with_context(|| {
+        format!(
+            "Failed to canonicalize resume storage directory at {:?}",
+            storage_dir
+        )
+    })?;
     let safe_file_name = sanitize_resume_filename(&target_resume.file_name, "resume");
-    let docx_name = super::super::extract::normalized_docx_display_name(&safe_file_name);
+    let raw_docx_name = super::super::extract::normalized_docx_display_name(&safe_file_name);
+    let docx_name = sanitize_resume_filename(&raw_docx_name, "resume.docx");
     let target_parent = path
         .parent()
         .and_then(|p| p.canonicalize().ok())
@@ -114,6 +125,7 @@ pub fn reparse_candidate_resume(
         anyhow::bail!("Target DOCX path escapes managed resume storage directory");
     }
 
+    let mut old_file_to_delete: Option<String> = None;
     let (raw_text, effective_file_name) =
         if super::super::extract::normalize_doc_to_docx_path(path, &docx_target) {
             let text = match super::super::extract::extract_text_from_docx(&docx_target) {
@@ -143,7 +155,7 @@ pub fn reparse_candidate_resume(
                 return Err(err);
             }
             if path != docx_target {
-                delete_stored_resume_files(&[target_resume.file_path.clone()]);
+                old_file_to_delete = Some(target_resume.file_path.clone());
             }
             (text, docx_name)
         } else {
@@ -164,7 +176,11 @@ pub fn reparse_candidate_resume(
             } else {
                 parsed.first_name
             },
-            last_name: parsed.last_name,
+            last_name: if parsed.last_name.trim().is_empty() {
+                existing.last_name.clone()
+            } else {
+                parsed.last_name
+            },
             email: parsed.email,
             phone: parsed.phone,
             linkedin_url: parsed.linkedin_url,
@@ -183,6 +199,10 @@ pub fn reparse_candidate_resume(
         },
     );
     db.update_candidate_profile(candidate_id, &update)?;
+
+    if let Some(old_path) = old_file_to_delete {
+        delete_stored_resume_files(&[old_path]);
+    }
 
     crate::services::ats::get_candidate_details(db, candidate_id)
         .map_err(anyhow::Error::msg)?
@@ -213,6 +233,54 @@ mod tests {
                 .as_deref()
                 .unwrap_or_default()
                 .contains("Invalid or expired staged file reference")
+        );
+    }
+
+    #[test]
+    fn reparse_candidate_resume_rejects_path_outside_storage_dir() {
+        let db = Database::open_in_memory().unwrap();
+        let profile = db
+            .create_candidate_profile(&crate::models::NewCandidateProfile {
+                first_name: "Ada".to_string(),
+                last_name: "Lovelace".to_string(),
+                email: Some("ada@example.com".to_string()),
+                phone: None,
+                linkedin_url: None,
+                current_company: None,
+                current_title: None,
+                location: None,
+                highest_education: None,
+                educations_json: None,
+                total_experience_years: None,
+                experiences_json: None,
+                additional_links_json: None,
+                certifications_json: None,
+                languages_json: None,
+                source: Some("test".to_string()),
+                tags: None,
+                notes: None,
+            })
+            .unwrap();
+        let temp_file =
+            std::env::temp_dir().join(format!("localats_outside_resume_{}.pdf", Uuid::new_v4()));
+        std::fs::write(&temp_file, b"%PDF-1.4 outside").unwrap();
+        let resume = db
+            .add_resume(
+                profile.id,
+                "outside.pdf",
+                &temp_file.to_string_lossy(),
+                Some(16),
+                Some("existing text"),
+            )
+            .unwrap();
+
+        let err = reparse_candidate_resume(&db, profile.id, resume.id, "off").unwrap_err();
+        let _ = std::fs::remove_file(&temp_file);
+
+        assert!(
+            err.to_string()
+                .contains("outside managed resume storage directory"),
+            "unexpected error: {err}"
         );
     }
 }

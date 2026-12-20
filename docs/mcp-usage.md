@@ -39,6 +39,9 @@ All flags can be passed on the command line or configured via environment variab
 | `--transport <stdio\|http>` | `LOCALATS_MCP_TRANSPORT` | `stdio` | MCP transport to serve (`stdio` or `http`). |
 | `--bind <ADDR>` | `LOCALATS_BIND` | `127.0.0.1:3001` | Bind address for Streamable HTTP transport. |
 | `--token <TOKEN>` | `LOCALATS_TOKEN` | *(unset)* | Optional Bearer authentication token for Streamable HTTP transport. |
+| `--allowed-hosts <HOSTS>` | `LOCALATS_ALLOWED_HOSTS` | *(unset)* | Comma-separated list of additional `Host` values allowed in Streamable HTTP mode. |
+| `--ingest-root <PATH>` | `LOCALATS_MCP_INGEST_ROOT` | *(unset)* | Restrict resume ingestion (`ingest_resumes`, `preview_ingest_resumes`) to files under this directory. Required by default in `stdio` mode unless `--allow-any-ingest-root` is set. |
+| `--allow-any-ingest-root` | — | `false` | Allow ingesting resume files from any local path without specifying `--ingest-root`. |
 | `--allow-insecure-bind` | — | `false` | Allow binding Streamable HTTP transport to a non-loopback IP without a token. |
 | `--read-only` | `LOCALATS_MCP_READ_ONLY` | `false` | Run in read-only mode (disables all mutating tools). |
 | `--no-seed` | `LOCALATS_SEED` (core) | `false` | Disable automatic sample data seeding on an empty database (`LOCALATS_SEED=0\|false` also disables seeding in `localats-core`). |
@@ -57,7 +60,7 @@ Add to `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claud
 {
   "mcpServers": {
     "localats": {
-      "command": "/absolute/path/to/LocalATS-mcp/target/release/localats-mcp",
+      "command": "/absolute/path/to/LocalATS/target/release/localats-mcp",
       "args": ["--no-seed"],
       "env": {
         "RUST_LOG": "warn"
@@ -75,7 +78,7 @@ Add to `.cursor/mcp.json` (project-level) or `~/.cursor/mcp.json` (global):
 {
   "mcpServers": {
     "localats": {
-      "command": "/absolute/path/to/LocalATS-mcp/target/release/localats-mcp",
+      "command": "/absolute/path/to/LocalATS/target/release/localats-mcp",
       "args": ["--read-only"]
     }
   }
@@ -91,7 +94,7 @@ Add to `.mcp.json` in your project root or user config:
   "mcpServers": {
     "localats": {
       "type": "stdio",
-      "command": "/absolute/path/to/LocalATS-mcp/target/release/localats-mcp",
+      "command": "/absolute/path/to/LocalATS/target/release/localats-mcp",
       "args": []
     }
   }
@@ -175,4 +178,5 @@ Templated resources:
 - **Read-only mode (`--read-only` / `LOCALATS_MCP_READ_ONLY`):** Omits all mutating, ingestion, settings, and delete tools from `tools/list` and rejects any direct mutating `tools/call` at entry.
 - **Cascading delete confirmation (`confirm: true`):** Top-level cascading deletes (`delete_client`, `delete_job`, `delete_candidate`) require `confirm: true` in their input payload to prevent accidental `ON DELETE CASCADE` data loss.
 - **SQLite WAL sharing:** `localats-mcp` uses `localats-core`'s SQLite WAL configuration (`PRAGMA journal_mode = WAL`, `busy_timeout = 5s`), allowing concurrent reads alongside the Tauri desktop app (`src-tauri`) or `localats-server` while serializing writes safely.
-- **HTTP security:** When bound to a loopback address (`127.0.0.1`, `::1`), Streamable HTTP enforces loopback `Host`/`Origin` checks against DNS rebinding and CSRF. Binding to a non-loopback address requires `--token` / `LOCALATS_TOKEN` unless `--allow-insecure-bind` is explicitly passed.
+- **HTTP security:** When bound to a loopback address (`127.0.0.1`, `::1`), Streamable HTTP enforces loopback `Host`/`Origin` checks against DNS rebinding and CSRF (use `--allowed-hosts` to permit extra `Host` values). Binding to a non-loopback address requires `--token` / `LOCALATS_TOKEN` unless `--allow-insecure-bind` is explicitly passed.
+- **Ingest root restriction:** In `stdio` mode, `--ingest-root <PATH>` is required by default for resume ingestion tools to prevent arbitrary local filesystem reads; pass `--allow-any-ingest-root` to opt out.

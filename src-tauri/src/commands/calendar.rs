@@ -2,6 +2,7 @@ use localats_core::db::Database;
 use localats_core::models::{
     CalendarEventFilter, CalendarEventItem, EventNote, NewCalendarEvent, UpdateCalendarEvent,
 };
+use localats_core::services::ats;
 use tauri::State;
 
 use super::{err_str, run_db};
@@ -79,8 +80,7 @@ pub async fn update_event_note(
     pinned: Option<bool>,
 ) -> Result<EventNote, String> {
     run_db(db, move |db| {
-        db.update_event_note(note_id, &content, pinned.unwrap_or(false))
-            .map_err(err_str)
+        ats::patch_event_note(db, note_id, Some(&content), pinned).map_err(String::from)
     })
     .await
 }

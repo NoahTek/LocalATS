@@ -2636,7 +2636,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "localats-core"
-version = "0.1.0"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "cfb",
@@ -2651,14 +2651,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "uuid",
  "zip 2.6.1",
 ]
 
 [[package]]
 name = "localats-desktop"
-version = "0.1.0"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "localats-core",
@@ -2675,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "localats-mcp"
-version = "0.1.0"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "axum",
@@ -2693,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "localats-server"
-version = "0.1.0"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "axum",

@@ -107,6 +107,7 @@
           scrollActiveIntoView();
         }
       } else if (e.key === "Enter" && open) {
+        if (!containerEl || !containerEl.contains(document.activeElement)) return;
         e.preventDefault();
         const clamped = Math.min(activeIndex, Math.max(0, filteredOptions.length - 1));
         const opt = filteredOptions[clamped];

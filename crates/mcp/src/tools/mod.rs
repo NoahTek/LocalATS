@@ -22,6 +22,8 @@ pub mod pipeline;
 pub mod resumes;
 pub mod taxonomy;
 
+const SANITIZED_INTERNAL_ERROR: &str = "Internal server error";
+
 fn tool_def<T: JsonSchema + 'static>(
     name: &'static str,
     description: &'static str,
@@ -557,8 +559,10 @@ fn parse_args<T: DeserializeOwned>(arguments: Option<JsonObject>) -> Result<T, M
 }
 
 fn json_result<T: Serialize>(value: &T) -> Result<CallToolResult, McpProtocolError> {
-    let json = serde_json::to_string(value)
-        .map_err(|e| McpProtocolError::internal_error(format!("Serialization error: {e}"), None))?;
+    let json = serde_json::to_string(value).map_err(|e| {
+        tracing::error!(error = %e, "MCP tool response serialization error");
+        McpProtocolError::internal_error(SANITIZED_INTERNAL_ERROR, None)
+    })?;
     Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
 }
 

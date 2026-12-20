@@ -5,6 +5,8 @@
 /data
 node_modules
 ui/dist/
+ui/test-results/
+playwright-report/
 .vite/
 /testdata1
 /testdata

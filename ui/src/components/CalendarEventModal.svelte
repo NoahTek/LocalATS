@@ -33,6 +33,7 @@
   let candidateSubmissions = $state<SubmissionDetail[]>([]);
   let saving = $state(false);
   let deleting = $state(false);
+  let confirmDelete = $state(false);
   let errorMsg = $state<string | null>(null);
 
   function toLocalDateTimeInput(iso: string): string {
@@ -51,7 +52,7 @@
     const d = isAllDay
       ? (() => {
           const [y, m, day] = val.split("-").map(Number);
-          return new Date(y, (m || 1) - 1, day || 1, 9, 0, 0);
+          return new Date(y, (m || 1) - 1, day || 1, 12, 0, 0);
         })()
       : new Date(val);
     return Number.isFinite(d.getTime()) ? d.toISOString() : null;
@@ -62,6 +63,7 @@
     if (!m) return;
 
     errorMsg = null;
+    confirmDelete = false;
     void api.listJobs(null).then((jobs) => {
       allJobs = jobs;
     }).catch(() => {
@@ -271,7 +273,7 @@
   <Modal
     onClose={() => ats.closeCalendarEventModal()}
     ariaLabel={editingEvent ? "Edit calendar event" : "Schedule calendar event"}
-    class="max-w-lg"
+    class="flex max-h-[90vh] max-w-lg flex-col"
   >
       <div class="flex items-center justify-between border-b border-surface-0 px-5 py-3.5">
         <div class="flex items-center gap-2">
@@ -290,7 +292,7 @@
         </button>
       </div>
 
-      <form onsubmit={handleSubmit} class="space-y-3.5 p-5">
+      <form onsubmit={handleSubmit} class="max-h-[90vh] flex-1 space-y-3.5 overflow-y-auto p-5">
         {#if errorMsg}
           <div class="rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
             {errorMsg}
@@ -484,15 +486,29 @@
 
         <div class="flex items-center justify-between border-t border-surface-0 pt-3">
           {#if editingEvent}
-            <button
-              type="button"
-              disabled={deleting || saving}
-              onclick={() => void handleDelete()}
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-red/40 bg-red/10 px-3 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 disabled:opacity-50"
-            >
-              <Trash2 class="size-3.5" />
-              <span>{deleting ? "Deleting..." : "Delete"}</span>
-            </button>
+            {#if confirmDelete}
+              <button
+                type="button"
+                disabled={deleting || saving}
+                onclick={() => void handleDelete()}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-red px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+              >
+                <Trash2 class="size-3.5" />
+                <span>{deleting ? "Deleting..." : "Confirm?"}</span>
+              </button>
+            {:else}
+              <button
+                type="button"
+                disabled={deleting || saving}
+                onclick={() => (confirmDelete = true)}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-red/40 bg-red/10 px-3 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 disabled:opacity-50"
+                title="Delete event"
+                aria-label="Delete event"
+              >
+                <Trash2 class="size-3.5" />
+                <span>Delete</span>
+              </button>
+            {/if}
           {:else}
             <span></span>
           {/if}

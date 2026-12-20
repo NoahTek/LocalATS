@@ -86,9 +86,10 @@ pub fn is_text_quality_sufficient(text: &str) -> bool {
     }
 
     let lower_text = trimmed.to_ascii_lowercase();
+    let re_bad_coi_tld = re!(r"@[a-z0-9._-]+\.coi\b");
     if lower_text.contains("@giail.")
-        || lower_text.contains(".coi")
         || lower_text.contains("@yaho.coi")
+        || re_bad_coi_tld.is_match(&lower_text)
     {
         return false;
     }
@@ -190,5 +191,24 @@ financial markets, equity research, and portfolio management.";
                        xqzwk jvbnm plkjh qwert yuiop asdfg hjklz xcvbn mnbvc lkjhg fdsap oiuyt rewqz \
                        xqzwk jvbnm plkjh qwert yuiop asdfg hjklz xcvbn mnbvc lkjhg fdsap oiuyt rewqz";
         assert!(!is_text_quality_sufficient(garbled));
+    }
+
+    #[test]
+    fn coi_word_like_coin_does_not_trigger_ocr_fallback_but_bad_tld_does() {
+        let valid_with_coin = "\
+Objectives To be an asset to the organization through continuous learning and hard work in \
+financial markets, equity research, and portfolio management. \
+Objectives To be an asset to the organization through continuous learning and hard work in \
+financial markets, equity research, and portfolio management. \
+Also experience with digital coin projects. Contact: alice@example.com";
+        assert!(is_text_quality_sufficient(valid_with_coin));
+
+        let bad_tld = "\
+Objectives To be an asset to the organization through continuous learning and hard work in \
+financial markets, equity research, and portfolio management. \
+Objectives To be an asset to the organization through continuous learning and hard work in \
+financial markets, equity research, and portfolio management. \
+Contact: alice@gmail.coi";
+        assert!(!is_text_quality_sufficient(bad_tld));
     }
 }

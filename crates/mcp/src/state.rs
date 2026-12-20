@@ -14,6 +14,12 @@ pub struct McpState {
 }
 
 impl McpState {
+    /// Create a new `McpState`.
+    ///
+    /// Note: `require_ingest_roots` defaults to `false` here for direct programmatic
+    /// and unit-test callers. The `localats-mcp` CLI enables `require_ingest_roots`
+    /// by default for both HTTP and stdio modes (unless `--allow-any-ingest-root` is
+    /// explicitly passed in stdio mode), and `build_http_router*` always enforces it.
     pub fn new(db: Database, read_only: bool) -> Self {
         Self {
             db,
@@ -58,7 +64,7 @@ impl McpState {
         if self.ingest_roots.is_empty() {
             if self.require_ingest_roots {
                 return Err(McpAppError::validation(
-                    "Resume ingestion over HTTP transport is disabled because no --ingest-root (or LOCALATS_INGEST_ROOTS) is configured.",
+                    "Resume ingestion is disabled because no --ingest-root (or LOCALATS_INGEST_ROOTS) is configured. Configure --ingest-root (or pass --allow-any-ingest-root in stdio mode) to enable it.",
                 ));
             }
             return Ok(PathBuf::from(trimmed));
@@ -76,11 +82,13 @@ impl McpState {
             ));
         }
 
-        let canonical_path = std::fs::canonicalize(trimmed).map_err(|_| {
+        let denied = || {
             McpAppError::validation(format!(
-                "Ingest path '{trimmed}' does not exist or is not accessible."
+                "Ingest path '{trimmed}' is not accessible within the allowed --ingest-root directories."
             ))
-        })?;
+        };
+
+        let canonical_path = std::fs::canonicalize(trimmed).map_err(|_| denied())?;
 
         if canonical_roots
             .iter()
@@ -88,9 +96,7 @@ impl McpState {
         {
             Ok(canonical_path)
         } else {
-            Err(McpAppError::validation(format!(
-                "Ingest path '{trimmed}' is outside the allowed --ingest-root directories."
-            )))
+            Err(denied())
         }
     }
 
@@ -114,5 +120,76 @@ impl McpState {
         tokio::task::spawn_blocking(move || f(db))
             .await
             .map_err(|e| McpAppError::internal(format!("Blocking task failed: {e}")))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "localats_mcp_state_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn resolve_allowed_ingest_path_requires_roots_when_enabled() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false).with_require_ingest_roots(true);
+        let err = state
+            .resolve_allowed_ingest_path("/tmp/resume.pdf")
+            .expect_err("should reject without ingest root");
+        let msg = err.to_string();
+        assert!(msg.contains("--ingest-root"), "unexpected error: {msg}");
+        assert!(
+            msg.contains("--allow-any-ingest-root"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
+    fn resolve_allowed_ingest_path_has_uniform_error_for_outside_and_missing() {
+        let base = unique_temp_dir("oracle");
+        let allowed = base.join("allowed");
+        let outside = base.join("outside.txt");
+        let missing = base.join("missing.txt");
+        let inside = allowed.join("resume.txt");
+        std::fs::create_dir_all(&allowed).expect("create allowed");
+        std::fs::write(&outside, "secret").expect("write outside");
+        std::fs::write(&inside, "resume").expect("write inside");
+
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false)
+            .with_ingest_roots(vec![allowed.clone()])
+            .with_require_ingest_roots(true);
+
+        // Allowed path succeeds.
+        assert!(state
+            .resolve_allowed_ingest_path(inside.to_str().unwrap())
+            .is_ok());
+
+        // Existing outside file and missing file return the exact same error message
+        // (aside from echoing the caller-supplied path itself).
+        let outside_err = state
+            .resolve_allowed_ingest_path(outside.to_str().unwrap())
+            .expect_err("outside path must fail")
+            .to_string()
+            .replace(outside.to_str().unwrap(), "<PATH>");
+        let missing_err = state
+            .resolve_allowed_ingest_path(missing.to_str().unwrap())
+            .expect_err("missing path must fail")
+            .to_string()
+            .replace(missing.to_str().unwrap(), "<PATH>");
+        assert_eq!(outside_err, missing_err);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

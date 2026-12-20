@@ -172,11 +172,11 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        let (job_id, old_stage_id): (i64, Option<i64>) = tx
+        let (job_id, old_stage_id, current_status): (i64, Option<i64>, String) = tx
             .query_row(
-                "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1",
+                "SELECT job_id, current_stage_id, status FROM job_applications WHERE id = ?1",
                 params![application_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
@@ -197,10 +197,14 @@ impl Database {
             );
         }
 
-        let synced_status = match target_stage_type.as_str() {
-            "hired" => "hired",
-            "rejected" => "rejected",
-            _ => "active",
+        let synced_status = if current_status == "withdrawn" {
+            "withdrawn"
+        } else {
+            match target_stage_type.as_str() {
+                "hired" => "hired",
+                "rejected" => "rejected",
+                _ => "active",
+            }
         };
 
         let mut target_ids: Vec<i64> = {
@@ -402,16 +406,28 @@ impl Database {
         })
     }
 
-    fn attach_notes_to_cards(cards: &mut [CandidateBoardCard], all_notes: &[CandidateNote]) {
+    fn attach_notes_to_cards<'a>(
+        cards: impl IntoIterator<Item = &'a mut CandidateBoardCard>,
+        all_notes: &[CandidateNote],
+    ) {
+        let mut notes_by_candidate: HashMap<i64, Vec<&CandidateNote>> = HashMap::new();
+        for note in all_notes {
+            notes_by_candidate
+                .entry(note.candidate_profile_id)
+                .or_default()
+                .push(note);
+        }
+
         for card in cards {
-            card.notes = all_notes
-                .iter()
-                .filter(|n| {
-                    n.candidate_profile_id == card.candidate_profile_id
-                        && (n.pinned || n.job_application_id == Some(card.application_id))
-                })
-                .cloned()
-                .collect();
+            if let Some(notes) = notes_by_candidate.get(&card.candidate_profile_id) {
+                card.notes = notes
+                    .iter()
+                    .filter(|n| n.pinned || n.job_application_id == Some(card.application_id))
+                    .map(|&n| n.clone())
+                    .collect();
+            } else {
+                card.notes.clear();
+            }
         }
     }
 
@@ -534,9 +550,7 @@ impl Database {
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
 
-            for (_, card) in &mut job_cards {
-                Self::attach_notes_to_cards(std::slice::from_mut(card), &all_notes);
-            }
+            Self::attach_notes_to_cards(job_cards.iter_mut().map(|(_, card)| card), &all_notes);
         }
 
         let mut grouped: HashMap<i64, Vec<CandidateBoardCard>> = HashMap::new();

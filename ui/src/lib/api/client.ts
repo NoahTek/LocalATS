@@ -64,6 +64,11 @@ async function apiFetchRaw(
       return apiFetchRaw(path, init, false);
     }
   }
+  if (res.status === 401 && !allowAuthPrompt && token) {
+    if (getStoredAuthToken() === token) {
+      setStoredAuthToken(null);
+    }
+  }
 
   if (!res.ok) {
     const text = await res.text();

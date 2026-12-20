@@ -242,7 +242,7 @@ export async function deleteCandidate(ctx: AtsStoreContext, candidateId: number)
     async () => {
       await api.deleteCandidate(candidateId);
       ctx.closeCandidateTab(candidateId);
-      await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
+      await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshTags()]);
     },
     { successMessage: "Candidate deleted." }
   );

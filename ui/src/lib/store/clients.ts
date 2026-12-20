@@ -1,9 +1,11 @@
 import { api, type NewClient, type UpdateClient } from "../api";
 import { omitKey } from "../store-types";
-import type { AtsStoreContext } from "./context";
+import { isCurrentRequest, nextRequestId, type AtsStoreContext } from "./context";
 
 export async function refreshClients(ctx: AtsStoreContext, autoSelectFirst = false) {
+  const reqId = nextRequestId(ctx, "clients");
   const clients = await api.listClients();
+  if (!isCurrentRequest(ctx, "clients", reqId)) return;
   ctx.clients = clients;
   if (ctx.selectedClientId !== null && !clients.some((c) => c.id === ctx.selectedClientId)) {
     ctx.selectedClientId = clients[0]?.id ?? null;

@@ -56,6 +56,7 @@
   let noteSubmissionId = $state<number | null>(null);
   let notePinned = $state(false);
   let savingNote = $state(false);
+  let savingEditNote = $state(false);
   let editingNoteId = $state<number | null>(null);
   let editingNoteContent = $state("");
   let editingNoteSubmissionId = $state<number | null>(null);
@@ -124,24 +125,33 @@
 
   async function submitNote(e: SubmitEvent) {
     e.preventDefault();
-    if (!noteDraft.trim()) return;
+    if (!noteDraft.trim() || savingNote) return;
     savingNote = true;
     try {
       await onAdd(noteDraft, noteSubmissionId, notePinned);
       noteDraft = "";
       notePinned = false;
+    } catch {
+      // Keep draft so the user can retry after a failure
     } finally {
       savingNote = false;
     }
   }
 
   async function saveNoteEdit(noteId: number) {
-    if (!editingNoteContent.trim()) return;
-    await onUpdate(noteId, editingNoteContent, editingNoteSubmissionId, editingNotePinned);
-    editingNoteId = null;
-    editingNoteContent = "";
-    editingNoteSubmissionId = null;
-    editingNotePinned = false;
+    if (!editingNoteContent.trim() || savingEditNote) return;
+    savingEditNote = true;
+    try {
+      await onUpdate(noteId, editingNoteContent, editingNoteSubmissionId, editingNotePinned);
+      editingNoteId = null;
+      editingNoteContent = "";
+      editingNoteSubmissionId = null;
+      editingNotePinned = false;
+    } catch {
+      // Stay in edit mode so the user can retry after a failure
+    } finally {
+      savingEditNote = false;
+    }
   }
 
   async function togglePin(note: NoteItem) {
@@ -165,6 +175,7 @@
       rows="2"
       bind:value={noteDraft}
       {placeholder}
+      aria-label="New note content"
       class="w-full rounded-md border border-surface-1 bg-base p-2 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
     ></textarea>
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -224,6 +235,7 @@
           <textarea
             rows="2"
             bind:value={editingNoteContent}
+            aria-label="Edit note content"
             class="w-full rounded border border-surface-1 bg-mantle p-1.5 text-xs text-text focus:border-blue focus:outline-none"
           ></textarea>
           <div class="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
@@ -242,23 +254,24 @@
             <div class="ml-auto flex gap-1.5">
               <button
                 type="button"
+                disabled={savingEditNote}
                 onclick={() => {
                   editingNoteId = null;
                   editingNoteContent = "";
                   editingNoteSubmissionId = null;
                   editingNotePinned = false;
                 }}
-                class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] text-subtext-1 hover:bg-surface-1"
+                class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] text-subtext-1 hover:bg-surface-1 disabled:opacity-40"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={!editingNoteContent.trim()}
+                disabled={savingEditNote || !editingNoteContent.trim()}
                 onclick={() => void saveNoteEdit(note.id)}
                 class="cursor-pointer rounded bg-green px-2.5 py-0.5 text-[0.6875rem] font-bold text-on-accent hover:brightness-110 disabled:opacity-40"
               >
-                Save
+                {savingEditNote ? "Saving..." : "Save"}
               </button>
             </div>
           </div>

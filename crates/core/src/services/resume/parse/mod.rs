@@ -48,10 +48,10 @@ pub fn parse_candidate_metadata_with_aliases(
         }
     }
     let additional_links = super::extract_links(&plain, &sections);
-    let certifications = super::extract_certifications(&plain, &sections, custom_aliases);
-    let languages = super::extract_languages(&plain, &sections);
     let tags = crate::services::skills::SkillTaxonomy::global()
         .extract_skills_with_aliases(&plain, custom_aliases);
+    let certifications = super::extract_certifications_from_tags(&tags, &sections);
+    let languages = super::extract_languages(&plain, &sections);
 
     let mut parsed = ParsedResume {
         first_name,
@@ -170,7 +170,7 @@ mod tests {
         );
         assert_eq!(
             name::clean_candidate_name_line("İstanbul User http://example.com"),
-            "stanbul User"
+            "İstanbul User"
         );
     }
 }

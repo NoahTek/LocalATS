@@ -257,13 +257,8 @@ pub async fn update_note(
     pinned: Option<bool>,
 ) -> Result<CandidateNote, String> {
     run_db(db, move |db| {
-        ats::update_note(
-            db,
-            note_id,
-            &content,
-            job_application_id,
-            pinned.unwrap_or(false),
-        )
+        ats::patch_note(db, note_id, Some(&content), Some(job_application_id), pinned)
+            .map_err(String::from)
     })
     .await
 }

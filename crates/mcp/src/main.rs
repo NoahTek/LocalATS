@@ -46,6 +46,10 @@ struct Cli {
     #[arg(long = "ingest-root", env = "LOCALATS_INGEST_ROOTS", value_delimiter = ',')]
     ingest_roots: Vec<PathBuf>,
 
+    /// Explicitly allow ingesting resumes from any local path in stdio mode when no --ingest-root is set.
+    #[arg(long, default_value_t = false)]
+    allow_any_ingest_root: bool,
+
     /// Allowed Host header values for HTTP transport (comma-separated).
     #[arg(long, value_delimiter = ',')]
     allowed_hosts: Vec<String>,
@@ -69,6 +73,12 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+
+    if cli.transport == Transport::Http && cli.allow_any_ingest_root {
+        anyhow::bail!(
+            "--allow-any-ingest-root is only permitted with --transport stdio; configure --ingest-root for HTTP transport"
+        );
+    }
 
     if let Some(ref data_dir) = cli.data_dir {
         // SAFETY: Called before constructing the Tokio runtime or spawning any worker threads.
@@ -95,13 +105,30 @@ fn main() -> anyhow::Result<()> {
 
         init_app_runtime(&db, !cli.no_seed).context("Failed to initialize app runtime")?;
 
-        let state = McpState::new(db, cli.read_only).with_ingest_roots(cli.ingest_roots);
+        let require_ingest_roots = match cli.transport {
+            Transport::Http => true,
+            Transport::Stdio => !cli.allow_any_ingest_root,
+        };
+
+        let state = McpState::new(db, cli.read_only)
+            .with_ingest_roots(cli.ingest_roots)
+            .with_require_ingest_roots(require_ingest_roots);
+
+        if cli.transport == Transport::Stdio
+            && cli.allow_any_ingest_root
+            && state.ingest_roots.is_empty()
+        {
+            tracing::warn!(
+                "WARNING: --allow-any-ingest-root is enabled in stdio mode with no --ingest-root; arbitrary local files may be ingested"
+            );
+        }
 
         tracing::info!(
             transport = ?cli.transport,
             read_only = cli.read_only,
             no_seed = cli.no_seed,
             ingest_root_count = state.ingest_roots.len(),
+            require_ingest_roots = state.require_ingest_roots,
             "localats-mcp initialized"
         );
 

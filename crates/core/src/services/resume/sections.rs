@@ -86,7 +86,7 @@ fn normalize_heading(raw: &str) -> String {
     let stripped = raw.trim().trim_start_matches(|c: char| {
         matches!(
             c,
-            '•' | '·'
+            '#' | '•' | '·'
                 | '\u{f0b7}'
                 | '▪'
                 | '▸'
@@ -256,5 +256,19 @@ jane@example.com
         let s = segment_resume(text);
         assert_eq!(s.skills, vec!["Rust, Go"]);
         assert_eq!(s.header, vec!["Jane Doe", "jane@example.com"]);
+    }
+
+    #[test]
+    fn recognizes_markdown_headings() {
+        let text = "\
+# Technical Skills
+Rust, SQLite, TypeScript
+
+## Work Experience
+Senior Engineer at Acme Corp
+";
+        let s = segment_resume(text);
+        assert_eq!(s.skills, vec!["Rust, SQLite, TypeScript"]);
+        assert_eq!(s.experience, vec!["Senior Engineer at Acme Corp"]);
     }
 }

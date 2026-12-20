@@ -66,12 +66,20 @@ class ThemeStore {
     if (typeof window === "undefined" || this.initialized) return;
     this.initialized = true;
 
-    const stored = parseThemeConfig(window.localStorage.getItem(THEME_STORAGE_KEY));
+    let rawTheme: string | null = null;
+    let rawFontSize: string | null = null;
+    try {
+      rawTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+      rawFontSize = window.localStorage.getItem(FONT_SIZE_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors (e.g. privacy mode)
+    }
+    const stored = parseThemeConfig(rawTheme);
     this.preset = stored.preset;
     this.variant = stored.variant;
     this.mode = stored.mode;
     this.accentOverride = stored.accentOverride;
-    this.fontSize = parseFontSizePreset(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY));
+    this.fontSize = parseFontSizePreset(rawFontSize);
 
     const mq = window.matchMedia("(prefers-color-scheme: light)");
     this.systemPrefersLight = mq.matches;

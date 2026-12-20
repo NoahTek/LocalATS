@@ -155,13 +155,23 @@ pub(in crate::services::resume) fn normalized_docx_display_name(original: &str) 
         return "resume.docx".to_string();
     }
     let lower = original.to_ascii_lowercase();
-    if lower.ends_with(".docx") {
-        original.to_string()
+    let (stem, ext) = if lower.ends_with(".docx") {
+        (&original[..original.len() - 5], &original[original.len() - 5..])
     } else if lower.ends_with(".doc") || lower.ends_with(".rtf") {
-        let stem_len = original.len() - 4;
-        format!("{}.docx", &original[..stem_len])
+        (&original[..original.len() - 4], ".docx")
     } else {
-        format!("{original}.docx")
+        (original, ".docx")
+    };
+    let max_stem_bytes = files::MAX_SANITIZED_FILENAME_BYTES.saturating_sub(ext.len());
+    let mut end = stem.len().min(max_stem_bytes);
+    while end > 0 && !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let truncated_stem = &stem[..end];
+    if truncated_stem.is_empty() {
+        "resume.docx".to_string()
+    } else {
+        format!("{truncated_stem}{ext}")
     }
 }
 
@@ -523,6 +533,18 @@ mod tests {
         assert_eq!(normalized_docx_display_name("cv.rtf"), "cv.docx");
         assert_eq!(normalized_docx_display_name("already.docx"), "already.docx");
         assert_eq!(normalized_docx_display_name(""), "resume.docx");
+        assert_eq!(normalized_docx_display_name(".doc"), "resume.docx");
+
+        let max_len_no_ext = "a".repeat(files::MAX_SANITIZED_FILENAME_BYTES);
+        let normalized = normalized_docx_display_name(&max_len_no_ext);
+        assert!(normalized.ends_with(".docx"));
+        assert_eq!(normalized.len(), files::MAX_SANITIZED_FILENAME_BYTES);
+        assert!(37 + normalized.len() <= 255);
+
+        let long_utf8 = format!("a{}", "日".repeat(75));
+        let normalized_utf8 = normalized_docx_display_name(&long_utf8);
+        assert!(normalized_utf8.ends_with(".docx"));
+        assert!(normalized_utf8.len() <= files::MAX_SANITIZED_FILENAME_BYTES);
     }
 
     #[test]

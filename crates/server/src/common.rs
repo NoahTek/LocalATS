@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
@@ -75,20 +76,78 @@ impl IntoResponse for ApiError {
     }
 }
 
+fn contains_internal_path_or_os_err(lower: &str) -> bool {
+    lower.contains("os error")
+        || lower.contains("no such file or directory")
+        || lower.contains("permission denied")
+        || lower.contains("/home/")
+        || lower.contains("/tmp/")
+        || lower.contains("/var/")
+        || lower.contains("/etc/")
+        || lower.contains("/usr/")
+        || lower.contains("/opt/")
+        || lower.contains(":\\")
+        || lower.contains("\\\\")
+}
+
+fn sanitize_validation_message(msg: String) -> String {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("unique constraint") {
+        eprintln!("[localats-server] Redacted 400 validation detail: {msg}");
+        "A record with this value already exists".to_string()
+    } else if lower.contains("foreign key constraint") {
+        eprintln!("[localats-server] Redacted 400 validation detail: {msg}");
+        "Referenced record does not exist".to_string()
+    } else if lower.contains("check constraint")
+        || lower.contains("not null constraint")
+        || lower.contains("constraint failed")
+        || lower.contains("sqlite")
+        || contains_internal_path_or_os_err(&lower)
+    {
+        eprintln!("[localats-server] Redacted 400 validation detail: {msg}");
+        "Invalid request data".to_string()
+    } else {
+        msg
+    }
+}
+
+fn sanitize_not_found_message(msg: String) -> String {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("sqlite")
+        || lower.contains("queryreturnednorows")
+        || lower.contains("no rows")
+        || contains_internal_path_or_os_err(&lower)
+    {
+        eprintln!("[localats-server] Redacted 404 detail: {msg}");
+        "Resource not found".to_string()
+    } else {
+        msg
+    }
+}
+
 impl From<AtsError> for ApiError {
     fn from(err: AtsError) -> Self {
         match err {
-            AtsError::NotFound(msg) => Self::not_found(msg),
-            AtsError::Validation(msg) => Self::bad_request(msg),
+            AtsError::NotFound(msg) => Self::not_found(sanitize_not_found_message(msg)),
+            AtsError::Validation(msg) => Self::bad_request(sanitize_validation_message(msg)),
             AtsError::Internal(msg) => Self::internal(msg),
         }
     }
 }
 
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 pub(crate) struct UpdateNoteBody {
     pub content: String,
-    pub job_application_id: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub job_application_id: Option<Option<i64>>,
     pub pinned: Option<bool>,
 }
 
@@ -96,6 +155,34 @@ pub(crate) struct UpdateNoteBody {
 pub(crate) struct ClientJobNoteBody {
     pub content: String,
     pub pinned: Option<bool>,
+}
+
+pub(crate) struct TempDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempDirGuard {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    pub(crate) fn disarm(&mut self) -> PathBuf {
+        self.path.take().expect("temp dir already disarmed")
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(path);
+                });
+            } else {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
+    }
 }
 
 pub(crate) fn map_ats_err(msg: String) -> ApiError {
@@ -117,8 +204,93 @@ where
         .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))?
 }
 
+fn build_ascii_fallback_filename(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii() && !c.is_ascii_control() && c != '"' && c != '\\' {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        "file".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn encode_rfc5987_value(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(value.len());
+    for &b in value.as_bytes() {
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            )
+        {
+            encoded.push(b as char);
+        } else {
+            encoded.push('%');
+            encoded.push(HEX[(b >> 4) as usize] as char);
+            encoded.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    encoded
+}
+
+fn build_content_disposition(disposition_type: &str, file_name: &str) -> String {
+    let clean_name: String = file_name
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+        .collect();
+    let clean_name = if clean_name.trim().is_empty() {
+        "file"
+    } else {
+        clean_name.trim()
+    };
+    let ascii_fallback = build_ascii_fallback_filename(clean_name);
+    if ascii_fallback == clean_name {
+        format!("{disposition_type}; filename=\"{ascii_fallback}\"")
+    } else {
+        let encoded = encode_rfc5987_value(clean_name);
+        format!("{disposition_type}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
+    }
+}
+
+pub(crate) async fn serve_managed_file<F>(
+    raw_path: PathBuf,
+    storage_dir_fn: F,
+    missing_msg: &'static str,
+    outside_msg: &'static str,
+    content_type: &'static str,
+    disposition_type: &'static str,
+    safe_name: &str,
+) -> Result<Response, ApiError>
+where
+    F: FnOnce() -> anyhow::Result<PathBuf> + Send + 'static,
+{
+    let canonical_path = tokio::task::spawn_blocking(move || {
+        let storage_dir = storage_dir_fn().map_err(|e| ApiError::internal(e.to_string()))?;
+        let canonical_storage =
+            std::fs::canonicalize(&storage_dir).map_err(|_| ApiError::not_found(missing_msg))?;
+        let canonical_file =
+            std::fs::canonicalize(&raw_path).map_err(|_| ApiError::not_found(missing_msg))?;
+        if !canonical_file.starts_with(&canonical_storage) {
+            return Err(ApiError::forbidden(outside_msg));
+        }
+        Ok::<PathBuf, ApiError>(canonical_file)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
+
+    serve_file_response(&canonical_path, content_type, disposition_type, safe_name).await
+}
+
 pub(crate) async fn serve_file_response(
-    path: &std::path::Path,
+    path: &Path,
     content_type: &'static str,
     disposition_type: &'static str,
     safe_name: &str,
@@ -126,13 +298,19 @@ pub(crate) async fn serve_file_response(
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|_| ApiError::not_found("File is missing from disk"))?;
+    let content_len = file.metadata().await.ok().map(|m| m.len());
 
-    let disposition = format!("{disposition_type}; filename=\"{safe_name}\"");
+    let disposition = build_content_disposition(disposition_type, safe_name);
     let stream = ReaderStream::new(file);
     let body = Body::from_stream(stream);
 
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if let Some(len) = content_len {
+        if let Ok(val) = HeaderValue::from_str(&len.to_string()) {
+            headers.insert(header::CONTENT_LENGTH, val);
+        }
+    }
     headers.insert(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_str(&disposition)
@@ -232,12 +410,10 @@ fn auth_error_response(status: StatusCode, msg: &str, www_authenticate: bool) ->
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    let mut diff = a.len() ^ b.len();
+    for (i, &y) in b.iter().enumerate() {
+        let x = a.get(i).copied().unwrap_or(0);
+        diff |= (x ^ y) as usize;
     }
     std::hint::black_box(diff) == 0
 }

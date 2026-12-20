@@ -25,6 +25,7 @@
 
   $effect(() => {
     ats.registerFileInput(browserFileInput);
+    return () => ats.registerFileInput(null);
   });
 
   function hasDroppedFiles(e: DragEvent): boolean {
@@ -118,6 +119,8 @@
 
   {#if ats.notice}
     <div
+      role={ats.notice.kind === "error" ? "alert" : "status"}
+      aria-live="polite"
       class={`flex items-center justify-between border-b px-4 py-1.5 text-xs ${
         ats.notice.kind === "error"
           ? "border-red/40 bg-red/15 text-red"

@@ -1,6 +1,12 @@
 <script lang="ts">
   import { Building2, FileUp, UserPlus } from "@lucide/svelte";
-  import { api, type Job, type JobBoardData, type StageType } from "../lib/api";
+  import {
+    api,
+    type CandidatePoolEntry,
+    type Job,
+    type JobBoardData,
+    type StageType,
+  } from "../lib/api";
   import { ats } from "../lib/state.svelte";
   import OverviewAttentionList, { type AttentionItem } from "./overview/OverviewAttentionList.svelte";
   import OverviewKpiStrip from "./overview/OverviewKpiStrip.svelte";
@@ -20,8 +26,11 @@
 
   let allJobs = $state<Job[]>([]);
   let boardsByJobId = $state<Record<number, JobBoardData>>({});
+  let overviewTalent = $state<CandidatePoolEntry[]>([]);
+  let hasOverviewTalent = $state(false);
   let loadingBoards = $state(false);
   let loadError = $state<string | null>(null);
+  let overviewReqId = 0;
 
   const clientNameMap = $derived(
     new Map(ats.clients.map((c) => [c.id, c.name]))
@@ -62,8 +71,10 @@
     jobSummaries.reduce((sum, s) => sum + s.activeCount, 0)
   );
 
+  const talentSource = $derived(hasOverviewTalent ? overviewTalent : ats.talentPool);
+
   const unsubmittedCount = $derived(
-    ats.talentPool.filter((c) => c.submission_count === 0).length
+    talentSource.filter((c) => c.submission_count === 0).length
   );
 
   const attentionItems = $derived<AttentionItem[]>(
@@ -93,7 +104,7 @@
   );
 
   const recentTalent = $derived(
-    [...ats.talentPool]
+    [...talentSource]
       .sort(
         (a, b) =>
           new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -102,23 +113,38 @@
   );
 
   async function loadOverviewData() {
+    const reqId = ++overviewReqId;
     loadingBoards = true;
     loadError = null;
     try {
-      const overview = await api.getOverviewData();
+      const [overview, pool] = await Promise.all([
+        api.getOverviewData(),
+        api.queryTalentPool("", null, 1000, "active").catch(() => null),
+      ]);
+      if (reqId !== overviewReqId) return;
       allJobs = overview.jobs;
       boardsByJobId = overview.boards;
+      if (pool !== null) {
+        overviewTalent = pool;
+        hasOverviewTalent = true;
+      }
     } catch (e) {
+      if (reqId !== overviewReqId) return;
       loadError = e instanceof Error ? e.message : String(e);
     } finally {
-      loadingBoards = false;
+      if (reqId === overviewReqId) {
+        loadingBoards = false;
+      }
     }
   }
 
   $effect(() => {
-    void ats.clients.length;
-    void ats.jobs.length;
-    void ats.boardCards.length;
+    void ats.clients;
+    void ats.jobs;
+    void ats.boardCards;
+    void ats.talentPool;
+    void ats.allJobsCache;
+    void ats.jobBoardsCache;
     void loadOverviewData();
   });
 </script>
@@ -131,7 +157,7 @@
       <p class="mt-0.5 text-xs text-subtext-0">
         {openJobs.length} open {openJobs.length === 1 ? "role" : "roles"} ·
         {ats.clients.length} {ats.clients.length === 1 ? "client" : "clients"} ·
-        {ats.talentPool.length} candidates in pool
+        {talentSource.length} candidates in pool
       </p>
     </div>
 

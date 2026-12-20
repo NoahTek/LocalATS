@@ -13,6 +13,7 @@
     Trash2,
     X,
   } from "@lucide/svelte";
+  import { onDestroy } from "svelte";
   import { renderMarkdownHtml } from "../lib/utils/markdown";
   import type { CandidateResume } from "../lib/api";
   import { formatParseMethod } from "../lib/format";
@@ -34,6 +35,7 @@
 
   let selectedResumeIndex = $state(0);
   let copiedCv = $state(false);
+  let copiedCvTimer: ReturnType<typeof setTimeout> | null = null;
   let confirmDeleteResumeId = $state<number | null>(null);
   let cvSearchOverride = $state<string | null>(null);
   let activeMatchIdx = $state(0);
@@ -120,13 +122,21 @@
     }
   }
 
+  onDestroy(() => {
+    if (copiedCvTimer) clearTimeout(copiedCvTimer);
+  });
+
   async function copyCvText() {
     const text = activeResume?.raw_text;
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       copiedCv = true;
-      setTimeout(() => (copiedCv = false), 2000);
+      if (copiedCvTimer) clearTimeout(copiedCvTimer);
+      copiedCvTimer = setTimeout(() => {
+        copiedCv = false;
+        copiedCvTimer = null;
+      }, 2000);
     } catch {
       ats.showNotice("error", "Clipboard write failed.");
     }
@@ -286,6 +296,7 @@
             }
           }}
           placeholder="Highlight keywords in CV..."
+          aria-label="Highlight keywords in CV"
           class="min-w-0 flex-1 bg-transparent text-xs text-text placeholder:text-overlay-0 focus:outline-none"
         />
         {#if effectiveCvQuery.trim()}

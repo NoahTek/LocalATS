@@ -84,6 +84,9 @@ fn has_static_extension(path: &str) -> bool {
     )
 }
 
+// Keep CSP minimal while supporting the built Vite/Svelte SPA:
+// - `object-src 'self'` allows inline PDF preview via `<object>`/`<embed>` from same-origin `/api/*/file` endpoints.
+// - `'unsafe-inline'` on script/style is required for Svelte/Vite inline styles and hydration snippets.
 const SPA_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 fn asset_response(path: &str, bytes: Vec<u8>) -> Response {

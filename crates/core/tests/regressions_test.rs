@@ -8,7 +8,10 @@ use localats_core::models::{
 };
 use localats_core::seed::seed_sample_data_if_empty;
 use localats_core::services::ats;
-use localats_core::services::resume::{delete_stored_resume_files, reparse_staged_resume};
+use localats_core::services::resume::{
+    commit_reviewed_resumes_checked, delete_stored_resume_files, parse_candidate_metadata,
+    reparse_staged_resume, CommitResumeItem,
+};
 
 fn make_profile(
     first_name: &str,
@@ -112,9 +115,12 @@ fn reparse_candidate_resume_sanitizes_name_and_preserves_unmanaged_file() -> Res
         Some("old text"),
     )?;
 
-    let details = ats::reparse_candidate_resume(&db, candidate.id, resume.id, "off")
-        .map_err(anyhow::Error::msg)?;
-    assert_eq!(details.resumes.len(), 1);
+    let err = ats::reparse_candidate_resume(&db, candidate.id, resume.id, "off")
+        .expect_err("reparse_candidate_resume must reject unmanaged file outside storage");
+    assert!(
+        err.to_string().contains("outside managed resume storage directory"),
+        "unexpected error: {err}"
+    );
     assert!(outside.exists(), "unmanaged file outside storage must not be deleted");
 
     // Also explicitly verify delete_stored_resume_files leaves unmanaged files untouched
@@ -418,5 +424,150 @@ fn fts_handles_near_keyword_and_honors_empty_query_limit() -> Result<()> {
 
     let limited = db.search_candidates_fts("", 2)?;
     assert_eq!(limited.len(), 2, "empty query fallback must honor limit");
+    Ok(())
+}
+
+// 9. move_candidate_stage preserves withdrawn status
+#[test]
+fn move_candidate_stage_preserves_withdrawn_status() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db_path = tmp.path().join("test_withdrawn.db");
+    let db = Database::open(&db_path)?;
+    let ro_conn = rusqlite::Connection::open(&db_path)?;
+    let client = db.create_client(&make_client("WithdrawCo"))?;
+    let job = db.create_job(&make_job(client.id, "Backend Dev"))?;
+    let stages = db.list_stages_for_job(job.id)?;
+    let applied_id = stages.iter().find(|s| s.stage_type == StageType::Applied).unwrap().id;
+    let hired_id = stages.iter().find(|s| s.stage_type == StageType::Hired).unwrap().id;
+
+    let cand = db.create_candidate_profile(&make_profile("Pat", "Exit", "pat@example.com", None))?;
+    let app = db.submit_candidate_to_job(&NewJobApplication {
+        job_id: job.id,
+        candidate_profile_id: cand.id,
+        current_stage_id: Some(applied_id),
+        stage_position: Some(0),
+        rating: None,
+        status: Some("withdrawn".to_string()),
+    })?;
+
+    db.move_candidate_stage(app.id, hired_id, 0)?;
+
+    let (stage_id, status): (i64, String) = ro_conn.query_row(
+        "SELECT current_stage_id, status FROM job_applications WHERE id = ?1",
+        [app.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(stage_id, hired_id);
+    assert_eq!(status, "withdrawn", "moving a withdrawn application must preserve withdrawn status");
+    Ok(())
+}
+
+// 10. commit_reviewed_resumes_checked rolls back / does not orphan candidate on failed commit
+#[test]
+fn commit_reviewed_resumes_checked_rolls_back_on_failed_commit() -> Result<()> {
+    let db = Database::open_in_memory()?;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("atomic_fail.txt");
+    std::fs::write(&src, "Rollback User\nrollback@example.com\nRust engineer with SQLite experience.\n")?;
+
+    let item = CommitResumeItem {
+        staged_path: src.to_string_lossy().to_string(),
+        file_name: "atomic_fail.txt".to_string(),
+        first_name: "Rollback".to_string(),
+        last_name: "User".to_string(),
+        email: Some("rollback@example.com".to_string()),
+        phone: None,
+        linkedin_url: None,
+        current_title: Some("Engineer".to_string()),
+        current_company: None,
+        location: None,
+        highest_education: None,
+        educations: vec![],
+        experiences: vec![],
+        total_experience_years: None,
+        additional_links: vec![],
+        certifications: vec![],
+        languages: vec![],
+        tags: Some("rust, sqlite".to_string()),
+        update_if_duplicate: false,
+        raw_text: Some("Rollback User\nrollback@example.com\nRust engineer with SQLite experience.".to_string()),
+        parse_method: Some("digital".to_string()),
+    };
+
+    // Non-existent job_id triggers an FK failure inside create_candidate_with_resume_tx
+    let res = commit_reviewed_resumes_checked(&db, &[item], Some("test"), Some(999_999), false);
+    assert_eq!(res.created, 0, "failed commit must not report created");
+    assert_eq!(res.submitted, 0, "failed commit must not report submitted");
+    assert!(res.ingested.is_empty(), "failed commit must not include ingested records");
+    assert_eq!(res.errors.len(), 1, "failed commit must record error");
+    assert!(
+        db.get_candidate_by_email("rollback@example.com")?.is_none(),
+        "candidate profile must not be orphaned after failed transactional commit"
+    );
+    Ok(())
+}
+
+// 11. Unicode names preserved (e.g. İstanbul, José)
+#[test]
+fn unicode_names_preserved_in_metadata_and_db() -> Result<()> {
+    let db = Database::open_in_memory()?;
+
+    let parsed_jose = parse_candidate_metadata(
+        "José García\njose.garcia@example.com\nSenior Rust Engineer\n# Skills\nRust, PostgreSQL\n",
+        "jose_garcia.pdf",
+    );
+    assert_eq!(parsed_jose.first_name, "José");
+    assert_eq!(parsed_jose.last_name, "García");
+
+    let created_tr = db.create_candidate_profile(&make_profile(
+        "İstanbul",
+        "Yılmaz",
+        "istanbul@example.com",
+        None,
+    ))?;
+    let fetched_tr = db
+        .get_candidate_by_email("istanbul@example.com")?
+        .expect("unicode candidate should exist");
+    assert_eq!(fetched_tr.id, created_tr.id);
+    assert_eq!(fetched_tr.first_name, "İstanbul");
+    assert_eq!(fetched_tr.last_name, "Yılmaz");
+    Ok(())
+}
+
+// 12. Markdown `#` headings recognized during skill extraction
+#[test]
+fn markdown_headings_recognized_during_skill_extraction() -> Result<()> {
+    let md = "\
+Jane Doe
+jane@example.com
+
+# Experience
+Software Engineer at Acme Corp (2021 - Present)
+
+# Skills
+- Rust
+- PostgreSQL
+- Docker
+
+## Education
+B.S. Computer Science
+";
+    let parsed = parse_candidate_metadata(md, "jane_doe.pdf");
+    let tags_lower: Vec<String> = parsed.tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+    assert!(
+        tags_lower.iter().any(|t| t == "rust"),
+        "expected Rust in extracted skills from markdown # Skills section, got {:?}",
+        parsed.tags
+    );
+    assert!(
+        tags_lower.iter().any(|t| t.contains("postgres")),
+        "expected PostgreSQL in extracted skills from markdown # Skills section, got {:?}",
+        parsed.tags
+    );
+    assert!(
+        tags_lower.iter().any(|t| t == "docker"),
+        "expected Docker in extracted skills from markdown # Skills section, got {:?}",
+        parsed.tags
+    );
     Ok(())
 }

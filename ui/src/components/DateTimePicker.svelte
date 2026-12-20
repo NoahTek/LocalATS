@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Calendar, ChevronLeft, ChevronRight, Clock, X } from "@lucide/svelte";
+  import { dateKey as toDateKey, startOfWeekMonday } from "../lib/calendar-utils";
 
   interface Props {
     id?: string;
@@ -27,19 +28,6 @@
     if (!val) return { datePart: "", timePart: "" };
     const [d, t] = val.split("T");
     return { datePart: d ?? "", timePart: (t ?? "").slice(0, 5) };
-  }
-
-  function toDateKey(d: Date): string {
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  }
-
-  function startOfWeekMonday(d: Date): Date {
-    const day = d.getDay();
-    const diff = day === 0 ? -6 : 1 - day;
-    const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-    copy.setDate(copy.getDate() + diff);
-    return copy;
   }
 
   const parsed = $derived(parseParts(value));
@@ -157,12 +145,14 @@
 </script>
 
 <div bind:this={containerEl} class="relative">
-  <div class="flex items-center">
+  <div class="relative flex items-center">
     <button
       {id}
       type="button"
       onclick={toggleOpen}
       class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition outline-none ${
+        allowClear && value ? "pr-12" : ""
+      } ${
         open ? "border-blue" : "border-surface-1 hover:border-surface-2"
       }`}
     >
@@ -170,29 +160,22 @@
         {displayLabel || placeholder}
       </span>
       <span class="flex shrink-0 items-center gap-1 text-subtext-0">
-        {#if allowClear && value}
-          <span
-            role="button"
-            tabindex="-1"
-            onclick={(e) => {
-              e.stopPropagation();
-              value = "";
-            }}
-            onkeydown={(e) => {
-              if (e.key === "Enter") {
-                e.stopPropagation();
-                value = "";
-              }
-            }}
-            class="rounded p-0.5 hover:bg-surface-0 hover:text-text"
-            aria-label="Clear date"
-          >
-            <X class="size-3" />
-          </span>
-        {/if}
         <Calendar class="size-3.5" />
       </span>
     </button>
+    {#if allowClear && value}
+      <button
+        type="button"
+        onclick={(e) => {
+          e.stopPropagation();
+          value = "";
+        }}
+        class="absolute right-7 cursor-pointer rounded p-0.5 text-subtext-0 hover:bg-surface-0 hover:text-text"
+        aria-label="Clear date"
+      >
+        <X class="size-3" />
+      </button>
+    {/if}
   </div>
 
   {#if open}

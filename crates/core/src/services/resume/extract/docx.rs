@@ -11,6 +11,7 @@ use super::quality::clean_extracted_text;
 const MAX_XML_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL_XML_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_HEADER_FOOTER_ENTRIES: usize = 32;
+const MAX_ZIP_ENTRIES: usize = 2_000;
 
 /// Extract clean text from a DOCX file (document body + headers/footers)
 pub fn extract_text_from_docx(path: &Path) -> Result<String> {
@@ -18,6 +19,14 @@ pub fn extract_text_from_docx(path: &Path) -> Result<String> {
         .with_context(|| format!("Failed to open DOCX at {:?}", path))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("Invalid DOCX archive at {:?}", path))?;
+
+    if archive.len() > MAX_ZIP_ENTRIES {
+        anyhow::bail!(
+            "DOCX archive has too many entries ({}; limit {})",
+            archive.len(),
+            MAX_ZIP_ENTRIES
+        );
+    }
 
     let mut has_document_xml = false;
     let mut header_footer_names: Vec<String> = Vec::new();
@@ -618,5 +627,26 @@ mod tests {
         let text = extract_text_from_word_xml(xml).unwrap();
         assert_eq!(text, "Keep NestedInnerTail");
         assert!(!text.contains("Deleted"));
+    }
+
+    #[test]
+    fn extract_text_from_docx_rejects_excessive_zip_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("many_entries.docx");
+        {
+            let file = fs::File::create(&path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for i in 0..=MAX_ZIP_ENTRIES {
+                writer.start_file(format!("junk/{i}.xml"), opts).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let err = extract_text_from_docx(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("too many entries"),
+            "unexpected error: {err}"
+        );
     }
 }

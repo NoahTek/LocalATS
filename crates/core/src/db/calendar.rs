@@ -106,13 +106,13 @@ impl Database {
         if let Some(start) = filter.start {
             values.push(Value::Text(start.to_rfc3339()));
             conditions.push(format!(
-                "datetime(COALESCE(e.ends_at, e.starts_at)) >= datetime(?{})",
+                "COALESCE(e.ends_at, e.starts_at) >= ?{}",
                 values.len()
             ));
         }
         if let Some(end) = filter.end {
             values.push(Value::Text(end.to_rfc3339()));
-            conditions.push(format!("datetime(e.starts_at) <= datetime(?{})", values.len()));
+            conditions.push(format!("e.starts_at <= ?{}", values.len()));
         }
         if let Some(event_type) = filter.event_type {
             values.push(Value::Text(event_type.as_str().to_string()));

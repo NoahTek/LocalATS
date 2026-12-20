@@ -239,7 +239,7 @@ CREATE INDEX IF NOT EXISTS idx_calendar_events_candidate
 CREATE INDEX IF NOT EXISTS idx_calendar_events_job
     ON calendar_events(job_id);
 
--- [INDEXES]
+-- [INDEXES] (split out by db::Database::init_schema and applied via ensure_schema_indexes after column migrations)
 CREATE INDEX IF NOT EXISTS idx_jobs_client_id
     ON jobs(client_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status

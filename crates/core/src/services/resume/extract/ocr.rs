@@ -7,6 +7,7 @@ use super::quality::clean_extracted_text;
 use crate::services::resume::{AuditFlag, AuditSeverity, OcrEngine};
 
 pub(super) const MAX_OCR_PDF_PAGES: usize = 8;
+const MAX_OCR_INPUT_BYTES: u64 = 25 * 1024 * 1024;
 
 pub(super) struct ScreenshotOutcome {
     pub pages: Vec<PathBuf>,
@@ -37,11 +38,46 @@ fn collect_sorted_files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
     files
 }
 
+fn pdf_page_count(path: &Path) -> Option<usize> {
+    let oxide_count = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pdf_oxide::PdfDocument::open(path)
+            .ok()
+            .and_then(|doc| doc.page_count().ok())
+    }))
+    .ok()
+    .flatten();
+    if oxide_count.is_some() {
+        return oxide_count;
+    }
+
+    let pdfinfo_bin = find_cli_binary("pdfinfo")?;
+    let mut cmd = std::process::Command::new(pdfinfo_bin);
+    cmd.arg("--").arg(path);
+    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(10)).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout.lines().find_map(|line| {
+        let rest = line.strip_prefix("Pages:")?;
+        rest.trim().parse::<usize>().ok()
+    })
+}
+
 pub(super) fn screenshot_pdf_pages(
     lit_bin: &Path,
     path: &Path,
     out_dir: &Path,
 ) -> ScreenshotOutcome {
+    let known_pages = pdf_page_count(path);
+    if known_pages == Some(0) {
+        return ScreenshotOutcome {
+            pages: Vec::new(),
+            truncated_from: None,
+        };
+    }
+    let pre_truncated_from = known_pages.filter(|&n| n > MAX_OCR_PDF_PAGES);
+
     let mut shot_cmd = std::process::Command::new(lit_bin);
     shot_cmd
         .arg("screenshot")
@@ -49,9 +85,17 @@ pub(super) fn screenshot_pdf_pages(
         .arg(out_dir)
         .arg("--dpi")
         .arg("250")
-        .arg("-q")
-        .arg("--")
-        .arg(path);
+        .arg("-q");
+    if let Some(total_pages) = pre_truncated_from {
+        eprintln!(
+            "Warning: PDF {:?} has {} pages; capping OCR at {} pages",
+            path, total_pages, MAX_OCR_PDF_PAGES
+        );
+        shot_cmd
+            .arg("--target-pages")
+            .arg(format!("1-{MAX_OCR_PDF_PAGES}"));
+    }
+    shot_cmd.arg("--").arg(path);
     let Ok(shot_out) = run_command_with_timeout(&mut shot_cmd, Duration::from_secs(60)) else {
         return ScreenshotOutcome {
             pages: Vec::new(),
@@ -77,7 +121,7 @@ pub(super) fn screenshot_pdf_pages(
         }
         Some(total_pages)
     } else {
-        None
+        pre_truncated_from
     };
     ScreenshotOutcome {
         pages,
@@ -160,6 +204,10 @@ pub(super) fn run_lit_ocr_with_audit(
 }
 
 pub(super) fn run_indra_ocr(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_OCR_INPUT_BYTES {
+        return None;
+    }
     let indra_bin = find_cli_binary("indra-ocr")?;
     let mut indra_cmd = std::process::Command::new(&indra_bin);
     indra_cmd
@@ -208,4 +256,41 @@ pub(in crate::services::resume) fn run_ocr_fallback_with_method(
     engine: OcrEngine,
 ) -> Option<(String, &'static str)> {
     run_ocr_fallback_with_audit(path, engine).map(|(t, m, _)| (t, m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_indra_ocr_rejects_oversized_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("huge.pdf");
+        let file = fs::File::create(&big).unwrap();
+        file.set_len(MAX_OCR_INPUT_BYTES + 1).unwrap();
+        drop(file);
+        assert!(run_indra_ocr(&big).is_none());
+        assert!(run_indra_ocr(dir.path()).is_none());
+    }
+
+    #[test]
+    fn pdf_page_count_reads_minimal_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("two_pages.pdf");
+        let bytes = b"%PDF-1.4\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n\
+4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n\
+xref\n0 5\n\
+0000000000 65535 f \n\
+0000000009 00000 n \n\
+0000000058 00000 n \n\
+0000000121 00000 n \n\
+0000000190 00000 n \n\
+trailer << /Size 5 /Root 1 0 R >>\n\
+startxref\n259\n%%EOF\n";
+        fs::write(&pdf, bytes).unwrap();
+        assert_eq!(pdf_page_count(&pdf), Some(2));
+    }
 }

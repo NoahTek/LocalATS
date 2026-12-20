@@ -79,12 +79,22 @@ pub fn extract_certifications(
     sections: &ResumeSections,
     custom_aliases: &[CustomSkillAlias],
 ) -> Vec<String> {
+    let tags = SkillTaxonomy::global().extract_skills_with_aliases(raw_text, custom_aliases);
+    extract_certifications_from_tags(&tags, sections)
+}
+
+/// Extract certifications using pre-extracted skill tags to avoid scanning the
+/// resume text twice.
+pub(super) fn extract_certifications_from_tags(
+    tags: &[String],
+    sections: &ResumeSections,
+) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut certs = Vec::new();
 
     let taxonomy = SkillTaxonomy::global();
-    for tag in taxonomy.extract_skills_with_aliases(raw_text, custom_aliases) {
-        if let Some(entry) = taxonomy.lookup(&tag) {
+    for tag in tags {
+        if let Some(entry) = taxonomy.lookup(tag) {
             if entry.category == SkillCategory::Certification
                 && seen.insert(entry.canonical.to_lowercase())
             {

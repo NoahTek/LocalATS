@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -143,15 +144,36 @@ fn attach_job_file_from_path_inner(
     src_path: &Path,
     original_name: Option<&str>,
 ) -> Result<JobAttachment> {
-    if !src_path.exists() {
-        anyhow::bail!("Source file does not exist at {:?}", src_path);
+    let lmeta = fs::symlink_metadata(src_path)
+        .with_context(|| format!("Failed to inspect source file at {:?}", src_path))?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
+        anyhow::bail!("Source path is not a regular file: {:?}", src_path);
     }
-    let metadata = fs::metadata(src_path)
+    let max_bytes = MAX_JOB_ATTACHMENT_BYTES as u64;
+    if lmeta.len() > max_bytes {
+        anyhow::bail!(
+            "File size ({} bytes) exceeds maximum allowed size ({} bytes)",
+            lmeta.len(),
+            MAX_JOB_ATTACHMENT_BYTES
+        );
+    }
+
+    let mut src_file = fs::File::open(src_path)
+        .with_context(|| format!("Failed to open source file at {:?}", src_path))?;
+    let metadata = src_file
+        .metadata()
         .with_context(|| format!("Failed to inspect source file at {:?}", src_path))?;
     if !metadata.is_file() {
         anyhow::bail!("Source path is not a file: {:?}", src_path);
     }
-    if metadata.len() > MAX_JOB_ATTACHMENT_BYTES as u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.dev() != lmeta.dev() || metadata.ino() != lmeta.ino() {
+            anyhow::bail!("Source file changed while opening: {:?}", src_path);
+        }
+    }
+    if metadata.len() > max_bytes {
         anyhow::bail!(
             "File size ({} bytes) exceeds maximum allowed size ({} bytes)",
             metadata.len(),
@@ -172,12 +194,33 @@ fn attach_job_file_from_path_inner(
     let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_name);
     let target_path = storage_dir.join(&unique_filename);
 
-    fs::copy(src_path, &target_path).with_context(|| {
-        format!(
-            "Failed to copy job attachment from {:?} to {:?}",
-            src_path, target_path
-        )
-    })?;
+    let mut out_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target_path)
+        .with_context(|| format!("Failed to create job attachment at {:?}", target_path))?;
+    let copied = match std::io::copy(&mut src_file.by_ref().take(max_bytes + 1), &mut out_file) {
+        Ok(n) if n <= max_bytes => n,
+        Ok(_) => {
+            drop(out_file);
+            let _ = fs::remove_file(&target_path);
+            anyhow::bail!(
+                "File size exceeds maximum allowed size ({} bytes)",
+                MAX_JOB_ATTACHMENT_BYTES
+            );
+        }
+        Err(err) => {
+            drop(out_file);
+            let _ = fs::remove_file(&target_path);
+            return Err(err).with_context(|| {
+                format!(
+                    "Failed to copy job attachment from {:?} to {:?}",
+                    src_path, target_path
+                )
+            });
+        }
+    };
+    drop(out_file);
 
     let insert_result = (|| -> Result<JobAttachment> {
         let target_path_str = target_path.to_str().ok_or_else(|| {
@@ -186,9 +229,7 @@ fn attach_job_file_from_path_inner(
                 target_path
             )
         })?;
-        let file_size = fs::metadata(&target_path)
-            .map(|m| m.len() as i64)
-            .unwrap_or(metadata.len() as i64);
+        let file_size = copied as i64;
 
         db.add_job_attachment(
             job_id,
@@ -278,4 +319,56 @@ pub fn content_disposition_for_job_attachment(file_name: &str) -> (&'static str,
     };
 
     (content_type, disposition)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn attach_job_file_from_path_inner_rejects_symlink() {
+        let db = Database::open_in_memory().unwrap();
+        let client = db
+            .create_client(&crate::models::NewClient {
+                name: "Test Co".to_string(),
+                website: None,
+                contact_name: None,
+                contact_email: None,
+                contact_phone: None,
+                notes: None,
+                fee_percentage: None,
+            })
+            .unwrap();
+        let job = db
+            .create_job(&crate::models::NewJob {
+                client_id: client.id,
+                title: "Engineer".to_string(),
+                department: None,
+                location: None,
+                employment_type: None,
+                salary_min: None,
+                salary_max: None,
+                currency: None,
+                fee_percentage: None,
+                save_fee_as_client_default: None,
+                status: None,
+                description: None,
+                pipeline_stages: None,
+                save_as_client_default: None,
+            })
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.txt");
+        let link = dir.path().join("link.txt");
+        fs::write(&real, b"hello").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let err = attach_job_file_from_path_inner(&db, job.id, &link, None).unwrap_err();
+        assert!(
+            err.to_string().contains("not a regular file"),
+            "unexpected error: {err}"
+        );
+    }
 }

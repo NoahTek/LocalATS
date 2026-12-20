@@ -28,6 +28,7 @@
   } | null>(null);
 
   const boardClient = $derived(ats.clients.find((c) => c.id === job.client_id));
+  const queuedDeleteIds = $derived(new Set(deleteMigrations.map((m) => m.stage_id)));
 
   function buildInitialStages(): EditableStage[] {
     const initialStages = stages ?? ats.stages;
@@ -49,9 +50,14 @@
   }
 
   function handleRemoveWithCandidates(stage: EditableStage, index: number) {
-    const appliedStage = sourceStages.find((s) => s.stage_type === "applied");
+    const validTargets = sourceStages.filter(
+      (s) => s.id !== stage.id && !queuedDeleteIds.has(s.id)
+    );
+    const appliedStage = validTargets.find((s) => s.stage_type === "applied");
     const prevStage = index > 0 ? editStages[index - 1] : null;
-    const defaultTargetId = (prevStage?.id ?? appliedStage?.id ?? sourceStages[0]?.id) || 0;
+    const validPrevId =
+      prevStage?.id && !queuedDeleteIds.has(prevStage.id) ? prevStage.id : null;
+    const defaultTargetId = (validPrevId ?? appliedStage?.id ?? validTargets[0]?.id) || 0;
     pendingDeleteStage = {
       stage,
       index,
@@ -133,7 +139,9 @@
               if (pendingDeleteStage && v) pendingDeleteStage.moveToStageId = Number(v);
             }}
             options={sourceStages
-              .filter((s) => s.id !== pendingDeleteStage?.stage.id)
+              .filter(
+                (s) => s.id !== pendingDeleteStage?.stage.id && !queuedDeleteIds.has(s.id)
+              )
               .map((s) => ({ value: String(s.id), label: s.name }))}
           />
           <button

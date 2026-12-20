@@ -112,7 +112,7 @@ export async function commitReviewedIngest(
       ctx.runAction("Batch ingest failed", async () => {
         const res = await api.commitIngestResumes(items, source, jobId);
         ctx.reviewModal = null;
-        await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
+        await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshTags()]);
         if (res.ingested.length > 0) {
           await ctx.selectCandidate(res.ingested[0].profile.id);
           ctx.currentTab = jobId ? "pipeline" : "talent_pool";

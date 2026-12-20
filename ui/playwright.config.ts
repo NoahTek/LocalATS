@@ -4,6 +4,15 @@ import os from "node:os";
 import path from "node:path";
 
 const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "localats-e2e-"));
+process.on("exit", () => {
+  try {
+    fs.rmSync(tempDataDir, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup of temp E2E data directory
+  }
+});
+
+const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -14,9 +23,7 @@ export default defineConfig({
   use: {
     baseURL: "http://127.0.0.1:4173",
     headless: true,
-    launchOptions: {
-      executablePath: "/usr/bin/google-chrome",
-    },
+    launchOptions: executablePath ? { executablePath } : undefined,
     trace: "retain-on-failure",
   },
   webServer: {

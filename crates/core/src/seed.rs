@@ -11,31 +11,25 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
         return Ok(());
     }
 
-    let itc = match clients.iter().find(|c| c.name == "ITC Limited").cloned() {
-        Some(client) => client,
-        None => db.create_client(&NewClient {
-            name: "ITC Limited".to_string(),
-            website: Some("https://www.itcportal.com".to_string()),
-            contact_name: Some("Ramesh Kumar".to_string()),
-            contact_email: Some("ramesh.kumar@itc.in".to_string()),
-            contact_phone: Some("+91 98765 43210".to_string()),
-            fee_percentage: Some(15.0),
-            notes: Some("Prefers FMCG and supply chain experience.".to_string()),
-        })?,
-    };
+    let itc = db.create_client(&NewClient {
+        name: "ITC Limited".to_string(),
+        website: Some("https://www.itcportal.com".to_string()),
+        contact_name: Some("Ramesh Kumar".to_string()),
+        contact_email: Some("ramesh.kumar@itc.in".to_string()),
+        contact_phone: Some("+91 98765 43210".to_string()),
+        fee_percentage: Some(15.0),
+        notes: Some("Prefers FMCG and supply chain experience.".to_string()),
+    })?;
 
-    let acme = match clients.iter().find(|c| c.name == "Acme Corp").cloned() {
-        Some(client) => client,
-        None => db.create_client(&NewClient {
-            name: "Acme Corp".to_string(),
-            website: Some("https://acme.example.com".to_string()),
-            contact_name: Some("Jane Smith".to_string()),
-            contact_email: Some("jane@acme.example.com".to_string()),
-            contact_phone: Some("+91 98111 22334".to_string()),
-            fee_percentage: Some(20.0),
-            notes: Some("Fast 2-week turnaround on candidates.".to_string()),
-        })?,
-    };
+    let acme = db.create_client(&NewClient {
+        name: "Acme Corp".to_string(),
+        website: Some("https://acme.example.com".to_string()),
+        contact_name: Some("Jane Smith".to_string()),
+        contact_email: Some("jane@acme.example.com".to_string()),
+        contact_phone: Some("+91 98111 22334".to_string()),
+        fee_percentage: Some(20.0),
+        notes: Some("Fast 2-week turnaround on candidates.".to_string()),
+    })?;
 
     let job1 = db.create_job(&NewJob {
         client_id: itc.id,

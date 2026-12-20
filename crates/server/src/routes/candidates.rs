@@ -241,7 +241,7 @@ pub(crate) async fn update_note(
             &db,
             note_id,
             Some(&body.content),
-            Some(body.job_application_id),
+            body.job_application_id,
             body.pinned,
         )
         .map_err(ApiError::from)

@@ -79,24 +79,6 @@ function triggerBlobDownload(url: string, fileName: string): void {
 }
 
 /**
- * Open a Blob in a new browser tab (`inline = true`) or trigger a download
- * (`inline = false`), revoking the temporary object URL afterward.
- */
-export function openOrDownloadBlob(blob: Blob, fileName: string, inline: boolean): void {
-  const url = URL.createObjectURL(blob);
-  if (inline) {
-    const win = window.open(url, "_blank", "noopener,noreferrer");
-    if (!win) {
-      triggerBlobDownload(url, fileName);
-      return;
-    }
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    return;
-  }
-  triggerBlobDownload(url, fileName);
-}
-
-/**
  * Fetch a Blob and open it in a new tab (`inline = true`) or trigger a download
  * (`inline = false`). When `inline` is `true`, synchronously pre-opens the tab
  * before awaiting `fetchBlob` so popup blockers allow navigation after the async fetch.

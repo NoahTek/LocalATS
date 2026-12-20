@@ -63,7 +63,7 @@ pub async fn update_client_note(
     pinned: Option<bool>,
 ) -> Result<ClientNote, String> {
     run_db(db, move |db| {
-        ats::update_client_note(db, note_id, &content, pinned.unwrap_or(false))
+        ats::patch_client_note(db, note_id, Some(&content), pinned).map_err(String::from)
     })
     .await
 }

@@ -56,6 +56,10 @@ async fn call_tool(state: &McpState, name: &'static str, args: Value) -> Result<
         .map(|t| t.text.clone())
         .unwrap_or_default();
 
+    if res.is_error == Some(true) {
+        return Err(format!("Tool '{name}' returned error: {text}"));
+    }
+
     serde_json::from_str(&text).map_err(|e| format!("Failed to parse tool JSON '{text}': {e}"))
 }
 
@@ -126,10 +130,7 @@ async fn test_end_to_end_recruiting_workflow() {
         .expect("get_job_board");
     let stages = board_before["stages"].as_array().unwrap();
     assert!(stages.len() >= 2, "expected default pipeline stages");
-    let target_stage_id = stages[1]["id"]
-        .as_i64()
-        .or_else(|| stages[1]["stage"]["id"].as_i64())
-        .unwrap_or_else(|| panic!("missing stage id in board: {}", stages[1]));
+    let target_stage_id = stages[1]["id"].as_i64().unwrap();
 
     // 5. move_candidate_stage
     let _moved = call_tool(
@@ -207,8 +208,7 @@ async fn test_end_to_end_recruiting_workflow() {
         .unwrap_or_else(|| panic!("missing cards in board_after: {board_after}"));
     assert!(
         stage_cards.iter().any(|c| {
-            (c["candidate_id"].as_i64() == Some(candidate_id)
-                || c["candidate_profile_id"].as_i64() == Some(candidate_id))
+            c["candidate_profile_id"].as_i64() == Some(candidate_id)
                 && c["stage_id"].as_i64() == Some(target_stage_id)
         }),
         "expected candidate card in target stage: {board_after}"
@@ -217,13 +217,9 @@ async fn test_end_to_end_recruiting_workflow() {
     let overview = call_tool(&state, "get_overview", json!({}))
         .await
         .expect("get_overview");
-    let overview_jobs = overview["jobs"]
-        .as_array()
-        .or_else(|| overview["boards"].as_array())
-        .unwrap_or_else(|| panic!("missing jobs/boards in overview: {overview}"));
+    let overview_jobs = overview["jobs"].as_array().unwrap();
     assert!(
-        overview_jobs.iter().any(|j| j["id"].as_i64() == Some(job_id)
-            || j["job"]["id"].as_i64() == Some(job_id)),
+        overview_jobs.iter().any(|j| j["id"].as_i64() == Some(job_id)),
         "expected job in overview: {overview}"
     );
 }
@@ -285,14 +281,9 @@ async fn test_partial_updates_preserve_omitted_and_clear_null_fields() {
     )
     .await
     .expect("update_job");
-    let updated_job_obj = if updated_job.get("job").is_some() {
-        &updated_job["job"]
-    } else {
-        &updated_job
-    };
-    assert_eq!(updated_job_obj["title"], "Staff Engineer");
-    assert_eq!(updated_job_obj["description"], "Build distributed systems");
-    assert!(updated_job_obj["location"].is_null());
+    assert_eq!(updated_job["title"], "Staff Engineer");
+    assert_eq!(updated_job["description"], "Build distributed systems");
+    assert!(updated_job["location"].is_null());
 
     // Candidate partial update
     let cand = call_tool(
@@ -665,4 +656,199 @@ async fn test_unknown_tool_returns_invalid_params() {
         .expect_err("unknown tool should return error");
     assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     assert_eq!(err.code.0, -32602);
+}
+
+#[tokio::test]
+async fn test_taxonomy_tools_tags_sources_and_skill_aliases() {
+    let (_dir, state) = setup_state("taxonomy_tools");
+
+    // Tags: create_tag / list_tags
+    let created_tag = call_tool(&state, "create_tag", json!({ "name": "distributed-systems" }))
+        .await
+        .expect("create_tag");
+    let tag_id = created_tag["id"].as_i64().unwrap();
+    assert_eq!(created_tag["name"], "distributed-systems");
+
+    let tags_resp = call_tool(&state, "list_tags", json!({}))
+        .await
+        .expect("list_tags");
+    let tags = tags_resp["tags"].as_array().unwrap();
+    assert!(tags.iter().any(|t| t["id"].as_i64() == Some(tag_id)));
+
+    // Sources: create_source / list_sources
+    let created_source = call_tool(&state, "create_source", json!({ "label": "RustConf" }))
+        .await
+        .expect("create_source");
+    let source_id = created_source["id"].as_i64().unwrap();
+    assert_eq!(created_source["label"], "RustConf");
+
+    let sources_resp = call_tool(&state, "list_sources", json!({}))
+        .await
+        .expect("list_sources");
+    let sources = sources_resp["sources"].as_array().unwrap();
+    assert!(sources.iter().any(|s| s["id"].as_i64() == Some(source_id)));
+
+    // Skill aliases: upsert_skill_alias / list_skill_aliases
+    let alias = call_tool(
+        &state,
+        "upsert_skill_alias",
+        json!({
+            "surface_form": "rs-lang",
+            "canonical_name": "Rust",
+            "category": "hard_skill"
+        }),
+    )
+    .await
+    .expect("upsert_skill_alias");
+    assert_eq!(alias["surface_form"], "rs-lang");
+    assert_eq!(alias["canonical_name"], "Rust");
+
+    let aliases_resp = call_tool(&state, "list_skill_aliases", json!({}))
+        .await
+        .expect("list_skill_aliases");
+    let aliases = aliases_resp["aliases"].as_array().unwrap();
+    assert!(
+        aliases
+            .iter()
+            .any(|a| a["surface_form"] == "rs-lang" && a["canonical_name"] == "Rust")
+    );
+}
+
+#[tokio::test]
+async fn test_resume_text_and_application_updates() {
+    let (dir, state) = setup_state("resume_text_and_app_updates");
+
+    // Ingest a resume via preview + commit so we have a real stored resume
+    let docx_path = dir.path.join("linus_resume.docx");
+    write_minimal_docx(
+        &docx_path,
+        "Linus Example | linus@example.com | Kernel and Systems Engineer",
+    );
+
+    let preview = call_tool(
+        &state,
+        "preview_ingest_resumes",
+        json!({
+            "paths": [docx_path.to_str().unwrap()],
+            "include_resume_text": true
+        }),
+    )
+    .await
+    .expect("preview_ingest_resumes");
+    let item = &preview["items"][0];
+
+    let commit = call_tool(
+        &state,
+        "commit_ingest_resumes",
+        json!({
+            "items": [{
+                "staged_path": item["staged_path"].as_str().unwrap(),
+                "file_name": item["file_name"].as_str().unwrap(),
+                "first_name": "Linus",
+                "last_name": "Example",
+                "email": "linus@example.com",
+                "update_if_duplicate": false
+            }]
+        }),
+    )
+    .await
+    .expect("commit_ingest_resumes");
+    let candidate_id = commit["ingested"][0]["profile"]["id"].as_i64().unwrap();
+    let resume_id = commit["ingested"][0]["resume"]["id"].as_i64().unwrap();
+
+    // get_resume_text by candidate_id
+    let text_before = call_tool(
+        &state,
+        "get_resume_text",
+        json!({ "candidate_id": candidate_id }),
+    )
+    .await
+    .expect("get_resume_text");
+    assert_eq!(text_before["resume_id"].as_i64(), Some(resume_id));
+    assert!(
+        text_before["text"]
+            .as_str()
+            .unwrap()
+            .contains("Kernel and Systems Engineer")
+    );
+
+    // update_candidate_resume_text + verify via get_resume_text
+    let updated_raw = "Updated Resume Text: Staff Rust & Distributed Systems Architect";
+    let updated_details = call_tool(
+        &state,
+        "update_candidate_resume_text",
+        json!({
+            "candidate_id": candidate_id,
+            "resume_id": resume_id,
+            "raw_text": updated_raw,
+            "include_resume_text": true
+        }),
+    )
+    .await
+    .expect("update_candidate_resume_text");
+    assert_eq!(updated_details["resumes"][0]["raw_text"], updated_raw);
+
+    let text_after = call_tool(
+        &state,
+        "get_resume_text",
+        json!({ "resume_id": resume_id }),
+    )
+    .await
+    .expect("get_resume_text after update");
+    assert_eq!(text_after["text"], updated_raw);
+    assert_eq!(text_after["has_more"], false);
+
+    // Application rating & status updates
+    let client = call_tool(&state, "create_client", json!({ "name": "Kernel Corp" }))
+        .await
+        .expect("create_client");
+    let job = call_tool(
+        &state,
+        "create_job",
+        json!({
+            "client_id": client["id"].as_i64().unwrap(),
+            "title": "Principal Systems Engineer",
+            "status": "open"
+        }),
+    )
+    .await
+    .expect("create_job");
+    let app = call_tool(
+        &state,
+        "submit_candidate_to_job",
+        json!({
+            "job_id": job["job"]["id"].as_i64().unwrap(),
+            "candidate_profile_id": candidate_id
+        }),
+    )
+    .await
+    .expect("submit_candidate_to_job");
+    let application_id = app["id"].as_i64().unwrap();
+
+    let rated = call_tool(
+        &state,
+        "update_application_rating",
+        json!({ "application_id": application_id, "rating": 4 }),
+    )
+    .await
+    .expect("update_application_rating set");
+    assert_eq!(rated["rating"].as_i64(), Some(4));
+
+    let cleared = call_tool(
+        &state,
+        "update_application_rating",
+        json!({ "application_id": application_id, "rating": null }),
+    )
+    .await
+    .expect("update_application_rating clear");
+    assert!(cleared["rating"].is_null());
+
+    let status_resp = call_tool(
+        &state,
+        "update_application_status",
+        json!({ "application_id": application_id, "status": "hired" }),
+    )
+    .await
+    .expect("update_application_status");
+    assert_eq!(status_resp["status"], "hired");
 }

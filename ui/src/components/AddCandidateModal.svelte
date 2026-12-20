@@ -110,7 +110,7 @@
     ariaLabel={editingCandidate ? "Edit Candidate" : "Add Candidate to Talent Pool"}
     class="max-w-lg"
   >
-    <form onsubmit={submit}>
+    <form onsubmit={submit} class="flex max-h-[90vh] flex-col overflow-hidden">
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
         <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
           <UserPlus class="size-4 text-blue" />
@@ -126,7 +126,7 @@
         </button>
       </div>
 
-      <div class="grid grid-cols-2 gap-3 p-5 text-xs">
+      <div class="grid flex-1 grid-cols-2 gap-3 overflow-y-auto p-5 text-xs">
         <input
           required
           aria-label="First name"

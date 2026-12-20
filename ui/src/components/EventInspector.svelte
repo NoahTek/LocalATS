@@ -13,34 +13,20 @@
     Trash2,
     UserRound,
   } from "@lucide/svelte";
-  import { api, type CalendarEventItem, type CalendarEventType } from "../lib/api";
+  import { api, type CalendarEventItem } from "../lib/api";
+  import { formatTime, typeBadgeClass, typeLabel } from "../lib/calendar-utils";
   import { isSafeHttpUrl } from "../lib/format";
   import { buildGoogleCalendarUrl, downloadCalendarEventIcs, openExternalUrl } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
   import NotesLog from "./NotesLog.svelte";
 
-  const typeLabel: Record<CalendarEventType, string> = {
-    interview: "Interview",
-    follow_up: "Follow-up",
-    deadline: "Deadline",
-    other: "Other",
-  };
-
-  const typeBadgeClass: Record<CalendarEventType, string> = {
-    interview: "border-yellow/40 bg-yellow/15 text-yellow",
-    follow_up: "border-sky/40 bg-sky/15 text-sky",
-    deadline: "border-peach/40 bg-peach/15 text-peach",
-    other: "border-mauve/40 bg-mauve/15 text-mauve",
-  };
-
   const ev = $derived(ats.inspectedEvent);
+  let confirmDelete = $state(false);
 
-  function formatTime(iso: string): string {
-    return new Intl.DateTimeFormat(undefined, {
-      hour: "numeric",
-      minute: "2-digit",
-    }).format(new Date(iso));
-  }
+  $effect(() => {
+    void ev?.id;
+    confirmDelete = false;
+  });
 
   function formatFullDateTime(item: CalendarEventItem): string {
     const start = new Date(item.starts_at);
@@ -236,14 +222,27 @@
         </div>
       </div>
 
-      <button
-        type="button"
-        onclick={() => void removeEvent(ev)}
-        class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 @[460px]:order-1 @[460px]:w-auto @[460px]:px-3"
-      >
-        <Trash2 class="size-3.5" />
-        <span>Delete</span>
-      </button>
+      {#if confirmDelete}
+        <button
+          type="button"
+          onclick={() => void removeEvent(ev)}
+          class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-red px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:order-1 @[460px]:w-auto @[460px]:px-3"
+        >
+          <Trash2 class="size-3.5" />
+          <span>Confirm?</span>
+        </button>
+      {:else}
+        <button
+          type="button"
+          onclick={() => (confirmDelete = true)}
+          class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 @[460px]:order-1 @[460px]:w-auto @[460px]:px-3"
+          title="Delete event"
+          aria-label="Delete event"
+        >
+          <Trash2 class="size-3.5" />
+          <span>Delete</span>
+        </button>
+      {/if}
     </div>
   </div>
 {/if}

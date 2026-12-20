@@ -66,6 +66,26 @@ pub(super) fn is_supported_resume_ext(path: &Path) -> bool {
     )
 }
 
+fn stream_copy_bounded<R: Read>(mut reader: R, dest: &Path, max_bytes: u64) -> Result<Option<u64>> {
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)?;
+    let copy_res = std::io::copy(&mut reader.by_ref().take(max_bytes.saturating_add(1)), &mut out);
+    drop(out);
+    match copy_res {
+        Ok(copied) if copied <= max_bytes => Ok(Some(copied)),
+        Ok(_) => {
+            let _ = fs::remove_file(dest);
+            Ok(None)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(dest);
+            Err(err.into())
+        }
+    }
+}
+
 fn copy_file_to_staging_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
     let file = fs::File::open(src)?;
     let meta = file.metadata()?;
@@ -75,19 +95,35 @@ fn copy_file_to_staging_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Resu
     if meta.len() > max_bytes {
         anyhow::bail!("exceeds {} MB limit", max_bytes / (1024 * 1024));
     }
-    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
-    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
+    if stream_copy_bounded(file, dest, max_bytes)?.is_none() {
         anyhow::bail!("exceeds {} MB limit", max_bytes / (1024 * 1024));
     }
-    fs::write(dest, &bytes)?;
     Ok(())
 }
 
 fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, Vec<String>) {
+    expand_inputs_to_staged_files_in(paths, None)
+}
+
+fn expand_inputs_to_staged_files_in(
+    paths: &[String],
+    staging_root_override: Option<&Path>,
+) -> (Vec<(PathBuf, String)>, Vec<String>) {
     const MAX_ZIP_ENTRIES: usize = 100;
+    const MAX_INSPECTED_ZIP_ENTRIES: usize = 1_000;
     const MAX_ENTRY_BYTES: u64 = 25 * 1024 * 1024;
     const MAX_TOTAL_ZIP_BYTES: u64 = 128 * 1024 * 1024;
+
+    let resolve_staging_root = || -> Result<PathBuf> {
+        match staging_root_override {
+            Some(dir) => {
+                fs::create_dir_all(dir)
+                    .with_context(|| format!("Failed to create staging directory at {:?}", dir))?;
+                Ok(dir.to_path_buf())
+            }
+            None => get_resume_staging_dir(),
+        }
+    };
 
     let mut out = Vec::new();
     let mut errors = Vec::new();
@@ -117,21 +153,17 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
                     continue;
                 }
             };
-            let staging_dir = match get_resume_staging_dir() {
-                Ok(d) => d.join(Uuid::new_v4().to_string()),
-                Err(err) => {
-                    errors.push(format!("{raw_path}: {err}"));
-                    continue;
-                }
-            };
-            if let Err(err) = fs::create_dir_all(&staging_dir) {
-                errors.push(format!("{raw_path}: {err}"));
-                continue;
-            }
+            let mut zip_staging_dir: Option<PathBuf> = None;
 
             let mut extracted_count = 0usize;
             let mut total_extracted_bytes = 0u64;
             for idx in 0..archive.len() {
+                if idx >= MAX_INSPECTED_ZIP_ENTRIES {
+                    errors.push(format!(
+                        "{raw_path}: stopped after inspecting {MAX_INSPECTED_ZIP_ENTRIES} zip entries"
+                    ));
+                    break;
+                }
                 if extracted_count >= MAX_ZIP_ENTRIES {
                     errors.push(format!(
                         "{raw_path}: stopped after {MAX_ZIP_ENTRIES} resumes"
@@ -173,6 +205,23 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
                     ));
                     break;
                 }
+                let staging_dir = match zip_staging_dir {
+                    Some(ref dir) => dir.clone(),
+                    None => match resolve_staging_root().and_then(|d| {
+                        let batch = d.join(Uuid::new_v4().to_string());
+                        fs::create_dir_all(&batch)?;
+                        Ok(batch)
+                    }) {
+                        Ok(dir) => {
+                            zip_staging_dir = Some(dir.clone());
+                            dir
+                        }
+                        Err(err) => {
+                            errors.push(format!("{raw_path}: {err}"));
+                            break;
+                        }
+                    },
+                };
                 let raw_base = normalized_entry
                     .rsplit('/')
                     .find(|part| !part.is_empty())
@@ -180,34 +229,32 @@ fn expand_inputs_to_staged_files(paths: &[String]) -> (Vec<(PathBuf, String)>, V
                 let base_name = sanitize_resume_filename(raw_base, "resume.pdf");
                 let target = staging_dir.join(format!("{}_{}", idx, base_name));
                 let read_cap = MAX_ENTRY_BYTES.min(remaining);
-                let mut bytes = Vec::with_capacity(entry.size().min(read_cap) as usize);
-                let mut limited = entry.take(read_cap + 1);
-                if let Err(err) = limited.read_to_end(&mut bytes) {
-                    errors.push(format!("{entry_name}: {err}"));
-                    continue;
+                match stream_copy_bounded(entry, &target, read_cap) {
+                    Ok(Some(copied)) => {
+                        total_extracted_bytes += copied;
+                        out.push((target, base_name));
+                        extracted_count += 1;
+                    }
+                    Ok(None) => {
+                        if remaining < MAX_ENTRY_BYTES {
+                            errors.push(format!(
+                                "{raw_path}: stopped after 128 MB cumulative decompressed limit"
+                            ));
+                            break;
+                        }
+                        errors.push(format!("{entry_name}: exceeds 25 MB limit"));
+                        continue;
+                    }
+                    Err(err) => {
+                        errors.push(format!("{entry_name}: {err}"));
+                        continue;
+                    }
                 }
-                if bytes.len() as u64 > MAX_ENTRY_BYTES {
-                    errors.push(format!("{entry_name}: exceeds 25 MB limit"));
-                    continue;
-                }
-                if bytes.len() as u64 > remaining {
-                    errors.push(format!(
-                        "{raw_path}: stopped after 128 MB cumulative decompressed limit"
-                    ));
-                    break;
-                }
-                if let Err(err) = fs::write(&target, &bytes) {
-                    errors.push(format!("{entry_name}: {err}"));
-                    continue;
-                }
-                total_extracted_bytes += bytes.len() as u64;
-                out.push((target, base_name));
-                extracted_count += 1;
             }
         } else if is_supported_resume_ext(path) {
             let staging_dir = match direct_staging_dir {
                 Some(ref dir) => dir.clone(),
-                None => match get_resume_staging_dir().and_then(|d| {
+                None => match resolve_staging_root().and_then(|d| {
                     let batch = d.join(Uuid::new_v4().to_string());
                     fs::create_dir_all(&batch)?;
                     Ok(batch)
@@ -251,7 +298,7 @@ pub fn preview_resume_files(db: &Database, paths: &[String]) -> PreviewIngestRes
     if let Ok(staging_dir) = get_resume_staging_dir() {
         let norm_dir = staging_dir.join(Uuid::new_v4().to_string());
         super::super::extract::normalize_docs_batch_to_dir(&mut files, &norm_dir);
-        if let Ok(canonical_staging) = staging_dir.canonicalize().or(Ok::<_, std::io::Error>(staging_dir.clone())) {
+        if let Ok(canonical_staging) = staging_dir.canonicalize() {
             for (old_p, (new_p, _)) in orig_paths.iter().zip(files.iter()) {
                 if old_p != new_p {
                     cleanup_staged_file_if_managed(old_p, &canonical_staging);
@@ -412,5 +459,56 @@ mod tests {
             cleanup_staged_file_if_managed(&staged[0].0, &canonical_staging);
         }
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_zip_without_supported_resumes_skips_staging_dir() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let staging_root = temp_dir.path().join("staging");
+        let zip_path = temp_dir.path().join("empty_resumes.zip");
+        {
+            let zip_file = fs::File::create(&zip_path).unwrap();
+            let mut writer = ZipWriter::new(zip_file);
+            writer
+                .start_file("readme.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"not a resume").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let (staged, errors) = expand_inputs_to_staged_files_in(
+            &[zip_path.to_string_lossy().to_string()],
+            Some(&staging_root),
+        );
+        assert!(staged.is_empty());
+        assert!(errors.is_empty());
+        assert!(!staging_root.exists());
+    }
+
+    #[test]
+    fn test_zip_caps_inspected_central_directory_entries() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let staging_root = temp_dir.path().join("staging");
+        let zip_path = temp_dir.path().join("many_entries.zip");
+        {
+            let zip_file = fs::File::create(&zip_path).unwrap();
+            let mut writer = ZipWriter::new(zip_file);
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for i in 0..1005 {
+                writer.start_file(format!("junk_{i}.txt"), opts).unwrap();
+            }
+            writer.start_file("late_resume.pdf", opts).unwrap();
+            writer.write_all(b"%PDF-1.4 late").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let (staged, errors) = expand_inputs_to_staged_files_in(
+            &[zip_path.to_string_lossy().to_string()],
+            Some(&staging_root),
+        );
+        assert!(staged.is_empty());
+        assert!(!staging_root.exists());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("stopped after inspecting 1000 zip entries"));
     }
 }

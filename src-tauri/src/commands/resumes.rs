@@ -9,6 +9,7 @@ use tauri::State;
 
 use super::{err_str, run_db};
 
+// Security: desktop-only IPC command; accepts raw local paths selected via the native file dialog or drag-and-drop.
 #[tauri::command]
 pub async fn ingest_resumes(
     db: State<'_, Database>,
@@ -17,6 +18,7 @@ pub async fn ingest_resumes(
     run_db(db, move |db| Ok(ats::ingest_resumes(db, &paths))).await
 }
 
+// Security: desktop-only IPC command; accepts raw local paths selected via the native file dialog or drag-and-drop.
 #[tauri::command]
 pub async fn preview_ingest_resumes(
     db: State<'_, Database>,
@@ -103,7 +105,9 @@ pub async fn open_resume_external(
             .map_err(err_str)?
             .ok_or_else(|| format!("Resume #{resume_id} not found"))?;
         let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
-        let canonical_storage = storage_dir.canonicalize().unwrap_or(storage_dir);
+        let canonical_storage = storage_dir
+            .canonicalize()
+            .map_err(|e| format!("Failed to resolve resume storage directory: {e}"))?;
         let canonical_path = Path::new(&record.file_path)
             .canonicalize()
             .map_err(|e| format!("Failed to resolve resume path: {e}"))?;

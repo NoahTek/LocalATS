@@ -264,7 +264,7 @@ pub(super) fn clean_candidate_name_line(raw: &str) -> String {
         }
         let cleaned: String = w
             .chars()
-            .filter(|c| c.is_ascii_alphabetic() || *c == '.' || *c == '-')
+            .filter(|c| c.is_alphabetic() || *c == '.' || *c == '-')
             .collect();
         let trimmed = cleaned.trim_matches(|c: char| matches!(c, '.' | '-' | ' ' | ':'));
         if trimmed.is_empty() {

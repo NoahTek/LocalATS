@@ -12,6 +12,10 @@ use crate::dto::{
 use crate::error::McpAppError;
 use crate::state::McpState;
 
+const MAX_INGEST_PATHS: usize = 100;
+const MAX_COMMIT_ITEMS: usize = 200;
+const MAX_RESUME_TEXT_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+
 fn validate_positive_id(id: i64, field: &str) -> Result<(), McpAppError> {
     if id <= 0 {
         return Err(McpAppError::validation(format!(
@@ -92,6 +96,12 @@ pub async fn ingest_resumes(
             "'paths' must contain at least one file path.",
         ));
     }
+    if req.paths.len() > MAX_INGEST_PATHS {
+        return Err(McpAppError::validation(format!(
+            "'paths' must contain at most {MAX_INGEST_PATHS} file paths (got {}).",
+            req.paths.len()
+        )));
+    }
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let paths = req.paths;
     let state_for_paths = state.clone();
@@ -134,6 +144,12 @@ pub async fn preview_ingest_resumes(
             "'paths' must contain at least one file path.",
         ));
     }
+    if req.paths.len() > MAX_INGEST_PATHS {
+        return Err(McpAppError::validation(format!(
+            "'paths' must contain at most {MAX_INGEST_PATHS} file paths (got {}).",
+            req.paths.len()
+        )));
+    }
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let max_resume_chars = validate_resume_chars(req.max_resume_chars, DEFAULT_MAX_RESUME_CHARS)?;
     let paths = req.paths;
@@ -169,6 +185,12 @@ pub async fn commit_ingest_resumes(
         return Err(McpAppError::validation(
             "'items' must contain at least one staged resume item.",
         ));
+    }
+    if req.items.len() > MAX_COMMIT_ITEMS {
+        return Err(McpAppError::validation(format!(
+            "'items' must contain at most {MAX_COMMIT_ITEMS} staged resume items (got {}).",
+            req.items.len()
+        )));
     }
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let items: Vec<CommitResumeItem> = req.items.into_iter().map(Into::into).collect();
@@ -242,6 +264,12 @@ pub async fn update_candidate_resume_text(
     req: UpdateCandidateResumeTextRequest,
 ) -> Result<CandidateDetailsResponse, McpAppError> {
     state.ensure_writable()?;
+    if req.raw_text.len() > MAX_RESUME_TEXT_BYTES {
+        return Err(McpAppError::validation(format!(
+            "'raw_text' exceeds maximum allowed size of {MAX_RESUME_TEXT_BYTES} bytes (got {}).",
+            req.raw_text.len()
+        )));
+    }
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let candidate_id = req.candidate_id;
     let resume_id = req.resume_id;

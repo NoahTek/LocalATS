@@ -14,8 +14,8 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::get_app_data_dir;
 use crate::models::{
-    CandidateNote, CandidateProfile, Client, ClientNote, EventNote, Job, JobNote,
-    UpdateCandidateProfile, UpdateClient, UpdateJob,
+    CandidateNote, CandidateProfile, CandidateResume, Client, ClientNote, EventNote, Job, JobNote,
+    NewCandidateProfile, UpdateCandidateProfile, UpdateClient, UpdateJob,
 };
 use crate::services::resume::{normalize_for_search, strip_markdown};
 use crate::services::skills::{
@@ -489,6 +489,135 @@ impl Database {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Atomically create a candidate profile, attach a resume (with optional `parse_method`),
+    /// sync tags & FTS5 once, and optionally submit the candidate to a job.
+    ///
+    /// Returns `(profile, resume, submitted_to_job)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_candidate_with_resume_tx(
+        &self,
+        profile: &NewCandidateProfile,
+        file_name: &str,
+        file_path: &str,
+        file_size: Option<i64>,
+        raw_text: Option<&str>,
+        parse_method: Option<&str>,
+        job_id: Option<i64>,
+    ) -> Result<(CandidateProfile, CandidateResume, bool)> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+
+        let source = profile
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("direct")
+            .to_string();
+        tx.execute(
+            "INSERT OR IGNORE INTO candidate_sources (key, label, is_default) VALUES (?1, ?2, 0)",
+            params![source, source],
+        )?;
+        let source_id: i64 = tx.query_row(
+            "SELECT id FROM candidate_sources WHERE key = ?1",
+            params![source],
+            |row| row.get(0),
+        )?;
+        let normalized_email = profile
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_lowercase);
+
+        tx.execute(
+            r#"
+            INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, source_id, tags, notes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            "#,
+            params![
+                profile.first_name,
+                profile.last_name,
+                normalized_email,
+                profile.phone,
+                profile.linkedin_url,
+                profile.current_company,
+                profile.current_title,
+                profile.location,
+                profile.highest_education,
+                profile.educations_json,
+                profile.total_experience_years,
+                profile.experiences_json,
+                profile.additional_links_json,
+                profile.certifications_json,
+                profile.languages_json,
+                source,
+                source_id,
+                profile.tags,
+                profile.notes,
+            ],
+        )?;
+        let candidate_id = tx.last_insert_rowid();
+
+        let method = parse_method
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("digital");
+        tx.execute(
+            r#"
+            INSERT INTO candidate_resumes (candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "#,
+            params![candidate_id, file_name, file_path, file_size, raw_text, method],
+        )?;
+        let resume_id = tx.last_insert_rowid();
+
+        Self::sync_candidate_tags_from_profile_conn(&tx, candidate_id)?;
+        Self::sync_candidate_fts_conn(&tx, candidate_id)?;
+
+        let mut submitted = false;
+        if let Some(jid) = job_id {
+            let stage_id: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC LIMIT 1",
+                    params![jid],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let inserted = tx.execute(
+                r#"
+                INSERT OR IGNORE INTO job_applications (job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
+                VALUES (?1, ?2, ?3, 0, 4, 'active')
+                "#,
+                params![jid, candidate_id, stage_id],
+            )?;
+            submitted = inserted > 0;
+        }
+
+        let created_profile = Self::get_candidate_profile_conn(&tx, candidate_id)?
+            .context("Newly created candidate profile not found")?;
+        let created_resume = tx.query_row(
+            "SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, uploaded_at
+             FROM candidate_resumes WHERE id = ?1",
+            params![resume_id],
+            |row| {
+                Ok(CandidateResume {
+                    id: row.get(0)?,
+                    candidate_profile_id: row.get(1)?,
+                    file_name: row.get(2)?,
+                    file_path: row.get(3)?,
+                    file_size: row.get(4)?,
+                    raw_text: row.get(5)?,
+                    parse_method: row.get(6)?,
+                    uploaded_at: row.get(7)?,
+                })
+            },
+        )?;
+
+        tx.commit()?;
+        Ok((created_profile, created_resume, submitted))
     }
 
     // ─────────────────────────────────────────────────────────────

@@ -14,8 +14,8 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::common::{
-    map_ats_err, map_db_err, run_blocking, serve_file_response, ApiError, ClientJobNoteBody,
-    ServerState,
+    acquire_heavy_work_permit, map_ats_err, map_db_err, run_blocking, serve_managed_file, ApiError,
+    ClientJobNoteBody, ServerState, TempDirGuard,
 };
 
 #[derive(Deserialize)]
@@ -84,10 +84,6 @@ pub(crate) async fn get_job_board(
     AxumPath(job_id): AxumPath<i64>,
 ) -> Result<Json<JobBoardData>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        let job = db.get_job(job_id).map_err(map_db_err)?;
-        if job.is_none() {
-            return Err(ApiError::not_found(format!("Job #{job_id} not found")));
-        }
         ats::get_job_board(&db, job_id).map_err(map_ats_err)
     })
     .await?;
@@ -153,30 +149,6 @@ pub(crate) async fn delete_job_note(
     Ok(StatusCode::NO_CONTENT)
 }
 
-struct TempDirGuard {
-    path: Option<PathBuf>,
-}
-
-impl TempDirGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn_blocking(move || {
-                    let _ = std::fs::remove_dir_all(path);
-                });
-            } else {
-                let _ = std::fs::remove_dir_all(path);
-            }
-        }
-    }
-}
-
 pub(crate) async fn list_job_attachments(
     State(state): State<ServerState>,
     AxumPath(job_id): AxumPath<i64>,
@@ -193,6 +165,7 @@ pub(crate) async fn upload_job_attachments(
     AxumPath(job_id): AxumPath<i64>,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<JobAttachment>>, ApiError> {
+    let _permit = acquire_heavy_work_permit().await?;
     let batch_dir = localats_core::get_app_data_dir()
         .join("tmp")
         .join(format!("localats-jd-{}", Uuid::new_v4()));
@@ -273,28 +246,20 @@ pub(crate) async fn serve_job_attachment_file(
     .ok_or_else(|| ApiError::not_found(format!("Job attachment #{attachment_id} not found")))?;
 
     let raw_path = PathBuf::from(&record.file_path);
-    let canonical_path = tokio::task::spawn_blocking(move || {
-        let storage_dir = job_attachments::get_job_description_storage_dir()
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        let canonical_storage = std::fs::canonicalize(&storage_dir)
-            .map_err(|_| ApiError::not_found("Job attachment file is missing from disk"))?;
-        let canonical_file = std::fs::canonicalize(&raw_path)
-            .map_err(|_| ApiError::not_found("Job attachment file is missing from disk"))?;
-        if !canonical_file.starts_with(&canonical_storage) {
-            return Err(ApiError::forbidden(
-                "Job attachment file is outside managed storage",
-            ));
-        }
-        Ok::<PathBuf, ApiError>(canonical_file)
-    })
-    .await
-    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
-
     let (content_type, disposition_type) =
         job_attachments::content_disposition_for_job_attachment(&record.file_name);
-    let safe_name = job_attachments::sanitize_job_filename(&record.file_name).replace('"', "");
+    let safe_name = job_attachments::sanitize_job_filename(&record.file_name);
 
-    serve_file_response(&canonical_path, content_type, disposition_type, &safe_name).await
+    serve_managed_file(
+        raw_path,
+        job_attachments::get_job_description_storage_dir,
+        "Job attachment file is missing from disk",
+        "Job attachment file is outside managed storage",
+        content_type,
+        disposition_type,
+        &safe_name,
+    )
+    .await
 }
 
 pub(crate) async fn delete_job_attachment(

@@ -9,22 +9,25 @@ fn normalize_email_domain(raw: &str) -> String {
     let domain = &lower[at_idx + 1..];
     let fixed_domain = match domain {
         "giail.coi" | "gmail.coi" | "gmaii.com" | "gamil.com" | "gmial.com" => "gmail.com",
-        "yaho.com" | "yahooo.com" => "yahoo.com",
+        "yaho.com" | "yaho.coi" | "yahooo.com" => "yahoo.com",
         "hotmial.com" => "hotmail.com",
         _ => return lower,
     };
     format!("{}{}", &lower[..=at_idx], fixed_domain)
 }
 
+fn is_placeholder_or_asset_email(cand: &str) -> bool {
+    cand.ends_with(".png")
+        || cand.ends_with(".jpg")
+        || cand == "user@example.com"
+        || cand == "yourname@email.com"
+}
+
 pub(super) fn extract_email(text: &str) -> Option<String> {
     let email_re = re!(r"(?i)[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}");
     for m in email_re.find_iter(text) {
         let cand = m.as_str().to_lowercase();
-        if cand.ends_with(".png")
-            || cand.ends_with(".jpg")
-            || cand == "user@example.com"
-            || cand == "yourname@email.com"
-        {
+        if is_placeholder_or_asset_email(&cand) {
             continue;
         }
         return Some(normalize_email_domain(&cand));
@@ -36,7 +39,7 @@ pub(super) fn extract_email(text: &str) -> Option<String> {
             let despaced: String = line.chars().filter(|c| !c.is_whitespace()).collect();
             if let Some(m) = email_re.find(&despaced) {
                 let cand = m.as_str().to_lowercase();
-                if !cand.ends_with(".png") && !cand.ends_with(".jpg") {
+                if !is_placeholder_or_asset_email(&cand) {
                     return Some(normalize_email_domain(&cand));
                 }
             }

@@ -5,15 +5,8 @@ use localats_core::models::{
     CalendarEventFilter, CalendarEventItem, EventNote, NewCalendarEvent, UpdateCalendarEvent,
 };
 use localats_core::services::ats;
-use serde::Deserialize;
 
-use crate::common::{map_db_err, run_blocking, ApiError, ServerState};
-
-#[derive(Deserialize)]
-pub(crate) struct EventNoteBody {
-    content: String,
-    pinned: Option<bool>,
-}
+use crate::common::{map_db_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
 
 pub(crate) async fn list_calendar_events_handler(
     State(state): State<ServerState>,
@@ -74,7 +67,7 @@ pub(crate) async fn list_event_notes_handler(
 pub(crate) async fn add_event_note_handler(
     State(state): State<ServerState>,
     AxumPath(id): AxumPath<i64>,
-    Json(body): Json<EventNoteBody>,
+    Json(body): Json<ClientJobNoteBody>,
 ) -> Result<Json<EventNote>, ApiError> {
     let note = run_blocking(&state.db, move |db| {
         db.add_event_note(id, &body.content, body.pinned.unwrap_or(false))
@@ -87,7 +80,7 @@ pub(crate) async fn add_event_note_handler(
 pub(crate) async fn update_event_note_handler(
     State(state): State<ServerState>,
     AxumPath(id): AxumPath<i64>,
-    Json(body): Json<EventNoteBody>,
+    Json(body): Json<ClientJobNoteBody>,
 ) -> Result<Json<EventNote>, ApiError> {
     let note = run_blocking(&state.db, move |db| {
         ats::patch_event_note(&db, id, Some(&body.content), body.pinned).map_err(ApiError::from)

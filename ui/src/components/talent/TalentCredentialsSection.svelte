@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { isSafeHttpUrl } from "../../lib/format";
+
   interface Props {
     additionalLinks: string[];
     certifications: string[];
@@ -6,15 +8,6 @@
   }
 
   let { additionalLinks, certifications, languages }: Props = $props();
-
-  function isSafeHttpUrl(url: string): boolean {
-    try {
-      const parsed = new URL(url.trim());
-      return parsed.protocol === "http:" || parsed.protocol === "https:";
-    } catch {
-      return false;
-    }
-  }
 </script>
 
 {#if additionalLinks.length > 0 || certifications.length > 0 || languages.length > 0}

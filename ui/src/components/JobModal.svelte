@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { BriefcaseBusiness, FileText, Plus, Upload, X } from "@lucide/svelte";
   import { isTauri, type EmploymentType, type JobStatus } from "../lib/api";
   import { formatError, formatSize } from "../lib/format";
@@ -54,47 +55,57 @@
     }
   }
 
+  let prevModal: typeof ats.jobModal = null;
+
   $effect(() => {
     const modal = ats.jobModal;
-    if (!modal) return;
-    queuedFiles = [];
-    queuedPaths = [];
-    isDragging = false;
-    fileError = null;
-    const j = modal.job;
-    if (j) {
-      clientIdStr = String(j.client_id);
-      title = j.title;
-      department = j.department ?? "";
-      location = j.location ?? "";
-      employmentType = j.employment_type || "full_time";
-      status = j.status;
-      salaryMin = j.salary_min !== null ? String(j.salary_min) : "";
-      salaryMax = j.salary_max !== null ? String(j.salary_max) : "";
-      currency = j.currency || "INR";
-      feePercentage =
-        j.fee_percentage !== null && j.fee_percentage !== undefined ? String(j.fee_percentage) : "";
-      saveFeeAsDefault = false;
-      description = j.description ?? "";
-      customizePipeline = false;
-    } else {
-      const defaultCid = modal.defaultClientId ?? ats.selectedClientId ?? ats.clients[0]?.id ?? 0;
-      clientIdStr = defaultCid ? String(defaultCid) : "";
-      title = "";
-      department = "";
-      location = "";
-      employmentType = "full_time";
-      status = "open";
-      salaryMin = "";
-      salaryMax = "";
-      currency = "INR";
-      feePercentage = "";
-      saveFeeAsDefault = false;
-      description = "";
-      customizePipeline = false;
-      savePipelineAsClientDefault = false;
-      initCustomStages(defaultCid);
+    if (!modal) {
+      prevModal = null;
+      return;
     }
+    if (modal === prevModal) return;
+    prevModal = modal;
+
+    untrack(() => {
+      queuedFiles = [];
+      queuedPaths = [];
+      isDragging = false;
+      fileError = null;
+      const j = modal.job;
+      if (j) {
+        clientIdStr = String(j.client_id);
+        title = j.title;
+        department = j.department ?? "";
+        location = j.location ?? "";
+        employmentType = j.employment_type || "full_time";
+        status = j.status;
+        salaryMin = j.salary_min !== null ? String(j.salary_min) : "";
+        salaryMax = j.salary_max !== null ? String(j.salary_max) : "";
+        currency = j.currency || "INR";
+        feePercentage =
+          j.fee_percentage !== null && j.fee_percentage !== undefined ? String(j.fee_percentage) : "";
+        saveFeeAsDefault = false;
+        description = j.description ?? "";
+        customizePipeline = false;
+      } else {
+        const defaultCid = modal.defaultClientId ?? ats.selectedClientId ?? ats.clients[0]?.id ?? 0;
+        clientIdStr = defaultCid ? String(defaultCid) : "";
+        title = "";
+        department = "";
+        location = "";
+        employmentType = "full_time";
+        status = "open";
+        salaryMin = "";
+        salaryMax = "";
+        currency = "INR";
+        feePercentage = "";
+        saveFeeAsDefault = false;
+        description = "";
+        customizePipeline = false;
+        savePipelineAsClientDefault = false;
+        initCustomStages(defaultCid);
+      }
+    });
   });
 
   function parseOptionalNumber(raw: string): number | null {

@@ -1,12 +1,13 @@
 # AGENTS.md
 
 ## Workspace Layout
-- **Rust (Cargo workspace)**: `crates/core`, `crates/server` (`localats-server`), and `src-tauri` (see `Cargo.toml`).
+- **Rust (Cargo workspace)**: `crates/core`, `crates/server` (`localats-server`), `crates/mcp` (`localats-mcp`), and `src-tauri` (see `Cargo.toml`).
 - **Frontend (pnpm workspace)**: `ui/` (`localats-ui`), managed via `pnpm-workspace.yaml` and root `package.json`.
 - **Test fixtures**: `testdata/` is a symlink to `/home/manu/Projects/ats-ai/testdata` (assumes that sibling directory exists locally).
 
 ## Common Commands
 - **Frontend check**: `pnpm ui:check`
+- **Frontend tests**: `pnpm ui:test` / `pnpm ui:e2e`
 - **Frontend dev / build**: `pnpm ui:dev` / `pnpm ui:build`
 - **Server dev**: `pnpm server:dev` (`cargo run -p localats-server`)
 - **Server release build**: `pnpm server:build` (runs `pnpm ui:build` first, then `cargo build -p localats-server --release`)

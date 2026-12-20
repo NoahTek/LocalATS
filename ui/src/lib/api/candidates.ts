@@ -11,16 +11,6 @@ import type {
 } from "./types.ts";
 
 export const candidatesApi = {
-  listCandidates: (sourceFilter?: string | null) => {
-    if (isTauri) {
-      return tauriInvoke<CandidateProfile[]>("list_candidates", {
-        sourceFilter: sourceFilter ?? null,
-      });
-    }
-    const qs = sourceFilter ? `?source=${encodeURIComponent(sourceFilter)}` : "";
-    return apiFetch<CandidateProfile[]>(`/api/candidates${qs}`);
-  },
-
   queryTalentPool: (
     query: string,
     sourceFilter?: string | null,
@@ -55,11 +45,6 @@ export const candidatesApi = {
     isTauri
       ? tauriInvoke<void>("delete_candidate", { candidateId })
       : apiFetch<void>(`/api/candidates/${candidateId}`, { method: "DELETE" }),
-
-  retagAllCandidates: () =>
-    isTauri
-      ? tauriInvoke<number>("retag_all_candidates")
-      : apiJson<{ updated: number }>("/api/candidates/retag", "POST").then((r) => r.updated),
 
   updateApplicationRating: (applicationId: number, rating: number | null) =>
     isTauri

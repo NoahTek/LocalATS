@@ -4,10 +4,26 @@ import { toUpdateCandidateProfile, type AtsStoreContext } from "./context";
 
 const BULK_CONCURRENCY = 5;
 
-async function runInChunks<T>(items: T[], fn: (item: T) => Promise<void>): Promise<void> {
+interface BulkResult<T> {
+  succeeded: T[];
+  failures: unknown[];
+}
+
+async function runInChunks<T>(items: T[], fn: (item: T) => Promise<void>): Promise<BulkResult<T>> {
+  const succeeded: T[] = [];
+  const failures: unknown[] = [];
   for (let i = 0; i < items.length; i += BULK_CONCURRENCY) {
-    await Promise.all(items.slice(i, i + BULK_CONCURRENCY).map(fn));
+    const chunk = items.slice(i, i + BULK_CONCURRENCY);
+    const settled = await Promise.allSettled(chunk.map(fn));
+    settled.forEach((result, idx) => {
+      if (result.status === "fulfilled") {
+        succeeded.push(chunk[idx]);
+      } else {
+        failures.push(result.reason);
+      }
+    });
   }
+  return { succeeded, failures };
 }
 
 export async function bulkUpdateCandidates(
@@ -23,50 +39,60 @@ export async function bulkUpdateCandidates(
 ) {
   if (candidateIds.length === 0) return;
   const byId = new Map(ctx.talentPool.map((c) => [c.id, c]));
-  let updatedCount = 0;
-  try {
-    await runInChunks(candidateIds, async (id) => {
-      const existing = byId.get(id);
-      if (!existing) return;
-      let nextTags = existing.tags;
-      if (patch.tags !== undefined) {
-        if (patch.tagMode === "append" && existing.tags) {
-          const merged = new Set(
-            [...existing.tags.split(","), ...(patch.tags ?? "").split(",")]
-              .map((t) => t.trim())
-              .filter(Boolean)
-          );
-          nextTags = merged.size > 0 ? Array.from(merged).join(", ") : null;
-        } else {
-          nextTags = patch.tags;
-        }
+  const targets = candidateIds.filter((id) => byId.has(id));
+  if (targets.length === 0) return;
+
+  const { succeeded, failures } = await runInChunks(targets, async (id) => {
+    const existing = byId.get(id)!;
+    let nextTags = existing.tags;
+    if (patch.tags !== undefined) {
+      if (patch.tagMode === "append" && existing.tags) {
+        const merged = new Set(
+          [...existing.tags.split(","), ...(patch.tags ?? "").split(",")]
+            .map((t) => t.trim())
+            .filter(Boolean)
+        );
+        nextTags = merged.size > 0 ? Array.from(merged).join(", ") : null;
+      } else {
+        nextTags = patch.tags;
       }
-      await api.updateCandidate(
-        id,
-        toUpdateCandidateProfile(existing, {
-          current_company: patch.current_company,
-          current_title: patch.current_title,
-          source: patch.source,
-          tags: nextTags,
-        })
-      );
-      updatedCount += 1;
-    });
-    await Promise.all([
-      ctx.refreshBoard(),
-      ctx.refreshTalentPool(),
-      ctx.refreshTags(),
-      ...candidateIds.map((id) => ctx.refreshCachedCandidate(id)),
-    ]);
+    }
+    await api.updateCandidate(
+      id,
+      toUpdateCandidateProfile(existing, {
+        current_company: patch.current_company,
+        current_title: patch.current_title,
+        source: patch.source,
+        tags: nextTags,
+      })
+    );
+  });
+
+  await Promise.all([
+    ctx.refreshBoard(),
+    ctx.refreshTalentPool(),
+    ctx.refreshTags(),
+    ...succeeded.map((id) => ctx.refreshCachedCandidate(id)),
+  ]);
+
+  if (failures.length === 0) {
     ctx.showNotice(
       "success",
-      `Updated ${updatedCount} candidate${updatedCount === 1 ? "" : "s"}.`
+      `Updated ${succeeded.length} candidate${succeeded.length === 1 ? "" : "s"}.`
     );
-  } catch (e) {
-    ctx.showNotice("error", `Bulk update failed after ${updatedCount} candidate(s): ${formatError(e)}`);
-    await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
-    throw e;
+    return;
   }
+
+  const firstError = failures[0];
+  if (succeeded.length > 0) {
+    ctx.showNotice(
+      "error",
+      `Updated ${succeeded.length} candidate(s); ${failures.length} failed: ${formatError(firstError)}`
+    );
+  } else {
+    ctx.showNotice("error", `Bulk update failed: ${formatError(firstError)}`);
+  }
+  throw firstError;
 }
 
 export async function bulkSetCandidateStatus(
@@ -76,47 +102,58 @@ export async function bulkSetCandidateStatus(
 ) {
   if (candidateIds.length === 0) return;
   const byId = new Map(ctx.talentPool.map((c) => [c.id, c]));
-  let updatedCount = 0;
-  try {
-    await runInChunks(candidateIds, async (id) => {
-      const existing = byId.get(id);
-      if (!existing) return;
-      await api.updateCandidate(id, toUpdateCandidateProfile(existing, { status }));
-      updatedCount += 1;
-    });
-    await Promise.all([
-      ctx.refreshTalentPool(),
-      ...candidateIds.map((id) => ctx.refreshCachedCandidate(id)),
-    ]);
-    const verb = status === "archived" ? "Archived" : "Unarchived";
+  const targets = candidateIds.filter((id) => byId.has(id));
+  if (targets.length === 0) return;
+
+  const { succeeded, failures } = await runInChunks(targets, async (id) => {
+    const existing = byId.get(id)!;
+    await api.updateCandidate(id, toUpdateCandidateProfile(existing, { status }));
+  });
+
+  await Promise.all([
+    ctx.refreshTalentPool(),
+    ...succeeded.map((id) => ctx.refreshCachedCandidate(id)),
+  ]);
+
+  const verb = status === "archived" ? "Archived" : "Unarchived";
+  if (failures.length === 0) {
     ctx.showNotice(
       "success",
-      `${verb} ${updatedCount} candidate${updatedCount === 1 ? "" : "s"}.`
+      `${verb} ${succeeded.length} candidate${succeeded.length === 1 ? "" : "s"}.`
     );
-  } catch (err) {
+  } else if (succeeded.length > 0) {
     ctx.showNotice(
       "error",
-      `Failed to ${status === "archived" ? "archive" : "unarchive"} candidates: ${formatError(err)}`
+      `${verb} ${succeeded.length} candidate(s); ${failures.length} failed: ${formatError(failures[0])}`
+    );
+  } else {
+    ctx.showNotice(
+      "error",
+      `Failed to ${status === "archived" ? "archive" : "unarchive"} candidates: ${formatError(failures[0])}`
     );
   }
 }
 
 export async function bulkDeleteCandidates(ctx: AtsStoreContext, candidateIds: number[]) {
   if (candidateIds.length === 0) return;
-  let deletedCount = 0;
-  try {
-    await runInChunks(candidateIds, async (id) => {
-      await api.deleteCandidate(id);
-      ctx.closeCandidateTab(id);
-      deletedCount += 1;
-    });
-    await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
+  const { succeeded, failures } = await runInChunks(candidateIds, async (id) => {
+    await api.deleteCandidate(id);
+    ctx.closeCandidateTab(id);
+  });
+
+  await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshTags()]);
+
+  if (failures.length === 0) {
     ctx.showNotice(
       "success",
-      `Deleted ${deletedCount} candidate${deletedCount === 1 ? "" : "s"}.`
+      `Deleted ${succeeded.length} candidate${succeeded.length === 1 ? "" : "s"}.`
     );
-  } catch (e) {
-    ctx.showNotice("error", `Bulk delete failed after ${deletedCount} candidate(s): ${formatError(e)}`);
-    await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
+  } else if (succeeded.length > 0) {
+    ctx.showNotice(
+      "error",
+      `Deleted ${succeeded.length} candidate(s); ${failures.length} failed: ${formatError(failures[0])}`
+    );
+  } else {
+    ctx.showNotice("error", `Bulk delete failed: ${formatError(failures[0])}`);
   }
 }

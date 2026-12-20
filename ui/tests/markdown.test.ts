@@ -1,20 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
 
-test("renderMarkdownHtml sanitizes output when DOM is available", async (t) => {
+const dom = new JSDOM("<!doctype html><html><body></body></html>");
+(globalThis as unknown as Record<string, unknown>).window = dom.window;
+(globalThis as unknown as Record<string, unknown>).document = dom.window.document;
+
+test("renderMarkdownHtml renders markdown and sanitizes XSS payloads", async () => {
   const { renderMarkdownHtml } = await import("../src/lib/utils/markdown.ts");
-  let sample: string;
-  try {
-    sample = renderMarkdownHtml("Hello **world**");
-  } catch (err) {
-    t.skip(`Skipping DOMPurify test in non-DOM Node environment: ${String(err)}`);
-    return;
-  }
-  if (!sample) {
-    t.skip("DOMPurify.sanitize returned empty output in non-DOM Node environment");
-    return;
-  }
+
+  const sample = renderMarkdownHtml("Hello **world**");
   assert.match(sample, /<strong>world<\/strong>/);
+
+  const safeLink = renderMarkdownHtml("[docs](https://example.com)");
+  assert.match(safeLink, /href="https:\/\/example\.com"/);
+  assert.match(safeLink, /target="_blank"/);
+  assert.match(safeLink, /rel="noopener noreferrer"/);
+
   const xss = renderMarkdownHtml('[click](javascript:alert(1)) <script>alert(1)</script>');
   assert.doesNotMatch(xss, /<script/i);
   assert.doesNotMatch(xss, /javascript:/i);

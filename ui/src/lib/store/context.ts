@@ -101,6 +101,7 @@ export interface AtsStoreContext {
   inspectorMaximized: boolean;
   showCollapsedInspectorTabs: boolean;
   clientsPanelCollapsed: boolean;
+  unscheduledPanelCollapsed: boolean;
   fileInputEl: HTMLInputElement | null;
 
   setShowCollapsedInspectorTabs(value: boolean): void;
@@ -108,6 +109,7 @@ export interface AtsStoreContext {
   toggleInspector(): void;
   toggleInspectorMaximized(): void;
   toggleClientsPanel(): void;
+  toggleUnscheduledPanel(): void;
   selectTab(tab: AppTab): void;
   registerFileInput(el: HTMLInputElement | null): void;
   showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number): void;

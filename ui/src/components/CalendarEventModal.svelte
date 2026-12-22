@@ -79,18 +79,30 @@
       const ev = m.event;
       title = ev.title;
       eventType = ev.event_type;
-      status = ev.status;
-      allDay = ev.all_day;
-      startsLocal = ev.starts_at
-        ? ev.all_day
-          ? toLocalDateInput(ev.starts_at)
-          : toLocalDateTimeInput(ev.starts_at)
-        : "";
-      endsLocal = ev.ends_at
-        ? ev.all_day
-          ? toLocalDateInput(ev.ends_at)
-          : toLocalDateTimeInput(ev.ends_at)
-        : "";
+      if (!ev.starts_at && m.defaultStartsAt) {
+        const baseStart = new Date(m.defaultStartsAt);
+        const baseEnd = new Date(baseStart.getTime() + 45 * 60 * 1000);
+        const nextAllDay = ev.all_day || ev.event_type === "deadline";
+        status = "scheduled";
+        allDay = nextAllDay;
+        startsLocal = nextAllDay
+          ? toLocalDateInput(baseStart.toISOString())
+          : toLocalDateTimeInput(baseStart.toISOString());
+        endsLocal = nextAllDay ? "" : toLocalDateTimeInput(baseEnd.toISOString());
+      } else {
+        status = ev.status;
+        allDay = ev.all_day;
+        startsLocal = ev.starts_at
+          ? ev.all_day
+            ? toLocalDateInput(ev.starts_at)
+            : toLocalDateTimeInput(ev.starts_at)
+          : "";
+        endsLocal = ev.ends_at
+          ? ev.all_day
+            ? toLocalDateInput(ev.ends_at)
+            : toLocalDateTimeInput(ev.ends_at)
+          : "";
+      }
       location = ev.location ?? "";
       description = ev.description ?? "";
       candidateId = ev.candidate_profile_id != null ? String(ev.candidate_profile_id) : "";

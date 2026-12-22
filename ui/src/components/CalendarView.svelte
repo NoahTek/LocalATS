@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { Clock, UserRound } from "@lucide/svelte";
   import {
     api,
     type CalendarEventItem,
@@ -12,7 +11,6 @@
     getMonthGridDays,
     startOfDay,
     startOfWeekMonday,
-    typeBadgeClass,
   } from "../lib/calendar-utils";
   import {
     buildGoogleCalendarUrl,
@@ -23,6 +21,7 @@
   import { ats } from "../lib/state.svelte";
   import CalendarFilterBar from "./calendar/CalendarFilterBar.svelte";
   import CalendarToolbar, { type CalendarViewMode } from "./calendar/CalendarToolbar.svelte";
+  import CalendarUnscheduledPanel from "./calendar/CalendarUnscheduledPanel.svelte";
   import CalendarAgendaView from "./CalendarAgendaView.svelte";
   import CalendarMonthView from "./CalendarMonthView.svelte";
   import CalendarWeekView from "./CalendarWeekView.svelte";
@@ -302,6 +301,13 @@
         0,
         0
       );
+      if (targetHour === undefined) {
+        ats.openCalendarEventModal({
+          event: ev,
+          defaultStartsAt: newStart.toISOString(),
+        });
+        return;
+      }
       const newEnd = new Date(newStart.getTime() + 45 * 60 * 1000);
       try {
         await api.updateCalendarEvent(ev.id, {
@@ -411,101 +417,72 @@
     </div>
   {/if}
 
-  {#if unscheduledEvents.length > 0}
-    <div class="border-b border-surface-0 bg-mantle/50 px-4 py-2.5">
-      <div class="mb-2 flex items-center justify-between">
-        <div class="flex items-center gap-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-          <Clock class="size-3.5 text-yellow" />
-          <span>To be scheduled ({unscheduledEvents.length})</span>
-        </div>
-        <span class="text-[0.6875rem] text-subtext-0">
-          Drag onto the calendar or double-click to set a time
-        </span>
-      </div>
-      <div class="flex flex-wrap gap-2">
-        {#each unscheduledEvents as ev (ev.id)}
-          <button
-            type="button"
-            draggable="true"
-            ondragstart={(e) => {
-              e.stopPropagation();
-              draggedEventId = ev.id;
-              e.dataTransfer?.setData("text/plain", String(ev.id));
-            }}
-            ondragend={() => {
+  <!-- Body: Calendar Grid + Responsive To-Be-Scheduled Panel -->
+  <div class="@container flex min-h-0 flex-1 overflow-hidden">
+    <div
+      class={`flex h-full w-full flex-col gap-3 overflow-hidden p-4 ${
+        ats.unscheduledPanelCollapsed ? "" : "@5xl:flex-row"
+      }`}
+    >
+      <div class="min-h-0 min-w-0 flex-1 overflow-auto">
+        {#if loading && events.length === 0}
+          <div class="flex h-full items-center justify-center text-xs text-subtext-0">
+            Loading calendar...
+          </div>
+        {:else if viewMode === "week"}
+          <CalendarWeekView
+            {weekDays}
+            {today}
+            {eventsByDay}
+            {draggedEventId}
+            {dropTargetKey}
+            onOpenNewAt={openNewAt}
+            onContextMenu={openEventContextMenu}
+            onDragStart={(id) => (draggedEventId = id)}
+            onDragEnd={() => {
               draggedEventId = null;
               dropTargetKey = null;
             }}
-            ondblclick={() => ats.openEventTab(ev, { focus: true })}
-            oncontextmenu={(e) => openEventContextMenu(e, ev)}
-            class={`inline-flex max-w-xs cursor-grab items-center gap-2 rounded-md border border-dashed px-2.5 py-1.5 text-left text-[0.6875rem] transition active:cursor-grabbing ${
-              typeBadgeClass[ev.event_type]
-            } ${ats.inspectedEventId === ev.id ? "ring-1 ring-blue" : ""} ${
-              draggedEventId === ev.id ? "opacity-40" : ""
-            }`}
-          >
-            <span class="truncate font-semibold">{ev.title}</span>
-            {#if ev.candidate_name}
-              <span class="inline-flex shrink-0 items-center gap-1 opacity-80">
-                <UserRound class="size-2.5 shrink-0" />
-                <span class="max-w-[120px] truncate">{ev.candidate_name}</span>
-              </span>
-            {/if}
-          </button>
-        {/each}
+            onSetDropTarget={(key) => (dropTargetKey = key)}
+            onReschedule={(day, hour) => void rescheduleEventTo(day, hour)}
+          />
+        {:else if viewMode === "month"}
+          <CalendarMonthView
+            {monthDays}
+            {anchorDate}
+            {today}
+            {eventsByDay}
+            {draggedEventId}
+            {dropTargetKey}
+            onOpenNewAt={openNewAt}
+            onContextMenu={openEventContextMenu}
+            onDragStart={(id) => (draggedEventId = id)}
+            onDragEnd={() => {
+              draggedEventId = null;
+              dropTargetKey = null;
+            }}
+            onSetDropTarget={(key) => (dropTargetKey = key)}
+            onReschedule={(day) => void rescheduleEventTo(day)}
+          />
+        {:else}
+          <CalendarAgendaView
+            {agendaGroups}
+            showNotes={showAgendaNotes}
+            onContextMenu={openEventContextMenu}
+          />
+        {/if}
       </div>
-    </div>
-  {/if}
 
-  <!-- Body: Calendar Grid -->
-  <div class="flex min-h-0 flex-1 overflow-hidden">
-    <div class="min-w-0 flex-1 overflow-auto p-4">
-      {#if loading && events.length === 0}
-        <div class="flex h-full items-center justify-center text-xs text-subtext-0">
-          Loading calendar...
-        </div>
-      {:else if viewMode === "week"}
-        <CalendarWeekView
-          {weekDays}
-          {today}
-          {eventsByDay}
-          {draggedEventId}
-          {dropTargetKey}
-          onOpenNewAt={openNewAt}
-          onContextMenu={openEventContextMenu}
-          onDragStart={(id) => (draggedEventId = id)}
-          onDragEnd={() => {
-            draggedEventId = null;
-            dropTargetKey = null;
-          }}
-          onSetDropTarget={(key) => (dropTargetKey = key)}
-          onReschedule={(day, hour) => void rescheduleEventTo(day, hour)}
-        />
-      {:else if viewMode === "month"}
-        <CalendarMonthView
-          {monthDays}
-          {anchorDate}
-          {today}
-          {eventsByDay}
-          {draggedEventId}
-          {dropTargetKey}
-          onOpenNewAt={openNewAt}
-          onContextMenu={openEventContextMenu}
-          onDragStart={(id) => (draggedEventId = id)}
-          onDragEnd={() => {
-            draggedEventId = null;
-            dropTargetKey = null;
-          }}
-          onSetDropTarget={(key) => (dropTargetKey = key)}
-          onReschedule={(day) => void rescheduleEventTo(day)}
-        />
-      {:else}
-        <CalendarAgendaView
-          {agendaGroups}
-          showNotes={showAgendaNotes}
-          onContextMenu={openEventContextMenu}
-        />
-      {/if}
+      <CalendarUnscheduledPanel
+        events={unscheduledEvents}
+        {draggedEventId}
+        onDragStart={(id) => (draggedEventId = id)}
+        onDragEnd={() => {
+          draggedEventId = null;
+          dropTargetKey = null;
+        }}
+        onContextMenu={openEventContextMenu}
+      />
     </div>
   </div>
 

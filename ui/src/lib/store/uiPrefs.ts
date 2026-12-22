@@ -1,6 +1,7 @@
 export const UI_PREF_KEYS = {
   showCollapsedInspectorTabs: "localats.showCollapsedInspectorTabs",
   clientsPanelCollapsed: "localats.clientsPanelCollapsed",
+  unscheduledPanelCollapsed: "localats.unscheduledPanelCollapsed",
 } as const;
 
 export function readBoolPref(key: string, defaultValue: boolean): boolean {

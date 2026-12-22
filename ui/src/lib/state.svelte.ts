@@ -150,6 +150,7 @@ class AtsStoreState {
   inspectorMaximized = $state(false);
   showCollapsedInspectorTabs = $state(readBoolPref(UI_PREF_KEYS.showCollapsedInspectorTabs, true));
   clientsPanelCollapsed = $state(readBoolPref(UI_PREF_KEYS.clientsPanelCollapsed, false));
+  unscheduledPanelCollapsed = $state(readBoolPref(UI_PREF_KEYS.unscheduledPanelCollapsed, false));
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   fileInputEl: HTMLInputElement | null = null;
@@ -183,6 +184,11 @@ class AtsStoreState {
   toggleClientsPanel() {
     this.clientsPanelCollapsed = !this.clientsPanelCollapsed;
     writeBoolPref(UI_PREF_KEYS.clientsPanelCollapsed, this.clientsPanelCollapsed);
+  }
+
+  toggleUnscheduledPanel() {
+    this.unscheduledPanelCollapsed = !this.unscheduledPanelCollapsed;
+    writeBoolPref(UI_PREF_KEYS.unscheduledPanelCollapsed, this.unscheduledPanelCollapsed);
   }
 
   selectTab(tab: AppTab) {

@@ -105,13 +105,15 @@
           })();
       const baseEnd = new Date(baseStart.getTime() + 45 * 60 * 1000);
 
-      eventType = m.defaultEventType ?? "interview";
+      const nextEventType = m.defaultEventType ?? "interview";
+      const nextAllDay = nextEventType === "deadline";
+      eventType = nextEventType;
       status = "scheduled";
-      allDay = eventType === "deadline";
-      startsLocal = allDay
+      allDay = nextAllDay;
+      startsLocal = nextAllDay
         ? toLocalDateInput(baseStart.toISOString())
         : toLocalDateTimeInput(baseStart.toISOString());
-      endsLocal = allDay ? "" : toLocalDateTimeInput(baseEnd.toISOString());
+      endsLocal = nextAllDay ? "" : toLocalDateTimeInput(baseEnd.toISOString());
       title = m.candidateName ? `Interview: ${m.candidateName}` : "";
       location = "";
       description = "";

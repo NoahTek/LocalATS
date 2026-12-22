@@ -78,7 +78,7 @@
                     {ev.title}
                   </div>
                   <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[0.6875rem] text-subtext-0">
-                    <span>{ev.all_day ? "All day" : formatTime(ev.starts_at)}</span>
+                    <span>{ev.all_day ? "All day" : ev.starts_at ? formatTime(ev.starts_at) : "Time TBD"}</span>
                     {#if ev.candidate_name}
                       <span>• {ev.candidate_name}</span>
                     {/if}

@@ -416,14 +416,14 @@ export interface UpdateProgress {
 }
 
 export type CalendarEventType = "interview" | "follow_up" | "deadline" | "other";
-export type CalendarEventStatus = "scheduled" | "completed" | "cancelled";
+export type CalendarEventStatus = "unscheduled" | "scheduled" | "completed" | "cancelled";
 
 export interface CalendarEventItem {
   id: number;
   title: string;
   event_type: CalendarEventType;
   status: CalendarEventStatus;
-  starts_at: string;
+  starts_at: string | null;
   ends_at: string | null;
   all_day: boolean;
   location: string | null;
@@ -443,7 +443,7 @@ export interface NewCalendarEvent {
   title: string;
   event_type?: CalendarEventType;
   status?: CalendarEventStatus;
-  starts_at: string;
+  starts_at: string | null;
   ends_at?: string | null;
   all_day?: boolean;
   location?: string | null;
@@ -458,7 +458,7 @@ export interface UpdateCalendarEvent {
   title?: string;
   event_type?: CalendarEventType;
   status?: CalendarEventStatus;
-  starts_at?: string;
+  starts_at?: string | null;
   ends_at?: string | null;
   all_day?: boolean;
   location?: string | null;

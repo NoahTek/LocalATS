@@ -435,7 +435,7 @@ fn test_patch_note_helpers_and_empty_search_limit() {
             title: "Sync".into(),
             event_type: crate::models::CalendarEventType::Interview,
             status: crate::models::CalendarEventStatus::Scheduled,
-            starts_at: chrono::Utc::now(),
+            starts_at: Some(chrono::Utc::now()),
             ends_at: None,
             all_day: false,
             location: None,

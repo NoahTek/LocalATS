@@ -106,13 +106,13 @@ impl Database {
         if let Some(start) = filter.start {
             values.push(Value::Text(start.to_rfc3339()));
             conditions.push(format!(
-                "COALESCE(e.ends_at, e.starts_at) >= ?{}",
+                "datetime(COALESCE(e.ends_at, e.starts_at)) >= datetime(?{})",
                 values.len()
             ));
         }
         if let Some(end) = filter.end {
             values.push(Value::Text(end.to_rfc3339()));
-            conditions.push(format!("e.starts_at <= ?{}", values.len()));
+            conditions.push(format!("datetime(e.starts_at) <= datetime(?{})", values.len()));
         }
         if let Some(event_type) = filter.event_type {
             values.push(Value::Text(event_type.as_str().to_string()));
@@ -139,7 +139,7 @@ impl Database {
             sql.push_str(" WHERE ");
             sql.push_str(&conditions.join(" AND "));
         }
-        sql.push_str(" ORDER BY e.starts_at ASC, e.id ASC");
+        sql.push_str(" ORDER BY e.starts_at IS NULL ASC, e.starts_at ASC, e.id ASC");
 
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), map_calendar_event_row)?;
@@ -155,9 +155,31 @@ impl Database {
         if title.is_empty() {
             anyhow::bail!("Event title cannot be empty");
         }
-        if let Some(ends_at) = input.ends_at {
-            if ends_at < input.starts_at {
-                anyhow::bail!("Event end time cannot be before start time");
+        let mut status = input.status;
+        let mut starts_at = input.starts_at;
+        let mut ends_at = input.ends_at;
+
+        if status == CalendarEventStatus::Unscheduled {
+            if starts_at.is_some() {
+                anyhow::bail!("Unscheduled event cannot have a start time");
+            }
+            if ends_at.is_some() {
+                anyhow::bail!("Unscheduled event cannot have an end time");
+            }
+            starts_at = None;
+            ends_at = None;
+        } else if let Some(start) = starts_at {
+            if let Some(end) = ends_at {
+                if end < start {
+                    anyhow::bail!("Event end time cannot be before start time");
+                }
+            }
+        } else {
+            if ends_at.is_some() {
+                anyhow::bail!("Event end time requires a start time");
+            }
+            if status == CalendarEventStatus::Scheduled {
+                status = CalendarEventStatus::Unscheduled;
             }
         }
 
@@ -177,9 +199,9 @@ impl Database {
                 params![
                     title,
                     input.event_type.as_str(),
-                    input.status.as_str(),
-                    input.starts_at,
-                    input.ends_at,
+                    status.as_str(),
+                    starts_at,
+                    ends_at,
                     input.all_day as i64,
                     location,
                     description,
@@ -216,16 +238,47 @@ impl Database {
             None => existing.title,
         };
         let event_type = patch.event_type.unwrap_or(existing.event_type);
-        let status = patch.status.unwrap_or(existing.status);
-        let starts_at = patch.starts_at.unwrap_or(existing.starts_at);
-        let ends_at = match patch.ends_at {
+        let mut status = patch.status.unwrap_or(existing.status);
+        let mut starts_at = match patch.starts_at {
+            Some(v) => v,
+            None => existing.starts_at,
+        };
+        let mut ends_at = match patch.ends_at {
             Some(v) => v,
             None => existing.ends_at,
         };
-        if let Some(end) = ends_at {
-            if end < starts_at {
+
+        if patch.status == Some(CalendarEventStatus::Unscheduled) && patch.starts_at.is_none() {
+            starts_at = None;
+            if patch.ends_at.is_none() {
+                ends_at = None;
+            }
+        }
+        if patch.starts_at == Some(None) {
+            if patch.ends_at.is_none() {
+                ends_at = None;
+            }
+            if patch.status.is_none() && existing.status == CalendarEventStatus::Scheduled {
+                status = CalendarEventStatus::Unscheduled;
+            }
+        }
+        if let Some(Some(_)) = patch.starts_at {
+            if patch.status.is_none() && existing.status == CalendarEventStatus::Unscheduled {
+                status = CalendarEventStatus::Scheduled;
+            }
+        }
+
+        if status == CalendarEventStatus::Unscheduled && starts_at.is_some() {
+            anyhow::bail!("Unscheduled event cannot have a start time");
+        }
+        match (starts_at, ends_at) {
+            (Some(start), Some(end)) if end < start => {
                 anyhow::bail!("Event end time cannot be before start time");
             }
+            (None, Some(_)) => {
+                anyhow::bail!("Event end time requires a start time");
+            }
+            _ => {}
         }
         let all_day = patch.all_day.unwrap_or(existing.all_day);
         let location = match &patch.location {
@@ -379,7 +432,7 @@ mod tests {
                 title: "Technical Screen".to_string(),
                 event_type: CalendarEventType::Interview,
                 status: CalendarEventStatus::Scheduled,
-                starts_at: now + Duration::hours(2),
+                starts_at: Some(now + Duration::hours(2)),
                 ends_at: Some(now + Duration::hours(3)),
                 all_day: false,
                 location: Some("https://meet.example.com/abc".to_string()),
@@ -423,5 +476,78 @@ mod tests {
             .list_calendar_events(&CalendarEventFilter::default())
             .expect("list after delete");
         assert!(after_delete.is_empty());
+    }
+
+    #[test]
+    fn unscheduled_calendar_event_lifecycle() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let now = Utc::now();
+
+        let created = db
+            .create_calendar_event(&NewCalendarEvent {
+                title: "Final Round Panel".to_string(),
+                event_type: CalendarEventType::Interview,
+                status: CalendarEventStatus::Unscheduled,
+                starts_at: None,
+                ends_at: None,
+                all_day: false,
+                location: None,
+                description: Some("Waiting on interviewer availability".to_string()),
+                candidate_profile_id: None,
+                job_id: None,
+                job_application_id: None,
+                client_id: None,
+            })
+            .expect("create unscheduled event");
+        assert_eq!(created.status, CalendarEventStatus::Unscheduled);
+        assert_eq!(created.starts_at, None);
+
+        // Date-bounded queries exclude unscheduled events.
+        let ranged = db
+            .list_calendar_events(&CalendarEventFilter {
+                start: Some(now - Duration::days(1)),
+                end: Some(now + Duration::days(7)),
+                ..Default::default()
+            })
+            .expect("ranged list");
+        assert!(ranged.is_empty());
+
+        // Status filter returns unscheduled events.
+        let unscheduled = db
+            .list_calendar_events(&CalendarEventFilter {
+                status: Some(CalendarEventStatus::Unscheduled),
+                ..Default::default()
+            })
+            .expect("unscheduled list");
+        assert_eq!(unscheduled.len(), 1);
+        assert_eq!(unscheduled[0].id, created.id);
+
+        // Setting starts_at promotes unscheduled -> scheduled automatically.
+        let scheduled = db
+            .update_calendar_event(
+                created.id,
+                &UpdateCalendarEvent {
+                    starts_at: Some(Some(now + Duration::hours(4))),
+                    ends_at: Some(Some(now + Duration::hours(5))),
+                    ..Default::default()
+                },
+            )
+            .expect("schedule event");
+        assert_eq!(scheduled.status, CalendarEventStatus::Scheduled);
+        assert!(scheduled.starts_at.is_some());
+
+        // Clearing starts_at returns scheduled -> unscheduled and clears ends_at.
+        let reverted = db
+            .update_calendar_event(
+                created.id,
+                &UpdateCalendarEvent {
+                    starts_at: Some(None),
+                    ..Default::default()
+                },
+            )
+            .expect("unschedule event");
+        assert_eq!(reverted.status, CalendarEventStatus::Unscheduled);
+        assert_eq!(reverted.starts_at, None);
+        assert_eq!(reverted.ends_at, None);
     }
 }

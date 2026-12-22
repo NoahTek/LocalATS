@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Clock, UserRound } from "@lucide/svelte";
   import {
     api,
     type CalendarEventItem,
@@ -10,6 +11,7 @@
     dateKey,
     startOfDay,
     startOfWeekMonday,
+    typeBadgeClass,
   } from "../lib/calendar-utils";
   import {
     buildGoogleCalendarUrl,
@@ -34,6 +36,7 @@
   let hideCompleted = $state(false);
 
   let events = $state<CalendarEventItem[]>([]);
+  let unscheduledEvents = $state<CalendarEventItem[]>([]);
   let allJobs = $state<Job[]>([]);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
@@ -74,7 +77,7 @@
   const contextMenuItems = $derived.by((): ContextMenuItem[] => {
     const ev = contextMenu?.event;
     if (!ev) return [];
-    return [
+    const items: ContextMenuItem[] = [
       {
         label: "Add Note",
         icon: "note",
@@ -83,37 +86,44 @@
           ats.openEventTab(ev, { focus: true });
         },
       },
-      {
+    ];
+    if (ev.status !== "unscheduled") {
+      items.push({
         label: ev.status === "completed" ? "Reopen" : "Mark Done",
         icon: ev.status === "completed" ? "reopen" : "done",
         onClick: () => void toggleEventStatus(ev),
-      },
-      {
-        label: "Edit",
-        icon: "edit",
-        onClick: () => ats.openCalendarEventModal({ event: ev }),
-      },
-      {
-        label: "Export .ics",
-        icon: "download",
-        onClick: () => downloadCalendarEventIcs(ev),
-      },
-      {
-        label: "Add to Google Calendar",
-        icon: "external",
-        onClick: () => {
-          void openExternalUrl(buildGoogleCalendarUrl(ev)).catch((err) => {
-            ats.showNotice("error", `Failed to open external URL: ${String(err)}`);
-          });
+      });
+    }
+    items.push({
+      label: ev.status === "unscheduled" ? "Schedule" : "Edit",
+      icon: "edit",
+      onClick: () => ats.openCalendarEventModal({ event: ev }),
+    });
+    if (ev.starts_at) {
+      items.push(
+        {
+          label: "Export .ics",
+          icon: "download",
+          onClick: () => downloadCalendarEventIcs(ev),
         },
-      },
-      {
-        label: "Delete",
-        icon: "delete",
-        danger: true,
-        onClick: () => void deleteEventFromMenu(ev),
-      },
-    ];
+        {
+          label: "Add to Google Calendar",
+          icon: "external",
+          onClick: () => {
+            void openExternalUrl(buildGoogleCalendarUrl(ev)).catch((err) => {
+              ats.showNotice("error", `Failed to open external URL: ${String(err)}`);
+            });
+          },
+        }
+      );
+    }
+    items.push({
+      label: "Delete",
+      icon: "delete",
+      danger: true,
+      onClick: () => void deleteEventFromMenu(ev),
+    });
+    return items;
   });
 
   const filteredFilterJobs = $derived.by(() => {
@@ -175,15 +185,25 @@
     loading = true;
     loadError = null;
     try {
-      const nextEvents = await api.listCalendarEvents({
-        start: rangeBounds.start.toISOString(),
-        end: rangeBounds.end.toISOString(),
+      const commonFilters = {
         event_type: typeFilter === "all" ? undefined : typeFilter,
         client_id: clientFilter === "all" ? undefined : Number(clientFilter),
         job_id: jobFilter === "all" ? undefined : Number(jobFilter),
-      });
+      };
+      const [nextEvents, nextUnscheduled] = await Promise.all([
+        api.listCalendarEvents({
+          start: rangeBounds.start.toISOString(),
+          end: rangeBounds.end.toISOString(),
+          ...commonFilters,
+        }),
+        api.listCalendarEvents({
+          status: "unscheduled",
+          ...commonFilters,
+        }),
+      ]);
       if (reqId !== eventsReqId) return;
       events = nextEvents;
+      unscheduledEvents = nextUnscheduled;
     } catch (err) {
       if (reqId !== eventsReqId) return;
       loadError = String(err);
@@ -226,6 +246,7 @@
   const eventsByDay = $derived.by(() => {
     const map = new Map<string, CalendarEventItem[]>();
     for (const ev of visibleEvents) {
+      if (!ev.starts_at) continue;
       const key = dateKey(new Date(ev.starts_at));
       const list = map.get(key) ?? [];
       list.push(ev);
@@ -238,6 +259,7 @@
     const groups: { key: string; date: Date; items: CalendarEventItem[] }[] = [];
     const seen = new Map<string, number>();
     for (const ev of visibleEvents) {
+      if (!ev.starts_at) continue;
       const d = new Date(ev.starts_at);
       const key = dateKey(d);
       const idx = seen.get(key);
@@ -271,8 +293,35 @@
     draggedEventId = null;
     dropTargetKey = null;
     if (id === null) return;
-    const ev = events.find((e) => e.id === id);
+    const ev =
+      events.find((e) => e.id === id) ?? unscheduledEvents.find((e) => e.id === id);
     if (!ev) return;
+
+    if (!ev.starts_at) {
+      const newStart = new Date(
+        targetDay.getFullYear(),
+        targetDay.getMonth(),
+        targetDay.getDate(),
+        targetHour !== undefined ? targetHour : 10,
+        0,
+        0,
+        0
+      );
+      const newEnd = new Date(newStart.getTime() + 45 * 60 * 1000);
+      try {
+        await api.updateCalendarEvent(ev.id, {
+          status: "scheduled",
+          starts_at: newStart.toISOString(),
+          ends_at: newEnd.toISOString(),
+          all_day: false,
+        });
+        ats.showNotice("success", "Event scheduled.");
+        ats.bumpCalendarRefresh();
+      } catch (err) {
+        ats.showNotice("error", `Failed to schedule event: ${String(err)}`);
+      }
+      return;
+    }
 
     const oldStart = new Date(ev.starts_at);
     const newStart = new Date(
@@ -364,6 +413,52 @@
   {#if loadError}
     <div class="m-4 rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
       Failed to load calendar events: {loadError}
+    </div>
+  {/if}
+
+  {#if unscheduledEvents.length > 0}
+    <div class="border-b border-surface-0 bg-mantle/50 px-4 py-2.5">
+      <div class="mb-2 flex items-center justify-between">
+        <div class="flex items-center gap-1.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+          <Clock class="size-3.5 text-yellow" />
+          <span>To be scheduled ({unscheduledEvents.length})</span>
+        </div>
+        <span class="text-[0.6875rem] text-subtext-0">
+          Drag onto the calendar or double-click to set a time
+        </span>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        {#each unscheduledEvents as ev (ev.id)}
+          <button
+            type="button"
+            draggable="true"
+            ondragstart={(e) => {
+              e.stopPropagation();
+              draggedEventId = ev.id;
+              e.dataTransfer?.setData("text/plain", String(ev.id));
+            }}
+            ondragend={() => {
+              draggedEventId = null;
+              dropTargetKey = null;
+            }}
+            ondblclick={() => ats.openEventTab(ev, { focus: true })}
+            oncontextmenu={(e) => openEventContextMenu(e, ev)}
+            class={`inline-flex max-w-xs cursor-grab items-center gap-2 rounded-md border border-dashed px-2.5 py-1.5 text-left text-[0.6875rem] transition active:cursor-grabbing ${
+              typeBadgeClass[ev.event_type]
+            } ${ats.inspectedEventId === ev.id ? "ring-1 ring-blue" : ""} ${
+              draggedEventId === ev.id ? "opacity-40" : ""
+            }`}
+          >
+            <span class="truncate font-semibold">{ev.title}</span>
+            {#if ev.candidate_name}
+              <span class="inline-flex shrink-0 items-center gap-1 opacity-80">
+                <UserRound class="size-2.5 shrink-0" />
+                <span class="max-w-[120px] truncate">{ev.candidate_name}</span>
+              </span>
+            {/if}
+          </button>
+        {/each}
+      </div>
     </div>
   {/if}
 

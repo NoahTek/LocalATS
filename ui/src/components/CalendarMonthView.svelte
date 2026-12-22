@@ -110,7 +110,7 @@
               } ${draggedEventId === ev.id ? "opacity-40" : ""}`}
             >
               <div class="truncate">
-                {ev.all_day ? "" : `${formatTime(ev.starts_at)} `}
+                {ev.all_day ? "" : ev.starts_at ? `${formatTime(ev.starts_at)} ` : ""}
                 {ev.title}
               </div>
               {#if ev.candidate_name}

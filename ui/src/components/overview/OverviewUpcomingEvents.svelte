@@ -13,6 +13,7 @@
   };
 
   function formatEventWhen(ev: CalendarEventItem): string {
+    if (!ev.starts_at) return "Time TBD";
     const d = new Date(ev.starts_at);
     const dayStr = new Intl.DateTimeFormat(undefined, {
       weekday: "short",

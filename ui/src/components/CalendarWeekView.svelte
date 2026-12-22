@@ -75,7 +75,11 @@
     </div>
     {#each weekDays as day (day.toISOString())}
       {@const dayEvents = (eventsByDay.get(dateKey(day)) ?? []).filter(
-        (e) => e.all_day || new Date(e.starts_at).getHours() < 8 || new Date(e.starts_at).getHours() > 19
+        (e) =>
+          e.all_day ||
+          !e.starts_at ||
+          new Date(e.starts_at).getHours() < 8 ||
+          new Date(e.starts_at).getHours() > 19
       )}
       <div class="flex min-h-[32px] flex-col gap-1 border-r border-surface-0 p-1 last:border-r-0">
         {#each dayEvents as ev (ev.id)}
@@ -123,7 +127,7 @@
       </div>
       {#each weekDays as day (day.toISOString())}
         {@const slotEvents = (eventsByDay.get(dateKey(day)) ?? []).filter(
-          (e) => !e.all_day && new Date(e.starts_at).getHours() === hour
+          (e) => !e.all_day && !!e.starts_at && new Date(e.starts_at).getHours() === hour
         )}
         {@const slotKey = `${dateKey(day)}-${hour}`}
         <div
@@ -172,7 +176,7 @@
                 } ${draggedEventId === ev.id ? "opacity-40" : ""}`}
               >
                 <div class="truncate">
-                  <span class="font-semibold">{formatTime(ev.starts_at)}</span>
+                  <span class="font-semibold">{ev.starts_at ? formatTime(ev.starts_at) : "TBD"}</span>
                   <span class="ml-1">{ev.title}</span>
                 </div>
                 {#if ev.candidate_name}

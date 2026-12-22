@@ -690,7 +690,10 @@ async fn prompt_interview_prep(
                 ev.id,
                 ev.event_type.as_str(),
                 ev.status.as_str(),
-                ev.starts_at.to_rfc3339(),
+                ev.starts_at
+                    .map(|d| d.to_rfc3339())
+                    .as_deref()
+                    .unwrap_or("Unscheduled (TBD)"),
                 ev.location.as_deref().unwrap_or("Unspecified")
             );
             if let Some(desc) = &ev.description {
@@ -856,7 +859,10 @@ async fn prompt_pipeline_digest(
             let _ = writeln!(
                 text,
                 "- {} | **{}** (Type: {}, Status: {}, Candidate: {}, Job: {}, Client: {})",
-                ev.starts_at.format("%Y-%m-%d %H:%M UTC"),
+                ev.starts_at
+                    .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+                    .as_deref()
+                    .unwrap_or("Unscheduled"),
                 ev.title,
                 ev.event_type.as_str(),
                 ev.status.as_str(),

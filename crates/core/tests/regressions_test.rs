@@ -335,7 +335,7 @@ fn notes_crud_and_partial_update_preservation() -> Result<()> {
         title: "Phone Screen".to_string(),
         event_type: CalendarEventType::Interview,
         status: CalendarEventStatus::Scheduled,
-        starts_at: Utc.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap(),
+        starts_at: Some(Utc.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap()),
         ends_at: Some(Utc.with_ymd_and_hms(2026, 12, 21, 11, 0, 0).unwrap()),
         all_day: false,
         location: None,

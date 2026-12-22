@@ -81,9 +81,11 @@
       eventType = ev.event_type;
       status = ev.status;
       allDay = ev.all_day;
-      startsLocal = ev.all_day
-        ? toLocalDateInput(ev.starts_at)
-        : toLocalDateTimeInput(ev.starts_at);
+      startsLocal = ev.starts_at
+        ? ev.all_day
+          ? toLocalDateInput(ev.starts_at)
+          : toLocalDateTimeInput(ev.starts_at)
+        : "";
       endsLocal = ev.ends_at
         ? ev.all_day
           ? toLocalDateInput(ev.ends_at)
@@ -194,30 +196,49 @@
     }
   }
 
+  function handleStatusChange(next: string) {
+    const nextStatus = next as CalendarEventStatus;
+    status = nextStatus;
+    if (nextStatus !== "unscheduled" && !startsLocal) {
+      const d = new Date();
+      d.setMinutes(0, 0, 0);
+      d.setHours(d.getHours() + 1);
+      const end = new Date(d.getTime() + 45 * 60 * 1000);
+      startsLocal = allDay ? toLocalDateInput(d.toISOString()) : toLocalDateTimeInput(d.toISOString());
+      endsLocal = allDay ? "" : toLocalDateTimeInput(end.toISOString());
+    }
+  }
+
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
     if (!title.trim()) {
       errorMsg = "Title is required.";
       return;
     }
-    if (!startsLocal) {
-      errorMsg = "Start date/time is required.";
-      return;
-    }
 
-    const startsIso = localInputToIso(startsLocal, allDay);
-    if (!startsIso) {
-      errorMsg = "Start date/time is invalid.";
-      return;
-    }
-    const endsIso = endsLocal ? localInputToIso(endsLocal, allDay) : null;
-    if (endsLocal && !endsIso) {
-      errorMsg = "End date/time is invalid.";
-      return;
-    }
-    if (endsIso && new Date(endsIso) < new Date(startsIso)) {
-      errorMsg = "End time cannot be before start time.";
-      return;
+    const isUnscheduled = status === "unscheduled";
+    let startsIso: string | null = null;
+    let endsIso: string | null = null;
+
+    if (!isUnscheduled) {
+      if (!startsLocal) {
+        errorMsg = "Start date/time is required.";
+        return;
+      }
+      startsIso = localInputToIso(startsLocal, allDay);
+      if (!startsIso) {
+        errorMsg = "Start date/time is invalid.";
+        return;
+      }
+      endsIso = endsLocal ? localInputToIso(endsLocal, allDay) : null;
+      if (endsLocal && !endsIso) {
+        errorMsg = "End date/time is invalid.";
+        return;
+      }
+      if (endsIso && new Date(endsIso) < new Date(startsIso)) {
+        errorMsg = "End time cannot be before start time.";
+        return;
+      }
     }
 
     saving = true;
@@ -229,7 +250,7 @@
         status,
         starts_at: startsIso,
         ends_at: endsIso,
-        all_day: allDay,
+        all_day: isUnscheduled ? false : allDay,
         location: location.trim() || null,
         description: description.trim() || null,
         candidate_profile_id: candidateId ? Number(candidateId) : null,
@@ -242,7 +263,10 @@
         ats.showNotice("success", "Calendar event updated.");
       } else {
         await api.createCalendarEvent(payload);
-        ats.showNotice("success", "Calendar event scheduled.");
+        ats.showNotice(
+          "success",
+          isUnscheduled ? "Event added to unscheduled queue." : "Calendar event scheduled."
+        );
       }
       ats.bumpCalendarRefresh();
       ats.closeCalendarEventModal();
@@ -338,8 +362,10 @@
             </label>
             <Select
               id="cal-status"
-              bind:value={status}
+              value={status}
+              onchange={handleStatusChange}
               options={[
+                { value: "unscheduled", label: "To be scheduled" },
                 { value: "scheduled", label: "Scheduled" },
                 { value: "completed", label: "Completed" },
                 { value: "cancelled", label: "Cancelled" },
@@ -348,53 +374,59 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-2">
-          <input
-            id="cal-all-day"
-            type="checkbox"
-            checked={allDay}
-            onchange={(e) => handleAllDayChange((e.currentTarget as HTMLInputElement).checked)}
-            class="size-3.5 accent-blue"
-          />
-          <label for="cal-all-day" class="cursor-pointer text-xs text-subtext-0">
-            All-day event / date-only deadline
-          </label>
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label for="cal-start" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
-              {allDay ? "Date *" : "Starts *"}
-            </label>
-            <DateTimePicker
-              id="cal-start"
-              bind:value={startsLocal}
-              {allDay}
-              placeholder={allDay ? "Select date" : "Select start"}
+        {#if status === "unscheduled"}
+          <div class="rounded-md border border-dashed border-surface-1 bg-base/60 px-3 py-2 text-[0.6875rem] text-subtext-0">
+            No date or time yet — this event will appear in your <span class="font-medium text-text">To be scheduled</span> queue until you drag it onto the calendar or pick a time.
+          </div>
+        {:else}
+          <div class="flex items-center gap-2">
+            <input
+              id="cal-all-day"
+              type="checkbox"
+              checked={allDay}
+              onchange={(e) => handleAllDayChange((e.currentTarget as HTMLInputElement).checked)}
+              class="size-3.5 accent-blue"
             />
+            <label for="cal-all-day" class="cursor-pointer text-xs text-subtext-0">
+              All-day event / date-only deadline
+            </label>
           </div>
 
-          {#if !allDay}
+          <div class="grid grid-cols-2 gap-3">
             <div>
-              <label for="cal-end" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
-                Ends
+              <label for="cal-start" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+                {allDay ? "Date *" : "Starts *"}
               </label>
               <DateTimePicker
-                id="cal-end"
-                bind:value={endsLocal}
+                id="cal-start"
+                bind:value={startsLocal}
                 {allDay}
-                allowClear={true}
-                align="right"
-                placeholder="Optional end time"
+                placeholder={allDay ? "Select date" : "Select start"}
               />
             </div>
-          {/if}
-        </div>
 
-        {#if isStartInPast}
-          <div class="text-[0.6875rem] text-yellow">
-            This time is in the past — you can still save it to log an earlier event.
+            {#if !allDay}
+              <div>
+                <label for="cal-end" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+                  Ends
+                </label>
+                <DateTimePicker
+                  id="cal-end"
+                  bind:value={endsLocal}
+                  {allDay}
+                  allowClear={true}
+                  align="right"
+                  placeholder="Optional end time"
+                />
+              </div>
+            {/if}
           </div>
+
+          {#if isStartInPast}
+            <div class="text-[0.6875rem] text-yellow">
+              This time is in the past — you can still save it to log an earlier event.
+            </div>
+          {/if}
         {/if}
 
         <div>
@@ -528,7 +560,7 @@
               disabled={saving || deleting}
               class="cursor-pointer rounded-md bg-blue px-4 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
             >
-              {saving ? "Saving..." : editingEvent ? "Save Changes" : "Schedule"}
+              {saving ? "Saving..." : editingEvent ? "Save Changes" : status === "unscheduled" ? "Add to Queue" : "Schedule"}
             </button>
           </div>
         </div>

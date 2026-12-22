@@ -209,8 +209,8 @@ CREATE TABLE IF NOT EXISTS calendar_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     event_type TEXT NOT NULL DEFAULT 'interview', -- 'interview', 'follow_up', 'deadline', 'other'
-    status TEXT NOT NULL DEFAULT 'scheduled',     -- 'scheduled', 'completed', 'cancelled'
-    starts_at DATETIME NOT NULL,
+    status TEXT NOT NULL DEFAULT 'scheduled',     -- 'unscheduled', 'scheduled', 'completed', 'cancelled'
+    starts_at DATETIME,
     ends_at DATETIME,
     all_day INTEGER NOT NULL DEFAULT 0,
     location TEXT,

@@ -25,7 +25,8 @@ function escapeIcsText(text: string): string {
     .replace(/;/g, "\\;");
 }
 
-function getEventDateRange(event: CalendarEventItem): { start: string; end: string } {
+function getEventDateRange(event: CalendarEventItem): { start: string; end: string } | null {
+  if (!event.starts_at) return null;
   if (event.all_day) {
     const start = formatIcsDate(event.starts_at);
     const endDate = event.ends_at ? new Date(event.ends_at) : new Date(event.starts_at);
@@ -48,7 +49,9 @@ function buildEventDescription(event: CalendarEventItem): string {
 }
 
 function buildVEventLines(event: CalendarEventItem): string[] {
-  const { start, end } = getEventDateRange(event);
+  const range = getEventDateRange(event);
+  if (!range) return [];
+  const { start, end } = range;
   const lines = [
     "BEGIN:VEVENT",
     `UID:localats-event-${event.id}@localats.local`,
@@ -127,7 +130,11 @@ export async function downloadCalendarEventIcs(event: CalendarEventItem): Promis
 }
 
 export function buildGoogleCalendarUrl(event: CalendarEventItem): string {
-  const { start, end } = getEventDateRange(event);
+  const range = getEventDateRange(event);
+  if (!range) {
+    throw new Error("Cannot export an unscheduled event to Google Calendar");
+  }
+  const { start, end } = range;
   const params = new URLSearchParams({
     action: "TEMPLATE",
     text: event.title,

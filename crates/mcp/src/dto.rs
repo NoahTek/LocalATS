@@ -494,6 +494,7 @@ impl From<CalendarEventType> for CalendarEventTypeDto {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CalendarEventStatusDto {
+    Unscheduled,
     #[default]
     Scheduled,
     Completed,
@@ -503,6 +504,7 @@ pub enum CalendarEventStatusDto {
 impl From<CalendarEventStatusDto> for CalendarEventStatus {
     fn from(v: CalendarEventStatusDto) -> Self {
         match v {
+            CalendarEventStatusDto::Unscheduled => CalendarEventStatus::Unscheduled,
             CalendarEventStatusDto::Scheduled => CalendarEventStatus::Scheduled,
             CalendarEventStatusDto::Completed => CalendarEventStatus::Completed,
             CalendarEventStatusDto::Cancelled => CalendarEventStatus::Cancelled,
@@ -513,6 +515,7 @@ impl From<CalendarEventStatusDto> for CalendarEventStatus {
 impl From<CalendarEventStatus> for CalendarEventStatusDto {
     fn from(v: CalendarEventStatus) -> Self {
         match v {
+            CalendarEventStatus::Unscheduled => CalendarEventStatusDto::Unscheduled,
             CalendarEventStatus::Scheduled => CalendarEventStatusDto::Scheduled,
             CalendarEventStatus::Completed => CalendarEventStatusDto::Completed,
             CalendarEventStatus::Cancelled => CalendarEventStatusDto::Cancelled,
@@ -1102,7 +1105,7 @@ pub struct CalendarEventDto {
     pub title: String,
     pub event_type: CalendarEventTypeDto,
     pub status: CalendarEventStatusDto,
-    pub starts_at: String,
+    pub starts_at: Option<String>,
     pub ends_at: Option<String>,
     pub all_day: bool,
     pub location: Option<String>,
@@ -1125,7 +1128,7 @@ impl From<CalendarEventItem> for CalendarEventDto {
             title: v.title,
             event_type: v.event_type.into(),
             status: v.status.into(),
-            starts_at: v.starts_at.to_rfc3339(),
+            starts_at: v.starts_at.map(|d| d.to_rfc3339()),
             ends_at: v.ends_at.map(|d| d.to_rfc3339()),
             all_day: v.all_day,
             location: v.location,
@@ -2500,8 +2503,8 @@ pub struct GetCalendarEventResponse {
 #[serde(deny_unknown_fields)]
 pub struct CreateCalendarEventRequest {
     pub title: String,
-    #[schemars(description = "Event start timestamp in RFC 3339 format (required).")]
-    pub starts_at: String,
+    #[schemars(description = "Optional event start timestamp in RFC 3339 format. Omit or pass null to create an unscheduled event.")]
+    pub starts_at: Option<String>,
     #[schemars(description = "Optional event end timestamp in RFC 3339 format (must be >= starts_at).")]
     pub ends_at: Option<String>,
     pub event_type: Option<CalendarEventTypeDto>,
@@ -2519,7 +2522,10 @@ impl TryFrom<CreateCalendarEventRequest> for NewCalendarEvent {
     type Error = McpAppError;
 
     fn try_from(r: CreateCalendarEventRequest) -> Result<Self, Self::Error> {
-        let starts_at = parse_rfc3339(&r.starts_at, "starts_at")?;
+        let starts_at = match r.starts_at {
+            Some(ref s) => Some(parse_rfc3339(s, "starts_at")?),
+            None => None,
+        };
         let ends_at = match r.ends_at {
             Some(ref s) => Some(parse_rfc3339(s, "ends_at")?),
             None => None,
@@ -2552,9 +2558,9 @@ pub struct UpdateCalendarEventRequest {
     pub event_type: Option<CalendarEventTypeDto>,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     pub status: Option<CalendarEventStatusDto>,
-    #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
-    #[schemars(description = "RFC 3339 start timestamp (omit to keep; null not allowed).")]
-    pub starts_at: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[schemars(description = "RFC 3339 start timestamp (omit to keep; pass null to unschedule).")]
+    pub starts_at: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[schemars(description = "RFC 3339 end timestamp (omit to keep; pass null to clear).")]
     pub ends_at: Option<Option<String>>,
@@ -2579,8 +2585,9 @@ impl TryFrom<UpdateCalendarEventRequest> for PatchCalendarEvent {
 
     fn try_from(r: UpdateCalendarEventRequest) -> Result<Self, Self::Error> {
         let starts_at = match r.starts_at {
-            Some(ref s) => Some(parse_rfc3339(s, "starts_at")?),
             None => None,
+            Some(None) => Some(None),
+            Some(Some(ref s)) => Some(Some(parse_rfc3339(s, "starts_at")?)),
         };
         let ends_at = match r.ends_at {
             None => None,
@@ -2658,9 +2665,10 @@ mod tests {
         assert_eq!(event_req.ends_at, Some(None));
         assert_eq!(event_req.location, Some(Some("Zoom".to_string())));
 
-        let event_bad: Result<UpdateCalendarEventRequest, _> =
-            serde_json::from_str(r#"{"event_id": 4, "starts_at": null}"#);
-        assert!(event_bad.is_err());
+        let event_unschedule: UpdateCalendarEventRequest =
+            serde_json::from_str(r#"{"event_id": 4, "starts_at": null}"#)
+                .expect("deserialize unschedule update_calendar_event");
+        assert_eq!(event_unschedule.starts_at, Some(None));
     }
 
     #[test]

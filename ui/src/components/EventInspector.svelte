@@ -29,6 +29,7 @@
   });
 
   function formatFullDateTime(item: CalendarEventItem): string {
+    if (!item.starts_at) return "To be scheduled • Time TBD";
     const start = new Date(item.starts_at);
     const dateStr = new Intl.DateTimeFormat(undefined, {
       weekday: "short",
@@ -173,53 +174,61 @@
     <div class="@container mt-auto space-y-2 border-t border-surface-0 pt-4 @[460px]:flex @[460px]:flex-wrap @[460px]:items-center @[460px]:justify-between @[460px]:gap-2 @[460px]:space-y-0">
       <div class="contents @[460px]:order-2 @[460px]:flex @[460px]:flex-wrap @[460px]:items-center @[460px]:gap-2">
         <div class="grid grid-cols-2 gap-2 @[460px]:contents">
-          <button
-            type="button"
-            onclick={() => void toggleStatus(ev)}
-            class={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition @[460px]:order-4 @[460px]:px-3 ${
-              ev.status === "completed"
-                ? "border border-surface-1 bg-base font-medium text-text hover:border-green hover:text-green"
-                : "bg-green font-bold text-on-accent hover:brightness-110"
-            }`}
-          >
-            {#if ev.status === "completed"}
-              <RotateCcw class="size-3.5" />
-              <span>Reopen</span>
-            {:else}
-              <CheckCircle2 class="size-3.5" />
-              <span>Mark Done</span>
-            {/if}
-          </button>
+          {#if ev.status !== "unscheduled"}
+            <button
+              type="button"
+              onclick={() => void toggleStatus(ev)}
+              class={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition @[460px]:order-4 @[460px]:px-3 ${
+                ev.status === "completed"
+                  ? "border border-surface-1 bg-base font-medium text-text hover:border-green hover:text-green"
+                  : "bg-green font-bold text-on-accent hover:brightness-110"
+              }`}
+            >
+              {#if ev.status === "completed"}
+                <RotateCcw class="size-3.5" />
+                <span>Reopen</span>
+              {:else}
+                <CheckCircle2 class="size-3.5" />
+                <span>Mark Done</span>
+              {/if}
+            </button>
+          {/if}
 
           <button
             type="button"
             onclick={() => ats.openCalendarEventModal({ event: ev })}
-            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:order-3 @[460px]:px-3"
+            class={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition @[460px]:order-3 @[460px]:px-3 ${
+              ev.status === "unscheduled"
+                ? "col-span-2 bg-blue font-bold text-on-accent hover:brightness-110"
+                : "border border-surface-1 bg-base font-medium text-text hover:border-blue hover:text-blue"
+            }`}
           >
             <Pencil class="size-3.5" />
-            <span>Edit</span>
+            <span>{ev.status === "unscheduled" ? "Schedule" : "Edit"}</span>
           </button>
         </div>
 
-        <div class="grid grid-cols-2 gap-2 @[460px]:contents">
-          <button
-            type="button"
-            onclick={() => downloadCalendarEventIcs(ev)}
-            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text @[460px]:order-1 @[460px]:px-3"
-          >
-            <Download class="size-3.5" />
-            <span>.ics</span>
-          </button>
+        {#if ev.starts_at}
+          <div class="grid grid-cols-2 gap-2 @[460px]:contents">
+            <button
+              type="button"
+              onclick={() => downloadCalendarEventIcs(ev)}
+              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text @[460px]:order-1 @[460px]:px-3"
+            >
+              <Download class="size-3.5" />
+              <span>.ics</span>
+            </button>
 
-          <button
-            type="button"
-            onclick={() => void openExternalUrl(buildGoogleCalendarUrl(ev))}
-            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text @[460px]:order-2 @[460px]:px-3"
-          >
-            <ExternalLink class="size-3.5" />
-            <span>Add to Google</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onclick={() => void openExternalUrl(buildGoogleCalendarUrl(ev))}
+              class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text @[460px]:order-2 @[460px]:px-3"
+            >
+              <ExternalLink class="size-3.5" />
+              <span>Add to Google</span>
+            </button>
+          </div>
+        {/if}
       </div>
 
       {#if confirmDelete}

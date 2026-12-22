@@ -2636,7 +2636,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "localats-core"
-version = "0.3.0"
+version = "0.3.1-alpha.1"
 dependencies = [
  "anyhow",
  "cfb",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "localats-desktop"
-version = "0.3.0"
+version = "0.3.1-alpha.1"
 dependencies = [
  "anyhow",
  "localats-core",
@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "localats-mcp"
-version = "0.3.0"
+version = "0.3.1-alpha.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "localats-server"
-version = "0.3.0"
+version = "0.3.1-alpha.1"
 dependencies = [
  "anyhow",
  "axum",

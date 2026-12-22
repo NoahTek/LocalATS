@@ -83,6 +83,8 @@ pub struct CalendarEventItem {
     pub job_application_id: Option<i64>,
     pub client_id: Option<i64>,
     pub client_name: Option<String>,
+    #[serde(default)]
+    pub note_count: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

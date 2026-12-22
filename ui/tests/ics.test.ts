@@ -20,6 +20,7 @@ function makeEvent(overrides: Partial<CalendarEventItem> = {}): CalendarEventIte
     candidate_name: "Ada Lovelace",
     job_title: "Staff Rust Engineer",
     client_name: "Acme Corp",
+    note_count: 0,
     created_at: "2026-12-01T00:00:00.000Z",
     updated_at: "2026-12-01T00:00:00.000Z",
     ...overrides,

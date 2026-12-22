@@ -1,4 +1,4 @@
-import type { CalendarEventType } from "./api";
+import type { CalendarEventItem, CalendarEventType, EventNote } from "./api";
 
 export const typeLabel: Record<CalendarEventType, string> = {
   interview: "Interview",
@@ -55,4 +55,33 @@ export function formatTime(iso: string): string {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(iso));
+}
+
+export function getMonthGridDays(anchor: Date): Date[] {
+  const firstOfMonth = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+  const gridStart = startOfWeekMonday(firstOfMonth);
+  const leadingOffset = (firstOfMonth.getDay() + 6) % 7; // Mon=0..Sun=6
+  const daysInMonth = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0).getDate();
+  const weeks = Math.ceil((leadingOffset + daysInMonth) / 7); // 4, 5, or 6
+  return Array.from({ length: weeks * 7 }, (_, i) => addDays(gridStart, i));
+}
+
+export function getEventNoteCount(
+  ev: Pick<CalendarEventItem, "id" | "note_count">,
+  cache: Record<number, EventNote[]>
+): number {
+  return ev.id in cache ? cache[ev.id].length : (ev.note_count ?? 0);
+}
+
+export interface PreviewNotesResult {
+  pinned: EventNote[];
+  latest: EventNote | null;
+  hiddenCount: number;
+}
+
+export function selectPreviewNotes(notes: EventNote[]): PreviewNotesResult {
+  const pinned = notes.filter((n) => n.pinned);
+  const latest = notes.find((n) => !n.pinned) ?? null;
+  const hiddenCount = Math.max(0, notes.length - pinned.length - (latest ? 1 : 0));
+  return { pinned, latest, hiddenCount };
 }

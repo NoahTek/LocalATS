@@ -211,7 +211,7 @@
       <button
         type="submit"
         disabled={savingNote || !noteDraft.trim()}
-        class="ml-auto cursor-pointer rounded-md bg-blue px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
+        class="ml-auto cursor-pointer rounded-md bg-blue px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
       >
         {savingNote ? "Saving..." : "Add Note"}
       </button>

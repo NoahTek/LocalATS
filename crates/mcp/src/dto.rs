@@ -1117,6 +1117,7 @@ pub struct CalendarEventDto {
     pub job_application_id: Option<i64>,
     pub client_id: Option<i64>,
     pub client_name: Option<String>,
+    pub note_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1140,6 +1141,7 @@ impl From<CalendarEventItem> for CalendarEventDto {
             job_application_id: v.job_application_id,
             client_id: v.client_id,
             client_name: v.client_name,
+            note_count: v.note_count,
             created_at: v.created_at.to_rfc3339(),
             updated_at: v.updated_at.to_rfc3339(),
         }

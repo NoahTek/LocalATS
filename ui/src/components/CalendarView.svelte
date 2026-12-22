@@ -9,6 +9,7 @@
   import {
     addDays,
     dateKey,
+    getMonthGridDays,
     startOfDay,
     startOfWeekMonday,
     typeBadgeClass,
@@ -132,15 +133,15 @@
     return allJobs.filter((j) => j.client_id === cid);
   });
 
+  const monthDays = $derived.by(() => getMonthGridDays(anchorDate));
+
   const rangeBounds = $derived.by(() => {
     if (viewMode === "week") {
       const start = startOfWeekMonday(anchorDate);
       return { start, end: addDays(start, 7) };
     }
     if (viewMode === "month") {
-      const firstOfMonth = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1);
-      const gridStart = startOfWeekMonday(firstOfMonth);
-      return { start: gridStart, end: addDays(gridStart, 42) };
+      return { start: monthDays[0], end: addDays(monthDays[monthDays.length - 1], 1) };
     }
     const start = startOfDay(anchorDate);
     return { start, end: addDays(start, 30) };
@@ -172,12 +173,6 @@
   const weekDays = $derived.by(() => {
     const start = startOfWeekMonday(anchorDate);
     return Array.from({ length: 7 }, (_, i) => addDays(start, i));
-  });
-
-  const monthDays = $derived.by(() => {
-    const firstOfMonth = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1);
-    const gridStart = startOfWeekMonday(firstOfMonth);
-    return Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
   });
 
   async function loadEvents() {

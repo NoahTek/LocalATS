@@ -1,13 +1,8 @@
 <script lang="ts">
-  import { BriefcaseBusiness, Building2, UserRound } from "@lucide/svelte";
   import type { CalendarEventItem } from "../lib/api";
-  import {
-    dateKey,
-    formatTime,
-    isSameDay,
-    typeBadgeClass,
-  } from "../lib/calendar-utils";
-  import { ats } from "../lib/state.svelte";
+  import { dateKey, isSameDay } from "../lib/calendar-utils";
+  import CalendarEventCard from "./calendar/CalendarEventCard.svelte";
+  import CalendarNotesPopover from "./calendar/CalendarNotesPopover.svelte";
 
   interface Props {
     monthDays: Date[];
@@ -38,6 +33,16 @@
     onSetDropTarget,
     onReschedule,
   }: Props = $props();
+
+  let openNotes = $state<{ event: CalendarEventItem; rect: DOMRect } | null>(null);
+
+  function toggleNotesPopover(ev: CalendarEventItem, anchorEl: HTMLElement) {
+    if (openNotes?.event.id === ev.id) {
+      openNotes = null;
+      return;
+    }
+    openNotes = { event: ev, rect: anchorEl.getBoundingClientRect() };
+  }
 </script>
 
 <div class="overflow-hidden rounded-lg border border-surface-0 bg-mantle">
@@ -74,13 +79,13 @@
           onReschedule(day);
         }}
         class={`min-h-[104px] cursor-pointer border-r border-b border-surface-0 p-1.5 transition hover:bg-surface-0/35 ${
-          inMonth ? "bg-mantle" : "bg-crust/40 opacity-60"
+          inMonth ? "bg-mantle" : "bg-crust/45 opacity-45"
         } ${dropTargetKey === cellKey ? "bg-blue/15 ring-1 ring-inset ring-blue" : ""}`}
       >
         <div class="mb-1 flex items-center justify-between">
           <span
             class={`flex size-5 items-center justify-center rounded-full text-[0.6875rem] font-semibold ${
-              isToday ? "bg-blue text-on-accent" : "text-subtext-0"
+              isToday ? "bg-blue text-on-accent" : inMonth ? "text-text" : "text-subtext-0"
             }`}
           >
             {day.getDate()}
@@ -88,50 +93,20 @@
         </div>
         <div class="flex flex-col gap-1">
           {#each dayEvents.slice(0, 3) as ev (ev.id)}
-            <button
-              type="button"
-              draggable="true"
-              ondragstart={(e) => {
-                e.stopPropagation();
+            <CalendarEventCard
+              {ev}
+              draggable={true}
+              dragged={draggedEventId === ev.id}
+              notesExpanded={openNotes?.event.id === ev.id}
+              onDragStart={(e) => {
+                openNotes = null;
                 onDragStart(ev.id);
                 e.dataTransfer?.setData("text/plain", String(ev.id));
               }}
-              ondragend={onDragEnd}
-              onclick={(e) => e.stopPropagation()}
-              ondblclick={(e) => {
-                e.stopPropagation();
-                ats.openEventTab(ev, { focus: true });
-              }}
-              oncontextmenu={(e) => onContextMenu(e, ev)}
-              class={`w-full cursor-grab rounded border px-1.5 py-0.5 text-left text-[0.6875rem] transition active:cursor-grabbing ${
-                typeBadgeClass[ev.event_type]
-              } ${ev.status === "completed" ? "line-through opacity-60" : ""} ${
-                ats.inspectedEventId === ev.id ? "ring-1 ring-blue" : ""
-              } ${draggedEventId === ev.id ? "opacity-40" : ""}`}
-            >
-              <div class="truncate">
-                {ev.all_day ? "" : ev.starts_at ? `${formatTime(ev.starts_at)} ` : ""}
-                {ev.title}
-              </div>
-              {#if ev.candidate_name}
-                <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
-                  <UserRound class="size-2.5 shrink-0" />
-                  <span class="truncate">{ev.candidate_name}</span>
-                </div>
-              {/if}
-              {#if ev.job_title}
-                <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
-                  <BriefcaseBusiness class="size-2.5 shrink-0" />
-                  <span class="truncate">{ev.job_title}</span>
-                </div>
-              {/if}
-              {#if ev.client_name}
-                <div class="flex items-center gap-1 truncate text-[0.625rem] opacity-80">
-                  <Building2 class="size-2.5 shrink-0" />
-                  <span class="truncate">{ev.client_name}</span>
-                </div>
-              {/if}
-            </button>
+              {onDragEnd}
+              {onContextMenu}
+              onToggleNotes={(el) => toggleNotesPopover(ev, el)}
+            />
           {/each}
           {#if dayEvents.length > 3}
             <div class="px-1 text-[0.625rem] text-overlay-0">
@@ -143,3 +118,11 @@
     {/each}
   </div>
 </div>
+
+{#if openNotes}
+  <CalendarNotesPopover
+    event={openNotes.event}
+    anchorRect={openNotes.rect}
+    onClose={() => (openNotes = null)}
+  />
+{/if}

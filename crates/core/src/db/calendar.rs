@@ -29,6 +29,7 @@ SELECT
     e.job_application_id,
     e.client_id,
     cl.name AS client_name,
+    (SELECT COUNT(*) FROM event_notes en WHERE en.calendar_event_id = e.id) AS note_count,
     e.created_at,
     e.updated_at
 FROM calendar_events e
@@ -57,8 +58,9 @@ fn map_calendar_event_row(row: &Row<'_>) -> rusqlite::Result<CalendarEventItem> 
         job_application_id: row.get(13)?,
         client_id: row.get(14)?,
         client_name: row.get(15)?,
-        created_at: row.get(16)?,
-        updated_at: row.get(17)?,
+        note_count: row.get(16)?,
+        created_at: row.get(17)?,
+        updated_at: row.get(18)?,
     })
 }
 

@@ -435,6 +435,7 @@ export interface CalendarEventItem {
   job_application_id: number | null;
   client_id: number | null;
   client_name: string | null;
+  note_count: number;
   created_at: string;
   updated_at: string;
 }

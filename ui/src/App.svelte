@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { FileUp, Loader2, PanelLeftOpen, PanelRightOpen, Search, X } from "@lucide/svelte";
+  import { FileUp, PanelLeftOpen, PanelRightOpen, Search, X } from "@lucide/svelte";
   import AddCandidateModal from "./components/AddCandidateModal.svelte";
   import AuthTokenModal from "./components/AuthTokenModal.svelte";
   import BrandLogo from "./components/BrandLogo.svelte";
@@ -229,31 +229,6 @@
   <CalendarEventModal />
   <AuthTokenModal />
   <CommandPalette bind:open={commandPaletteOpen} />
-
-  {#if ats.ingesting}
-    <div
-      class="fixed inset-0 z-[60] flex items-center justify-center bg-crust/70 p-4 backdrop-blur-xs"
-      role="status"
-      aria-live="polite"
-    >
-      <div class="w-full max-w-sm rounded-xl border border-surface-1 bg-mantle p-5 shadow-2xl">
-        <div class="flex items-center gap-3">
-          <Loader2 class="size-5 shrink-0 animate-spin text-blue" />
-          <div class="min-w-0">
-            <div class="text-sm font-semibold text-text">
-              {ats.ingestingMessage ?? "Processing resumes..."}
-            </div>
-            <div class="mt-0.5 text-[0.6875rem] text-subtext-0">
-              Running local text extraction, OCR fallback, and deduplication
-            </div>
-          </div>
-        </div>
-        <div class="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-surface-0">
-          <div class="h-full w-1/2 animate-pulse rounded-full bg-blue"></div>
-        </div>
-      </div>
-    </div>
-  {/if}
 
   {#if !isTauri}
     <input

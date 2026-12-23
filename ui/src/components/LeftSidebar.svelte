@@ -2,13 +2,16 @@
   import {
     Building2,
     Calendar,
+    FileCheck2,
     Kanban,
     LayoutDashboard,
+    Loader2,
     PanelLeftClose,
     PanelLeftOpen,
     Search,
     Settings,
     Users,
+    X,
   } from "@lucide/svelte";
   import { ats, type AppTab } from "../lib/state.svelte";
   import BrandLogo from "./BrandLogo.svelte";
@@ -76,6 +79,33 @@
     </nav>
 
     <div class="mt-auto flex flex-col items-center gap-1.5 pt-3">
+      {#if ats.ingesting}
+        <div
+          class="flex items-center justify-center rounded-md border border-blue/40 bg-blue/10 p-1.5 text-blue"
+          role="status"
+          aria-live="polite"
+          title={ats.ingestingMessage ?? "Processing resumes..."}
+          aria-label={ats.ingestingMessage ?? "Processing resumes..."}
+        >
+          <Loader2 class="size-4 animate-spin" />
+        </div>
+      {:else if ats.pendingReview}
+        {@const count = ats.pendingReview.items.length}
+        <button
+          type="button"
+          onclick={() => ats.openPendingReview()}
+          class="relative cursor-pointer rounded-md border border-green/50 bg-green/15 p-1.5 text-green transition hover:bg-green/25"
+          title={`${count} parsed resume${count === 1 ? "" : "s"} ready to review`}
+          aria-label={`Review ${count} parsed resume${count === 1 ? "" : "s"}`}
+        >
+          <FileCheck2 class="size-4" />
+          <span
+            class="absolute -top-1.5 -right-1.5 flex min-w-4 items-center justify-center rounded-full bg-green px-1 text-[0.5625rem] font-bold leading-4 text-on-accent"
+          >
+            {count}
+          </span>
+        </button>
+      {/if}
       <button
         type="button"
         onclick={() => ats.selectTab("settings")}
@@ -175,6 +205,58 @@
         {/each}
       </nav>
     </div>
+
+    <!-- Ingest Status -->
+    {#if ats.ingesting}
+      <div
+        class="mx-3 mb-2 rounded-md border border-blue/40 bg-blue/10 p-2.5"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="flex items-center gap-2">
+          <Loader2 class="size-3.5 shrink-0 animate-spin text-blue" />
+          <div class="min-w-0">
+            <div class="truncate text-[0.6875rem] font-semibold text-text">
+              {ats.ingestingMessage ?? "Processing resumes..."}
+            </div>
+            <div class="truncate text-[0.625rem] text-subtext-0">
+              Running in background
+            </div>
+          </div>
+        </div>
+        <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-0">
+          <div class="h-full w-1/2 animate-pulse rounded-full bg-blue"></div>
+        </div>
+      </div>
+    {:else if ats.pendingReview}
+      {@const count = ats.pendingReview.items.length}
+      <div class="mx-3 mb-2 flex items-center gap-1 rounded-md border border-green/40 bg-green/10 p-1.5">
+        <button
+          type="button"
+          onclick={() => ats.openPendingReview()}
+          class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded p-1 text-left transition hover:bg-green/15"
+        >
+          <FileCheck2 class="size-4 shrink-0 text-green" />
+          <div class="min-w-0">
+            <div class="truncate text-[0.6875rem] font-semibold text-text">
+              {count} resume{count === 1 ? "" : "s"} ready
+            </div>
+            <div class="truncate text-[0.625rem] text-subtext-0">
+              Click to review &amp; import
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onclick={() => ats.dismissPendingReview()}
+          class="cursor-pointer rounded p-1 text-overlay-0 transition hover:bg-surface-0 hover:text-text"
+          title="Dismiss parsed resumes"
+          aria-label="Dismiss parsed resumes"
+        >
+          <X class="size-3.5" />
+        </button>
+      </div>
+    {/if}
 
     <!-- Sidebar Footer: Settings -->
     <div class="border-t border-surface-0 p-3">

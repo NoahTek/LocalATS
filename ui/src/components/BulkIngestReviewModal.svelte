@@ -263,7 +263,7 @@
       <div class="flex items-center gap-2.5">
         <button
           type="button"
-          onclick={() => (ats.reviewModal = null)}
+          onclick={() => ats.dismissPendingReview()}
           class="cursor-pointer rounded-md bg-surface-0 px-3.5 py-1.5 text-xs font-semibold text-text hover:bg-surface-1"
         >
           Cancel

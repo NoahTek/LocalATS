@@ -142,6 +142,7 @@ class AtsStoreState {
   clientModal = $state<{ client?: Client } | null>(null);
   jobModal = $state<{ job?: Job; defaultClientId?: number } | null>(null);
   reviewModal = $state<ReviewModalState | null>(null);
+  pendingReview = $state<ReviewModalState | null>(null);
   calendarModal = $state<CalendarModalState | null>(null);
   calendarRefreshTick = $state(0);
   skipReviewOnMultiIngest = $state(false);

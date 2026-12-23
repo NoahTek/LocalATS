@@ -93,6 +93,7 @@ export interface AtsStoreContext {
   clientModal: { client?: Client } | null;
   jobModal: { job?: Job; defaultClientId?: number } | null;
   reviewModal: ReviewModalState | null;
+  pendingReview: ReviewModalState | null;
   calendarModal: CalendarModalState | null;
   calendarRefreshTick: number;
   skipReviewOnMultiIngest: boolean;
@@ -266,6 +267,8 @@ export interface AtsStoreContext {
     jobId: number | null
   ): Promise<void>;
   openResumeDialog(): Promise<void>;
+  openPendingReview(): void;
+  dismissPendingReview(): void;
 
   // modals
   openCandidateModal(candidate?: CandidateProfile): void;

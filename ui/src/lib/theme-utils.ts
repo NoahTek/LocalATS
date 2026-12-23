@@ -5,7 +5,8 @@ export type ThemePresetId =
   | "rose-pine"
   | "tokyo-night"
   | "nord"
-  | "dracula";
+  | "dracula"
+  | "zenwritten";
 
 export type ThemeMode = "dark" | "light" | "system";
 export type ResolvedThemeMode = "dark" | "light";
@@ -380,6 +381,51 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
       text: "#282a36",
       accent: "#6d3fc0",
       swatches: ["#6d3fc0", "#1b8a44", "#0e7490", "#9c6d0a", "#c25115", "#b8297a"],
+    },
+  },
+  {
+    id: "zenwritten",
+    name: "Zenwritten",
+    tagline: "Minimalist monochrome",
+    defaultVariant: "zero",
+    variants: [
+      { id: "zero", name: "Zero" },
+      {
+        id: "soft",
+        name: "Soft",
+        dark: {
+          crust: "#1c1c1c",
+          mantle: "#242424",
+          base: "#2c2c2c",
+          text: "#c2c2c2",
+          accent: "#a8a8a8",
+          swatches: ["#a8a8a8", "#8fb88f", "#8cb3c4", "#cbb585", "#c9967a", "#b096b8"],
+        },
+        light: {
+          crust: "#d6d6d6",
+          mantle: "#dfdfdf",
+          base: "#e8e8e8",
+          text: "#353535",
+          accent: "#383838",
+          swatches: ["#383838", "#446e44", "#35667a", "#856728", "#915538", "#6e4e7a"],
+        },
+      },
+    ],
+    dark: {
+      crust: "#121212",
+      mantle: "#191919",
+      base: "#212121",
+      text: "#c2c2c2",
+      accent: "#a8a8a8",
+      swatches: ["#a8a8a8", "#8fb88f", "#8cb3c4", "#cbb585", "#c9967a", "#b096b8"],
+    },
+    light: {
+      crust: "#dcdcdc",
+      mantle: "#e5e5e5",
+      base: "#f0f0f0",
+      text: "#353535",
+      accent: "#383838",
+      swatches: ["#383838", "#446e44", "#35667a", "#856728", "#915538", "#6e4e7a"],
     },
   },
 ];

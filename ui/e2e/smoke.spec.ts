@@ -47,11 +47,14 @@ test.describe("LocalATS Smoke Suite", () => {
     // The first client card immediately follows the "All Clients" button
     const firstClientCard = allClientsBtn.locator("xpath=following-sibling::button[1]");
     await expect(firstClientCard).toBeVisible();
-    const clientName = (await firstClientCard.locator("span").first().innerText()).trim();
 
     await firstClientCard.dblclick();
 
-    const closeTabBtn = page.getByRole("button", { name: `Close ${clientName}`, exact: true });
+    const clientCategoryTab = page.getByRole("tab", { name: "Client", exact: true });
+    await expect(clientCategoryTab).toBeVisible();
+    await clientCategoryTab.hover();
+
+    const closeTabBtn = page.getByRole("button", { name: "Close all Client tabs", exact: true });
     await expect(closeTabBtn).toBeVisible();
 
     await closeTabBtn.click();

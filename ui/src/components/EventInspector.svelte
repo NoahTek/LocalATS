@@ -5,13 +5,9 @@
     Calendar as CalendarIcon,
     CheckCircle2,
     Clock,
-    Download,
-    ExternalLink,
     MapPin,
-    MoreHorizontal,
     Pencil,
     RotateCcw,
-    Trash2,
     UserRound,
   } from "@lucide/svelte";
   import { api, type CalendarEventItem } from "../lib/api";
@@ -19,40 +15,36 @@
   import { isSafeHttpUrl } from "../lib/format";
   import { buildGoogleCalendarUrl, downloadCalendarEventIcs, openExternalUrl } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
+  import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
   import NotesLog from "./NotesLog.svelte";
 
   const ev = $derived(ats.inspectedEvent);
-  let menuOpen = $state(false);
-  let confirmDelete = $state(false);
-  let menuWrapEl: HTMLDivElement | undefined = $state();
 
-  $effect(() => {
-    void ev?.id;
-    menuOpen = false;
-    confirmDelete = false;
-  });
-
-  $effect(() => {
-    if (!menuOpen) return;
-    function handleWindowClick(e: MouseEvent) {
-      if (menuWrapEl && e.target instanceof Node && menuWrapEl.contains(e.target)) return;
-      menuOpen = false;
-      confirmDelete = false;
+  const overflowItems = $derived.by((): InspectorOverflowItem[] => {
+    if (!ev) return [];
+    const items: InspectorOverflowItem[] = [];
+    if (ev.starts_at) {
+      items.push(
+        {
+          label: "Export .ics",
+          icon: "download",
+          onClick: () => downloadCalendarEventIcs(ev),
+        },
+        {
+          label: "Add to Google Calendar",
+          icon: "external",
+          onClick: () => void openExternalUrl(buildGoogleCalendarUrl(ev)),
+        }
+      );
     }
-    function handleKeydown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        menuOpen = false;
-        confirmDelete = false;
-      }
-    }
-    window.addEventListener("click", handleWindowClick);
-    window.addEventListener("keydown", handleKeydown, true);
-    return () => {
-      window.removeEventListener("click", handleWindowClick);
-      window.removeEventListener("keydown", handleKeydown, true);
-    };
+    items.push({
+      label: "Delete",
+      icon: "delete",
+      danger: true,
+      dividerBefore: ev.starts_at !== null,
+      onClick: () => void removeEvent(ev),
+    });
+    return items;
   });
 
   function formatFullDateTime(item: CalendarEventItem): string {
@@ -198,7 +190,12 @@
       />
     </div>
 
-    <div class="mt-auto flex items-center gap-2 border-t border-surface-0 pt-4">
+    <InspectorFooter
+      entityKey={ev.id}
+      {overflowItems}
+      moreAriaLabel="More event actions"
+      class="mt-auto border-t border-surface-0 pt-4"
+    >
       {#if ev.status !== "unscheduled"}
         <button
           type="button"
@@ -236,86 +233,6 @@
           <span>Schedule</span>
         </button>
       {/if}
-
-      <div class="relative shrink-0" bind:this={menuWrapEl}>
-        <button
-          type="button"
-          onclick={(e) => {
-            e.stopPropagation();
-            menuOpen = !menuOpen;
-            if (!menuOpen) confirmDelete = false;
-          }}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          aria-label="More event actions"
-          title="More actions"
-          class="inline-flex size-[30px] cursor-pointer items-center justify-center rounded-md border border-surface-1 bg-base text-subtext-0 transition hover:border-surface-2 hover:text-text"
-        >
-          <MoreHorizontal class="size-4" />
-        </button>
-
-        {#if menuOpen}
-          <div
-            role="menu"
-            class="absolute right-0 bottom-full z-40 mb-1.5 w-48 rounded-md border border-surface-1 bg-mantle p-1 shadow-xl"
-          >
-            {#if ev.starts_at}
-              <button
-                type="button"
-                role="menuitem"
-                onclick={() => {
-                  menuOpen = false;
-                  downloadCalendarEventIcs(ev);
-                }}
-                class="flex w-full cursor-pointer items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs font-medium text-text transition hover:bg-surface-0"
-              >
-                <Download class="size-3.5 text-subtext-0" />
-                <span>Export .ics</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onclick={() => {
-                  menuOpen = false;
-                  void openExternalUrl(buildGoogleCalendarUrl(ev));
-                }}
-                class="flex w-full cursor-pointer items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs font-medium text-text transition hover:bg-surface-0"
-              >
-                <ExternalLink class="size-3.5 text-subtext-0" />
-                <span>Add to Google Calendar</span>
-              </button>
-
-              <div class="my-1 h-px bg-surface-0"></div>
-            {/if}
-
-            {#if confirmDelete}
-              <button
-                type="button"
-                role="menuitem"
-                onclick={() => {
-                  menuOpen = false;
-                  void removeEvent(ev);
-                }}
-                class="flex w-full cursor-pointer items-center gap-2 rounded bg-red px-2.5 py-1.5 text-left text-xs font-semibold text-on-accent transition hover:brightness-110"
-              >
-                <Trash2 class="size-3.5" />
-                <span>Confirm Delete?</span>
-              </button>
-            {:else}
-              <button
-                type="button"
-                role="menuitem"
-                onclick={() => (confirmDelete = true)}
-                class="flex w-full cursor-pointer items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs font-medium text-red transition hover:bg-red/10"
-              >
-                <Trash2 class="size-3.5" />
-                <span>Delete</span>
-              </button>
-            {/if}
-          </div>
-        {/if}
-      </div>
-    </div>
+    </InspectorFooter>
   </div>
 {/if}

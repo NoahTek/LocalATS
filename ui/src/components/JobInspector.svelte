@@ -24,6 +24,7 @@
   } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import { JD_ACCEPT, pickJdPathsTauri } from "../lib/utils/jobAttachments";
+  import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
   import NotesLog from "./NotesLog.svelte";
   import EditPipelineModal from "./pipeline/EditPipelineModal.svelte";
 
@@ -37,7 +38,6 @@
     rejected: "border-red/60",
   };
 
-  let confirmDelete = $state(false);
   let confirmDeleteAttachmentId = $state<number | null>(null);
   let uploadingAttachments = $state(false);
   let showEditPipeline = $state(false);
@@ -51,9 +51,20 @@
   const notes = $derived(job ? (ats.jobNotesCache[job.id] ?? []) : []);
   const attachments = $derived(job ? (ats.jobAttachmentsCache[job.id] ?? []) : []);
 
+  const jobOverflowItems = $derived.by((): InspectorOverflowItem[] => {
+    if (!job) return [];
+    return [
+      {
+        label: "Delete",
+        icon: "delete",
+        danger: true,
+        onClick: () => void ats.deleteJob(job.id),
+      },
+    ];
+  });
+
   $effect(() => {
     void ats.inspectedJobId;
-    confirmDelete = false;
     confirmDeleteAttachmentId = null;
   });
 
@@ -386,51 +397,29 @@
 
 {#if job}
   <!-- Job Footer Actions -->
-  <div class="@container border-t border-surface-0 bg-base p-3">
-    <div class="grid grid-cols-2 gap-2 @[460px]:flex @[460px]:items-center @[460px]:justify-between">
-      <div class="contents @[460px]:order-2 @[460px]:flex @[460px]:items-center @[460px]:gap-2">
-        <button
-          type="button"
-          onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
-          class="col-span-2 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:order-2 @[460px]:px-3.5"
-        >
-          <span>Board</span>
-          <ArrowRight class="size-3.5" />
-        </button>
+  <InspectorFooter
+    entityKey={job.id}
+    overflowItems={jobOverflowItems}
+    moreAriaLabel="More job actions"
+  >
+    <button
+      type="button"
+      onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
+    >
+      <span>Board</span>
+      <ArrowRight class="size-3.5" />
+    </button>
 
-        <button
-          type="button"
-          onclick={() => ats.openJobModal({ job })}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:order-1 @[460px]:px-3"
-        >
-          <Pencil class="size-3.5" />
-          <span>Edit</span>
-        </button>
-      </div>
-
-      {#if confirmDelete}
-        <button
-          type="button"
-          onclick={() => void ats.deleteJob(job.id)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-red px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:order-1 @[460px]:px-3"
-        >
-          <Trash2 class="size-3.5" />
-          <span>Confirm?</span>
-        </button>
-      {:else}
-        <button
-          type="button"
-          onclick={() => (confirmDelete = true)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 @[460px]:order-1 @[460px]:px-3"
-          title="Delete requisition"
-          aria-label="Delete requisition"
-        >
-          <Trash2 class="size-3.5" />
-          <span>Delete</span>
-        </button>
-      {/if}
-    </div>
-  </div>
+    <button
+      type="button"
+      onclick={() => ats.openJobModal({ job })}
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+    >
+      <Pencil class="size-3.5" />
+      <span>Edit</span>
+    </button>
+  </InspectorFooter>
 {/if}
 
 {#if showEditPipeline && job && board}

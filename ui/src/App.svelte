@@ -1,14 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { FileUp, Loader2, X } from "@lucide/svelte";
+  import { FileUp, Loader2, PanelLeftOpen, PanelRightOpen, Search, X } from "@lucide/svelte";
   import AddCandidateModal from "./components/AddCandidateModal.svelte";
   import AuthTokenModal from "./components/AuthTokenModal.svelte";
+  import BrandLogo from "./components/BrandLogo.svelte";
   import BulkIngestReviewModal from "./components/BulkIngestReviewModal.svelte";
   import CalendarEventModal from "./components/CalendarEventModal.svelte";
   import ClientModal from "./components/ClientModal.svelte";
   import CalendarView from "./components/CalendarView.svelte";
   import ClientsView from "./components/ClientsView.svelte";
-  import Header from "./components/Header.svelte";
+  import CommandPalette from "./components/CommandPalette.svelte";
   import InspectorPanel from "./components/InspectorPanel.svelte";
   import JobModal from "./components/JobModal.svelte";
   import LeftSidebar from "./components/LeftSidebar.svelte";
@@ -22,6 +23,7 @@
   import { isSupportedResumeName } from "./lib/store-types";
 
   let fileDropActive = $state(false);
+  let commandPaletteOpen = $state(false);
   let browserFileInput = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
@@ -116,7 +118,42 @@
 </script>
 
 <div class="relative flex h-screen w-screen flex-col overflow-hidden bg-crust text-text">
-  <Header />
+  <!-- Mobile-only compact navigation strip (hidden on sm+ desktop) -->
+  <div class="flex items-center justify-between border-b border-surface-0 bg-mantle px-3 py-2 sm:hidden">
+    <div class="flex items-center gap-2">
+      <button
+        type="button"
+        onclick={() => ats.toggleSidebar()}
+        class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue"
+        title="Toggle navigation"
+        aria-label="Toggle navigation"
+      >
+        <PanelLeftOpen class="size-4" />
+      </button>
+      <BrandLogo class="size-5 shrink-0 text-blue" />
+      <span class="text-sm font-bold text-text">LocalATS</span>
+    </div>
+    <div class="flex items-center gap-1">
+      <button
+        type="button"
+        onclick={() => (commandPaletteOpen = true)}
+        class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue"
+        title="Search (Ctrl+K)"
+        aria-label="Search"
+      >
+        <Search class="size-4" />
+      </button>
+      <button
+        type="button"
+        onclick={() => ats.toggleInspector()}
+        class="cursor-pointer rounded p-1 text-subtext-0 transition hover:bg-surface-0 hover:text-blue"
+        title="Toggle inspector"
+        aria-label="Toggle inspector"
+      >
+        <PanelRightOpen class="size-4" />
+      </button>
+    </div>
+  </div>
 
   {#if ats.notice}
     <div
@@ -148,7 +185,7 @@
     </div>
   {:else}
     <div class="relative flex flex-1 overflow-hidden">
-      <LeftSidebar />
+      <LeftSidebar onOpenSearch={() => (commandPaletteOpen = true)} />
 
       {#if !(ats.inspectorMaximized && !ats.inspectorCollapsed)}
         <div class="flex min-w-0 flex-1 overflow-hidden">
@@ -191,6 +228,7 @@
   <BulkIngestReviewModal />
   <CalendarEventModal />
   <AuthTokenModal />
+  <CommandPalette bind:open={commandPaletteOpen} />
 
   {#if ats.ingesting}
     <div

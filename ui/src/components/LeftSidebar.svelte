@@ -6,10 +6,14 @@
     LayoutDashboard,
     PanelLeftClose,
     PanelLeftOpen,
+    Search,
     Settings,
     Users,
   } from "@lucide/svelte";
   import { ats, type AppTab } from "../lib/state.svelte";
+  import BrandLogo from "./BrandLogo.svelte";
+
+  let { onOpenSearch }: { onOpenSearch: () => void } = $props();
 
   const tabs: { id: AppTab; label: string }[] = [
     { id: "overview", label: "Overview" },
@@ -24,15 +28,25 @@
   <aside class="hidden h-full w-12 shrink-0 flex-col items-center border-r border-surface-0 bg-mantle py-3 sm:flex">
     <button
       type="button"
-      onclick={() => ats.toggleSidebar()}
-      class="cursor-pointer rounded bg-surface-0 p-1.5 text-blue transition hover:bg-surface-1"
-      title="Expand sidebar"
-      aria-label="Expand sidebar"
+      onclick={() => ats.selectTab("overview")}
+      class="cursor-pointer rounded-md p-1.5 text-blue transition hover:bg-surface-0"
+      title="Overview"
+      aria-label="Go to Overview"
     >
-      <PanelLeftOpen class="size-3.5" />
+      <BrandLogo class="size-6 shrink-0" />
     </button>
 
-    <nav class="mt-3 flex flex-col items-center gap-1.5" aria-label="Main navigation">
+    <button
+      type="button"
+      onclick={onOpenSearch}
+      class="mt-3 cursor-pointer rounded-md border border-surface-1 bg-base p-2 text-subtext-0 transition hover:border-blue hover:text-blue"
+      title="Search (Ctrl+K)"
+      aria-label="Search"
+    >
+      <Search class="size-4" />
+    </button>
+
+    <nav class="mt-2.5 flex flex-col items-center gap-1.5" aria-label="Main navigation">
       {#each tabs as tab (tab.id)}
         {@const active = ats.currentTab === tab.id}
         <button
@@ -61,7 +75,7 @@
       {/each}
     </nav>
 
-    <div class="mt-auto pt-3">
+    <div class="mt-auto flex flex-col items-center gap-1.5 pt-3">
       <button
         type="button"
         onclick={() => ats.selectTab("settings")}
@@ -75,6 +89,15 @@
       >
         <Settings class="size-4" />
       </button>
+      <button
+        type="button"
+        onclick={() => ats.toggleSidebar()}
+        class="cursor-pointer rounded bg-surface-0 p-1.5 text-blue transition hover:bg-surface-1"
+        title="Expand sidebar"
+        aria-label="Expand sidebar"
+      >
+        <PanelLeftOpen class="size-3.5" />
+      </button>
     </div>
   </aside>
 {:else}
@@ -84,11 +107,17 @@
     onclick={() => ats.toggleSidebar()}
   ></div>
   <aside class="fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-surface-0 bg-mantle shadow-2xl lg:static lg:z-auto lg:shadow-none">
-    <!-- Sidebar Header -->
-    <div class="flex items-center justify-between border-b border-surface-0 px-3 py-2">
-      <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-        Views
-      </span>
+    <div class="flex items-center justify-between px-3 pt-3 pb-2">
+      <button
+        type="button"
+        onclick={() => ats.selectTab("overview")}
+        class="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 transition hover:bg-surface-0"
+        title="Overview"
+        aria-label="Go to Overview"
+      >
+        <BrandLogo class="size-6 shrink-0 text-blue" />
+        <span class="truncate text-sm font-bold text-text">LocalATS</span>
+      </button>
       <button
         type="button"
         onclick={() => ats.toggleSidebar()}
@@ -100,7 +129,23 @@
       </button>
     </div>
 
-    <div class="flex flex-1 flex-col overflow-y-auto p-3">
+    <div class="flex flex-1 flex-col overflow-y-auto px-3 pt-1 pb-3">
+      <!-- Command Palette Trigger -->
+      <button
+        type="button"
+        onclick={onOpenSearch}
+        class="mb-3 inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-left text-xs text-overlay-0 transition hover:border-blue/60 hover:text-text"
+        aria-label="Search"
+      >
+        <span class="inline-flex items-center gap-2">
+          <Search class="size-3.5 shrink-0" />
+          <span>Search...</span>
+        </span>
+        <kbd class="rounded border border-surface-1 bg-mantle px-1.5 py-0.5 text-[0.625rem] font-medium text-overlay-0">
+          Ctrl+K
+        </kbd>
+      </button>
+
       <!-- Navigation -->
       <nav class="flex flex-col gap-1" aria-label="Main navigation">
         {#each tabs as tab (tab.id)}

@@ -328,7 +328,7 @@ export function createAtsStore() {
       try {
         const c = getCtx();
         await Promise.all([
-          c.refreshClients(true),
+          c.refreshClients(),
           c.refreshTalentPool(),
           c.refreshSources(),
           c.refreshTags(),

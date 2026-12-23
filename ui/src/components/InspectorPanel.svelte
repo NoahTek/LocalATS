@@ -148,18 +148,8 @@
 
 {#if ats.inspectorCollapsed}
   <aside class="hidden h-full w-9 shrink-0 flex-col items-center border-l border-surface-0 bg-mantle py-3 sm:flex">
-    <button
-      type="button"
-      onclick={() => ats.toggleInspector()}
-      class="cursor-pointer rounded bg-surface-0 p-1.5 text-blue hover:bg-surface-1"
-      title="Expand inspector"
-      aria-label="Expand inspector"
-    >
-      <PanelRightOpen class="size-3.5" />
-    </button>
-
     {#if visibleCategories.length > 0}
-      <div class="mt-3 flex flex-col items-center gap-1.5">
+      <div class="flex flex-col items-center gap-1.5">
         {#each visibleCategories as cat (cat.id)}
           {@const active = ats.inspectorEntity === cat.id}
           <div
@@ -246,6 +236,18 @@
         {/each}
       </div>
     {/if}
+
+    <div class="mt-auto pt-3">
+      <button
+        type="button"
+        onclick={() => ats.toggleInspector()}
+        class="cursor-pointer rounded bg-surface-0 p-1.5 text-blue transition hover:bg-surface-1"
+        title="Expand inspector"
+        aria-label="Expand inspector"
+      >
+        <PanelRightOpen class="size-3.5" />
+      </button>
+    </div>
   </aside>
 {:else}
   <div

@@ -167,7 +167,7 @@
 
   <!-- Add stage controls -->
   <div class="flex items-center">
-    <div class="inline-flex items-center overflow-hidden rounded border {STAGE_BORDER[newStageType] ?? 'border-border'} bg-background focus-within:ring-1 {STAGE_RING[newStageType] ?? 'focus-within:ring-primary'}">
+    <div class="inline-flex items-center gap-2 rounded-md border {STAGE_BORDER[newStageType] ?? 'border-border'} bg-card px-2.5 py-1.5 focus-within:ring-1 {STAGE_RING[newStageType] ?? 'focus-within:ring-primary'}">
       <Select
         bind:value={newStageType}
         ariaLabel="New stage type"
@@ -177,7 +177,7 @@
       <button
         type="button"
         onclick={() => addStage(newStageType)}
-        class="border-l {STAGE_BORDER[newStageType] ?? 'border-border'} px-2.5 py-1 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground"
+        class="rounded border-l {STAGE_BORDER[newStageType] ?? 'border-border'} px-2 py-1 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground"
         title="Add stage"
         aria-label="Add stage"
       >

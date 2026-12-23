@@ -1,6 +1,6 @@
 [package]
 name = "localats-mcp"
-version = "0.3.1-alpha.1"
+version = "0.3.1-alpha.2"
 edition = "2021"
 description = "MCP server for LocalATS exposing ATS capabilities over stdio and Streamable HTTP"
 

@@ -15,32 +15,32 @@ export const clientsApi = {
       ? tauriInvoke<Client>("create_client", { client })
       : apiJson<Client>("/api/clients", "POST", client),
 
-  updateClient: (clientId: number, client: UpdateClient) =>
+  updateClient: (clientId: string, client: UpdateClient) =>
     isTauri
       ? tauriInvoke<Client>("update_client", { clientId, client })
       : apiJson<Client>(`/api/clients/${clientId}`, "PUT", client),
 
-  deleteClient: (clientId: number) =>
+  deleteClient: (clientId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_client", { clientId })
       : apiFetch<void>(`/api/clients/${clientId}`, { method: "DELETE" }),
 
-  listClientNotes: (clientId: number) =>
+  listClientNotes: (clientId: string) =>
     isTauri
       ? tauriInvoke<ClientNote[]>("list_client_notes", { clientId })
       : apiFetch<ClientNote[]>(`/api/clients/${clientId}/notes`),
 
-  addClientNote: (clientId: number, content: string, pinned = false) =>
+  addClientNote: (clientId: string, content: string, pinned = false) =>
     isTauri
       ? tauriInvoke<ClientNote>("add_client_note", { clientId, content, pinned })
       : apiJson<ClientNote>(`/api/clients/${clientId}/notes`, "POST", { content, pinned }),
 
-  updateClientNote: (noteId: number, content: string, pinned = false) =>
+  updateClientNote: (noteId: string, content: string, pinned = false) =>
     isTauri
       ? tauriInvoke<ClientNote>("update_client_note", { noteId, content, pinned })
       : apiJson<ClientNote>(`/api/client-notes/${noteId}`, "PATCH", { content, pinned }),
 
-  deleteClientNote: (noteId: number) =>
+  deleteClientNote: (noteId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_client_note", { noteId })
       : apiFetch<void>(`/api/client-notes/${noteId}`, { method: "DELETE" }),

@@ -69,7 +69,7 @@ pub struct ResumePreviewItem {
     pub raw_text_len: usize,
     pub parse_method: String,
     pub status: String, // "ready" | "duplicate" | "missing_email" | "error"
-    pub duplicate_candidate_id: Option<i64>,
+    pub duplicate_candidate_id: Option<String>,
     pub error_message: Option<String>,
 }
 

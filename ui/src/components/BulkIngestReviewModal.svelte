@@ -40,7 +40,7 @@
     loadingJobs = true;
     jobsError = null;
     try {
-      const cid = clientFilter === "all" ? null : Number(clientFilter);
+      const cid = clientFilter === "all" ? null : clientFilter;
       clientJobs = await api.listJobs(cid);
     } catch (err) {
       clientJobs = [];
@@ -130,7 +130,7 @@
 
     committing = true;
     try {
-      const targetJob = selectedJobId ? Number(selectedJobId) : null;
+      const targetJob = selectedJobId || null;
       const customLabel = source === "__custom__" ? customSource.trim() : "";
       const resolvedSource =
         source === "__custom__" ? customLabel || "bulk_sourcing" : source;

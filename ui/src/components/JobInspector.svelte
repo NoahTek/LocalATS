@@ -38,7 +38,7 @@
     rejected: "border-red/60",
   };
 
-  let confirmDeleteAttachmentId = $state<number | null>(null);
+  let confirmDeleteAttachmentId = $state<string | null>(null);
   let uploadingAttachments = $state(false);
   let showEditPipeline = $state(false);
   let attachmentInputEl = $state<HTMLInputElement | null>(null);

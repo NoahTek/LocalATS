@@ -99,7 +99,7 @@ fn update_existing_from_commit_item(
             tags: clean_tags,
         },
     );
-    db.update_candidate_profile(existing.id, &update)
+    db.update_candidate_profile(&existing.id, &update)
 }
 
 struct AttachResumeInput<'a> {
@@ -107,7 +107,7 @@ struct AttachResumeInput<'a> {
     target_path_str: &'a str,
     file_size: Option<i64>,
     raw_text: &'a str,
-    job_id: Option<i64>,
+    job_id: Option<&'a str>,
 }
 
 fn update_existing_and_attach_resume(
@@ -121,14 +121,14 @@ fn update_existing_and_attach_resume(
 ) -> Result<(CandidateProfile, CandidateResume, bool, Option<String>)> {
     let profile = update_existing_from_commit_item(db, existing, item, email, source_str, clean_tags)?;
     let mut resume = db.add_resume(
-        profile.id,
+        &profile.id,
         attach.safe_file_name,
         attach.target_path_str,
         attach.file_size,
         Some(attach.raw_text),
     )?;
     if let Some(ref method) = item.parse_method {
-        if let Err(err) = db.update_resume_parse_method(resume.id, method) {
+        if let Err(err) = db.update_resume_parse_method(&resume.id, method) {
             eprintln!(
                 "[localats] warning: failed to update resume parse method for {}: {err:#}",
                 resume.id
@@ -141,8 +141,8 @@ fn update_existing_and_attach_resume(
     let mut submit_error = None;
     if let Some(jid) = attach.job_id {
         match db.submit_candidate_to_job(&NewJobApplication {
-            job_id: jid,
-            candidate_profile_id: profile.id,
+            job_id: jid.to_string(),
+            candidate_profile_id: profile.id.clone(),
             current_stage_id: None,
             stage_position: Some(0),
             rating: Some(4),
@@ -184,7 +184,7 @@ pub fn commit_reviewed_resumes(
     db: &Database,
     items: &[CommitResumeItem],
     source_override: Option<&str>,
-    job_id: Option<i64>,
+    job_id: Option<&str>,
 ) -> CommitIngestResult {
     commit_reviewed_resumes_checked(db, items, source_override, job_id, false)
 }
@@ -194,7 +194,7 @@ pub fn commit_reviewed_resumes_checked(
     db: &Database,
     items: &[CommitResumeItem],
     source_override: Option<&str>,
-    job_id: Option<i64>,
+    job_id: Option<&str>,
     require_staged_dir: bool,
 ) -> CommitIngestResult {
     let mut created = 0usize;
@@ -553,7 +553,7 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("Stored resume path is not valid UTF-8: {:?}", target_path))?;
         let resume = db.add_resume(
-            profile.id,
+            &profile.id,
             &stored_name,
             target_path_str,
             file_size,

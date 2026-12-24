@@ -41,10 +41,10 @@ pub async fn get_client(
 
     state
         .run_blocking(move |db| {
-            let client = ats::get_client(&db, client_id)?;
+            let client = ats::get_client(&db, &client_id)?;
             let notes = if include_notes {
                 Some(
-                    ats::list_client_notes(&db, client_id)?
+                    ats::list_client_notes(&db, &client_id)?
                         .into_iter()
                         .map(Into::into)
                         .collect(),
@@ -54,7 +54,7 @@ pub async fn get_client(
             };
             let jobs = if include_jobs {
                 Some(
-                    ats::list_jobs(&db, Some(client_id), Some("active"))?
+                    ats::list_jobs(&db, Some(&client_id), Some("active"))?
                         .into_iter()
                         .map(Into::into)
                         .collect(),
@@ -88,11 +88,11 @@ pub async fn update_client(
     req: UpdateClientRequest,
 ) -> Result<ClientDto, McpAppError> {
     state.ensure_writable()?;
-    let client_id = req.client_id;
+    let client_id = req.client_id.clone();
     let patch: PatchClient = req.into();
 
     state
-        .run_blocking(move |db| Ok(ats::patch_client(&db, client_id, patch)?.into()))
+        .run_blocking(move |db| Ok(ats::patch_client(&db, &client_id, patch)?.into()))
         .await
 }
 
@@ -110,7 +110,7 @@ pub async fn delete_client(
 
     state
         .run_blocking(move |db| {
-            ats::delete_client(&db, client_id)?;
+            ats::delete_client(&db, &client_id)?;
             Ok(DeleteClientResponse {
                 deleted_client_id: client_id,
                 status: "deleted".to_string(),

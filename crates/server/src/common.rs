@@ -147,7 +147,7 @@ where
 pub(crate) struct UpdateNoteBody {
     pub content: String,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub job_application_id: Option<Option<i64>>,
+    pub job_application_id: Option<Option<String>>,
     pub pinned: Option<bool>,
 }
 

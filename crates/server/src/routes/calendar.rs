@@ -32,11 +32,11 @@ pub(crate) async fn create_calendar_event_handler(
 
 pub(crate) async fn update_calendar_event_handler(
     State(state): State<ServerState>,
-    AxumPath(id): AxumPath<i64>,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<UpdateCalendarEvent>,
 ) -> Result<Json<CalendarEventItem>, ApiError> {
     let event = run_blocking(&state.db, move |db| {
-        db.update_calendar_event(id, &body).map_err(map_db_err)
+        db.update_calendar_event(&id, &body).map_err(map_db_err)
     })
     .await?;
     Ok(Json(event))
@@ -44,10 +44,10 @@ pub(crate) async fn update_calendar_event_handler(
 
 pub(crate) async fn delete_calendar_event_handler(
     State(state): State<ServerState>,
-    AxumPath(id): AxumPath<i64>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        db.delete_calendar_event(id).map_err(map_db_err)
+        db.delete_calendar_event(&id).map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -55,10 +55,10 @@ pub(crate) async fn delete_calendar_event_handler(
 
 pub(crate) async fn list_event_notes_handler(
     State(state): State<ServerState>,
-    AxumPath(id): AxumPath<i64>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<EventNote>>, ApiError> {
     let notes = run_blocking(&state.db, move |db| {
-        db.list_event_notes(id).map_err(map_db_err)
+        db.list_event_notes(&id).map_err(map_db_err)
     })
     .await?;
     Ok(Json(notes))
@@ -66,11 +66,11 @@ pub(crate) async fn list_event_notes_handler(
 
 pub(crate) async fn add_event_note_handler(
     State(state): State<ServerState>,
-    AxumPath(id): AxumPath<i64>,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<ClientJobNoteBody>,
 ) -> Result<Json<EventNote>, ApiError> {
     let note = run_blocking(&state.db, move |db| {
-        db.add_event_note(id, &body.content, body.pinned.unwrap_or(false))
+        db.add_event_note(&id, &body.content, body.pinned.unwrap_or(false))
             .map_err(map_db_err)
     })
     .await?;
@@ -79,11 +79,11 @@ pub(crate) async fn add_event_note_handler(
 
 pub(crate) async fn update_event_note_handler(
     State(state): State<ServerState>,
-    AxumPath(id): AxumPath<i64>,
+    AxumPath(id): AxumPath<String>,
     Json(body): Json<ClientJobNoteBody>,
 ) -> Result<Json<EventNote>, ApiError> {
     let note = run_blocking(&state.db, move |db| {
-        ats::patch_event_note(&db, id, Some(&body.content), body.pinned).map_err(ApiError::from)
+        ats::patch_event_note(&db, &id, Some(&body.content), body.pinned).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(note))
@@ -91,10 +91,10 @@ pub(crate) async fn update_event_note_handler(
 
 pub(crate) async fn delete_event_note_handler(
     State(state): State<ServerState>,
-    AxumPath(id): AxumPath<i64>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        db.delete_event_note(id).map_err(map_db_err)
+        db.delete_event_note(&id).map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

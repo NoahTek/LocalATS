@@ -19,8 +19,8 @@ pub async fn get_job_board(
 
     state
         .run_blocking(move |db| {
-            let job = ats::get_job(&db, job_id)?;
-            let board = ats::get_job_board(&db, job_id)?;
+            let job = ats::get_job(&db, &job_id)?;
+            let board = ats::get_job_board(&db, &job_id)?;
             Ok(GetJobBoardResponse {
                 job: JobSummaryDto::from_job(&job, false),
                 stages: board.stages.into_iter().map(Into::into).collect(),
@@ -35,12 +35,12 @@ pub async fn update_job_pipeline(
     req: UpdateJobPipelineRequest,
 ) -> Result<UpdateJobPipelineResponse, McpAppError> {
     state.ensure_writable()?;
-    let job_id = req.job_id;
+    let job_id = req.job_id.clone();
     let pipeline: UpdateJobPipeline = req.into();
 
     state
         .run_blocking(move |db| {
-            let stages = ats::update_job_pipeline(&db, job_id, pipeline)?;
+            let stages = ats::update_job_pipeline(&db, &job_id, pipeline)?;
             Ok(UpdateJobPipelineResponse {
                 job_id,
                 stages: stages.into_iter().map(Into::into).collect(),
@@ -77,7 +77,7 @@ pub async fn move_candidate_stage(
 
     state
         .run_blocking(move |db| {
-            ats::move_candidate_stage(&db, application_id, target_stage_id, new_position)?;
+            ats::move_candidate_stage(&db, &application_id, &target_stage_id, new_position)?;
             Ok(MoveCandidateStageResponse {
                 application_id,
                 target_stage_id,
@@ -98,7 +98,7 @@ pub async fn update_application_rating(
 
     state
         .run_blocking(move |db| {
-            ats::update_application_rating(&db, application_id, rating)?;
+            ats::update_application_rating(&db, &application_id, rating)?;
             Ok(UpdateApplicationRatingResponse {
                 application_id,
                 rating,
@@ -117,7 +117,7 @@ pub async fn update_application_status(
 
     state
         .run_blocking(move |db| {
-            ats::update_application_status(&db, application_id, &status)?;
+            ats::update_application_status(&db, &application_id, &status)?;
             Ok(UpdateApplicationStatusResponse {
                 application_id,
                 status,
@@ -135,7 +135,7 @@ pub async fn delete_job_application(
 
     state
         .run_blocking(move |db| {
-            ats::delete_job_application(&db, application_id)?;
+            ats::delete_job_application(&db, &application_id)?;
             Ok(DeleteApplicationResponse {
                 deleted_application_id: application_id,
                 status: "deleted".to_string(),

@@ -62,7 +62,7 @@
     return items;
   });
 
-  function candidateTabLabel(id: number): string {
+  function candidateTabLabel(id: string): string {
     const cached = ats.candidateDetailsCache[id]?.profile;
     if (cached) return `${cached.first_name} ${cached.last_name}`.trim();
     const pool = ats.talentPool.find((c) => c.id === id);
@@ -71,7 +71,7 @@
     return card?.full_name ?? `Candidate #${id}`;
   }
 
-  function jobTabLabel(id: number): string {
+  function jobTabLabel(id: string): string {
     return (
       ats.allJobsCache[id]?.title ??
       ats.jobs.find((j) => j.id === id)?.title ??
@@ -79,11 +79,11 @@
     );
   }
 
-  function clientTabLabel(id: number): string {
+  function clientTabLabel(id: string): string {
     return ats.clients.find((c) => c.id === id)?.name ?? `Client #${id}`;
   }
 
-  function eventTabLabel(id: number): string {
+  function eventTabLabel(id: string): string {
     return ats.eventCache[id]?.title ?? `Event #${id}`;
   }
 
@@ -95,7 +95,7 @@
   }
 
   interface InspectorTabItem {
-    id: number;
+    id: string;
     label: string;
     active: boolean;
     open: () => void;

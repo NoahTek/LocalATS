@@ -116,7 +116,7 @@ pub(super) fn run_command_with_timeout(
             #[cfg(unix)]
             {
                 let _ = Command::new("kill")
-                    .args(["-KILL", &format!("-{}", child.id())])
+                    .args(["-KILL", "--", &format!("-{}", child.id())])
                     .status();
                 let _ = child.kill();
             }

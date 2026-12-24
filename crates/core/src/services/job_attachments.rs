@@ -87,7 +87,7 @@ pub fn validate_job_attachment_extension(file_name: &str) -> Result<String> {
 /// If the database insert fails, the copied file is removed before returning the error.
 pub fn attach_job_file_from_path(
     db: &Database,
-    job_id: i64,
+    job_id: &str,
     src_path: &Path,
     original_name: Option<&str>,
 ) -> Result<JobAttachment> {
@@ -103,7 +103,7 @@ pub fn attach_job_file_from_path(
 /// in this batch are rolled back from both SQLite and managed storage before returning the error.
 pub fn attach_job_files_from_paths(
     db: &Database,
-    job_id: i64,
+    job_id: &str,
     files: &[(PathBuf, String)],
 ) -> Result<Vec<JobAttachment>> {
     if db.get_job(job_id)?.is_none() {
@@ -117,7 +117,7 @@ pub fn attach_job_files_from_paths(
             Err(err) => {
                 let mut rollback_paths = Vec::with_capacity(attached.len());
                 for inserted in attached {
-                    if let Ok(path) = db.delete_job_attachment(inserted.id) {
+                    if let Ok(path) = db.delete_job_attachment(&inserted.id) {
                         rollback_paths.push(path);
                     }
                 }
@@ -132,7 +132,7 @@ pub fn attach_job_files_from_paths(
 
 fn attach_job_file_from_path_inner(
     db: &Database,
-    job_id: i64,
+    job_id: &str,
     src_path: &Path,
     original_name: Option<&str>,
 ) -> Result<JobAttachment> {
@@ -357,7 +357,7 @@ mod tests {
         fs::write(&real, b"hello").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        let err = attach_job_file_from_path_inner(&db, job.id, &link, None).unwrap_err();
+        let err = attach_job_file_from_path_inner(&db, &job.id, &link, None).unwrap_err();
         assert!(
             err.to_string().contains("not a regular file"),
             "unexpected error: {err}"

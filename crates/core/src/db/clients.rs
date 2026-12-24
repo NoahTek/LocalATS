@@ -35,13 +35,15 @@ impl Database {
     // ─────────────────────────────────────────────────────────────
 
     pub fn create_client(&self, client: &NewClient) -> Result<Client> {
+        let id = super::new_uuid_v7();
         let conn = self.write_conn();
         conn.execute(
             r#"
-            INSERT INTO clients (name, website, contact_name, contact_email, contact_phone, fee_percentage, notes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO clients (id, name, website, contact_name, contact_email, contact_phone, fee_percentage, notes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             "#,
             params![
+                &id,
                 client.name,
                 client.website,
                 client.contact_name,
@@ -52,13 +54,12 @@ impl Database {
             ],
         )?;
 
-        let id = conn.last_insert_rowid();
         drop(conn);
-        self.get_client(id)?
+        self.get_client(&id)?
             .context("Newly created client not found")
     }
 
-    pub fn get_client(&self, id: i64) -> Result<Option<Client>> {
+    pub fn get_client(&self, id: &str) -> Result<Option<Client>> {
         let conn = self.read_conn();
         let sql = format!("SELECT {CLIENT_COLS} FROM clients WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
@@ -86,7 +87,7 @@ impl Database {
         self.list_clients_by_status("archived")
     }
 
-    pub fn update_client(&self, id: i64, patch: &UpdateClient) -> Result<Client> {
+    pub fn update_client(&self, id: &str, patch: &UpdateClient) -> Result<Client> {
         let conn = self.write_conn();
         let affected = conn.execute(
             r#"
@@ -124,7 +125,7 @@ impl Database {
             .context("Updated client not found")
     }
 
-    pub fn delete_client(&self, id: i64) -> Result<Vec<String>> {
+    pub fn delete_client(&self, id: &str) -> Result<Vec<String>> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let attachment_paths: Vec<String> = {

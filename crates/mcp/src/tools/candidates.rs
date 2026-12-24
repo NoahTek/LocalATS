@@ -63,7 +63,7 @@ pub async fn get_candidate_details(
 
     state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, candidate_id)?
+            let details = ats::get_candidate_details(&db, &candidate_id)?
                 .ok_or_else(|| {
                     McpAppError::not_found(format!("Candidate {candidate_id} not found"))
                 })?;
@@ -99,12 +99,12 @@ pub async fn update_candidate(
     req: UpdateCandidateRequest,
 ) -> Result<CandidateProfileDto, McpAppError> {
     state.ensure_writable()?;
-    let candidate_id = req.candidate_id;
+    let candidate_id = req.candidate_id.clone();
     let patch: PatchCandidateProfile = req.into();
 
     state
         .run_blocking(move |db| {
-            let profile = ats::patch_candidate(&db, candidate_id, patch)?;
+            let profile = ats::patch_candidate(&db, &candidate_id, patch)?;
             Ok(profile.into())
         })
         .await
@@ -125,7 +125,7 @@ pub async fn delete_candidate(
 
     state
         .run_blocking(move |db| {
-            ats::delete_candidate(&db, candidate_id)?;
+            ats::delete_candidate(&db, &candidate_id)?;
             Ok(DeleteCandidateResponse {
                 deleted_candidate_id: candidate_id,
                 status: "deleted".to_string(),

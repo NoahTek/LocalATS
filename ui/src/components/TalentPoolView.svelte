@@ -20,14 +20,14 @@
     return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
   });
 
-  let selectedIds = $state<Set<number>>(new Set());
+  let selectedIds = $state<Set<string>>(new Set());
   let tagFilter = $state<string | null>(null);
   let talentSearchTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastAnchorId = $state<number | null>(null);
-  let focusedCandidateId = $state<number | null>(null);
+  let lastAnchorId = $state<string | null>(null);
+  let focusedCandidateId = $state<string | null>(null);
   let confirmBulkDelete = $state(false);
   let bulkBusy = $state(false);
-  let candidateContextMenu = $state<{ x: number; y: number; candidateId: number } | null>(null);
+  let candidateContextMenu = $state<{ x: number; y: number; candidateId: string } | null>(null);
   let showBulkEditModal = $state(false);
 
   function handleTalentSearchInput(value: string) {
@@ -70,7 +70,7 @@
 
   $effect(() => {
     const visibleSet = new Set(visibleIds);
-    const next = new Set<number>();
+    const next = new Set<string>();
     let changed = false;
     for (const id of selectedIds) {
       if (visibleSet.has(id)) {
@@ -85,7 +85,7 @@
     }
   });
 
-  function toggleOne(id: number) {
+  function toggleOne(id: string) {
     const next = new Set(selectedIds);
     if (next.has(id)) {
       next.delete(id);
@@ -97,7 +97,7 @@
     confirmBulkDelete = false;
   }
 
-  function selectRange(targetId: number, additive: boolean) {
+  function selectRange(targetId: string, additive: boolean) {
     const anchorIdx = lastAnchorId !== null ? visibleIds.indexOf(lastAnchorId) : -1;
     const targetIdx = visibleIds.indexOf(targetId);
     if (anchorIdx === -1 || targetIdx === -1) {
@@ -105,7 +105,7 @@
       return;
     }
     const [start, end] = anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
-    const next = additive ? new Set(selectedIds) : new Set<number>();
+    const next = additive ? new Set(selectedIds) : new Set<string>();
     for (let i = start; i <= end; i++) {
       next.add(visibleIds[i]);
     }
@@ -113,7 +113,7 @@
     confirmBulkDelete = false;
   }
 
-  function handleRowClick(e: MouseEvent, candidateId: number) {
+  function handleRowClick(e: MouseEvent, candidateId: string) {
     if (e.shiftKey) {
       e.preventDefault();
       selectRange(candidateId, e.ctrlKey || e.metaKey);

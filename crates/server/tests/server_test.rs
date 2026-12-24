@@ -132,7 +132,7 @@ async fn test_spa_and_crud_endpoints() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(client["name"], "Browser Test Client");
-    let client_id = client["id"].as_i64().unwrap();
+    let client_id = client["id"].as_str().unwrap().to_string();
 
     // Update client via PUT
     let update_client_payload = serde_json::json!({
@@ -185,7 +185,7 @@ async fn test_spa_and_crud_endpoints() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let job_id = job["id"].as_i64().unwrap();
+    let job_id = job["id"].as_str().unwrap().to_string();
 
     let update_job_payload = serde_json::json!({
         "title": "Staff Platform Engineer",
@@ -488,7 +488,7 @@ async fn test_multipart_zip_preview_commit_path_guard_and_file_download() {
     assert!(!std::path::Path::new(&item.staged_path).exists());
 
     // 4. Download / serve stored resume by ID with safe headers
-    let resume_id = committed.ingested[0].resume.id;
+    let resume_id = committed.ingested[0].resume.id.clone();
     let res = app
         .oneshot(
             Request::builder()
@@ -568,17 +568,18 @@ async fn test_update_candidate_resume_text_endpoint() {
     let (candidate_id, resume_id) = candidates
         .iter()
         .find_map(|c| {
-            let d = localats_core::services::ats::get_candidate_details(&db, c.id)
+            let d = localats_core::services::ats::get_candidate_details(&db, &c.id)
                 .expect("get details")
                 .expect("candidate exists");
-            d.resumes.first().map(|r| (c.id, r.id))
+            d.resumes.first().map(|r| (c.id.clone(), r.id.clone()))
         })
         .expect("seeded candidate with resume");
     let other_candidate_id = candidates
         .iter()
         .find(|c| c.id != candidate_id)
         .expect("other candidate")
-        .id;
+        .id
+        .clone();
 
     let app = localats_server::build_router(ServerState {
         db,
@@ -608,7 +609,7 @@ async fn test_update_candidate_resume_text_endpoint() {
         .as_array()
         .expect("resumes array")
         .iter()
-        .find(|r| r["id"].as_i64() == Some(resume_id))
+        .find(|r| r["id"].as_str() == Some(resume_id.as_str()))
         .expect("resume in details");
     assert_eq!(
         updated_resume["raw_text"].as_str(),
@@ -756,7 +757,7 @@ async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
     assert_eq!(ocr_json["engine"], "off");
 }
 
-async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
+async fn create_test_client_and_job(app: &axum::Router) -> (String, String) {
     let client_payload = serde_json::json!({ "name": "Attachment Test Client" }).to_string();
     let res = app
         .clone()
@@ -775,7 +776,7 @@ async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let client_id = client["id"].as_i64().unwrap();
+    let client_id = client["id"].as_str().unwrap().to_string();
 
     let job_payload = serde_json::json!({
         "client_id": client_id,
@@ -799,7 +800,7 @@ async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let job_id = job["id"].as_i64().unwrap();
+    let job_id = job["id"].as_str().unwrap().to_string();
 
     (client_id, job_id)
 }
@@ -835,7 +836,7 @@ async fn test_job_attachment_full_lifecycle() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let uploaded: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
     assert_eq!(uploaded.len(), 1);
-    let attachment_id = uploaded[0]["id"].as_i64().unwrap();
+    let attachment_id = uploaded[0]["id"].as_str().unwrap().to_string();
     let stored_path = std::path::PathBuf::from(uploaded[0]["file_path"].as_str().unwrap());
     assert!(stored_path.exists());
 
@@ -855,7 +856,7 @@ async fn test_job_attachment_full_lifecycle() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let listed: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0]["id"].as_i64(), Some(attachment_id));
+    assert_eq!(listed[0]["id"].as_str(), Some(attachment_id.as_str()));
     assert_eq!(listed[0]["file_name"].as_str(), Some("role_spec.pdf"));
 
     // 3. Download attachment file and verify bytes & headers
@@ -1113,7 +1114,7 @@ async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_trav
         .expect("create candidate");
     let resume = db
         .add_resume(
-            candidate.id,
+            &candidate.id,
             "outside_secret.pdf",
             outside_file.to_str().unwrap(),
             Some(15),
@@ -1146,7 +1147,7 @@ async fn test_job_attachment_outside_storage_returns_403() {
     std::fs::write(&outside_file, b"%PDF-1.4 secret jd").expect("write outside file");
 
     let clients = db.list_clients().expect("list clients");
-    let client_id = clients[0].id;
+    let client_id = clients[0].id.clone();
     let job = db
         .create_job(&localats_core::models::NewJob {
             client_id,
@@ -1168,7 +1169,7 @@ async fn test_job_attachment_outside_storage_returns_403() {
 
     let attachment = db
         .add_job_attachment(
-            job.id,
+            &job.id,
             "outside_jd.pdf",
             outside_file.to_str().unwrap(),
             Some(18),
@@ -1198,7 +1199,7 @@ async fn test_long_filename_upload_truncates_and_preserves_pdf_extension() {
 
     // 1. Job attachment upload
     let clients = db.list_clients().expect("list clients");
-    let client_id = clients[0].id;
+    let client_id = clients[0].id.clone();
     let job = db
         .create_job(&localats_core::models::NewJob {
             client_id,
@@ -1290,10 +1291,10 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
     let (app, db, _dir, _guard) = setup_test_app(None, true).await;
 
     let clients = db.list_clients().expect("list clients");
-    let client_id = clients[0].id;
+    let client_id = clients[0].id.clone();
     let job = db
         .create_job(&localats_core::models::NewJob {
-            client_id,
+            client_id: client_id.clone(),
             title: "Note Pin Job".to_string(),
             department: None,
             location: None,
@@ -1330,7 +1331,7 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
 
     let cases = [
         (
-            format!("/api/clients/{client_id}/notes"),
+            format!("/api/clients/{}/notes", &client_id),
             "/api/client-notes".to_string(),
         ),
         (
@@ -1366,7 +1367,7 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
         assert_eq!(res.status(), StatusCode::OK, "POST {create_uri} failed");
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let note_id = created["id"].as_i64().unwrap();
+        let note_id = created["id"].as_str().unwrap().to_string();
         assert_eq!(created["pinned"], true, "expected pinned=true after POST {create_uri}");
 
         let patch_uri = format!("{patch_base}/{note_id}");
@@ -1406,8 +1407,8 @@ async fn test_patch_note_preserves_and_clears_job_application_id() {
     let job = &jobs[0];
     let app_record = db
         .submit_candidate_to_job(&localats_core::models::NewJobApplication {
-            job_id: job.id,
-            candidate_profile_id: candidate.id,
+            job_id: job.id.clone(),
+            candidate_profile_id: candidate.id.clone(),
             current_stage_id: None,
             stage_position: None,
             rating: None,
@@ -1437,7 +1438,7 @@ async fn test_patch_note_preserves_and_clears_job_application_id() {
     assert_eq!(res.status(), StatusCode::OK);
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let note_id = created["id"].as_i64().unwrap();
+    let note_id = created["id"].as_str().unwrap().to_string();
     assert_eq!(created["job_application_id"], app_record.id);
 
     // Omitting job_application_id preserves it
@@ -1515,7 +1516,7 @@ async fn test_unicode_filename_content_disposition_and_content_length() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let uploaded: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
-    let attachment_id = uploaded[0]["id"].as_i64().unwrap();
+    let attachment_id = uploaded[0]["id"].as_str().unwrap().to_string();
 
     let res = app
         .oneshot(

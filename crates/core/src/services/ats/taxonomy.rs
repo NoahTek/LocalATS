@@ -13,11 +13,11 @@ pub fn create_source(db: &Database, label: &str) -> Result<CandidateSource, AtsE
     db.create_candidate_source(label).map_err(map_db_err)
 }
 
-pub fn update_source(db: &Database, id: i64, label: &str) -> Result<CandidateSource, AtsError> {
+pub fn update_source(db: &Database, id: &str, label: &str) -> Result<CandidateSource, AtsError> {
     db.update_candidate_source(id, label).map_err(map_db_err)
 }
 
-pub fn delete_source(db: &Database, id: i64) -> Result<(), AtsError> {
+pub fn delete_source(db: &Database, id: &str) -> Result<(), AtsError> {
     db.delete_candidate_source(id).map_err(map_db_err)
 }
 
@@ -29,11 +29,11 @@ pub fn create_tag(db: &Database, name: &str) -> Result<TagRecord, AtsError> {
     db.create_tag(name).map_err(map_db_err)
 }
 
-pub fn update_tag(db: &Database, id: i64, name: &str) -> Result<TagRecord, AtsError> {
+pub fn update_tag(db: &Database, id: &str, name: &str) -> Result<TagRecord, AtsError> {
     db.update_tag(id, name).map_err(map_db_err)
 }
 
-pub fn delete_tag(db: &Database, id: i64) -> Result<(), AtsError> {
+pub fn delete_tag(db: &Database, id: &str) -> Result<(), AtsError> {
     db.delete_tag(id).map_err(map_db_err)
 }
 

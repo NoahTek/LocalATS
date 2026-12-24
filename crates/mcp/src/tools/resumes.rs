@@ -16,10 +16,10 @@ const MAX_INGEST_PATHS: usize = 100;
 const MAX_COMMIT_ITEMS: usize = 200;
 const MAX_RESUME_TEXT_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
 
-fn validate_positive_id(id: i64, field: &str) -> Result<(), McpAppError> {
-    if id <= 0 {
+fn validate_non_empty_id(id: &str, field: &str) -> Result<(), McpAppError> {
+    if id.trim().is_empty() {
         return Err(McpAppError::validation(format!(
-            "'{field}' must be a positive integer (got {id})."
+            "'{field}' must be a non-empty UUID string."
         )));
     }
     Ok(())
@@ -47,11 +47,11 @@ pub async fn get_resume_text(
             "Either 'resume_id' or 'candidate_id' must be provided.",
         ));
     }
-    if let Some(id) = req.resume_id {
-        validate_positive_id(id, "resume_id")?;
+    if let Some(ref id) = req.resume_id {
+        validate_non_empty_id(id, "resume_id")?;
     }
-    if let Some(cid) = req.candidate_id {
-        validate_positive_id(cid, "candidate_id")?;
+    if let Some(ref cid) = req.candidate_id {
+        validate_non_empty_id(cid, "candidate_id")?;
     }
     let max_chars = validate_resume_chars(req.max_chars, DEFAULT_GET_RESUME_TEXT_CHARS)?;
     let offset_chars = req.offset_chars.unwrap_or(0);
@@ -60,7 +60,7 @@ pub async fn get_resume_text(
 
     state
         .run_blocking(move |db| {
-            let resume = match (resume_id, candidate_id) {
+            let resume = match (resume_id.as_deref(), candidate_id.as_deref()) {
                 (Some(id), _) => ats::get_resume(&db, id)?,
                 (None, Some(cid)) => ats::get_latest_resume_for_candidate(&db, cid)?,
                 (None, None) => unreachable!("validated above"),
@@ -204,7 +204,13 @@ pub async fn commit_ingest_resumes(
 
     state
         .run_blocking(move |db| {
-            let result = ats::commit_ingest_resumes(&db, &items, source.as_deref(), job_id, true);
+            let result = ats::commit_ingest_resumes(
+                &db,
+                &items,
+                source.as_deref(),
+                job_id.as_deref(),
+                true,
+            );
             let ingested = result
                 .ingested
                 .into_iter()
@@ -248,7 +254,7 @@ pub async fn reparse_candidate_resume(
                 None => ats::get_ocr_engine(&db).as_str().to_string(),
             };
             let details =
-                ats::reparse_candidate_resume(&db, candidate_id, resume_id, &engine_str)?;
+                ats::reparse_candidate_resume(&db, &candidate_id, &resume_id, &engine_str)?;
             Ok(CandidateDetailsResponse::from_core(
                 details,
                 include_resume_text,
@@ -278,7 +284,7 @@ pub async fn update_candidate_resume_text(
     state
         .run_blocking(move |db| {
             let details =
-                ats::update_candidate_resume_text(&db, candidate_id, resume_id, &raw_text)?;
+                ats::update_candidate_resume_text(&db, &candidate_id, &resume_id, &raw_text)?;
             Ok(CandidateDetailsResponse::from_core(
                 details,
                 include_resume_text,
@@ -298,7 +304,7 @@ pub async fn delete_candidate_resume(
 
     state
         .run_blocking(move |db| {
-            ats::delete_candidate_resume(&db, resume_id)?;
+            ats::delete_candidate_resume(&db, &resume_id)?;
             Ok(DeleteResumeResponse {
                 deleted_resume_id: resume_id,
                 status: "deleted".to_string(),

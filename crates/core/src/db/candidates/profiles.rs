@@ -14,14 +14,14 @@ fn normalize_optional_email(email: Option<&str>) -> Option<String> {
 }
 
 impl Database {
-    fn resolve_or_create_source_id_conn(conn: &Connection, source: &str) -> Result<i64> {
+    fn resolve_or_create_source_id_conn(conn: &Connection, source: &str) -> Result<String> {
         let trimmed = source.trim();
         let key = if trimmed.is_empty() { "direct" } else { trimmed };
         conn.execute(
-            "INSERT OR IGNORE INTO candidate_sources (key, label, is_default) VALUES (?1, ?2, 0)",
-            params![key, key],
+            "INSERT OR IGNORE INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
+            params![crate::db::new_uuid_v7(), key, key],
         )?;
-        let source_id: i64 = conn.query_row(
+        let source_id: String = conn.query_row(
             "SELECT id FROM candidate_sources WHERE key = ?1",
             params![key],
             |row| row.get(0),
@@ -31,7 +31,7 @@ impl Database {
 
     pub(in crate::db) fn get_candidate_profile_conn(
         conn: &Connection,
-        id: i64,
+        id: &str,
     ) -> Result<Option<CandidateProfile>> {
         let sql = format!("SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
@@ -52,12 +52,14 @@ impl Database {
         let source_id = Self::resolve_or_create_source_id_conn(&tx, &source)?;
         let normalized_email = normalize_optional_email(p.email.as_deref());
 
+        let id = crate::db::new_uuid_v7();
         tx.execute(
             r#"
-            INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, source_id, tags, notes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            INSERT INTO candidate_profiles (id, first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, source_id, tags, notes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             "#,
             params![
+                &id,
                 p.first_name,
                 p.last_name,
                 normalized_email,
@@ -80,10 +82,9 @@ impl Database {
             ],
         )?;
 
-        let id = tx.last_insert_rowid();
-        Self::sync_candidate_tags_from_profile_conn(&tx, id)?;
-        Self::sync_candidate_fts_conn(&tx, id)?;
-        let profile = Self::get_candidate_profile_conn(&tx, id)?
+        Self::sync_candidate_tags_from_profile_conn(&tx, &id)?;
+        Self::sync_candidate_fts_conn(&tx, &id)?;
+        let profile = Self::get_candidate_profile_conn(&tx, &id)?
             .context("Newly created candidate profile not found")?;
         tx.commit()?;
         Ok(profile)
@@ -91,7 +92,7 @@ impl Database {
 
     pub(in crate::db) fn update_candidate_profile_conn(
         tx: &Connection,
-        id: i64,
+        id: &str,
         patch: &UpdateCandidateProfile,
     ) -> Result<CandidateProfile> {
         let source = patch
@@ -174,7 +175,7 @@ impl Database {
 
     pub fn update_candidate_profile(
         &self,
-        id: i64,
+        id: &str,
         patch: &UpdateCandidateProfile,
     ) -> Result<CandidateProfile> {
         let mut conn = self.write_conn();
@@ -184,7 +185,7 @@ impl Database {
         Ok(profile)
     }
 
-    pub fn delete_candidate_profile(&self, id: i64) -> Result<Vec<String>> {
+    pub fn delete_candidate_profile(&self, id: &str) -> Result<Vec<String>> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let resume_paths = {
@@ -206,7 +207,7 @@ impl Database {
         Ok(resume_paths)
     }
 
-    pub fn get_candidate_profile(&self, id: i64) -> Result<Option<CandidateProfile>> {
+    pub fn get_candidate_profile(&self, id: &str) -> Result<Option<CandidateProfile>> {
         let conn = self.read_conn();
         Self::get_candidate_profile_conn(&conn, id)
     }

@@ -45,7 +45,7 @@ pub async fn update_source(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let source = ats::update_source(&db, req.source_id, &req.label)?;
+            let source = ats::update_source(&db, &req.source_id, &req.label)?;
             Ok(CandidateSourceDto::from(source))
         })
         .await
@@ -58,7 +58,7 @@ pub async fn delete_source(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            ats::delete_source(&db, req.source_id)?;
+            ats::delete_source(&db, &req.source_id)?;
             Ok(DeleteSourceResponse {
                 deleted_source_id: req.source_id,
                 status: "deleted".to_string(),
@@ -102,7 +102,7 @@ pub async fn update_tag(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let tag = ats::update_tag(&db, req.tag_id, &req.name)?;
+            let tag = ats::update_tag(&db, &req.tag_id, &req.name)?;
             Ok(TagRecordDto::from(tag))
         })
         .await
@@ -115,7 +115,7 @@ pub async fn delete_tag(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            ats::delete_tag(&db, req.tag_id)?;
+            ats::delete_tag(&db, &req.tag_id)?;
             Ok(DeleteTagResponse {
                 deleted_tag_id: req.tag_id,
                 status: "deleted".to_string(),

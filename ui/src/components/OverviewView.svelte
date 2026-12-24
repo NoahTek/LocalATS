@@ -25,7 +25,7 @@
   };
 
   let allJobs = $state<Job[]>([]);
-  let boardsByJobId = $state<Record<number, JobBoardData>>({});
+  let boardsByJobId = $state<Record<string, JobBoardData>>({});
   let overviewTalent = $state<CandidatePoolEntry[]>([]);
   let hasOverviewTalent = $state(false);
   let loadingBoards = $state(false);

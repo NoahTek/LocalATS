@@ -78,7 +78,7 @@ async fn test_end_to_end_recruiting_workflow() {
     )
     .await
     .expect("create_client");
-    let client_id = client["id"].as_i64().unwrap();
+    let client_id = client["id"].as_str().unwrap().to_string();
 
     // 2. create_job
     let job = call_tool(
@@ -93,7 +93,7 @@ async fn test_end_to_end_recruiting_workflow() {
     )
     .await
     .expect("create_job");
-    let job_id = job["job"]["id"].as_i64().unwrap();
+    let job_id = job["job"]["id"].as_str().unwrap().to_string();
 
     // 3. create_candidate
     let candidate = call_tool(
@@ -109,7 +109,7 @@ async fn test_end_to_end_recruiting_workflow() {
     )
     .await
     .expect("create_candidate");
-    let candidate_id = candidate["id"].as_i64().unwrap();
+    let candidate_id = candidate["id"].as_str().unwrap().to_string();
 
     // 4. submit_candidate_to_job
     let application = call_tool(
@@ -122,7 +122,7 @@ async fn test_end_to_end_recruiting_workflow() {
     )
     .await
     .expect("submit_candidate_to_job");
-    let application_id = application["id"].as_i64().unwrap();
+    let application_id = application["id"].as_str().unwrap().to_string();
 
     // Fetch job board to find a target stage_id
     let board_before = call_tool(&state, "get_job_board", json!({ "job_id": job_id }))
@@ -130,7 +130,7 @@ async fn test_end_to_end_recruiting_workflow() {
         .expect("get_job_board");
     let stages = board_before["stages"].as_array().unwrap();
     assert!(stages.len() >= 2, "expected default pipeline stages");
-    let target_stage_id = stages[1]["id"].as_i64().unwrap();
+    let target_stage_id = stages[1]["id"].as_str().unwrap().to_string();
 
     // 5. move_candidate_stage
     let _moved = call_tool(
@@ -196,7 +196,7 @@ async fn test_end_to_end_recruiting_workflow() {
     .expect("search_candidates");
     let items = search["candidates"].as_array().unwrap();
     assert!(
-        items.iter().any(|c| c["id"].as_i64() == Some(candidate_id)),
+        items.iter().any(|c| c["id"].as_str() == Some(candidate_id.as_str())),
         "expected Grace Hopper in search results: {search}"
     );
 
@@ -208,8 +208,8 @@ async fn test_end_to_end_recruiting_workflow() {
         .unwrap_or_else(|| panic!("missing cards in board_after: {board_after}"));
     assert!(
         stage_cards.iter().any(|c| {
-            c["candidate_profile_id"].as_i64() == Some(candidate_id)
-                && c["stage_id"].as_i64() == Some(target_stage_id)
+            c["candidate_profile_id"].as_str() == Some(candidate_id.as_str())
+                && c["stage_id"].as_str() == Some(target_stage_id.as_str())
         }),
         "expected candidate card in target stage: {board_after}"
     );
@@ -219,7 +219,7 @@ async fn test_end_to_end_recruiting_workflow() {
         .expect("get_overview");
     let overview_jobs = overview["jobs"].as_array().unwrap();
     assert!(
-        overview_jobs.iter().any(|j| j["id"].as_i64() == Some(job_id)),
+        overview_jobs.iter().any(|j| j["id"].as_str() == Some(job_id.as_str())),
         "expected job in overview: {overview}"
     );
 }
@@ -240,7 +240,7 @@ async fn test_partial_updates_preserve_omitted_and_clear_null_fields() {
     )
     .await
     .expect("create_client");
-    let client_id = client["id"].as_i64().unwrap();
+    let client_id = client["id"].as_str().unwrap().to_string();
 
     let updated_client = call_tool(
         &state,
@@ -269,7 +269,7 @@ async fn test_partial_updates_preserve_omitted_and_clear_null_fields() {
     )
     .await
     .expect("create_job");
-    let job_id = job["job"]["id"].as_i64().unwrap();
+    let job_id = job["job"]["id"].as_str().unwrap().to_string();
 
     let updated_job = call_tool(
         &state,
@@ -299,7 +299,7 @@ async fn test_partial_updates_preserve_omitted_and_clear_null_fields() {
     )
     .await
     .expect("create_candidate");
-    let cand_id = cand["id"].as_i64().unwrap();
+    let cand_id = cand["id"].as_str().unwrap().to_string();
 
     let updated_cand = call_tool(
         &state,
@@ -323,7 +323,7 @@ async fn test_destructive_confirmation_guard() {
     let client = call_tool(&state, "create_client", json!({ "name": "Temp Client" }))
         .await
         .expect("create_client");
-    let client_id = client["id"].as_i64().unwrap();
+    let client_id = client["id"].as_str().unwrap().to_string();
 
     let job = call_tool(
         &state,
@@ -332,7 +332,7 @@ async fn test_destructive_confirmation_guard() {
     )
     .await
     .expect("create_job");
-    let job_id = job["job"]["id"].as_i64().unwrap();
+    let job_id = job["job"]["id"].as_str().unwrap().to_string();
 
     let cand = call_tool(
         &state,
@@ -341,7 +341,7 @@ async fn test_destructive_confirmation_guard() {
     )
     .await
     .expect("create_candidate");
-    let cand_id = cand["id"].as_i64().unwrap();
+    let cand_id = cand["id"].as_str().unwrap().to_string();
 
     // Without confirm: true -> must be rejected
     assert!(
@@ -517,7 +517,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     let client = call_tool(&state, "create_client", json!({ "name": "Note Corp" }))
         .await
         .expect("create_client");
-    let client_id = client["id"].as_i64().unwrap();
+    let client_id = client["id"].as_str().unwrap().to_string();
 
     let job = call_tool(
         &state,
@@ -526,7 +526,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     )
     .await
     .expect("create_job");
-    let job_id = job["job"]["id"].as_i64().unwrap();
+    let job_id = job["job"]["id"].as_str().unwrap().to_string();
 
     let cand = call_tool(
         &state,
@@ -535,7 +535,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     )
     .await
     .expect("create_candidate");
-    let cand_id = cand["id"].as_i64().unwrap();
+    let cand_id = cand["id"].as_str().unwrap().to_string();
 
     let app = call_tool(
         &state,
@@ -544,7 +544,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     )
     .await
     .expect("submit_candidate_to_job");
-    let app_id = app["id"].as_i64().unwrap();
+    let app_id = app["id"].as_str().unwrap().to_string();
 
     let event = call_tool(
         &state,
@@ -558,7 +558,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     )
     .await
     .expect("create_calendar_event");
-    let event_id = event["id"].as_i64().unwrap();
+    let event_id = event["id"].as_str().unwrap().to_string();
 
     // Candidate note: preserve pinned and job_application_id when omitted
     let c_note = call_tool(
@@ -573,7 +573,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     )
     .await
     .expect("add_candidate_note");
-    let c_note_id = c_note["id"].as_i64().unwrap();
+    let c_note_id = c_note["id"].as_str().unwrap().to_string();
 
     let c_note_updated = call_tool(
         &state,
@@ -587,7 +587,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     .expect("update_candidate_note");
     assert_eq!(c_note_updated["content"], "updated candidate note");
     assert_eq!(c_note_updated["pinned"], true);
-    assert_eq!(c_note_updated["job_application_id"].as_i64(), Some(app_id));
+    assert_eq!(c_note_updated["job_application_id"].as_str(), Some(app_id.as_str()));
 
     // Client note: preserve pinned
     let cl_note = call_tool(
@@ -597,7 +597,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     )
     .await
     .expect("add_client_note");
-    let cl_note_id = cl_note["id"].as_i64().unwrap();
+    let cl_note_id = cl_note["id"].as_str().unwrap().to_string();
     let cl_note_updated = call_tool(
         &state,
         "update_client_note",
@@ -616,7 +616,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     )
     .await
     .expect("add_job_note");
-    let j_note_id = j_note["id"].as_i64().unwrap();
+    let j_note_id = j_note["id"].as_str().unwrap().to_string();
     let j_note_updated = call_tool(
         &state,
         "update_job_note",
@@ -635,7 +635,7 @@ async fn test_note_partial_updates_preserve_omitted_fields() {
     )
     .await
     .expect("add_event_note");
-    let e_note_id = e_note["id"].as_i64().unwrap();
+    let e_note_id = e_note["id"].as_str().unwrap().to_string();
     let e_note_updated = call_tool(
         &state,
         "update_event_note",
@@ -666,27 +666,27 @@ async fn test_taxonomy_tools_tags_sources_and_skill_aliases() {
     let created_tag = call_tool(&state, "create_tag", json!({ "name": "distributed-systems" }))
         .await
         .expect("create_tag");
-    let tag_id = created_tag["id"].as_i64().unwrap();
+    let tag_id = created_tag["id"].as_str().unwrap().to_string();
     assert_eq!(created_tag["name"], "distributed-systems");
 
     let tags_resp = call_tool(&state, "list_tags", json!({}))
         .await
         .expect("list_tags");
     let tags = tags_resp["tags"].as_array().unwrap();
-    assert!(tags.iter().any(|t| t["id"].as_i64() == Some(tag_id)));
+    assert!(tags.iter().any(|t| t["id"].as_str() == Some(tag_id.as_str())));
 
     // Sources: create_source / list_sources
     let created_source = call_tool(&state, "create_source", json!({ "label": "RustConf" }))
         .await
         .expect("create_source");
-    let source_id = created_source["id"].as_i64().unwrap();
+    let source_id = created_source["id"].as_str().unwrap().to_string();
     assert_eq!(created_source["label"], "RustConf");
 
     let sources_resp = call_tool(&state, "list_sources", json!({}))
         .await
         .expect("list_sources");
     let sources = sources_resp["sources"].as_array().unwrap();
-    assert!(sources.iter().any(|s| s["id"].as_i64() == Some(source_id)));
+    assert!(sources.iter().any(|s| s["id"].as_str() == Some(source_id.as_str())));
 
     // Skill aliases: upsert_skill_alias / list_skill_aliases
     let alias = call_tool(
@@ -753,8 +753,8 @@ async fn test_resume_text_and_application_updates() {
     )
     .await
     .expect("commit_ingest_resumes");
-    let candidate_id = commit["ingested"][0]["profile"]["id"].as_i64().unwrap();
-    let resume_id = commit["ingested"][0]["resume"]["id"].as_i64().unwrap();
+    let candidate_id = commit["ingested"][0]["profile"]["id"].as_str().unwrap().to_string();
+    let resume_id = commit["ingested"][0]["resume"]["id"].as_str().unwrap().to_string();
 
     // get_resume_text by candidate_id
     let text_before = call_tool(
@@ -764,7 +764,7 @@ async fn test_resume_text_and_application_updates() {
     )
     .await
     .expect("get_resume_text");
-    assert_eq!(text_before["resume_id"].as_i64(), Some(resume_id));
+    assert_eq!(text_before["resume_id"].as_str(), Some(resume_id.as_str()));
     assert!(
         text_before["text"]
             .as_str()
@@ -806,7 +806,7 @@ async fn test_resume_text_and_application_updates() {
         &state,
         "create_job",
         json!({
-            "client_id": client["id"].as_i64().unwrap(),
+            "client_id": client["id"].as_str().unwrap(),
             "title": "Principal Systems Engineer",
             "status": "open"
         }),
@@ -817,13 +817,13 @@ async fn test_resume_text_and_application_updates() {
         &state,
         "submit_candidate_to_job",
         json!({
-            "job_id": job["job"]["id"].as_i64().unwrap(),
+            "job_id": job["job"]["id"].as_str().unwrap(),
             "candidate_profile_id": candidate_id
         }),
     )
     .await
     .expect("submit_candidate_to_job");
-    let application_id = app["id"].as_i64().unwrap();
+    let application_id = app["id"].as_str().unwrap().to_string();
 
     let rated = call_tool(
         &state,

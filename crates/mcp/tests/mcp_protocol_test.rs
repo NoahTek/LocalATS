@@ -227,7 +227,7 @@ async fn test_server_info_tools_resources_and_prompts() {
         .expect("candidates array");
     let mut resume_candidate_id = None;
     for cand in candidates {
-        let cid = cand["id"].as_i64().unwrap();
+        let cid = cand["id"].as_str().unwrap().to_string();
         let details_resp = client
             .request(
                 "tools/call",
@@ -284,7 +284,7 @@ async fn test_server_info_tools_resources_and_prompts() {
             .unwrap(),
     )
     .unwrap();
-    let client_id = client_json["id"].as_i64().unwrap();
+    let client_id = client_json["id"].as_str().unwrap().to_string();
 
     let create_job = client
         .request(
@@ -306,8 +306,9 @@ async fn test_server_info_tools_resources_and_prompts() {
     )
     .unwrap();
     let job_id = job_json["job"]["id"]
-        .as_i64()
-        .unwrap_or_else(|| panic!("missing job id in create_job response: {job_json}"));
+        .as_str()
+        .unwrap_or_else(|| panic!("missing job id in create_job response: {job_json}"))
+        .to_string();
 
     let create_cand = client
         .request(
@@ -326,7 +327,7 @@ async fn test_server_info_tools_resources_and_prompts() {
         .as_str()
         .unwrap_or_else(|| panic!("create_candidate failed: {create_cand}"));
     let cand_json: Value = serde_json::from_str(cand_text).unwrap();
-    let candidate_id = cand_json["id"].as_i64().unwrap();
+    let candidate_id = cand_json["id"].as_str().unwrap().to_string();
 
     // 5. resources/read (templated)
     for uri in [

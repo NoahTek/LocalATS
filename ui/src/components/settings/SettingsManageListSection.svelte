@@ -2,7 +2,7 @@
   import { Pencil, Plus, Search, Tag, Trash2, X } from "@lucide/svelte";
 
   export interface ManageListItem {
-    id: number;
+    id: string;
     label: string;
     badge?: string;
     monoBadge?: boolean;
@@ -21,8 +21,8 @@
     deleteTitle: string;
     items: ManageListItem[];
     onAdd: (label: string) => Promise<boolean>;
-    onRename: (id: number, label: string) => Promise<boolean>;
-    onDelete: (id: number) => Promise<void>;
+    onRename: (id: string, label: string) => Promise<boolean>;
+    onDelete: (id: string) => Promise<void>;
   }
 
   let {
@@ -42,9 +42,9 @@
 
   let search = $state("");
   let newLabel = $state("");
-  let editingId = $state<number | null>(null);
+  let editingId = $state<string | null>(null);
   let editingLabel = $state("");
-  let confirmDeleteId = $state<number | null>(null);
+  let confirmDeleteId = $state<string | null>(null);
 
   const filteredItems = $derived(
     search.trim()
@@ -66,7 +66,7 @@
     }
   }
 
-  async function handleSave(id: number) {
+  async function handleSave(id: string) {
     if (!editingLabel.trim()) return;
     if (await onRename(id, editingLabel)) {
       editingId = null;

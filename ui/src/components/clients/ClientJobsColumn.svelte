@@ -6,7 +6,7 @@
 
   interface Props {
     selectedClient: Client | null;
-    onJobContextMenu: (e: MouseEvent, jobId: number) => void;
+    onJobContextMenu: (e: MouseEvent, jobId: string) => void;
   }
 
   let { selectedClient, onJobContextMenu }: Props = $props();

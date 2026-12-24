@@ -9,7 +9,7 @@ import {
 
 function makeCandidateProfile(): CandidateProfile {
   return {
-    id: 42,
+    id: "42",
     first_name: "Ada",
     last_name: "Lovelace",
     email: "ada@example.com",

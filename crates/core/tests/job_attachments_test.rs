@@ -31,7 +31,7 @@ impl Drop for CleanupGuard {
     }
 }
 
-fn create_test_client_and_job(db: &Database, client_name: &str, job_title: &str) -> Result<(i64, i64)> {
+fn create_test_client_and_job(db: &Database, client_name: &str, job_title: &str) -> Result<(String, String)> {
     let client = db.create_client(&NewClient {
         name: client_name.to_string(),
         website: None,
@@ -42,7 +42,7 @@ fn create_test_client_and_job(db: &Database, client_name: &str, job_title: &str)
         notes: None,
     })?;
     let job = db.create_job(&NewJob {
-        client_id: client.id,
+        client_id: client.id.clone(),
         title: job_title.to_string(),
         department: None,
         location: None,
@@ -149,14 +149,14 @@ fn test_job_attachments_db_crud() -> Result<()> {
     let (_client_id, job_id) = create_test_client_and_job(&db, "CRUD Corp", "Rust Engineer")?;
 
     let first = db.add_job_attachment(
-        job_id,
+        &job_id,
         "first_jd.pdf",
         "/fake/managed/first_jd.pdf",
         Some(1024),
         Some("application/pdf"),
     )?;
     let second = db.add_job_attachment(
-        job_id,
+        &job_id,
         "second_jd.md",
         "/fake/managed/second_jd.md",
         Some(2048),
@@ -164,24 +164,24 @@ fn test_job_attachments_db_crud() -> Result<()> {
     )?;
 
     // list_job_attachments orders by uploaded_at DESC, id DESC
-    let listed = db.list_job_attachments(job_id)?;
+    let listed = db.list_job_attachments(&job_id)?;
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].id, second.id);
     assert_eq!(listed[1].id, first.id);
 
     // get_job_attachment
     let fetched = db
-        .get_job_attachment(first.id)?
+        .get_job_attachment(&first.id)?
         .expect("attachment should exist");
     assert_eq!(fetched.file_name, "first_jd.pdf");
     assert_eq!(fetched.file_size, Some(1024));
-    assert!(db.get_job_attachment(999_999)?.is_none());
+    assert!(db.get_job_attachment("missing-id")?.is_none());
 
     // delete_job_attachment returns file_path and errors when missing
-    let deleted_path = db.delete_job_attachment(first.id)?;
+    let deleted_path = db.delete_job_attachment(&first.id)?;
     assert_eq!(deleted_path, "/fake/managed/first_jd.pdf");
-    assert!(db.get_job_attachment(first.id)?.is_none());
-    assert!(db.delete_job_attachment(first.id).is_err());
+    assert!(db.get_job_attachment(&first.id)?.is_none());
+    assert!(db.delete_job_attachment(&first.id).is_err());
 
     Ok(())
 }
@@ -197,7 +197,7 @@ fn test_attach_job_file_from_path_copies_into_managed_storage() -> Result<()> {
     fs::write(&src_path, content)?;
 
     let mut cleanup = CleanupGuard::new();
-    let attachment = attach_job_file_from_path(&db, job_id, &src_path, Some("Staff JD.md"))?;
+    let attachment = attach_job_file_from_path(&db, &job_id, &src_path, Some("Staff JD.md"))?;
     let stored_path = PathBuf::from(&attachment.file_path);
     cleanup.track(stored_path.clone());
 
@@ -225,11 +225,11 @@ fn test_cascade_cleanup_on_delete_attachment_job_and_client() -> Result<()> {
     let (client_id, job_id) = create_test_client_and_job(&db, "Cascade Corp", "Backend Eng")?;
     let src_a = tmp_dir.path().join("a.txt");
     fs::write(&src_a, "attachment a")?;
-    let att_a = attach_job_file_from_path(&db, job_id, &src_a, None)?;
+    let att_a = attach_job_file_from_path(&db, &job_id, &src_a, None)?;
     cleanup.track(PathBuf::from(&att_a.file_path));
     assert!(Path::new(&att_a.file_path).exists());
 
-    ats::delete_job_attachment(&db, att_a.id).map_err(|e| anyhow::anyhow!(e))?;
+    ats::delete_job_attachment(&db, &att_a.id).map_err(|e| anyhow::anyhow!(e))?;
     assert!(
         !Path::new(&att_a.file_path).exists(),
         "ats::delete_job_attachment should delete stored file"
@@ -238,11 +238,11 @@ fn test_cascade_cleanup_on_delete_attachment_job_and_client() -> Result<()> {
     // 2. ats::delete_job removes stored JD file on disk
     let src_b = tmp_dir.path().join("b.txt");
     fs::write(&src_b, "attachment b")?;
-    let att_b = attach_job_file_from_path(&db, job_id, &src_b, None)?;
+    let att_b = attach_job_file_from_path(&db, &job_id, &src_b, None)?;
     cleanup.track(PathBuf::from(&att_b.file_path));
     assert!(Path::new(&att_b.file_path).exists());
 
-    ats::delete_job(&db, job_id).map_err(|e| anyhow::anyhow!(e))?;
+    ats::delete_job(&db, &job_id).map_err(|e| anyhow::anyhow!(e))?;
     assert!(
         !Path::new(&att_b.file_path).exists(),
         "ats::delete_job should delete stored JD file"
@@ -250,7 +250,7 @@ fn test_cascade_cleanup_on_delete_attachment_job_and_client() -> Result<()> {
 
     // 3. ats::delete_client removes stored JD files for its jobs on disk
     let job2 = db.create_job(&NewJob {
-        client_id,
+        client_id: client_id.clone(),
         title: "Frontend Eng".to_string(),
         department: None,
         location: None,
@@ -267,11 +267,11 @@ fn test_cascade_cleanup_on_delete_attachment_job_and_client() -> Result<()> {
     })?;
     let src_c = tmp_dir.path().join("c.txt");
     fs::write(&src_c, "attachment c")?;
-    let att_c = attach_job_file_from_path(&db, job2.id, &src_c, None)?;
+    let att_c = attach_job_file_from_path(&db, &job2.id, &src_c, None)?;
     cleanup.track(PathBuf::from(&att_c.file_path));
     assert!(Path::new(&att_c.file_path).exists());
 
-    ats::delete_client(&db, client_id).map_err(|e| anyhow::anyhow!(e))?;
+    ats::delete_client(&db, &client_id).map_err(|e| anyhow::anyhow!(e))?;
     assert!(
         !Path::new(&att_c.file_path).exists(),
         "ats::delete_client should delete stored JD files for its jobs"
@@ -303,8 +303,8 @@ fn test_submit_candidate_to_job_rejects_invalid_ratings() -> Result<()> {
     for invalid_rating in [Some(0), Some(6)] {
         let err = db
             .submit_candidate_to_job(&NewJobApplication {
-                job_id,
-                candidate_profile_id: 1,
+                job_id: job_id.clone(),
+                candidate_profile_id: "non-existent".to_string(),
                 current_stage_id: None,
                 stage_position: None,
                 rating: invalid_rating,
@@ -334,7 +334,7 @@ fn test_attach_job_files_from_paths_attaches_valid_batch() -> Result<()> {
     let mut cleanup = CleanupGuard::new();
     let attached = attach_job_files_from_paths(
         &db,
-        job_id,
+        &job_id,
         &[
             (src_one, "one.txt".to_string()),
             (src_two, "two.md".to_string()),
@@ -348,7 +348,7 @@ fn test_attach_job_files_from_paths_attaches_valid_batch() -> Result<()> {
     assert_eq!(attached.len(), 2);
     assert_eq!(attached[0].file_name, "one.txt");
     assert_eq!(attached[1].file_name, "two.md");
-    assert_eq!(db.list_job_attachments(job_id)?.len(), 2);
+    assert_eq!(db.list_job_attachments(&job_id)?.len(), 2);
 
     Ok(())
 }
@@ -369,7 +369,7 @@ fn test_attach_job_files_from_paths_rolls_back_on_error() -> Result<()> {
 
     let err = attach_job_files_from_paths(
         &db,
-        job_id,
+        &job_id,
         &[
             (src_valid, unique_name.clone()),
             (src_disallowed, "bad.exe".to_string()),
@@ -379,7 +379,7 @@ fn test_attach_job_files_from_paths_rolls_back_on_error() -> Result<()> {
     assert!(!err.to_string().is_empty());
 
     assert!(
-        db.list_job_attachments(job_id)?.is_empty(),
+        db.list_job_attachments(&job_id)?.is_empty(),
         "first inserted DB row should be rolled back"
     );
 

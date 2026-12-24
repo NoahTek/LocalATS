@@ -41,15 +41,15 @@ impl Database {
             anyhow::bail!("Source label must contain alphanumeric characters");
         }
 
+        let id = super::new_uuid_v7();
         let conn = self.write_conn();
         conn.execute(
-            "INSERT INTO candidate_sources (key, label, is_default) VALUES (?1, ?2, 0)",
-            params![key, trimmed],
+            "INSERT INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
+            params![&id, key, trimmed],
         )?;
-        let id = conn.last_insert_rowid();
         let source = conn.query_row(
             "SELECT id, key, label, is_default, created_at FROM candidate_sources WHERE id = ?1",
-            params![id],
+            params![&id],
             |row| {
                 Ok(CandidateSource {
                     id: row.get(0)?,
@@ -63,7 +63,7 @@ impl Database {
         Ok(source)
     }
 
-    pub fn update_candidate_source(&self, id: i64, label: &str) -> Result<CandidateSource> {
+    pub fn update_candidate_source(&self, id: &str, label: &str) -> Result<CandidateSource> {
         let trimmed = label.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Source label cannot be empty");
@@ -92,12 +92,12 @@ impl Database {
             .with_context(|| format!("Candidate source {} not found", id))?;
 
         tx.execute(
-            "UPDATE candidate_sources SET key = ?1, label = ?2 WHERE id = ?3",
+            "UPDATE candidate_sources SET key = ?1, label = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
             params![new_key, trimmed, id],
         )?;
         if old_key != new_key {
             tx.execute(
-                "UPDATE candidate_profiles SET source = ?1 WHERE source_id = ?2 OR source = ?3",
+                "UPDATE candidate_profiles SET source = ?1, updated_at = CURRENT_TIMESTAMP WHERE source_id = ?2 OR source = ?3",
                 params![new_key, id, old_key],
             )?;
         }
@@ -118,7 +118,7 @@ impl Database {
         Ok(updated)
     }
 
-    pub fn delete_candidate_source(&self, id: i64) -> Result<()> {
+    pub fn delete_candidate_source(&self, id: &str) -> Result<()> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let key: String = tx
@@ -131,7 +131,7 @@ impl Database {
         if key == "direct" {
             anyhow::bail!("The default 'Direct' source cannot be deleted");
         }
-        let direct_id: Option<i64> = tx
+        let direct_id: Option<String> = tx
             .query_row(
                 "SELECT id FROM candidate_sources WHERE key = 'direct'",
                 [],
@@ -139,7 +139,7 @@ impl Database {
             )
             .ok();
         tx.execute(
-            "UPDATE candidate_profiles SET source_id = ?1, source = 'direct' WHERE source_id = ?2 OR source = ?3",
+            "UPDATE candidate_profiles SET source_id = ?1, source = 'direct', updated_at = CURRENT_TIMESTAMP WHERE source_id = ?2 OR source = ?3",
             params![direct_id, id, key],
         )?;
         tx.execute("DELETE FROM candidate_sources WHERE id = ?1", params![id])?;
@@ -147,7 +147,7 @@ impl Database {
         Ok(())
     }
 
-    pub(super) fn sync_candidate_tags_from_profile_conn(conn: &Connection, candidate_id: i64) -> Result<()> {
+    pub(super) fn sync_candidate_tags_from_profile_conn(conn: &Connection, candidate_id: &str) -> Result<()> {
         let tags_raw: Option<String> = conn
             .query_row(
                 "SELECT tags FROM candidate_profiles WHERE id = ?1",
@@ -169,13 +169,13 @@ impl Database {
                     continue;
                 }
                 conn.execute(
-                    "INSERT OR IGNORE INTO tags (name) VALUES (?1)",
-                    params![tag_name],
+                    "INSERT OR IGNORE INTO tags (id, name) VALUES (?1, ?2)",
+                    params![super::new_uuid_v7(), tag_name],
                 )?;
                 if let Ok(tag_id) = conn.query_row(
                     "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE",
                     params![tag_name],
-                    |row| row.get::<_, i64>(0),
+                    |row| row.get::<_, String>(0),
                 ) {
                     conn.execute(
                         "INSERT OR IGNORE INTO candidate_tags (candidate_profile_id, tag_id) VALUES (?1, ?2)",
@@ -187,7 +187,7 @@ impl Database {
         Ok(())
     }
 
-    fn rebuild_candidate_tags_csv_conn(conn: &Connection, candidate_id: i64) -> Result<()> {
+    fn rebuild_candidate_tags_csv_conn(conn: &Connection, candidate_id: &str) -> Result<()> {
         let mut stmt = conn.prepare(
             r#"
             SELECT t.name
@@ -253,12 +253,15 @@ impl Database {
         if trimmed.is_empty() {
             anyhow::bail!("Tag name cannot be empty");
         }
+        let id = super::new_uuid_v7();
         let conn = self.write_conn();
-        conn.execute("INSERT INTO tags (name) VALUES (?1)", params![trimmed])?;
-        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO tags (id, name) VALUES (?1, ?2)",
+            params![&id, trimmed],
+        )?;
         let tag = conn.query_row(
             "SELECT id, name, 0, created_at FROM tags WHERE id = ?1",
-            params![id],
+            params![&id],
             |row| {
                 Ok(TagRecord {
                     id: row.get(0)?,
@@ -271,7 +274,7 @@ impl Database {
         Ok(tag)
     }
 
-    pub fn update_tag(&self, id: i64, name: &str) -> Result<TagRecord> {
+    pub fn update_tag(&self, id: &str, name: &str) -> Result<TagRecord> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Tag name cannot be empty");
@@ -279,21 +282,21 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let affected = tx.execute(
-            "UPDATE tags SET name = ?1 WHERE id = ?2",
+            "UPDATE tags SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![trimmed, id],
         )?;
         if affected == 0 {
             anyhow::bail!("Tag {} not found", id);
         }
 
-        let candidate_ids: Vec<i64> = {
+        let candidate_ids: Vec<String> = {
             let mut stmt = tx.prepare(
                 "SELECT candidate_profile_id FROM candidate_tags WHERE tag_id = ?1",
             )?;
-            let rows = stmt.query_map(params![id], |row| row.get::<_, i64>(0))?;
+            let rows = stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for cid in candidate_ids {
+        for cid in &candidate_ids {
             Self::rebuild_candidate_tags_csv_conn(&tx, cid)?;
         }
 
@@ -319,21 +322,21 @@ impl Database {
         Ok(updated)
     }
 
-    pub fn delete_tag(&self, id: i64) -> Result<()> {
+    pub fn delete_tag(&self, id: &str) -> Result<()> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
-        let candidate_ids: Vec<i64> = {
+        let candidate_ids: Vec<String> = {
             let mut stmt = tx.prepare(
                 "SELECT candidate_profile_id FROM candidate_tags WHERE tag_id = ?1",
             )?;
-            let rows = stmt.query_map(params![id], |row| row.get::<_, i64>(0))?;
+            let rows = stmt.query_map(params![id], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let affected = tx.execute("DELETE FROM tags WHERE id = ?1", params![id])?;
         if affected == 0 {
             anyhow::bail!("Tag {} not found", id);
         }
-        for cid in candidate_ids {
+        for cid in &candidate_ids {
             Self::rebuild_candidate_tags_csv_conn(&tx, cid)?;
         }
         tx.commit()?;

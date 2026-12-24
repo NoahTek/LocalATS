@@ -42,12 +42,13 @@ pub async fn reparse_staged_resume(
 #[tauri::command]
 pub async fn reparse_candidate_resume(
     db: State<'_, Database>,
-    candidate_id: i64,
-    resume_id: i64,
+    candidate_id: String,
+    resume_id: String,
     ocr_engine: String,
 ) -> Result<CandidateDetails, String> {
     run_db(db, move |db| {
-        resume::reparse_candidate_resume(db, candidate_id, resume_id, &ocr_engine).map_err(err_str)
+        resume::reparse_candidate_resume(db, &candidate_id, &resume_id, &ocr_engine)
+            .map_err(err_str)
     })
     .await
 }
@@ -55,12 +56,12 @@ pub async fn reparse_candidate_resume(
 #[tauri::command]
 pub async fn update_candidate_resume_text(
     db: State<'_, Database>,
-    candidate_id: i64,
-    resume_id: i64,
+    candidate_id: String,
+    resume_id: String,
     raw_text: String,
 ) -> Result<CandidateDetails, String> {
     run_db(db, move |db| {
-        ats::update_candidate_resume_text(db, candidate_id, resume_id, &raw_text)
+        ats::update_candidate_resume_text(db, &candidate_id, &resume_id, &raw_text)
             .map_err(String::from)
     })
     .await
@@ -71,14 +72,14 @@ pub async fn commit_ingest_resumes(
     db: State<'_, Database>,
     items: Vec<CommitResumeItem>,
     source: Option<String>,
-    job_id: Option<i64>,
+    job_id: Option<String>,
 ) -> Result<CommitIngestResult, String> {
     run_db(db, move |db| {
         Ok(resume::commit_reviewed_resumes_checked(
             db,
             &items,
             source.as_deref(),
-            job_id,
+            job_id.as_deref(),
             true,
         ))
     })
@@ -88,11 +89,11 @@ pub async fn commit_ingest_resumes(
 #[tauri::command]
 pub async fn open_resume_external(
     db: State<'_, Database>,
-    resume_id: i64,
+    resume_id: String,
 ) -> Result<(), String> {
     run_db(db, move |db| {
         let record = db
-            .get_resume_by_id(resume_id)
+            .get_resume_by_id(&resume_id)
             .map_err(err_str)?
             .ok_or_else(|| format!("Resume #{resume_id} not found"))?;
         let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;

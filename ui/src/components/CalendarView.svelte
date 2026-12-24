@@ -42,7 +42,7 @@
   let loadError = $state<string | null>(null);
   let eventsReqId = 0;
   let jobsReqId = 0;
-  let draggedEventId = $state<number | null>(null);
+  let draggedEventId = $state<string | null>(null);
   let dropTargetKey = $state<string | null>(null);
   let contextMenu = $state<{ x: number; y: number; event: CalendarEventItem } | null>(null);
 
@@ -128,8 +128,7 @@
 
   const filteredFilterJobs = $derived.by(() => {
     if (clientFilter === "all") return allJobs;
-    const cid = Number(clientFilter);
-    return allJobs.filter((j) => j.client_id === cid);
+    return allJobs.filter((j) => j.client_id === clientFilter);
   });
 
   const monthDays = $derived.by(() => getMonthGridDays(anchorDate));
@@ -181,8 +180,8 @@
     try {
       const commonFilters = {
         event_type: typeFilter === "all" ? undefined : typeFilter,
-        client_id: clientFilter === "all" ? undefined : Number(clientFilter),
-        job_id: jobFilter === "all" ? undefined : Number(jobFilter),
+        client_id: clientFilter === "all" ? undefined : clientFilter,
+        job_id: jobFilter === "all" ? undefined : jobFilter,
       };
       const [nextEvents, nextUnscheduled] = await Promise.all([
         api.listCalendarEvents({
@@ -375,8 +374,8 @@
   function handleClientFilterChange(nextClient: string) {
     clientFilter = nextClient;
     if (nextClient !== "all" && jobFilter !== "all") {
-      const j = allJobs.find((item) => item.id === Number(jobFilter));
-      if (j && j.client_id !== Number(nextClient)) {
+      const j = allJobs.find((item) => item.id === jobFilter);
+      if (j && j.client_id !== nextClient) {
         jobFilter = "all";
       }
     }

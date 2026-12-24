@@ -51,7 +51,7 @@
     ev.all_day ? "All day" : ev.starts_at ? formatTime(ev.starts_at) : "TBD"
   );
 
-  function openNoteInInspector(e: MouseEvent, noteId: number | null) {
+  function openNoteInInspector(e: MouseEvent, noteId: string | null) {
     e.stopPropagation();
     ats.pendingScrollToNoteId = noteId;
     ats.openEventTab(ev, { focus: true });

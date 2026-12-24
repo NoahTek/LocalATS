@@ -23,7 +23,7 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
 
     // 2. Create job under client (verifying INR default currency)
     let job = db.create_job(&NewJob {
-        client_id: client.id,
+        client_id: client.id.clone(),
         title: "Staff Backend Engineer".to_string(),
         department: Some("Core Platform".to_string()),
         location: Some("Bangalore (Hybrid)".to_string()),
@@ -42,7 +42,7 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     assert_eq!(job.client_id, client.id);
 
     // 3. Verify auto-generated pipeline stages
-    let stages = db.list_stages_for_job(job.id)?;
+    let stages = db.list_stages_for_job(&job.id)?;
     assert_eq!(stages.len(), 7);
     assert_eq!(stages[0].name, "Applied");
     assert_eq!(stages[0].position, 0);
@@ -70,38 +70,38 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     // 5. Submit candidate to job (Talent Pool -> Job Application)
     let screening_stage = &stages[1];
     let application = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job.id,
-        candidate_profile_id: candidate.id,
-        current_stage_id: Some(screening_stage.id),
+        job_id: job.id.clone(),
+        candidate_profile_id: candidate.id.clone(),
+        current_stage_id: Some(screening_stage.id.clone()),
         stage_position: Some(0),
         rating: Some(5),
         status: Some("active".to_string()),
     })?;
-    assert_eq!(application.current_stage_id, Some(screening_stage.id));
+    assert_eq!(application.current_stage_id.as_deref(), Some(screening_stage.id.as_str()));
 
     // 6. Verify cross-job submissions for candidate
-    let submissions = db.list_submissions_for_candidate(candidate.id)?;
+    let submissions = db.list_submissions_for_candidate(&candidate.id)?;
     assert_eq!(submissions.len(), 1);
     assert_eq!(submissions[0].client_name, "Acme Corp");
     assert_eq!(submissions[0].job_title, "Staff Backend Engineer");
     assert_eq!(submissions[0].stage_name, Some("Screening".to_string()));
 
     // 7. Verify board cards for the job's Kanban view
-    let cards = db.list_board_cards_for_job(job.id)?;
+    let cards = db.list_board_cards_for_job(&job.id)?;
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].full_name, "Hardik Sheth");
     assert_eq!(cards[0].rating, Some(5));
 
     // 8. Test stage movement (e.g., Screening -> Client Interview)
     let interview_stage = &stages[2];
-    db.move_candidate_stage(application.id, interview_stage.id, 0)?;
+    db.move_candidate_stage(&application.id, &interview_stage.id, 0)?;
 
-    let updated_submissions = db.list_submissions_for_candidate(candidate.id)?;
+    let updated_submissions = db.list_submissions_for_candidate(&candidate.id)?;
     assert_eq!(updated_submissions[0].stage_name, Some("Interview".to_string()));
 
     // 9. Add resume and test FTS5 search
     db.add_resume(
-        candidate.id,
+        &candidate.id,
         "Hardik_Sheth_CV.pdf",
         "/data/resumes/hardik_sheth.pdf",
         Some(102400),
@@ -153,36 +153,36 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     })?;
 
     let app2 = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job.id,
+        job_id: job.id.clone(),
         candidate_profile_id: cand2.id,
-        current_stage_id: Some(interview_stage.id),
+        current_stage_id: Some(interview_stage.id.clone()),
         stage_position: Some(1),
         rating: Some(4),
         status: Some("active".to_string()),
     })?;
     let app3 = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job.id,
+        job_id: job.id.clone(),
         candidate_profile_id: cand3.id,
-        current_stage_id: Some(interview_stage.id),
+        current_stage_id: Some(interview_stage.id.clone()),
         stage_position: Some(2),
         rating: Some(5),
         status: Some("active".to_string()),
     })?;
 
     // Move app3 to position 0 (top of Client Interview)
-    db.move_candidate_stage(app3.id, interview_stage.id, 0)?;
-    let ordered: Vec<i64> = db
-        .list_board_cards_for_job(job.id)?
+    db.move_candidate_stage(&app3.id, &interview_stage.id, 0)?;
+    let ordered: Vec<String> = db
+        .list_board_cards_for_job(&job.id)?
         .into_iter()
         .filter(|c| c.stage_id == interview_stage.id)
         .map(|c| c.application_id)
         .collect();
-    assert_eq!(ordered, vec![app3.id, application.id, app2.id]);
+    assert_eq!(ordered, vec![app3.id.clone(), application.id.clone(), app2.id.clone()]);
 
     // Move app2 to index 1 (middle)
-    db.move_candidate_stage(app2.id, interview_stage.id, 1)?;
-    let ordered_mid: Vec<i64> = db
-        .list_board_cards_for_job(job.id)?
+    db.move_candidate_stage(&app2.id, &interview_stage.id, 1)?;
+    let ordered_mid: Vec<String> = db
+        .list_board_cards_for_job(&job.id)?
         .into_iter()
         .filter(|c| c.stage_id == interview_stage.id)
         .map(|c| c.application_id)
@@ -207,7 +207,7 @@ fn test_file_backed_wal_concurrent_reads_and_writes() -> anyhow::Result<()> {
         fee_percentage: None,
         notes: None,
     })?;
-    assert_eq!(db.get_client(seed_client.id)?.map(|c| c.name), Some("Initial WAL Client".to_string()));
+    assert_eq!(db.get_client(&seed_client.id)?.map(|c| c.name), Some("Initial WAL Client".to_string()));
 
     let writer_db = db.clone();
     let reader_db = db.clone();
@@ -272,7 +272,7 @@ fn test_update_multiple_candidates_without_email() -> anyhow::Result<()> {
     assert_eq!(c2.email, None);
 
     let updated_c1 = db.update_candidate_profile(
-        c1.id,
+        &c1.id,
         &UpdateCandidateProfile {
             first_name: "Alice".to_string(),
             last_name: "Updated".to_string(),
@@ -282,7 +282,7 @@ fn test_update_multiple_candidates_without_email() -> anyhow::Result<()> {
         },
     )?;
     let updated_c2 = db.update_candidate_profile(
-        c2.id,
+        &c2.id,
         &UpdateCandidateProfile {
             first_name: "Bob".to_string(),
             last_name: "Updated".to_string(),
@@ -331,7 +331,7 @@ fn test_pipeline_update_application_status_and_delete() -> Result<()> {
         save_as_client_default: None,
     })?;
 
-    let stages = db.list_stages_for_job(job.id)?;
+    let stages = db.list_stages_for_job(&job.id)?;
     let screening_stage = &stages[1];
 
     let candidate = db.create_candidate_profile(&NewCandidateProfile {
@@ -342,9 +342,9 @@ fn test_pipeline_update_application_status_and_delete() -> Result<()> {
     })?;
 
     let app = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job.id,
-        candidate_profile_id: candidate.id,
-        current_stage_id: Some(screening_stage.id),
+        job_id: job.id.clone(),
+        candidate_profile_id: candidate.id.clone(),
+        current_stage_id: Some(screening_stage.id.clone()),
         stage_position: Some(0),
         rating: None,
         status: Some("active".to_string()),
@@ -355,7 +355,7 @@ fn test_pipeline_update_application_status_and_delete() -> Result<()> {
     let req = localats_core::models::UpdateJobPipeline {
         stages: vec![
             localats_core::models::UpdatePipelineStageInput {
-                id: Some(applied_stage.id),
+                id: Some(applied_stage.id.clone()),
                 name: "Applied".to_string(),
                 stage_type: localats_core::models::StageType::default(),
             },
@@ -371,28 +371,28 @@ fn test_pipeline_update_application_status_and_delete() -> Result<()> {
             },
         ],
         delete_stage_migrations: vec![localats_core::models::StageDeleteMigration {
-            stage_id: screening_stage.id,
-            move_to_stage_id: Some(applied_stage.id),
+            stage_id: screening_stage.id.clone(),
+            move_to_stage_id: Some(applied_stage.id.clone()),
         }],
         save_as_client_default: false,
     };
-    let updated_stages = db.update_job_pipeline(job.id, &req)?;
+    let updated_stages = db.update_job_pipeline(&job.id, &req)?;
     assert!(!updated_stages.iter().any(|s| s.id == screening_stage.id));
     assert!(updated_stages.iter().any(|s| s.name == "Technical"));
     assert_eq!(updated_stages[0].name, "Applied");
 
-    let cards = db.list_board_cards_for_job(job.id)?;
+    let cards = db.list_board_cards_for_job(&job.id)?;
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].stage_id, updated_stages[0].id);
 
     // 2. Update application status
-    db.update_application_status(app.id, "rejected")?;
-    let submissions = db.list_submissions_for_candidate(candidate.id)?;
+    db.update_application_status(&app.id, "rejected")?;
+    let submissions = db.list_submissions_for_candidate(&candidate.id)?;
     assert_eq!(submissions[0].status, "rejected");
 
     // 3. Delete job application
-    db.delete_job_application(app.id)?;
-    let cards_after_delete = db.list_board_cards_for_job(job.id)?;
+    db.delete_job_application(&app.id)?;
+    let cards_after_delete = db.list_board_cards_for_job(&job.id)?;
     assert!(cards_after_delete.is_empty());
 
     Ok(())
@@ -404,17 +404,17 @@ fn test_tags_and_sources_crud_and_ats_delete_candidate_cleanup() -> Result<()> {
 
     // 1. Candidate sources CRUD
     let src = db.create_candidate_source("Referral Portal")?;
-    let updated_src = db.update_candidate_source(src.id, "Employee Referral")?;
+    let updated_src = db.update_candidate_source(&src.id, "Employee Referral")?;
     assert_eq!(updated_src.label, "Employee Referral");
-    db.delete_candidate_source(src.id)?;
+    db.delete_candidate_source(&src.id)?;
     let sources = db.list_candidate_sources()?;
     assert!(!sources.iter().any(|s| s.id == src.id));
 
     // 2. Tags CRUD
     let tag = db.create_tag("Rustlang")?;
-    let updated_tag = db.update_tag(tag.id, "Rust")?;
+    let updated_tag = db.update_tag(&tag.id, "Rust")?;
     assert_eq!(updated_tag.name, "Rust");
-    db.delete_tag(tag.id)?;
+    db.delete_tag(&tag.id)?;
     let tags = db.list_tags()?;
     assert!(!tags.iter().any(|t| t.id == tag.id));
 
@@ -432,18 +432,18 @@ fn test_tags_and_sources_crud_and_ats_delete_candidate_cleanup() -> Result<()> {
     assert!(temp_resume.exists());
 
     db.add_resume(
-        candidate.id,
+        &candidate.id,
         "kiran_cv.txt",
         &temp_resume.to_string_lossy(),
         Some(18),
         Some("Kiran Patel Resume"),
     )?;
 
-    localats_core::services::ats::delete_candidate(&db, candidate.id)
+    localats_core::services::ats::delete_candidate(&db, &candidate.id)
         .map_err(|e| anyhow::anyhow!(e))?;
 
     assert!(!temp_resume.exists(), "resume file should be deleted from disk");
-    assert!(db.get_candidate_profile(candidate.id)?.is_none());
+    assert!(db.get_candidate_profile(&candidate.id)?.is_none());
 
     Ok(())
 }

@@ -44,12 +44,14 @@ impl Database {
             .flatten()
         };
 
+        let job_id = super::new_uuid_v7();
         tx.execute(
             r#"
-            INSERT INTO jobs (client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            INSERT INTO jobs (id, client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             "#,
             params![
+                &job_id,
                 job.client_id,
                 job.title,
                 job.department,
@@ -70,8 +72,6 @@ impl Database {
                 params![effective_fee, job.client_id],
             )?;
         }
-
-        let job_id = tx.last_insert_rowid();
 
         // Determine middle stages: custom -> company default -> system default
         let middle_stages: Vec<PipelineStageTemplate> = if let Some(ref custom) = job.pipeline_stages {
@@ -100,25 +100,31 @@ impl Database {
 
         // Insert Applied (0), middle stages (1..=N), Hired (N+1), Rejected (N+2)
         tx.execute(
-            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-            params![job_id, "Applied", 0i32, "applied"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![super::new_uuid_v7(), &job_id, "Applied", 0i32, "applied"],
         )?;
 
         for (idx, stage) in middle_stages.iter().enumerate() {
             tx.execute(
-                "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-                params![job_id, stage.name, (idx + 1) as i32, stage.stage_type.to_string()],
+                "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    super::new_uuid_v7(),
+                    &job_id,
+                    stage.name,
+                    (idx + 1) as i32,
+                    stage.stage_type.to_string()
+                ],
             )?;
         }
 
         let end_pos = (middle_stages.len() + 1) as i32;
         tx.execute(
-            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-            params![job_id, "Hired", end_pos, "hired"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![super::new_uuid_v7(), &job_id, "Hired", end_pos, "hired"],
         )?;
         tx.execute(
-            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-            params![job_id, "Rejected", end_pos + 1, "rejected"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![super::new_uuid_v7(), &job_id, "Rejected", end_pos + 1, "rejected"],
         )?;
 
         if job.save_as_client_default == Some(true) {
@@ -129,7 +135,7 @@ impl Database {
             )?;
         }
 
-        let created = Self::get_job_conn(&tx, job_id)?
+        let created = Self::get_job_conn(&tx, &job_id)?
             .context("Newly created job not found")?;
         tx.commit()?;
         Ok(created)
@@ -156,14 +162,14 @@ impl Database {
         ]
     }
 
-    pub(super) fn get_job_conn(conn: &Connection, id: i64) -> Result<Option<Job>> {
+    pub(super) fn get_job_conn(conn: &Connection, id: &str) -> Result<Option<Job>> {
         let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
         let job = stmt.query_row(params![id], Self::map_job_row).optional()?;
         Ok(job)
     }
 
-    pub fn get_job(&self, id: i64) -> Result<Option<Job>> {
+    pub fn get_job(&self, id: &str) -> Result<Option<Job>> {
         let conn = self.read_conn();
         Self::get_job_conn(&conn, id)
     }
@@ -191,7 +197,7 @@ impl Database {
 
     fn query_jobs_by_status_clause(
         &self,
-        client_id: Option<i64>,
+        client_id: Option<&str>,
         status_clause: &str,
     ) -> Result<Vec<Job>> {
         let conn = self.read_conn();
@@ -220,15 +226,15 @@ impl Database {
         Ok(jobs)
     }
 
-    pub fn list_jobs(&self, client_id: Option<i64>) -> Result<Vec<Job>> {
+    pub fn list_jobs(&self, client_id: Option<&str>) -> Result<Vec<Job>> {
         self.query_jobs_by_status_clause(client_id, "status != 'archived'")
     }
 
-    pub fn list_archived_jobs(&self, client_id: Option<i64>) -> Result<Vec<Job>> {
+    pub fn list_archived_jobs(&self, client_id: Option<&str>) -> Result<Vec<Job>> {
         self.query_jobs_by_status_clause(client_id, "status = 'archived'")
     }
 
-    pub(super) fn update_job_conn(tx: &Connection, id: i64, patch: &UpdateJob) -> Result<Job> {
+    pub(super) fn update_job_conn(tx: &Connection, id: &str, patch: &UpdateJob) -> Result<Job> {
         let emp_type = patch.employment_type.as_ref().map(|e| e.to_string());
         let status = patch.status.as_ref().map(|s| s.to_string());
 
@@ -270,7 +276,7 @@ impl Database {
         }
 
         if patch.save_fee_as_client_default == Some(true) {
-            let cid: i64 = tx.query_row(
+            let cid: String = tx.query_row(
                 "SELECT client_id FROM jobs WHERE id = ?1",
                 params![id],
                 |row| row.get(0),
@@ -284,7 +290,7 @@ impl Database {
         Self::get_job_conn(tx, id)?.context("Updated job not found")
     }
 
-    pub fn update_job(&self, id: i64, patch: &UpdateJob) -> Result<Job> {
+    pub fn update_job(&self, id: &str, patch: &UpdateJob) -> Result<Job> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let updated = Self::update_job_conn(&tx, id, patch)?;
@@ -292,7 +298,7 @@ impl Database {
         Ok(updated)
     }
 
-    pub fn delete_job(&self, id: i64) -> Result<Vec<String>> {
+    pub fn delete_job(&self, id: &str) -> Result<Vec<String>> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let attachment_paths: Vec<String> = {
@@ -329,29 +335,29 @@ impl Database {
 
     pub fn add_job_attachment(
         &self,
-        job_id: i64,
+        job_id: &str,
         file_name: &str,
         file_path: &str,
         file_size: Option<i64>,
         mime_type: Option<&str>,
     ) -> Result<JobAttachment> {
+        let id = super::new_uuid_v7();
         let conn = self.write_conn();
         conn.execute(
             r#"
-            INSERT INTO job_attachments (job_id, file_name, file_path, file_size, mime_type)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, mime_type)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             "#,
-            params![job_id, file_name, file_path, file_size, mime_type],
+            params![&id, job_id, file_name, file_path, file_size, mime_type],
         )?;
 
-        let id = conn.last_insert_rowid();
         let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
-        let attachment = stmt.query_row(params![id], Self::map_job_attachment_row)?;
+        let attachment = stmt.query_row(params![&id], Self::map_job_attachment_row)?;
         Ok(attachment)
     }
 
-    pub fn list_job_attachments(&self, job_id: i64) -> Result<Vec<JobAttachment>> {
+    pub fn list_job_attachments(&self, job_id: &str) -> Result<Vec<JobAttachment>> {
         let conn = self.read_conn();
         let sql = format!(
             "SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE job_id = ?1 ORDER BY uploaded_at DESC, id DESC"
@@ -363,7 +369,7 @@ impl Database {
         Ok(attachments)
     }
 
-    pub fn get_job_attachment(&self, attachment_id: i64) -> Result<Option<JobAttachment>> {
+    pub fn get_job_attachment(&self, attachment_id: &str) -> Result<Option<JobAttachment>> {
         let conn = self.read_conn();
         let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
@@ -373,7 +379,7 @@ impl Database {
         Ok(attachment)
     }
 
-    pub fn delete_job_attachment(&self, attachment_id: i64) -> Result<String> {
+    pub fn delete_job_attachment(&self, attachment_id: &str) -> Result<String> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let file_path: String = tx
@@ -409,7 +415,7 @@ impl Database {
         })
     }
 
-    pub fn list_stages_for_job(&self, job_id: i64) -> Result<Vec<PipelineStage>> {
+    pub fn list_stages_for_job(&self, job_id: &str) -> Result<Vec<PipelineStage>> {
         let conn = self.read_conn();
         let sql = format!(
             "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC"
@@ -423,7 +429,10 @@ impl Database {
         Ok(stages)
     }
 
-    pub fn list_stages_for_jobs(&self, job_ids: &[i64]) -> Result<HashMap<i64, Vec<PipelineStage>>> {
+    pub fn list_stages_for_jobs(
+        &self,
+        job_ids: &[String],
+    ) -> Result<HashMap<String, Vec<PipelineStage>>> {
         if job_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -437,25 +446,25 @@ impl Database {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(params_from_iter(job_ids.iter().copied()), Self::map_pipeline_stage_row)?
+            .query_map(params_from_iter(job_ids.iter()), Self::map_pipeline_stage_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let mut grouped: HashMap<i64, Vec<PipelineStage>> = HashMap::new();
+        let mut grouped: HashMap<String, Vec<PipelineStage>> = HashMap::new();
         for stage in rows {
-            grouped.entry(stage.job_id).or_default().push(stage);
+            grouped.entry(stage.job_id.clone()).or_default().push(stage);
         }
         Ok(grouped)
     }
 
     pub fn update_job_pipeline(
         &self,
-        job_id: i64,
+        job_id: &str,
         req: &UpdateJobPipeline,
     ) -> Result<Vec<PipelineStage>> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        let client_id: i64 = tx
+        let client_id: String = tx
             .query_row(
                 "SELECT client_id FROM jobs WHERE id = ?1",
                 params![job_id],
@@ -464,7 +473,7 @@ impl Database {
             .context("Job not found")?;
 
         // Load existing stages for this job
-        let existing: Vec<(i64, String)> = {
+        let existing: Vec<(String, String)> = {
             let mut stmt = tx.prepare(
                 "SELECT id, stage_type FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC",
             )?;
@@ -477,17 +486,17 @@ impl Database {
         let applied_id = existing
             .iter()
             .find(|(_, t)| t == "applied")
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .context("Applied stage missing for job")?;
         let hired_id = existing
             .iter()
             .find(|(_, t)| t == "hired")
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .context("Hired stage missing for job")?;
         let rejected_id = existing
             .iter()
             .find(|(_, t)| t == "rejected")
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .context("Rejected stage missing for job")?;
 
         let middle_inputs: Vec<&UpdatePipelineStageInput> = req
@@ -501,36 +510,38 @@ impl Database {
             })
             .collect();
 
-        let existing_types: HashMap<i64, &str> = existing
+        let existing_types: HashMap<&str, &str> = existing
             .iter()
-            .map(|(id, t)| (*id, t.as_str()))
+            .map(|(id, t)| (id.as_str(), t.as_str()))
             .collect();
 
-        let kept_ids: std::collections::HashSet<i64> =
-            middle_inputs.iter().filter_map(|s| s.id).collect();
+        let kept_ids: std::collections::HashSet<&str> = middle_inputs
+            .iter()
+            .filter_map(|s| s.id.as_deref())
+            .collect();
 
-        let deleted_ids: std::collections::HashSet<i64> = existing
+        let deleted_ids: std::collections::HashSet<&str> = existing
             .iter()
             .filter(|(id, stage_type)| {
                 stage_type != "applied"
                     && stage_type != "hired"
                     && stage_type != "rejected"
-                    && !kept_ids.contains(id)
+                    && !kept_ids.contains(id.as_str())
             })
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.as_str())
             .collect();
 
         // Validate every migration target belongs to this job and is not being deleted
         for migration in &req.delete_stage_migrations {
-            if let Some(target_id) = migration.move_to_stage_id {
-                if !existing_types.contains_key(&target_id) {
+            if let Some(ref target_id) = migration.move_to_stage_id {
+                if !existing_types.contains_key(target_id.as_str()) {
                     anyhow::bail!(
                         "Invalid migration target stage {}: does not belong to job {}",
                         target_id,
                         job_id
                     );
                 }
-                if deleted_ids.contains(&target_id) {
+                if deleted_ids.contains(target_id.as_str()) {
                     anyhow::bail!(
                         "Invalid migration target stage {}: cannot migrate candidates to a deleted stage",
                         target_id
@@ -545,9 +556,9 @@ impl Database {
                 .delete_stage_migrations
                 .iter()
                 .find(|m| m.stage_id == *stage_id)
-                .and_then(|m| m.move_to_stage_id)
-                .unwrap_or(applied_id);
-            let target_stage_type = existing_types.get(&target_id).copied().unwrap_or("applied");
+                .and_then(|m| m.move_to_stage_id.as_deref())
+                .unwrap_or(applied_id.as_str());
+            let target_stage_type = existing_types.get(target_id).copied().unwrap_or("applied");
 
             if matches!(target_stage_type, "hired" | "rejected") {
                 tx.execute(
@@ -598,7 +609,7 @@ impl Database {
             } else {
                 trimmed.to_string()
             };
-            if let Some(id) = stage.id {
+            if let Some(ref id) = stage.id {
                 let affected = tx.execute(
                     "UPDATE pipeline_stages SET name = ?1, stage_type = ?2, position = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4 AND job_id = ?5",
                     params![name, stage.stage_type.to_string(), pos, id, job_id],
@@ -608,8 +619,8 @@ impl Database {
                 }
             } else {
                 tx.execute(
-                    "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-                    params![job_id, name, pos, stage.stage_type.to_string()],
+                    "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![super::new_uuid_v7(), job_id, name, pos, stage.stage_type.to_string()],
                 )?;
             }
         }

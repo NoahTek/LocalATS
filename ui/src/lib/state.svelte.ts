@@ -59,9 +59,9 @@ class AtsStoreState {
   currentTab = $state<AppTab>("overview");
   inspectorEntity = $state<InspectorEntity>("talent");
   inspectorTab = $state<InspectorTab>("summary");
-  pendingScrollToNoteId = $state<number | null>(null);
-  pendingFocusCandidateId = $state<number | null>(null);
-  pendingFocusStageId = $state<number | null>(null);
+  pendingScrollToNoteId = $state<string | null>(null);
+  pendingFocusCandidateId = $state<string | null>(null);
+  pendingFocusStageId = $state<string | null>(null);
   loading = $state(false);
   ingesting = $state(false);
   ingestingMessage = $state<string | null>(null);
@@ -75,30 +75,30 @@ class AtsStoreState {
   sources = $state<CandidateSource[]>([]);
   tags = $state<TagRecord[]>([]);
 
-  selectedClientId = $state<number | null>(null);
-  selectedJobId = $state<number | null>(null);
+  selectedClientId = $state<string | null>(null);
+  selectedJobId = $state<string | null>(null);
   pendingFocusNote = $state(false);
-  pendingEditPipelineJobId = $state<number | null>(null);
-  selectedCandidateId = $state<number | null>(null);
+  pendingEditPipelineJobId = $state<string | null>(null);
+  selectedCandidateId = $state<string | null>(null);
 
-  openTalentIds = $state<number[]>([]);
-  openJobIds = $state<number[]>([]);
-  openClientIds = $state<number[]>([]);
-  openEventIds = $state<number[]>([]);
+  openTalentIds = $state<string[]>([]);
+  openJobIds = $state<string[]>([]);
+  openClientIds = $state<string[]>([]);
+  openEventIds = $state<string[]>([]);
 
-  inspectedJobId = $state<number | null>(null);
-  inspectedClientId = $state<number | null>(null);
-  inspectedEventId = $state<number | null>(null);
+  inspectedJobId = $state<string | null>(null);
+  inspectedClientId = $state<string | null>(null);
+  inspectedEventId = $state<string | null>(null);
 
-  candidateDetailsCache = $state<Record<number, CandidateDetails>>({});
-  allJobsCache = $state<Record<number, Job>>({});
-  jobBoardsCache = $state<Record<number, JobBoardData>>({});
-  jobNotesCache = $state<Record<number, JobNote[]>>({});
-  jobAttachmentsCache = $state<Record<number, JobAttachment[]>>({});
-  clientJobsCache = $state<Record<number, Job[]>>({});
-  clientNotesCache = $state<Record<number, ClientNote[]>>({});
-  eventCache = $state<Record<number, CalendarEventItem>>({});
-  eventNotesCache = $state<Record<number, EventNote[]>>({});
+  candidateDetailsCache = $state<Record<string, CandidateDetails>>({});
+  allJobsCache = $state<Record<string, Job>>({});
+  jobBoardsCache = $state<Record<string, JobBoardData>>({});
+  jobNotesCache = $state<Record<string, JobNote[]>>({});
+  jobAttachmentsCache = $state<Record<string, JobAttachment[]>>({});
+  clientJobsCache = $state<Record<string, Job[]>>({});
+  clientNotesCache = $state<Record<string, ClientNote[]>>({});
+  eventCache = $state<Record<string, CalendarEventItem>>({});
+  eventNotesCache = $state<Record<string, EventNote[]>>({});
 
   get selectedDetails(): CandidateDetails | null {
     if (this.selectedCandidateId === null) return null;
@@ -140,7 +140,7 @@ class AtsStoreState {
   submitModal = $state<SubmitModalState | null>(null);
   candidateModal = $state<{ candidate?: CandidateProfile } | null>(null);
   clientModal = $state<{ client?: Client } | null>(null);
-  jobModal = $state<{ job?: Job; defaultClientId?: number } | null>(null);
+  jobModal = $state<{ job?: Job; defaultClientId?: string } | null>(null);
   reviewModal = $state<ReviewModalState | null>(null);
   pendingReview = $state<ReviewModalState | null>(null);
   calendarModal = $state<CalendarModalState | null>(null);
@@ -257,7 +257,7 @@ class AtsStoreState {
     }
   }
 
-  async refreshCachedCandidate(candidateId: number) {
+  async refreshCachedCandidate(candidateId: string) {
     if (!this.openTalentIds.includes(candidateId) && this.selectedCandidateId !== candidateId) {
       return;
     }
@@ -275,7 +275,7 @@ class AtsStoreState {
     }
   }
 
-  async refreshCachedJob(jobId: number) {
+  async refreshCachedJob(jobId: string) {
     if (!this.openJobIds.includes(jobId)) return;
     const reqId = nextRequestId(this, `job:${jobId}`);
     const [board, notes, attachments] = await Promise.all([
@@ -319,7 +319,7 @@ export function createAtsStore() {
     ...bindActions(getCtx, modalStore),
     ...bindActions(getCtx, calendarStore),
     selectCandidate(
-      candidateId: number,
+      candidateId: string,
       opts?: { focus?: boolean; expand?: boolean }
     ): Promise<void> {
       return tabStore.openCandidateTab(getCtx(), candidateId, { focus: true, ...opts });

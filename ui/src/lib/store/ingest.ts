@@ -107,7 +107,7 @@ export async function commitReviewedIngest(
   ctx: AtsStoreContext,
   items: CommitResumeItem[],
   source: string | null,
-  jobId: number | null
+  jobId: string | null
 ) {
   await withIngestProgress(
     ctx,

@@ -7,10 +7,10 @@ import {
   selectPreviewNotes,
 } from "../src/lib/calendar-utils.ts";
 
-function makeNote(id: number, content: string, pinned = false): EventNote {
+function makeNote(id: string, content: string, pinned = false): EventNote {
   return {
     id,
-    calendar_event_id: 1,
+    calendar_event_id: "1",
     content,
     pinned,
     created_at: `2026-12-10T10:0${id}:00.000Z`,
@@ -40,23 +40,23 @@ test("getMonthGridDays returns 28, 35, or 42 days matching Monday-start weeks", 
 test("selectPreviewNotes returns pinned notes plus latest unpinned without duplication", () => {
   // Ordered pinned DESC, created_at DESC, id DESC (matching backend)
   const notes = [
-    makeNote(5, "Pinned newest", true),
-    makeNote(2, "Pinned older", true),
-    makeNote(4, "Latest unpinned", false),
-    makeNote(3, "Older unpinned", false),
-    makeNote(1, "Oldest unpinned", false),
+    makeNote("5", "Pinned newest", true),
+    makeNote("2", "Pinned older", true),
+    makeNote("4", "Latest unpinned", false),
+    makeNote("3", "Older unpinned", false),
+    makeNote("1", "Oldest unpinned", false),
   ];
 
   const preview = selectPreviewNotes(notes);
   assert.deepEqual(
     preview.pinned.map((n) => n.id),
-    [5, 2]
+    ["5", "2"]
   );
-  assert.equal(preview.latest?.id, 4);
+  assert.equal(preview.latest?.id, "4");
   assert.equal(preview.hiddenCount, 2);
 
   // Only pinned notes
-  const onlyPinned = selectPreviewNotes([makeNote(1, "Only pin", true)]);
+  const onlyPinned = selectPreviewNotes([makeNote("1", "Only pin", true)]);
   assert.equal(onlyPinned.pinned.length, 1);
   assert.equal(onlyPinned.latest, null);
   assert.equal(onlyPinned.hiddenCount, 0);
@@ -69,9 +69,9 @@ test("selectPreviewNotes returns pinned notes plus latest unpinned without dupli
 });
 
 test("getEventNoteCount prefers live cache over event projection", () => {
-  assert.equal(getEventNoteCount({ id: 7, note_count: 3 }, {}), 3);
+  assert.equal(getEventNoteCount({ id: "7", note_count: 3 }, {}), 3);
   assert.equal(
-    getEventNoteCount({ id: 7, note_count: 3 }, { 7: [makeNote(1, "a")] }),
+    getEventNoteCount({ id: "7", note_count: 3 }, { "7": [makeNote("1", "a")] }),
     1
   );
 });

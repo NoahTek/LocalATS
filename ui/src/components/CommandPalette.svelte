@@ -17,9 +17,9 @@
   import { ats, type AppTab } from "../lib/state.svelte";
 
   type CommandItem =
-    | { kind: "candidate"; id: number; label: string; sub: string }
-    | { kind: "job"; id: number; label: string; sub: string }
-    | { kind: "client"; id: number; label: string; sub: string }
+    | { kind: "candidate"; id: string; label: string; sub: string }
+    | { kind: "job"; id: string; label: string; sub: string }
+    | { kind: "client"; id: string; label: string; sub: string }
     | { kind: "nav"; tab: AppTab; label: string; sub: string };
 
   let { open = $bindable(false) }: { open?: boolean } = $props();

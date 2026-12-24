@@ -74,7 +74,7 @@ mod tests {
         seed_sample_data_if_empty(&db).expect("seed");
 
         let candidates = db.list_candidate_profiles(None).unwrap();
-        let cand_id = candidates[0].id;
+        let cand_id = &candidates[0].id;
 
         assert!(ats::add_note(&db, cand_id, None, "   ", false).is_err());
         let note = ats::add_note(&db, cand_id, None, "  Strong fit  ", false).unwrap();
@@ -99,7 +99,7 @@ mod tests {
         // Update candidate profile and verify FTS reflects new skills/title
         let updated = ats::update_candidate(
             &db,
-            target.id,
+            &target.id,
             UpdateCandidateProfile {
                 first_name: target.first_name.clone(),
                 last_name: target.last_name.clone(),
@@ -120,25 +120,25 @@ mod tests {
         assert!(hits.iter().any(|c| c.id == target.id));
 
         // Note edit and delete
-        let note = ats::add_note(&db, target.id, None, "Initial note", false).unwrap();
-        let edited_note = ats::update_note(&db, note.id, "Edited note", None, false).unwrap();
+        let note = ats::add_note(&db, &target.id, None, "Initial note", false).unwrap();
+        let edited_note = ats::update_note(&db, &note.id, "Edited note", None, false).unwrap();
         assert_eq!(edited_note.content, "Edited note");
-        db.delete_note(note.id).unwrap();
-        let details = ats::get_candidate_details(&db, target.id).unwrap().unwrap();
+        db.delete_note(&note.id).unwrap();
+        let details = ats::get_candidate_details(&db, &target.id).unwrap().unwrap();
         assert!(!details.notes.iter().any(|n| n.id == note.id));
 
         // Rating and status on submission
         if let Some(sub) = details.submissions.first() {
-            db.update_application_rating(sub.application_id, Some(3)).unwrap();
-            db.update_application_status(sub.application_id, "rejected").unwrap();
-            let refreshed = ats::get_candidate_details(&db, target.id).unwrap().unwrap();
+            db.update_application_rating(&sub.application_id, Some(3)).unwrap();
+            db.update_application_status(&sub.application_id, "rejected").unwrap();
+            let refreshed = ats::get_candidate_details(&db, &target.id).unwrap().unwrap();
             assert_eq!(refreshed.submissions[0].rating, Some(3));
             assert_eq!(refreshed.submissions[0].status, "rejected");
         }
 
         // Delete candidate
-        ats::delete_candidate(&db, target.id).unwrap();
-        assert!(ats::get_candidate_details(&db, target.id).unwrap().is_none());
+        ats::delete_candidate(&db, &target.id).unwrap();
+        assert!(ats::get_candidate_details(&db, &target.id).unwrap().is_none());
     }
 
     #[test]
@@ -154,7 +154,7 @@ mod tests {
         // Blank client name rejected
         assert!(ats::update_client(
             &db,
-            client.id,
+            &client.id,
             UpdateClient {
                 name: "   ".to_string(),
                 website: None,
@@ -170,7 +170,7 @@ mod tests {
 
         let updated_client = ats::update_client(
             &db,
-            client.id,
+            &client.id,
             UpdateClient {
                 name: "  Renamed Client  ".to_string(),
                 website: Some("https://renamed.example.com".to_string()),
@@ -186,13 +186,13 @@ mod tests {
         assert_eq!(updated_client.name, "Renamed Client");
         assert_eq!(updated_client.fee_percentage, Some(22.5));
 
-        let jobs = db.list_jobs(Some(client.id)).unwrap();
+        let jobs = db.list_jobs(Some(&client.id)).unwrap();
         let job = &jobs[0];
 
         // Blank job title rejected
         assert!(ats::update_job(
             &db,
-            job.id,
+            &job.id,
             UpdateJob {
                 client_id: None,
                 title: "  ".to_string(),
@@ -212,9 +212,9 @@ mod tests {
 
         let updated_job = ats::update_job(
             &db,
-            job.id,
+            &job.id,
             UpdateJob {
-                client_id: Some(client.id),
+                client_id: Some(client.id.clone()),
                 title: "  Principal Engineer  ".to_string(),
                 department: Some("Platform".to_string()),
                 location: Some("Remote".to_string()),
@@ -236,14 +236,14 @@ mod tests {
 
         // Deleting a job removes it and its stages while keeping candidates
         let cand_count_before = db.list_candidate_profiles(None).unwrap().len();
-        ats::delete_job(&db, job.id).unwrap();
-        assert!(db.get_job(job.id).unwrap().is_none());
-        assert!(db.list_stages_for_job(job.id).unwrap().is_empty());
+        ats::delete_job(&db, &job.id).unwrap();
+        assert!(db.get_job(&job.id).unwrap().is_none());
+        assert!(db.list_stages_for_job(&job.id).unwrap().is_empty());
 
         // Deleting a client cascades remaining jobs while keeping candidates
-        ats::delete_client(&db, client.id).unwrap();
-        assert!(db.get_client(client.id).unwrap().is_none());
-        assert!(db.list_jobs(Some(client.id)).unwrap().is_empty());
+        ats::delete_client(&db, &client.id).unwrap();
+        assert!(db.get_client(&client.id).unwrap().is_none());
+        assert!(db.list_jobs(Some(&client.id)).unwrap().is_empty());
         assert_eq!(db.list_candidate_profiles(None).unwrap().len(), cand_count_before);
     }
 
@@ -253,35 +253,35 @@ mod tests {
         seed_sample_data_if_empty(&db).expect("seed");
 
         let client = db.list_clients().unwrap().into_iter().next().unwrap();
-        let job = db.list_jobs(Some(client.id)).unwrap().into_iter().next().unwrap();
+        let job = db.list_jobs(Some(&client.id)).unwrap().into_iter().next().unwrap();
 
-        assert!(ats::add_client_note(&db, client.id, "   ", false).is_err());
-        let c_note = ats::add_client_note(&db, client.id, "  Fee agreed at 18%  ", false).unwrap();
+        assert!(ats::add_client_note(&db, &client.id, "   ", false).is_err());
+        let c_note = ats::add_client_note(&db, &client.id, "  Fee agreed at 18%  ", false).unwrap();
         assert_eq!(c_note.content, "Fee agreed at 18%");
-        let c_edited = ats::update_client_note(&db, c_note.id, "Fee updated to 20%", true).unwrap();
+        let c_edited = ats::update_client_note(&db, &c_note.id, "Fee updated to 20%", true).unwrap();
         assert_eq!(c_edited.content, "Fee updated to 20%");
         assert!(c_edited.pinned);
-        assert_eq!(db.list_client_notes(client.id).unwrap().len(), 1);
+        assert_eq!(db.list_client_notes(&client.id).unwrap().len(), 1);
 
-        assert!(ats::add_job_note(&db, job.id, "   ", false).is_err());
-        let j_note = ats::add_job_note(&db, job.id, "  Prioritize Rust + SQLite  ", false).unwrap();
+        assert!(ats::add_job_note(&db, &job.id, "   ", false).is_err());
+        let j_note = ats::add_job_note(&db, &job.id, "  Prioritize Rust + SQLite  ", false).unwrap();
         assert_eq!(j_note.content, "Prioritize Rust + SQLite");
-        let j_edited = ats::update_job_note(&db, j_note.id, "Prioritize distributed systems", true).unwrap();
+        let j_edited = ats::update_job_note(&db, &j_note.id, "Prioritize distributed systems", true).unwrap();
         assert_eq!(j_edited.content, "Prioritize distributed systems");
         assert!(j_edited.pinned);
-        assert_eq!(db.list_job_notes(job.id).unwrap().len(), 1);
+        assert_eq!(db.list_job_notes(&job.id).unwrap().len(), 1);
 
-        db.delete_job_note(j_note.id).unwrap();
-        assert!(db.list_job_notes(job.id).unwrap().is_empty());
+        db.delete_job_note(&j_note.id).unwrap();
+        assert!(db.list_job_notes(&job.id).unwrap().is_empty());
 
-        let j_note_2 = ats::add_job_note(&db, job.id, "Cascade check", false).unwrap();
-        assert_eq!(db.list_job_notes(job.id).unwrap().len(), 1);
-        ats::delete_job(&db, job.id).unwrap();
-        assert!(db.list_job_notes(job.id).unwrap().is_empty());
-        assert!(db.delete_job_note(j_note_2.id).is_err());
+        let j_note_2 = ats::add_job_note(&db, &job.id, "Cascade check", false).unwrap();
+        assert_eq!(db.list_job_notes(&job.id).unwrap().len(), 1);
+        ats::delete_job(&db, &job.id).unwrap();
+        assert!(db.list_job_notes(&job.id).unwrap().is_empty());
+        assert!(db.delete_job_note(&j_note_2.id).is_err());
 
-        ats::delete_client(&db, client.id).unwrap();
-        assert!(db.list_client_notes(client.id).unwrap().is_empty());
+        ats::delete_client(&db, &client.id).unwrap();
+        assert!(db.list_client_notes(&client.id).unwrap().is_empty());
     }
 
     #[test]
@@ -293,18 +293,23 @@ mod tests {
         assert!(candidates.len() >= 2);
         let (cand_id, details) = candidates
             .iter()
-            .filter_map(|c| ats::get_candidate_details(&db, c.id).ok().flatten().map(|d| (c.id, d)))
+            .filter_map(|c| {
+                ats::get_candidate_details(&db, &c.id)
+                    .ok()
+                    .flatten()
+                    .map(|d| (c.id.clone(), d))
+            })
             .find(|(_, d)| !d.resumes.is_empty())
             .expect("expected at least one seeded candidate with a resume");
-        let other_cand_id = candidates.iter().find(|c| c.id != cand_id).unwrap().id;
-        let resume_id = details.resumes[0].id;
+        let other_cand_id = &candidates.iter().find(|c| c.id != cand_id).unwrap().id;
+        let resume_id = &details.resumes[0].id;
 
         // Verify ownership check passes for matching candidate and updates raw_text + parse_method
-        assert!(details.resumes.iter().any(|r| r.id == resume_id));
+        assert!(details.resumes.iter().any(|r| &r.id == resume_id));
         db.update_resume_raw_text(resume_id, "Manually edited text", "manual")
             .unwrap();
-        let updated = ats::get_candidate_details(&db, cand_id).unwrap().unwrap();
-        let updated_resume = updated.resumes.iter().find(|r| r.id == resume_id).unwrap();
+        let updated = ats::get_candidate_details(&db, &cand_id).unwrap().unwrap();
+        let updated_resume = updated.resumes.iter().find(|r| &r.id == resume_id).unwrap();
         assert_eq!(
             updated_resume.raw_text.as_deref(),
             Some("Manually edited text")
@@ -315,7 +320,7 @@ mod tests {
         let other_details = ats::get_candidate_details(&db, other_cand_id)
             .unwrap()
             .unwrap();
-        assert!(!other_details.resumes.iter().any(|r| r.id == resume_id));
+        assert!(!other_details.resumes.iter().any(|r| &r.id == resume_id));
     }
 
     #[test]

@@ -88,13 +88,13 @@ fn map_event_note_row(row: &Row<'_>) -> rusqlite::Result<EventNote> {
 }
 
 impl Database {
-    fn get_calendar_event_conn(conn: &Connection, id: i64) -> Result<CalendarEventItem> {
+    fn get_calendar_event_conn(conn: &Connection, id: &str) -> Result<CalendarEventItem> {
         let sql = format!("{SELECT_CALENDAR_EVENT_SQL} WHERE e.id = ?1");
         conn.query_row(&sql, params![id], map_calendar_event_row)
             .with_context(|| format!("Calendar event {} not found", id))
     }
 
-    pub fn get_calendar_event(&self, id: i64) -> Result<CalendarEventItem> {
+    pub fn get_calendar_event(&self, id: &str) -> Result<CalendarEventItem> {
         let conn = self.read_conn();
         Self::get_calendar_event_conn(&conn, id)
     }
@@ -124,16 +124,16 @@ impl Database {
             values.push(Value::Text(status.as_str().to_string()));
             conditions.push(format!("e.status = ?{}", values.len()));
         }
-        if let Some(candidate_id) = filter.candidate_profile_id {
-            values.push(Value::Integer(candidate_id));
+        if let Some(ref candidate_id) = filter.candidate_profile_id {
+            values.push(Value::Text(candidate_id.clone()));
             conditions.push(format!("e.candidate_profile_id = ?{}", values.len()));
         }
-        if let Some(job_id) = filter.job_id {
-            values.push(Value::Integer(job_id));
+        if let Some(ref job_id) = filter.job_id {
+            values.push(Value::Text(job_id.clone()));
             conditions.push(format!("e.job_id = ?{}", values.len()));
         }
-        if let Some(client_id) = filter.client_id {
-            values.push(Value::Integer(client_id));
+        if let Some(ref client_id) = filter.client_id {
+            values.push(Value::Text(client_id.clone()));
             conditions.push(format!("e.client_id = ?{}", values.len()));
         }
 
@@ -188,17 +188,19 @@ impl Database {
         let location = clean_opt_text(input.location.clone());
         let description = clean_opt_text(input.description.clone());
 
-        let id = {
+        let id = super::new_uuid_v7();
+        {
             let conn = self.write_conn();
             conn.execute(
                 r#"
                 INSERT INTO calendar_events (
-                    title, event_type, status, starts_at, ends_at, all_day,
+                    id, title, event_type, status, starts_at, ends_at, all_day,
                     location, description, candidate_profile_id, job_id, job_application_id, client_id
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                 "#,
                 params![
+                    &id,
                     title,
                     input.event_type.as_str(),
                     status.as_str(),
@@ -213,15 +215,14 @@ impl Database {
                     input.client_id,
                 ],
             )?;
-            conn.last_insert_rowid()
-        };
+        }
 
-        self.get_calendar_event(id)
+        self.get_calendar_event(&id)
     }
 
     pub fn update_calendar_event(
         &self,
-        id: i64,
+        id: &str,
         patch: &UpdateCalendarEvent,
     ) -> Result<CalendarEventItem> {
         let mut conn = self.write_conn();
@@ -291,20 +292,20 @@ impl Database {
             Some(v) => clean_opt_text(v.clone()),
             None => existing.description,
         };
-        let candidate_profile_id = match patch.candidate_profile_id {
-            Some(v) => v,
+        let candidate_profile_id = match &patch.candidate_profile_id {
+            Some(v) => v.clone(),
             None => existing.candidate_profile_id,
         };
-        let job_id = match patch.job_id {
-            Some(v) => v,
+        let job_id = match &patch.job_id {
+            Some(v) => v.clone(),
             None => existing.job_id,
         };
-        let job_application_id = match patch.job_application_id {
-            Some(v) => v,
+        let job_application_id = match &patch.job_application_id {
+            Some(v) => v.clone(),
             None => existing.job_application_id,
         };
-        let client_id = match patch.client_id {
-            Some(v) => v,
+        let client_id = match &patch.client_id {
+            Some(v) => v.clone(),
             None => existing.client_id,
         };
 
@@ -351,7 +352,7 @@ impl Database {
         Ok(updated)
     }
 
-    pub fn delete_calendar_event(&self, id: i64) -> Result<()> {
+    pub fn delete_calendar_event(&self, id: &str) -> Result<()> {
         let conn = self.write_conn();
         let affected = conn.execute("DELETE FROM calendar_events WHERE id = ?1", params![id])?;
         if affected == 0 {
@@ -360,7 +361,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn list_event_notes(&self, calendar_event_id: i64) -> Result<Vec<EventNote>> {
+    pub fn list_event_notes(&self, calendar_event_id: &str) -> Result<Vec<EventNote>> {
         let conn = self.read_conn();
         let sql = format!(
             "SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE calendar_event_id = ?1 ORDER BY pinned DESC, created_at DESC, id DESC"
@@ -374,30 +375,30 @@ impl Database {
         Ok(out)
     }
 
-    pub fn add_event_note(&self, calendar_event_id: i64, content: &str, pinned: bool) -> Result<EventNote> {
+    pub fn add_event_note(&self, calendar_event_id: &str, content: &str, pinned: bool) -> Result<EventNote> {
         let trimmed = content.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Note content cannot be empty");
         }
+        let id = super::new_uuid_v7();
         let conn = self.write_conn();
         conn.execute(
-            "INSERT INTO event_notes (calendar_event_id, content, pinned) VALUES (?1, ?2, ?3)",
-            params![calendar_event_id, trimmed, pinned as i64],
+            "INSERT INTO event_notes (id, calendar_event_id, content, pinned) VALUES (?1, ?2, ?3, ?4)",
+            params![&id, calendar_event_id, trimmed, pinned as i64],
         )?;
-        let id = conn.last_insert_rowid();
         let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1");
-        let note = conn.query_row(&sql, params![id], map_event_note_row)?;
+        let note = conn.query_row(&sql, params![&id], map_event_note_row)?;
         Ok(note)
     }
 
-    pub fn update_event_note(&self, note_id: i64, content: &str, pinned: bool) -> Result<EventNote> {
+    pub fn update_event_note(&self, note_id: &str, content: &str, pinned: bool) -> Result<EventNote> {
         let trimmed = content.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Note content cannot be empty");
         }
         let conn = self.write_conn();
         let affected = conn.execute(
-            "UPDATE event_notes SET content = ?1, pinned = ?2 WHERE id = ?3",
+            "UPDATE event_notes SET content = ?1, pinned = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
             params![trimmed, pinned as i64, note_id],
         )?;
         if affected == 0 {
@@ -408,7 +409,7 @@ impl Database {
         Ok(note)
     }
 
-    pub fn delete_event_note(&self, note_id: i64) -> Result<()> {
+    pub fn delete_event_note(&self, note_id: &str) -> Result<()> {
         let conn = self.write_conn();
         let affected = conn.execute("DELETE FROM event_notes WHERE id = ?1", params![note_id])?;
         if affected == 0 {
@@ -462,7 +463,7 @@ mod tests {
 
         let updated = db
             .update_calendar_event(
-                created.id,
+                &created.id,
                 &UpdateCalendarEvent {
                     status: Some(CalendarEventStatus::Completed),
                     location: Some(None),
@@ -473,7 +474,7 @@ mod tests {
         assert_eq!(updated.status, CalendarEventStatus::Completed);
         assert_eq!(updated.location, None);
 
-        db.delete_calendar_event(created.id).expect("delete event");
+        db.delete_calendar_event(&created.id).expect("delete event");
         let after_delete = db
             .list_calendar_events(&CalendarEventFilter::default())
             .expect("list after delete");
@@ -527,7 +528,7 @@ mod tests {
         // Setting starts_at promotes unscheduled -> scheduled automatically.
         let scheduled = db
             .update_calendar_event(
-                created.id,
+                &created.id,
                 &UpdateCalendarEvent {
                     starts_at: Some(Some(now + Duration::hours(4))),
                     ends_at: Some(Some(now + Duration::hours(5))),
@@ -541,7 +542,7 @@ mod tests {
         // Clearing starts_at returns scheduled -> unscheduled and clears ends_at.
         let reverted = db
             .update_calendar_event(
-                created.id,
+                &created.id,
                 &UpdateCalendarEvent {
                     starts_at: Some(None),
                     ..Default::default()

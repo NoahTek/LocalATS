@@ -4,7 +4,7 @@
   import type { StageType } from "../lib/api";
 
   export interface EditableStage {
-    id?: number | null;
+    id?: string | null;
     name: string;
     stage_type: StageType;
     candidateCount?: number;

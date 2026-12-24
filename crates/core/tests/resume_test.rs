@@ -49,12 +49,12 @@ fn test_real_pdf_ingestion_and_fts_search() {
     let db = Database::open_in_memory().expect("In-memory DB should initialize");
     let (profile, resume) = ingest_resume_file(&db, &sample_pdf_path).expect("Ingestion should succeed");
 
-    assert!(profile.id > 0);
+    assert!(uuid::Uuid::parse_str(&profile.id).is_ok());
     assert_eq!(resume.candidate_profile_id, profile.id);
     assert!(resume.raw_text.is_some());
 
     // 3. Verify resumes list query
-    let resumes = db.list_resumes_for_candidate(profile.id).expect("Should list resumes");
+    let resumes = db.list_resumes_for_candidate(&profile.id).expect("Should list resumes");
     assert_eq!(resumes.len(), 1);
     assert_eq!(resumes[0].id, resume.id);
 
@@ -351,7 +351,7 @@ fn test_skill_aliases_and_retag_all_candidates() {
         .expect("create manual profile");
 
     db.add_resume(
-        profile.id,
+        &profile.id,
         "asha.pdf",
         "/tmp/asha.pdf",
         Some(100),
@@ -369,7 +369,7 @@ fn test_skill_aliases_and_retag_all_candidates() {
     assert_eq!(updated_count, 2);
 
     let refreshed = db
-        .get_candidate_profile(profile.id)
+        .get_candidate_profile(&profile.id)
         .expect("get profile")
         .expect("profile exists");
     assert_eq!(refreshed.current_title.as_deref(), Some("Accountant"));
@@ -384,19 +384,19 @@ fn test_skill_aliases_and_retag_all_candidates() {
 
     // Deleting the resume should also remove its raw_text from FTS5 search
     let resumes = db
-        .list_resumes_for_candidate(profile.id)
+        .list_resumes_for_candidate(&profile.id)
         .expect("list resumes");
     assert_eq!(resumes.len(), 1);
     let hits_before = db.search_candidates_fts("Tally", 10).expect("fts before");
     assert!(hits_before.iter().any(|c| c.id == profile.id));
 
-    db.delete_candidate_resume(resumes[0].id)
+    db.delete_candidate_resume(&resumes[0].id)
         .expect("delete resume");
     let hits_after = db.search_candidates_fts("Tally", 10).expect("fts after");
     assert!(!hits_after.iter().any(|c| c.id == profile.id));
 
     let refreshed_manual = db
-        .get_candidate_profile(manual_only.id)
+        .get_candidate_profile(&manual_only.id)
         .expect("get manual profile")
         .expect("manual profile exists");
     assert_eq!(refreshed_manual.tags.as_deref(), Some("PostgreSQL"));

@@ -21,8 +21,8 @@ export interface ReviewModalState {
 }
 
 export interface SubmitModalState {
-  candidateId: number;
-  candidateIds?: number[];
+  candidateId: string;
+  candidateIds?: string[];
   candidateName: string;
 }
 
@@ -30,10 +30,10 @@ export interface CalendarModalState {
   event?: CalendarEventItem;
   defaultStartsAt?: string;
   defaultEventType?: CalendarEventType;
-  candidateProfileId?: number | null;
+  candidateProfileId?: string | null;
   candidateName?: string | null;
-  jobId?: number | null;
-  clientId?: number | null;
+  jobId?: string | null;
+  clientId?: string | null;
 }
 
 export interface NoticeState {
@@ -52,16 +52,16 @@ export function isSupportedResumeName(name: string): boolean {
   );
 }
 
-export function omitKey<T>(record: Record<number, T>, id: number): Record<number, T> {
+export function omitKey<T>(record: Record<string, T>, id: string): Record<string, T> {
   const { [id]: _, ...rest } = record;
   return rest;
 }
 
 export function removeTabId(
-  ids: number[],
-  targetId: number,
-  activeId: number | null
-): { nextIds: number[]; nextActive: number | null } {
+  ids: string[],
+  targetId: string,
+  activeId: string | null
+): { nextIds: string[]; nextActive: string | null } {
   const idx = ids.indexOf(targetId);
   if (idx === -1) {
     return { nextIds: ids, nextActive: activeId };

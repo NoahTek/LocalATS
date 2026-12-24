@@ -8,7 +8,7 @@
     x: number;
     y: number;
     kind: "client" | "job";
-    id: number;
+    id: string;
   } | null>(null);
 
   const selectedClient = $derived(

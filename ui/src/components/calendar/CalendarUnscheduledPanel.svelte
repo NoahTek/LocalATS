@@ -15,8 +15,8 @@
 
   interface Props {
     events: CalendarEventItem[];
-    draggedEventId: number | null;
-    onDragStart: (id: number) => void;
+    draggedEventId: string | null;
+    onDragStart: (id: string) => void;
     onDragEnd: () => void;
     onContextMenu: (e: MouseEvent, ev: CalendarEventItem) => void;
   }

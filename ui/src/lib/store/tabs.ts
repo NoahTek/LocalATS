@@ -37,7 +37,7 @@ function applyInspectorOpen(
 function prepareInspectorTab(
   ctx: AtsStoreContext,
   entity: "talent" | "job" | "client",
-  _id: number,
+  _id: string,
   opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
 ) {
   if (opts?.focusNote) {
@@ -49,7 +49,7 @@ function prepareInspectorTab(
 
 export async function openCandidateTab(
   ctx: AtsStoreContext,
-  candidateId: number,
+  candidateId: string,
   opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
 ) {
   if (!ctx.openTalentIds.includes(candidateId)) {
@@ -70,7 +70,7 @@ export async function openCandidateTab(
   });
 }
 
-export function closeCandidateTab(ctx: AtsStoreContext, candidateId: number) {
+export function closeCandidateTab(ctx: AtsStoreContext, candidateId: string) {
   const { nextIds, nextActive } = removeTabId(
     ctx.openTalentIds,
     candidateId,
@@ -84,7 +84,7 @@ export function closeCandidateTab(ctx: AtsStoreContext, candidateId: number) {
 
 export async function openJobTab(
   ctx: AtsStoreContext,
-  jobId: number,
+  jobId: string,
   opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
 ) {
   if (!ctx.openJobIds.includes(jobId)) {
@@ -118,7 +118,7 @@ export async function openJobTab(
   });
 }
 
-export function closeJobTab(ctx: AtsStoreContext, jobId: number) {
+export function closeJobTab(ctx: AtsStoreContext, jobId: string) {
   const { nextIds, nextActive } = removeTabId(ctx.openJobIds, jobId, ctx.inspectedJobId);
   ctx.openJobIds = nextIds;
   ctx.inspectedJobId = nextActive;
@@ -130,7 +130,7 @@ export function closeJobTab(ctx: AtsStoreContext, jobId: number) {
 
 export async function openClientTab(
   ctx: AtsStoreContext,
-  clientId: number,
+  clientId: string,
   opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
 ) {
   if (!ctx.openClientIds.includes(clientId)) {
@@ -149,7 +149,7 @@ export async function openClientTab(
   });
 }
 
-export function closeClientTab(ctx: AtsStoreContext, clientId: number) {
+export function closeClientTab(ctx: AtsStoreContext, clientId: string) {
   const { nextIds, nextActive } = removeTabId(
     ctx.openClientIds,
     clientId,
@@ -211,7 +211,7 @@ export function openEventTab(
   });
 }
 
-export function closeEventTab(ctx: AtsStoreContext, eventId: number) {
+export function closeEventTab(ctx: AtsStoreContext, eventId: string) {
   const { nextIds, nextActive } = removeTabId(
     ctx.openEventIds,
     eventId,

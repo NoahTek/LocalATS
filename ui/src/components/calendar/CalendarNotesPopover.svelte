@@ -82,7 +82,7 @@
     };
   });
 
-  function openInInspector(noteId: number | null) {
+  function openInInspector(noteId: string | null) {
     ats.pendingScrollToNoteId = noteId;
     ats.openEventTab(event, { focus: true });
     onClose();

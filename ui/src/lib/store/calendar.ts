@@ -1,7 +1,7 @@
 import { api } from "../api";
 import type { AtsStoreContext } from "./context";
 
-export async function loadEventNotes(ctx: AtsStoreContext, eventId: number) {
+export async function loadEventNotes(ctx: AtsStoreContext, eventId: string) {
   await ctx.runAction("Failed to load event notes", async () => {
     const notes = await api.listEventNotes(eventId);
     ctx.eventNotesCache = { ...ctx.eventNotesCache, [eventId]: notes };
@@ -10,7 +10,7 @@ export async function loadEventNotes(ctx: AtsStoreContext, eventId: number) {
 
 export async function addEventNote(
   ctx: AtsStoreContext,
-  eventId: number,
+  eventId: string,
   content: string,
   pinned = false
 ) {
@@ -29,8 +29,8 @@ export async function addEventNote(
 
 export async function updateEventNote(
   ctx: AtsStoreContext,
-  eventId: number,
-  noteId: number,
+  eventId: string,
+  noteId: string,
   content: string,
   pinned = false
 ) {
@@ -49,8 +49,8 @@ export async function updateEventNote(
 
 export async function deleteEventNote(
   ctx: AtsStoreContext,
-  eventId: number,
-  noteId: number
+  eventId: string,
+  noteId: string
 ) {
   await ctx.runAction(
     "Failed to delete event note",

@@ -10,10 +10,10 @@ const CANDIDATE_RESUME_COLS: &str =
     "id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, uploaded_at";
 
 impl Database {
-    pub fn delete_candidate_resume(&self, id: i64) -> Result<String> {
+    pub fn delete_candidate_resume(&self, id: &str) -> Result<String> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
-        let (candidate_profile_id, file_path): (i64, String) = tx
+        let (candidate_profile_id, file_path): (String, String) = tx
             .query_row(
                 "SELECT candidate_profile_id, file_path FROM candidate_resumes WHERE id = ?1",
                 params![id],
@@ -22,41 +22,41 @@ impl Database {
             .map_err(|_| anyhow::anyhow!("Candidate resume {} not found", id))?;
 
         tx.execute("DELETE FROM candidate_resumes WHERE id = ?1", params![id])?;
-        Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;
+        Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(file_path)
     }
 
     pub fn add_resume(
         &self,
-        candidate_profile_id: i64,
+        candidate_profile_id: &str,
         file_name: &str,
         file_path: &str,
         file_size: Option<i64>,
         raw_text: Option<&str>,
     ) -> Result<CandidateResume> {
+        let id = crate::db::new_uuid_v7();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         tx.execute(
             r#"
-            INSERT INTO candidate_resumes (candidate_profile_id, file_name, file_path, file_size, raw_text)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, file_size, raw_text)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             "#,
-            params![candidate_profile_id, file_name, file_path, file_size, raw_text],
+            params![&id, candidate_profile_id, file_name, file_path, file_size, raw_text],
         )?;
 
-        let id = tx.last_insert_rowid();
         Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;
         let resume = {
             let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1");
             let mut stmt = tx.prepare(&sql)?;
-            stmt.query_row(params![id], map_candidate_resume_row)?
+            stmt.query_row(params![&id], map_candidate_resume_row)?
         };
         tx.commit()?;
         Ok(resume)
     }
 
-    pub fn list_resumes_for_candidate(&self, candidate_profile_id: i64) -> Result<Vec<CandidateResume>> {
+    pub fn list_resumes_for_candidate(&self, candidate_profile_id: &str) -> Result<Vec<CandidateResume>> {
         let conn = self.read_conn();
         let sql = format!(
             "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 ORDER BY uploaded_at DESC, id DESC"
@@ -71,7 +71,7 @@ impl Database {
         Ok(list)
     }
 
-    pub fn get_latest_resume_for_candidate(&self, candidate_profile_id: i64) -> Result<Option<CandidateResume>> {
+    pub fn get_latest_resume_for_candidate(&self, candidate_profile_id: &str) -> Result<Option<CandidateResume>> {
         let conn = self.read_conn();
         let sql = format!(
             "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 ORDER BY uploaded_at DESC, id DESC LIMIT 1"
@@ -84,7 +84,7 @@ impl Database {
         Ok(resume)
     }
 
-    pub fn get_resume_by_id(&self, resume_id: i64) -> Result<Option<CandidateResume>> {
+    pub fn get_resume_by_id(&self, resume_id: &str) -> Result<Option<CandidateResume>> {
         let conn = self.read_conn();
         let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;

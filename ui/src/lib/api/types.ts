@@ -10,7 +10,7 @@ export type StageType =
   | "rejected";
 
 export interface Client {
-  id: number;
+  id: string;
   name: string;
   website: string | null;
   contact_name: string | null;
@@ -39,8 +39,8 @@ export interface UpdateClient extends NewClient {
 }
 
 export interface Job {
-  id: number;
-  client_id: number;
+  id: string;
+  client_id: string;
   title: string;
   department: string | null;
   location: string | null;
@@ -56,7 +56,7 @@ export interface Job {
 }
 
 export interface NewJob {
-  client_id: number;
+  client_id: string;
   title: string;
   department?: string | null;
   location?: string | null;
@@ -73,7 +73,7 @@ export interface NewJob {
 }
 
 export interface UpdateJob {
-  client_id?: number | null;
+  client_id?: string | null;
   title: string;
   department?: string | null;
   location?: string | null;
@@ -88,8 +88,8 @@ export interface UpdateJob {
 }
 
 export interface PipelineStage {
-  id: number;
-  job_id: number;
+  id: string;
+  job_id: string;
   name: string;
   position: number;
   stage_type: StageType;
@@ -103,14 +103,14 @@ export interface PipelineStageTemplate {
 }
 
 export interface UpdatePipelineStageInput {
-  id?: number | null;
+  id?: string | null;
   name: string;
   stage_type: StageType;
 }
 
 export interface StageDeleteMigration {
-  stage_id: number;
-  move_to_stage_id?: number | null;
+  stage_id: string;
+  move_to_stage_id?: string | null;
 }
 
 export interface UpdateJobPipeline {
@@ -144,7 +144,7 @@ export interface AuditFlag {
 }
 
 export interface CandidateProfile {
-  id: number;
+  id: string;
   first_name: string;
   last_name: string;
   email: string | null;
@@ -174,7 +174,7 @@ export interface CandidatePoolEntry extends CandidateProfile {
 }
 
 export interface CandidateSource {
-  id: number;
+  id: string;
   key: string;
   label: string;
   is_default: boolean;
@@ -182,7 +182,7 @@ export interface CandidateSource {
 }
 
 export interface TagRecord {
-  id: number;
+  id: string;
   name: string;
   candidate_count: number;
   created_at: string;
@@ -214,8 +214,8 @@ export interface UpdateCandidateProfile extends NewCandidateProfile {
 }
 
 export interface CandidateBoardCard {
-  application_id: number;
-  candidate_profile_id: number;
+  application_id: string;
+  candidate_profile_id: string;
   full_name: string;
   email: string | null;
   phone: string | null;
@@ -223,7 +223,7 @@ export interface CandidateBoardCard {
   current_title: string | null;
   tags: string | null;
   rating: number | null;
-  stage_id: number;
+  stage_id: string;
   stage_position: number;
   applied_at: string;
   days_in_stage: number;
@@ -231,12 +231,12 @@ export interface CandidateBoardCard {
 }
 
 export interface SubmissionDetail {
-  application_id: number;
-  job_id: number;
+  application_id: string;
+  job_id: string;
   job_title: string;
-  client_id: number;
+  client_id: string;
   client_name: string;
-  stage_id: number | null;
+  stage_id: string | null;
   stage_name: string | null;
   stage_type: string | null;
   status: string;
@@ -245,33 +245,33 @@ export interface SubmissionDetail {
 }
 
 export interface CandidateNote {
-  id: number;
-  candidate_profile_id: number;
-  job_application_id: number | null;
+  id: string;
+  candidate_profile_id: string;
+  job_application_id: string | null;
   content: string;
   pinned: boolean;
   created_at: string;
 }
 
 export interface ClientNote {
-  id: number;
-  client_id: number;
+  id: string;
+  client_id: string;
   content: string;
   pinned: boolean;
   created_at: string;
 }
 
 export interface JobNote {
-  id: number;
-  job_id: number;
+  id: string;
+  job_id: string;
   content: string;
   pinned: boolean;
   created_at: string;
 }
 
 export interface JobAttachment {
-  id: number;
-  job_id: number;
+  id: string;
+  job_id: string;
   file_name: string;
   file_path: string;
   file_size: number | null;
@@ -280,8 +280,8 @@ export interface JobAttachment {
 }
 
 export interface CandidateResume {
-  id: number;
-  candidate_profile_id: number;
+  id: string;
+  candidate_profile_id: string;
   file_name: string;
   file_path: string;
   file_size: number | null;
@@ -291,10 +291,10 @@ export interface CandidateResume {
 }
 
 export interface JobApplication {
-  id: number;
-  job_id: number;
-  candidate_profile_id: number;
-  current_stage_id: number | null;
+  id: string;
+  job_id: string;
+  candidate_profile_id: string;
+  current_stage_id: string | null;
   stage_position: number;
   rating: number | null;
   status: string;
@@ -303,9 +303,9 @@ export interface JobApplication {
 }
 
 export interface NewJobApplication {
-  job_id: number;
-  candidate_profile_id: number;
-  current_stage_id?: number | null;
+  job_id: string;
+  candidate_profile_id: string;
+  current_stage_id?: string | null;
   stage_position?: number | null;
   rating?: number | null;
   status?: string | null;
@@ -318,7 +318,7 @@ export interface JobBoardData {
 
 export interface OverviewData {
   jobs: Job[];
-  boards: Record<number, JobBoardData>;
+  boards: Record<string, JobBoardData>;
 }
 
 export interface CandidateDetails {
@@ -358,7 +358,7 @@ export interface ResumePreviewItem {
   raw_text_len: number;
   parse_method: string;
   status: "ready" | "duplicate" | "missing_email" | "error";
-  duplicate_candidate_id: number | null;
+  duplicate_candidate_id: string | null;
   error_message: string | null;
 }
 
@@ -419,7 +419,7 @@ export type CalendarEventType = "interview" | "follow_up" | "deadline" | "other"
 export type CalendarEventStatus = "unscheduled" | "scheduled" | "completed" | "cancelled";
 
 export interface CalendarEventItem {
-  id: number;
+  id: string;
   title: string;
   event_type: CalendarEventType;
   status: CalendarEventStatus;
@@ -428,12 +428,12 @@ export interface CalendarEventItem {
   all_day: boolean;
   location: string | null;
   description: string | null;
-  candidate_profile_id: number | null;
+  candidate_profile_id: string | null;
   candidate_name: string | null;
-  job_id: number | null;
+  job_id: string | null;
   job_title: string | null;
-  job_application_id: number | null;
-  client_id: number | null;
+  job_application_id: string | null;
+  client_id: string | null;
   client_name: string | null;
   note_count: number;
   created_at: string;
@@ -449,10 +449,10 @@ export interface NewCalendarEvent {
   all_day?: boolean;
   location?: string | null;
   description?: string | null;
-  candidate_profile_id?: number | null;
-  job_id?: number | null;
-  job_application_id?: number | null;
-  client_id?: number | null;
+  candidate_profile_id?: string | null;
+  job_id?: string | null;
+  job_application_id?: string | null;
+  client_id?: string | null;
 }
 
 export interface UpdateCalendarEvent {
@@ -464,10 +464,10 @@ export interface UpdateCalendarEvent {
   all_day?: boolean;
   location?: string | null;
   description?: string | null;
-  candidate_profile_id?: number | null;
-  job_id?: number | null;
-  job_application_id?: number | null;
-  client_id?: number | null;
+  candidate_profile_id?: string | null;
+  job_id?: string | null;
+  job_application_id?: string | null;
+  client_id?: string | null;
 }
 
 export interface CalendarEventFilter {
@@ -475,14 +475,14 @@ export interface CalendarEventFilter {
   end?: string;
   event_type?: CalendarEventType;
   status?: CalendarEventStatus;
-  candidate_profile_id?: number;
-  job_id?: number;
-  client_id?: number;
+  candidate_profile_id?: string;
+  job_id?: string;
+  client_id?: string;
 }
 
 export interface EventNote {
-  id: number;
-  calendar_event_id: number;
+  id: string;
+  calendar_event_id: string;
   content: string;
   pinned: boolean;
   created_at: string;

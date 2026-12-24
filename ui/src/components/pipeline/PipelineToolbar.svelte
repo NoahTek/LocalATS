@@ -37,8 +37,8 @@
       ariaLabel="Client"
       class="w-44"
       searchable={ats.clients.length > 6}
-      value={ats.selectedClientId === null ? "" : String(ats.selectedClientId)}
-      onchange={(val) => void ats.selectClient(val === "" ? null : Number(val))}
+      value={ats.selectedClientId === null ? "" : ats.selectedClientId}
+      onchange={(val) => void ats.selectClient(val === "" ? null : val)}
       options={[
         { value: "", label: "All Clients" },
         ...ats.clients.map((client) => ({ value: String(client.id), label: client.name })),
@@ -49,9 +49,9 @@
       ariaLabel="Job"
       class="w-56"
       searchable={ats.jobs.length > 6}
-      value={ats.selectedJobId === null ? "" : String(ats.selectedJobId)}
+      value={ats.selectedJobId === null ? "" : ats.selectedJobId}
       onchange={(val) => {
-        if (val) void ats.selectJob(Number(val));
+        if (val) void ats.selectJob(val);
       }}
       options={ats.jobs.length === 0
         ? [{ value: "", label: "No Active Jobs" }]

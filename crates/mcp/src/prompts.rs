@@ -137,33 +137,41 @@ fn parse_i64_value(val: &Value, key: &str) -> Result<i64, McpAppError> {
     }
 }
 
-fn arg_required_i64(args: &JsonObject, key: &str) -> Result<i64, McpAppError> {
+fn arg_required_id(args: &JsonObject, key: &str) -> Result<String, McpAppError> {
     let val = args
         .get(key)
         .filter(|v| !v.is_null())
         .ok_or_else(|| McpAppError::validation(format!("Missing required argument '{key}'.")))?;
-    let id = parse_i64_value(val, key)?;
-    if id <= 0 {
-        return Err(McpAppError::validation(format!(
-            "Argument '{key}' must be a positive integer (got {id})."
-        )));
-    }
-    Ok(id)
-}
-
-fn arg_optional_i64(args: &JsonObject, key: &str) -> Result<Option<i64>, McpAppError> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
-        Some(val) => {
-            let id = parse_i64_value(val, key)?;
-            if id <= 0 {
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
                 return Err(McpAppError::validation(format!(
-                    "Argument '{key}' must be a positive integer (got {id})."
+                    "Argument '{key}' must be a non-empty UUID string."
                 )));
             }
-            Ok(Some(id))
+            Ok(trimmed.to_string())
         }
+        _ => Err(McpAppError::validation(format!(
+            "Argument '{key}' must be a UUID string."
+        ))),
+    }
+}
+
+fn arg_optional_id(args: &JsonObject, key: &str) -> Result<Option<String>, McpAppError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        _ => Err(McpAppError::validation(format!(
+            "Argument '{key}' must be a UUID string."
+        ))),
     }
 }
 
@@ -331,23 +339,23 @@ async fn prompt_screen_candidates(
     state: &McpState,
     args: &JsonObject,
 ) -> Result<GetPromptResult, McpAppError> {
-    let job_id = arg_required_i64(args, "job_id")?;
+    let job_id = arg_required_id(args, "job_id")?;
     let search_query = arg_optional_string(args, "search_query")?;
     let limit = arg_optional_usize_bounded(args, "limit", DEFAULT_SEARCH_LIMIT, 1, MAX_SEARCH_LIMIT)?;
     let search_query_for_db = search_query.clone();
 
     let ctx = state
         .run_blocking(move |db| {
-            let job = ats::get_job(&db, job_id)?;
-            let client = ats::get_client(&db, job.client_id)?;
-            let notes = ats::list_job_notes(&db, job_id)?;
-            let board = ats::get_job_board(&db, job_id)?;
+            let job = ats::get_job(&db, &job_id)?;
+            let client = ats::get_client(&db, &job.client_id)?;
+            let notes = ats::list_job_notes(&db, &job_id)?;
+            let board = ats::get_job_board(&db, &job_id)?;
 
             let pool_matches = if let Some(ref query) = search_query_for_db {
-                let submitted_ids: HashSet<i64> = board
+                let submitted_ids: HashSet<String> = board
                     .cards
                     .iter()
-                    .map(|c| c.candidate_profile_id)
+                    .map(|c| c.candidate_profile_id.clone())
                     .collect();
                 let fetch_limit = limit.saturating_add(submitted_ids.len());
                 let (entries, _) = ats::query_talent_pool_paged(
@@ -385,9 +393,9 @@ async fn prompt_screen_candidates(
     );
     format_job_section(&mut text, &ctx.job, Some(&ctx.client), &ctx.notes);
 
-    let mut cards_by_stage: HashMap<i64, Vec<&CandidateBoardCard>> = HashMap::new();
+    let mut cards_by_stage: HashMap<String, Vec<&CandidateBoardCard>> = HashMap::new();
     for card in &ctx.cards {
-        cards_by_stage.entry(card.stage_id).or_default().push(card);
+        cards_by_stage.entry(card.stage_id.clone()).or_default().push(card);
     }
 
     let _ = writeln!(
@@ -495,18 +503,18 @@ async fn prompt_interview_prep(
     state: &McpState,
     args: &JsonObject,
 ) -> Result<GetPromptResult, McpAppError> {
-    let candidate_id = arg_required_i64(args, "candidate_id")?;
-    let job_id_arg = arg_optional_i64(args, "job_id")?;
-    let event_id_arg = arg_optional_i64(args, "event_id")?;
+    let candidate_id = arg_required_id(args, "candidate_id")?;
+    let job_id_arg = arg_optional_id(args, "job_id")?;
+    let event_id_arg = arg_optional_id(args, "event_id")?;
 
     let ctx = state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, candidate_id)?
+            let details = ats::get_candidate_details(&db, &candidate_id)?
                 .ok_or_else(|| {
                     McpAppError::not_found(format!("Candidate {candidate_id} not found"))
                 })?;
 
-            let latest_resume = match ats::get_latest_resume_for_candidate(&db, candidate_id) {
+            let latest_resume = match ats::get_latest_resume_for_candidate(&db, &candidate_id) {
                 Ok(resume) => {
                     let raw = resume.raw_text.unwrap_or_default();
                     let total_chars = raw.chars().count();
@@ -525,21 +533,21 @@ async fn prompt_interview_prep(
             let resolved_job_id = match job_id_arg {
                 Some(jid) => Some(jid),
                 None => {
-                    let active_subs: Vec<i64> = details
+                    let active_subs: Vec<String> = details
                         .submissions
                         .iter()
                         .filter(|s| s.status.eq_ignore_ascii_case("active"))
-                        .map(|s| s.job_id)
+                        .map(|s| s.job_id.clone())
                         .collect();
                     if active_subs.len() == 1 {
-                        Some(active_subs[0])
+                        Some(active_subs[0].clone())
                     } else {
                         None
                     }
                 }
             };
 
-            let target_job = if let Some(jid) = resolved_job_id {
+            let target_job = if let Some(ref jid) = resolved_job_id {
                 let job = ats::get_job(&db, jid)?;
                 let notes = ats::list_job_notes(&db, jid)?;
                 Some((job, notes))
@@ -550,7 +558,7 @@ async fn prompt_interview_prep(
             let candidate_events = ats::list_calendar_events(
                 &db,
                 &CalendarEventFilter {
-                    candidate_profile_id: Some(candidate_id),
+                    candidate_profile_id: Some(candidate_id.clone()),
                     ..Default::default()
                 },
             )?;
@@ -562,17 +570,17 @@ async fn prompt_interview_prep(
                     .find(|e| e.id == eid)
                     .cloned()
                     .map(Ok)
-                    .unwrap_or_else(|| ats::get_calendar_event(&db, eid))?;
-                let notes = ats::list_event_notes(&db, eid)?;
-                seen_event_ids.insert(ev.id);
+                    .unwrap_or_else(|| ats::get_calendar_event(&db, &eid))?;
+                let notes = ats::list_event_notes(&db, &eid)?;
+                seen_event_ids.insert(ev.id.clone());
                 events.push((ev, notes));
             }
             for ev in candidate_events {
                 if events.len() >= MAX_EVENTS_WITH_NOTES {
                     break;
                 }
-                if seen_event_ids.insert(ev.id) {
-                    let notes = ats::list_event_notes(&db, ev.id)?;
+                if seen_event_ids.insert(ev.id.clone()) {
+                    let notes = ats::list_event_notes(&db, &ev.id)?;
                     events.push((ev, notes));
                 }
             }
@@ -726,7 +734,7 @@ async fn prompt_interview_prep(
 struct PipelineDigestContext {
     client: Option<Client>,
     jobs: Vec<Job>,
-    boards: HashMap<i64, ats::JobBoardData>,
+    boards: HashMap<String, ats::JobBoardData>,
     upcoming_events: Vec<CalendarEventItem>,
     days_lookahead: usize,
 }
@@ -735,7 +743,7 @@ async fn prompt_pipeline_digest(
     state: &McpState,
     args: &JsonObject,
 ) -> Result<GetPromptResult, McpAppError> {
-    let client_id = arg_optional_i64(args, "client_id")?;
+    let client_id = arg_optional_id(args, "client_id")?;
     let days_lookahead = arg_optional_usize_bounded(
         args,
         "days_lookahead",
@@ -746,7 +754,7 @@ async fn prompt_pipeline_digest(
 
     let ctx = state
         .run_blocking(move |db| {
-            let client = if let Some(cid) = client_id {
+            let client = if let Some(ref cid) = client_id {
                 Some(ats::get_client(&db, cid)?)
             } else {
                 None
@@ -756,7 +764,7 @@ async fn prompt_pipeline_digest(
             let jobs: Vec<Job> = overview
                 .jobs
                 .into_iter()
-                .filter(|j| client_id.is_none_or(|cid| j.client_id == cid))
+                .filter(|j| client_id.as_deref().is_none_or(|cid| j.client_id == cid))
                 .collect();
 
             let now = Utc::now();
@@ -807,9 +815,9 @@ async fn prompt_pipeline_digest(
             job.title, job.id, job.client_id, job.status
         );
         if let Some(board) = ctx.boards.get(&job.id) {
-            let mut by_stage: HashMap<i64, Vec<&CandidateBoardCard>> = HashMap::new();
+            let mut by_stage: HashMap<String, Vec<&CandidateBoardCard>> = HashMap::new();
             for card in &board.cards {
-                by_stage.entry(card.stage_id).or_default().push(card);
+                by_stage.entry(card.stage_id.clone()).or_default().push(card);
             }
             let _ = writeln!(text, "- **Total Active Cards:** {}", board.cards.len());
             for stage in &board.stages {
@@ -908,27 +916,32 @@ async fn prompt_client_shortlist(
     state: &McpState,
     args: &JsonObject,
 ) -> Result<GetPromptResult, McpAppError> {
-    let job_id = arg_required_i64(args, "job_id")?;
+    let job_id = arg_required_id(args, "job_id")?;
     let stage_types = parse_stage_types_csv(arg_optional_string(args, "stage_types")?)?;
-    let min_rating = match arg_optional_i64(args, "min_rating")? {
-        None => None,
-        Some(r) if (1..=5).contains(&r) => Some(r as i32),
-        Some(r) => {
-            return Err(McpAppError::validation(format!(
-                "Argument 'min_rating' must be between 1 and 5 (got {r})."
-            )));
+    let min_rating = match args.get("min_rating") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(val) => {
+            let r = parse_i64_value(val, "min_rating")?;
+            if (1..=5).contains(&r) {
+                Some(r as i32)
+            } else {
+                return Err(McpAppError::validation(format!(
+                    "Argument 'min_rating' must be between 1 and 5 (got {r})."
+                )));
+            }
         }
     };
 
     let stage_types_for_db = stage_types.clone();
     let ctx = state
         .run_blocking(move |db| {
-            let job = ats::get_job(&db, job_id)?;
-            let client = ats::get_client(&db, job.client_id)?;
-            let board = ats::get_job_board(&db, job_id)?;
+            let job = ats::get_job(&db, &job_id)?;
+            let client = ats::get_client(&db, &job.client_id)?;
+            let board = ats::get_job_board(&db, &job_id)?;
 
-            let stage_map: HashMap<i64, PipelineStage> =
-                board.stages.into_iter().map(|s| (s.id, s)).collect();
+            let stage_map: HashMap<String, PipelineStage> =
+                board.stages.into_iter().map(|s| (s.id.clone(), s)).collect();
 
             let mut candidates = Vec::new();
             for card in board.cards {
@@ -944,7 +957,7 @@ async fn prompt_client_shortlist(
                     }
                 }
                 if let Some(profile) = db
-                    .get_candidate_profile(card.candidate_profile_id)
+                    .get_candidate_profile(&card.candidate_profile_id)
                     .map_err(ats::map_db_err)?
                 {
                     candidates.push(ShortlistCandidate {

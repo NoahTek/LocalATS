@@ -142,10 +142,9 @@
       candidateSubmissions = [];
       return;
     }
-    const cid = Number(candidateId);
     let cancelled = false;
     void api
-      .getCandidateDetails(cid)
+      .getCandidateDetails(candidateId)
       .then((details) => {
         if (!cancelled) {
           candidateSubmissions = details?.submissions ?? [];
@@ -175,8 +174,7 @@
       list = list.filter((j) => submittedJobIds.has(j.id));
     }
     if (clientId) {
-      const cid = Number(clientId);
-      list = list.filter((j) => j.client_id === cid);
+      list = list.filter((j) => j.client_id === clientId);
     }
     return list;
   });
@@ -203,8 +201,8 @@
   function handleJobChange(nextJobId: string) {
     jobId = nextJobId;
     if (nextJobId && !clientId) {
-      const found = allJobs.find((j) => j.id === Number(nextJobId));
-      if (found) clientId = String(found.client_id);
+      const found = allJobs.find((j) => j.id === nextJobId);
+      if (found) clientId = found.client_id;
     }
   }
 
@@ -265,9 +263,9 @@
         all_day: isUnscheduled ? false : allDay,
         location: location.trim() || null,
         description: description.trim() || null,
-        candidate_profile_id: candidateId ? Number(candidateId) : null,
-        job_id: jobId ? Number(jobId) : null,
-        client_id: clientId ? Number(clientId) : null,
+        candidate_profile_id: candidateId || null,
+        job_id: jobId || null,
+        client_id: clientId || null,
       };
 
       if (editingEvent) {

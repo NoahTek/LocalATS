@@ -4,7 +4,7 @@
   import { ats } from "../lib/state.svelte";
 
   interface Props {
-    candidateId: number;
+    candidateId: string;
     resume: CandidateResume;
     onCancel: () => void;
     onSaved: () => void;

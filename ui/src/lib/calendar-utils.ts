@@ -68,7 +68,7 @@ export function getMonthGridDays(anchor: Date): Date[] {
 
 export function getEventNoteCount(
   ev: Pick<CalendarEventItem, "id" | "note_count">,
-  cache: Record<number, EventNote[]>
+  cache: Record<string, EventNote[]>
 ): number {
   return ev.id in cache ? cache[ev.id].length : (ev.note_count ?? 0);
 }

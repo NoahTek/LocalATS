@@ -21,7 +21,7 @@
 
   let { agendaGroups, showNotes = false, onContextMenu }: Props = $props();
 
-  let expandedNoteIds = $state<Record<number, boolean>>({});
+  let expandedNoteIds = $state<Record<string, boolean>>({});
 
   $effect(() => {
     if (!showNotes) return;

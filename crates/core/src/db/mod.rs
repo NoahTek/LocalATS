@@ -2,6 +2,7 @@ mod calendar;
 mod candidates;
 mod clients;
 mod jobs;
+mod migrate_v5;
 mod notes;
 mod tags_sources;
 
@@ -23,7 +24,97 @@ use crate::services::skills::{
 };
 
 pub const DEFAULT_SCHEMA: &str = include_str!("schema.sql");
-const CURRENT_SCHEMA_VERSION: i64 = 4;
+const CURRENT_SCHEMA_VERSION: i64 = 5;
+
+/// Generate a time-ordered UUIDv7 string for synced entity primary keys.
+pub fn new_uuid_v7() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+// ============================================================================
+// Schema v5 Design & v4 -> v5 Migration Contract (for Sub-Phase 1B)
+// ============================================================================
+//
+// NOTE: Sub-phase 1A defines the target v5 schema in `schema.sql` and provides
+// `new_uuid_v7()`. `CURRENT_SCHEMA_VERSION` remains 4 until sub-phase 1B
+// migrates all Rust models/queries from `i64` IDs to UUIDv7 `String` IDs and
+// wires up the v4 -> v5 migration below.
+//
+// 1. Primary Keys & Foreign Keys
+//    - All synced entity tables use `TEXT PRIMARY KEY` (UUIDv7 strings).
+//    - `candidate_tags` keeps its composite PK `(candidate_profile_id, tag_id)`
+//      as `(TEXT, TEXT)`.
+//    - `app_settings` keeps its device-local `(key TEXT PRIMARY KEY, value TEXT NOT NULL)`.
+//    - `skill_aliases` keeps its natural `surface_form TEXT PRIMARY KEY` and gains
+//      sync metadata columns (`updated_at`, `deleted_at`, `sync_seq`).
+//    - The 5 built-in `candidate_sources` rows use deterministic RFC 9562 UUIDv7
+//      IDs (`00000000-0000-7000-8000-000000000001..05`) so fresh installs agree
+//      on IDs across devices without conflicting on `UNIQUE(key)`.
+//
+// 2. Transactional v4 -> v5 Migration Strategy (to implement in 1B)
+//    - Run `PRAGMA foreign_keys = OFF;` OUTSIDE the transaction (same pattern
+//      as `ensure_calendar_events_nullable_starts_at`).
+//    - Inside a single transaction:
+//      a. Rename existing v4 tables to `<table>_v4_legacy` (drop legacy triggers
+//         and `candidate_search_fts` first, then recreate v5 tables from
+//         `DEFAULT_SCHEMA` split at `-- [INDEXES]`).
+//      b. Build per-table `HashMap<i64, String>` maps (`old_id -> new_uuid_v7()`)
+//         and copy rows in topological FK order:
+//           - Tier 0 (roots): `clients`, `candidate_sources` (reuse the 5
+//             deterministic UUIDv7 IDs for built-in keys; generate UUIDv7 for
+//             custom keys), `tags`, `skill_aliases`, `app_settings` (unchanged).
+//           - Tier 1: `jobs` (`client_id`), `candidate_profiles` (`source_id`),
+//             `client_notes` (`client_id`).
+//           - Tier 2: `pipeline_stages` (`job_id`), `job_notes` (`job_id`),
+//             `job_attachments` (`job_id`), `candidate_resumes`
+//             (`candidate_profile_id`), `candidate_tags`
+//             (`candidate_profile_id`, `tag_id`).
+//           - Tier 3: `job_applications` (`job_id`, `candidate_profile_id`,
+//             `current_stage_id`).
+//           - Tier 4: `candidate_notes` (`candidate_profile_id`,
+//             `job_application_id`), `calendar_events` (`candidate_profile_id`,
+//             `job_id`, `job_application_id`, `client_id`).
+//           - Tier 5: `event_notes` (`calendar_event_id`).
+//      c. Backfill sync metadata for migrated rows:
+//           - `updated_at = COALESCE(existing_updated_at, created_at / uploaded_at / applied_at, CURRENT_TIMESTAMP)`
+//           - `deleted_at = NULL`, `sync_seq = 0`.
+//      d. Backfill file storage metadata for `candidate_resumes` & `job_attachments`:
+//           - `sha256 = NULL` (compute in a follow-up hash backfill pass),
+//             `has_local = 1`, `has_remote = 0`, `pending_upload = 0`,
+//             `remote_verified_at = NULL`.
+//      e. Drop all `<table>_v4_legacy` tables, apply indexes via
+//         `ensure_schema_indexes`, and rebuild `candidate_search_fts` keyed by
+//         the new `TEXT` `candidate_profile_id` values via `sync_candidate_fts_conn`.
+//      f. Bump `PRAGMA user_version = 5;` and commit.
+//    - Re-enable `PRAGMA foreign_keys = ON;` and verify `PRAGMA foreign_key_check`.
+//
+// 3. LWW Sync & Soft-Delete Tombstone Contract
+//    - `updated_at`: UTC timestamp governing last-write-wins merge order
+//      (break ties deterministically, e.g., by `id` / server arrival).
+//    - `sync_seq`: server-assigned strictly monotonic cursor (`0` = unsynced
+//      local mutation). Delta pulls query `WHERE sync_seq > ? ORDER BY sync_seq ASC`.
+//    - `deleted_at`: nullable tombstone timestamp. Normal deletes set
+//      `deleted_at` + bump `updated_at` (never hard-delete synced rows); for
+//      `candidate_profiles`, soft-delete must also delete the corresponding row
+//      from `candidate_search_fts` (since `trg_candidate_profiles_delete` only
+//      fires on hard DELETE).
+//    - Uniqueness note for 1B: `pipeline_stages(job_id, position)`,
+//      `job_applications(job_id, candidate_profile_id)`, `candidate_sources(key)`,
+//      and `tags(name)` retain inline `UNIQUE` constraints in 1A to avoid
+//      breaking existing `INSERT OR IGNORE` / `ON CONFLICT` clauses. 1B should
+//      either resurrect matching tombstoned rows or migrate those constraints to
+//      partial unique indexes (`WHERE deleted_at IS NULL`). `idx_candidate_profiles_email_lower`
+//      already filters `WHERE email IS NOT NULL AND deleted_at IS NULL`.
+//
+// 4. File Storage Metadata Contract (`candidate_resumes`, `job_attachments`)
+//    - `sha256`: lowercase hex SHA-256 digest of file contents (content-addressed
+//      dedup & integrity verification).
+//    - `has_local`: `1` when the blob exists locally at `file_path`, `0` otherwise.
+//    - `has_remote`: `1` when confirmed uploaded to remote object storage, `0` otherwise.
+//    - `pending_upload`: `1` when queued for upload; reset to `0` once upload
+//      completes and `has_remote = 1`.
+//    - `remote_verified_at`: UTC timestamp of the last verified remote presence/checksum
+//      check (`NULL` if never verified).
 
 const INDEX_MIGRATIONS: &[(&str, &[&str], &str)] = &[
     (
@@ -112,7 +203,7 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("candidate_resumes", "parse_method", "TEXT NOT NULL DEFAULT 'digital'"),
     ("clients", "default_pipeline_stages", "TEXT"),
     ("jobs", "fee_percentage", "REAL"),
-    ("candidate_profiles", "source_id", "INTEGER REFERENCES candidate_sources(id)"),
+    ("candidate_profiles", "source_id", "TEXT REFERENCES candidate_sources(id)"),
     ("candidate_profiles", "location", "TEXT"),
     ("candidate_profiles", "highest_education", "TEXT"),
     ("candidate_profiles", "educations_json", "TEXT"),
@@ -269,12 +360,12 @@ impl Database {
     }
 
     fn backfill_candidate_fts_and_tags(tx: &Connection) -> Result<()> {
-        let ids: Vec<i64> = {
+        let ids: Vec<String> = {
             let mut stmt = tx.prepare("SELECT id FROM candidate_profiles")?;
-            let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for cid in ids {
+        for cid in &ids {
             Self::sync_candidate_fts_conn(tx, cid)?;
             Self::sync_candidate_tags_from_profile_conn(tx, cid)?;
         }
@@ -282,6 +373,10 @@ impl Database {
     }
 
     fn ensure_schema_indexes(tx: &Connection) -> Result<()> {
+        if let Some((_tables_sql, indexes_sql)) = DEFAULT_SCHEMA.split_once("-- [INDEXES]") {
+            tx.execute_batch(indexes_sql)
+                .context("Failed to execute schema indexes")?;
+        }
         let mut table_cols: HashMap<&'static str, HashSet<String>> = HashMap::new();
         for &(table, required_cols, sql) in INDEX_MIGRATIONS {
             let cols = match table_cols.entry(table) {
@@ -299,6 +394,7 @@ impl Database {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn ensure_calendar_events_nullable_starts_at(conn: &mut Connection) -> Result<()> {
         let mut starts_at_notnull = false;
         {
@@ -404,13 +500,18 @@ impl Database {
         conn.execute("PRAGMA foreign_keys = ON", [])?;
         conn.execute("PRAGMA synchronous = NORMAL", [])?;
 
+        let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if user_version < CURRENT_SCHEMA_VERSION && migrate_v5::needs_v5_migration(&conn)? {
+            migrate_v5::migrate_to_v5(&mut conn)?;
+            return Ok(());
+        }
+
         let (tables_sql, _indexes_sql) = DEFAULT_SCHEMA
             .split_once("-- [INDEXES]")
             .unwrap_or((DEFAULT_SCHEMA, ""));
         conn.execute_batch(tables_sql)
             .context("Failed to execute initial database schema")?;
 
-        let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if user_version < CURRENT_SCHEMA_VERSION {
             let tx = conn
                 .transaction()
@@ -442,13 +543,13 @@ impl Database {
                 .context("Failed to update PRAGMA user_version")?;
             tx.commit()
                 .context("Failed to commit schema migration transaction")?;
-
-            Self::ensure_calendar_events_nullable_starts_at(&mut conn)?;
+        } else {
+            Self::ensure_schema_indexes(&conn)?;
         }
         Ok(())
     }
 
-    fn sync_candidate_fts_conn(conn: &Connection, candidate_profile_id: i64) -> Result<()> {
+    fn sync_candidate_fts_conn(conn: &Connection, candidate_profile_id: &str) -> Result<()> {
         type FtsProfileRow = (String, String, Option<String>, Option<String>, Option<String>);
         let row: Option<FtsProfileRow> = conn
             .query_row(
@@ -533,22 +634,22 @@ impl Database {
     /// Update extracted raw_text and parse_method for a stored resume and sync FTS5.
     pub fn update_resume_raw_text(
         &self,
-        resume_id: i64,
+        resume_id: &str,
         raw_text: &str,
         parse_method: &str,
     ) -> Result<()> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
-        let candidate_profile_id: i64 = tx.query_row(
+        let candidate_profile_id: String = tx.query_row(
             "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1",
             params![resume_id],
             |row| row.get(0),
         )?;
         tx.execute(
-            "UPDATE candidate_resumes SET raw_text = ?1, parse_method = ?2 WHERE id = ?3",
+            "UPDATE candidate_resumes SET raw_text = ?1, parse_method = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
             params![raw_text, parse_method, resume_id],
         )?;
-        Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;
+        Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -556,7 +657,7 @@ impl Database {
     /// Update stored file metadata, extracted raw_text, and parse_method for a resume and sync FTS5.
     pub fn update_resume_file_and_text(
         &self,
-        resume_id: i64,
+        resume_id: &str,
         file_name: &str,
         file_path: &str,
         file_size: Option<i64>,
@@ -565,26 +666,26 @@ impl Database {
     ) -> Result<()> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
-        let candidate_profile_id: i64 = tx.query_row(
+        let candidate_profile_id: String = tx.query_row(
             "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1",
             params![resume_id],
             |row| row.get(0),
         )?;
         tx.execute(
-            "UPDATE candidate_resumes SET file_name = ?1, file_path = ?2, file_size = ?3, raw_text = ?4, parse_method = ?5 WHERE id = ?6",
+            "UPDATE candidate_resumes SET file_name = ?1, file_path = ?2, file_size = ?3, raw_text = ?4, parse_method = ?5, updated_at = CURRENT_TIMESTAMP WHERE id = ?6",
             params![file_name, file_path, file_size, raw_text, parse_method, resume_id],
         )?;
-        Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;
+        Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(())
     }
 
     /// Update parse_method for a stored resume.
-    pub fn update_resume_parse_method(&self, resume_id: i64, parse_method: &str) -> Result<()> {
+    pub fn update_resume_parse_method(&self, resume_id: &str, parse_method: &str) -> Result<()> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         tx.execute(
-            "UPDATE candidate_resumes SET parse_method = ?1 WHERE id = ?2",
+            "UPDATE candidate_resumes SET parse_method = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![parse_method, resume_id],
         )?;
         tx.commit()?;
@@ -604,7 +705,7 @@ impl Database {
         file_size: Option<i64>,
         raw_text: Option<&str>,
         parse_method: Option<&str>,
-        job_id: Option<i64>,
+        job_id: Option<&str>,
     ) -> Result<(CandidateProfile, CandidateResume, bool)> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
@@ -617,10 +718,10 @@ impl Database {
             .unwrap_or("direct")
             .to_string();
         tx.execute(
-            "INSERT OR IGNORE INTO candidate_sources (key, label, is_default) VALUES (?1, ?2, 0)",
-            params![source, source],
+            "INSERT OR IGNORE INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
+            params![new_uuid_v7(), source, source],
         )?;
-        let source_id: i64 = tx.query_row(
+        let source_id: String = tx.query_row(
             "SELECT id FROM candidate_sources WHERE key = ?1",
             params![source],
             |row| row.get(0),
@@ -632,12 +733,14 @@ impl Database {
             .filter(|e| !e.is_empty())
             .map(str::to_lowercase);
 
+        let candidate_id = new_uuid_v7();
         tx.execute(
             r#"
-            INSERT INTO candidate_profiles (first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, source_id, tags, notes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            INSERT INTO candidate_profiles (id, first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, source_id, tags, notes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             "#,
             params![
+                &candidate_id,
                 profile.first_name,
                 profile.last_name,
                 normalized_email,
@@ -659,49 +762,49 @@ impl Database {
                 profile.notes,
             ],
         )?;
-        let candidate_id = tx.last_insert_rowid();
 
         let method = parse_method
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .unwrap_or("digital");
+        let resume_id = new_uuid_v7();
         tx.execute(
             r#"
-            INSERT INTO candidate_resumes (candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             "#,
-            params![candidate_id, file_name, file_path, file_size, raw_text, method],
+            params![&resume_id, &candidate_id, file_name, file_path, file_size, raw_text, method],
         )?;
-        let resume_id = tx.last_insert_rowid();
 
-        Self::sync_candidate_tags_from_profile_conn(&tx, candidate_id)?;
-        Self::sync_candidate_fts_conn(&tx, candidate_id)?;
+        Self::sync_candidate_tags_from_profile_conn(&tx, &candidate_id)?;
+        Self::sync_candidate_fts_conn(&tx, &candidate_id)?;
 
         let mut submitted = false;
         if let Some(jid) = job_id {
-            let stage_id: Option<i64> = tx
+            let stage_id: Option<String> = tx
                 .query_row(
                     "SELECT id FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC LIMIT 1",
                     params![jid],
                     |row| row.get(0),
                 )
                 .optional()?;
+            let app_id = new_uuid_v7();
             let inserted = tx.execute(
                 r#"
-                INSERT OR IGNORE INTO job_applications (job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
-                VALUES (?1, ?2, ?3, 0, 4, 'active')
+                INSERT OR IGNORE INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
+                VALUES (?1, ?2, ?3, ?4, 0, 4, 'active')
                 "#,
-                params![jid, candidate_id, stage_id],
+                params![&app_id, jid, &candidate_id, stage_id],
             )?;
             submitted = inserted > 0;
         }
 
-        let created_profile = Self::get_candidate_profile_conn(&tx, candidate_id)?
+        let created_profile = Self::get_candidate_profile_conn(&tx, &candidate_id)?
             .context("Newly created candidate profile not found")?;
         let created_resume = tx.query_row(
             "SELECT id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, uploaded_at
              FROM candidate_resumes WHERE id = ?1",
-            params![resume_id],
+            params![&resume_id],
             |row| {
                 Ok(CandidateResume {
                     id: row.get(0)?,
@@ -785,7 +888,7 @@ impl Database {
     pub fn retag_all_candidates(&self) -> Result<usize> {
         let aliases = self.list_skill_aliases()?;
 
-        type RetagCandidateRow = (i64, Option<String>, Option<String>, Option<String>, Option<String>);
+        type RetagCandidateRow = (String, Option<String>, Option<String>, Option<String>, Option<String>);
         let rows: Vec<RetagCandidateRow> = {
             let conn = self.read_conn();
             let mut stmt = conn.prepare(
@@ -807,7 +910,7 @@ impl Database {
 
         // Compute diffs outside any database lock
         let taxonomy = SkillTaxonomy::global();
-        type RetagCandidateDiff = (i64, Option<String>, Option<String>, Option<String>);
+        type RetagCandidateDiff = (String, Option<String>, Option<String>, Option<String>);
         let mut diffs: Vec<RetagCandidateDiff> = Vec::new();
 
         for (cid, existing_tags, existing_title, existing_company, raw_text) in rows {
@@ -878,10 +981,10 @@ impl Database {
                 "UPDATE candidate_profiles
                  SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = CURRENT_TIMESTAMP
                  WHERE id = ?4",
-                params![new_tags, new_title, new_company, cid],
+                params![new_tags, new_title, new_company, &cid],
             )?;
-            Self::sync_candidate_tags_from_profile_conn(&tx, cid)?;
-            Self::sync_candidate_fts_conn(&tx, cid)?;
+            Self::sync_candidate_tags_from_profile_conn(&tx, &cid)?;
+            Self::sync_candidate_fts_conn(&tx, &cid)?;
         }
 
         tx.commit()?;
@@ -892,7 +995,7 @@ impl Database {
     // Transactional Partial-Update Helpers
     // ─────────────────────────────────────────────────────────────
 
-    fn query_client_conn(conn: &Connection, id: i64) -> Result<Option<Client>> {
+    fn query_client_conn(conn: &Connection, id: &str) -> Result<Option<Client>> {
         conn.query_row(
             r#"
             SELECT id, name, website, contact_name, contact_email, contact_phone,
@@ -927,7 +1030,7 @@ impl Database {
 
     pub(crate) fn patch_client_tx<E>(
         &self,
-        id: i64,
+        id: &str,
         merge: impl FnOnce(Option<Client>) -> std::result::Result<UpdateClient, E>,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<Client, E> {
@@ -975,7 +1078,7 @@ impl Database {
 
     pub(crate) fn patch_job_tx<E>(
         &self,
-        id: i64,
+        id: &str,
         merge: impl FnOnce(Option<Job>) -> std::result::Result<UpdateJob, E>,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<Job, E> {
@@ -990,7 +1093,7 @@ impl Database {
 
     pub(crate) fn patch_candidate_tx<E>(
         &self,
-        id: i64,
+        id: &str,
         merge: impl FnOnce(Option<CandidateProfile>) -> std::result::Result<UpdateCandidateProfile, E>,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<CandidateProfile, E> {
@@ -1005,15 +1108,15 @@ impl Database {
 
     pub(crate) fn patch_candidate_note_tx<E>(
         &self,
-        note_id: i64,
+        note_id: &str,
         content: Option<&str>,
-        job_application_id: Option<Option<i64>>,
+        job_application_id: Option<Option<&str>>,
         pinned: Option<bool>,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<CandidateNote, E> {
         let mut conn = self.write_conn();
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
-        let existing: Option<(i64, Option<i64>, String, bool)> = tx
+        let existing: Option<(String, Option<String>, String, bool)> = tx
             .query_row(
                 "SELECT candidate_profile_id, job_application_id, content, pinned FROM candidate_notes WHERE id = ?1",
                 params![note_id],
@@ -1026,13 +1129,13 @@ impl Database {
 
         let next_content = content.unwrap_or(&cur_content);
         let next_app_id = match job_application_id {
-            None => cur_app_id,
+            None => cur_app_id.as_deref(),
             Some(v) => v,
         };
         let next_pinned = pinned.unwrap_or(cur_pinned);
 
         tx.execute(
-            "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3 WHERE id = ?4",
+            "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4",
             params![next_content, next_app_id, next_pinned as i64, note_id],
         )
         .map_err(|e| map_err(e.into()))?;
@@ -1060,11 +1163,11 @@ impl Database {
     fn patch_simple_note_tx<E>(
         &self,
         target: SimpleNoteTarget<'_>,
-        note_id: i64,
+        note_id: &str,
         content: Option<&str>,
         pinned: Option<bool>,
         map_err: impl Fn(anyhow::Error) -> E,
-    ) -> std::result::Result<(i64, i64, String, bool, chrono::DateTime<chrono::Utc>), E> {
+    ) -> std::result::Result<(String, String, String, bool, chrono::DateTime<chrono::Utc>), E> {
         let SimpleNoteTarget {
             table,
             fk_col,
@@ -1086,7 +1189,7 @@ impl Database {
         let next_content = content.unwrap_or(&cur_content);
         let next_pinned = pinned.unwrap_or(cur_pinned);
 
-        let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2 WHERE id = ?3");
+        let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3");
         tx.execute(&update_sql, params![next_content, next_pinned as i64, note_id])
             .map_err(|e| map_err(e.into()))?;
 
@@ -1103,7 +1206,7 @@ impl Database {
 
     pub(crate) fn patch_client_note_tx<E>(
         &self,
-        note_id: i64,
+        note_id: &str,
         content: Option<&str>,
         pinned: Option<bool>,
         map_err: impl Fn(anyhow::Error) -> E,
@@ -1130,7 +1233,7 @@ impl Database {
 
     pub(crate) fn patch_job_note_tx<E>(
         &self,
-        note_id: i64,
+        note_id: &str,
         content: Option<&str>,
         pinned: Option<bool>,
         map_err: impl Fn(anyhow::Error) -> E,
@@ -1157,7 +1260,7 @@ impl Database {
 
     pub(crate) fn patch_event_note_tx<E>(
         &self,
-        note_id: i64,
+        note_id: &str,
         content: Option<&str>,
         pinned: Option<bool>,
         map_err: impl Fn(anyhow::Error) -> E,
@@ -1209,13 +1312,17 @@ mod tests {
             assert!(profile_cols.contains("source_id"));
 
             let mut stmt = conn.prepare("PRAGMA index_list('candidate_profiles')")?;
-            let index_names: Vec<String> = stmt
-                .query_map([], |row| row.get::<_, String>(1))?
+            let indexes: Vec<(String, String)> = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(1)?, row.get::<_, String>(3)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            assert!(index_names.iter().any(|n| n == "idx_candidate_profiles_email_lower"));
+            assert!(indexes.iter().any(|(n, _)| n == "idx_candidate_profiles_email_lower"));
             assert!(
-                !index_names.iter().any(|n| n.starts_with("sqlite_autoindex_candidate_profiles_")),
-                "unexpected redundant autoindex on candidate_profiles: {index_names:?}"
+                !indexes.iter().any(|(n, origin)| {
+                    n.starts_with("sqlite_autoindex_candidate_profiles_") && origin != "pk"
+                }),
+                "unexpected redundant autoindex on candidate_profiles: {indexes:?}"
             );
         }
 
@@ -1332,7 +1439,7 @@ mod tests {
         assert!(cal_cols.contains("description"));
         assert!(!cal_cols.contains("notes"));
         let desc: Option<String> =
-            c.query_row("SELECT description FROM calendar_events WHERE id = 1", [], |r| r.get(0))?;
+            c.query_row("SELECT description FROM calendar_events", [], |r| r.get(0))?;
         assert_eq!(desc.as_deref(), Some("Initial screen"));
 
         for (table, col, _) in COLUMN_MIGRATIONS {
@@ -1341,11 +1448,12 @@ mod tests {
         }
 
         // Verify backfills: blank email -> NULL, custom source -> candidate_sources + source_id
-        let (email, source_id): (Option<String>, Option<i64>) = c.query_row(
-            "SELECT email, source_id FROM candidate_profiles WHERE id = 1",
+        let (cand_id, email, source_id): (String, Option<String>, Option<String>) = c.query_row(
+            "SELECT id, email, source_id FROM candidate_profiles WHERE first_name = 'Grace'",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        assert!(uuid::Uuid::parse_str(&cand_id).is_ok(), "migrated id should be UUID");
         assert_eq!(email, None);
         assert!(source_id.is_some());
 
@@ -1364,20 +1472,276 @@ mod tests {
         )?;
         assert_eq!(trigger_count, 0);
 
-        // Verify FTS and normalized candidate_tags were backfilled
+        // Verify FTS and normalized candidate_tags were backfilled with the new UUIDv7 ID
         let fts_count: i64 = c.query_row(
-            "SELECT COUNT(*) FROM candidate_search_fts WHERE candidate_profile_id = 1 AND resume_text MATCH 'compilers'",
-            [],
+            "SELECT COUNT(*) FROM candidate_search_fts WHERE candidate_profile_id = ?1 AND resume_text MATCH 'compilers'",
+            params![&cand_id],
             |r| r.get(0),
         )?;
         assert_eq!(fts_count, 1);
 
         let tag_count: i64 = c.query_row(
-            "SELECT COUNT(*) FROM candidate_tags WHERE candidate_profile_id = 1",
-            [],
+            "SELECT COUNT(*) FROM candidate_tags WHERE candidate_profile_id = ?1",
+            params![&cand_id],
             |r| r.get(0),
         )?;
         assert_eq!(tag_count, 2);
+
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_v4_database_to_v5_uuidv7() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            r#"
+            PRAGMA foreign_keys = OFF;
+            CREATE TABLE clients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-02 00:00:00'
+            );
+            CREATE TABLE jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                employment_type TEXT NOT NULL DEFAULT 'full_time',
+                currency TEXT NOT NULL DEFAULT 'INR',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-02 00:00:00'
+            );
+            CREATE TABLE pipeline_stages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                stage_type TEXT NOT NULL DEFAULT 'screening',
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-02 00:00:00',
+                UNIQUE(job_id, position)
+            );
+            CREATE TABLE candidate_sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00'
+            );
+            CREATE TABLE candidate_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                first_name TEXT NOT NULL,
+                last_name TEXT NOT NULL,
+                email TEXT,
+                source TEXT NOT NULL DEFAULT 'direct',
+                source_id INTEGER REFERENCES candidate_sources(id),
+                tags TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-02 00:00:00'
+            );
+            CREATE TABLE job_applications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                current_stage_id INTEGER REFERENCES pipeline_stages(id) ON DELETE SET NULL,
+                stage_position INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                applied_at DATETIME NOT NULL DEFAULT '2026-01-03 00:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-04 00:00:00',
+                UNIQUE(job_id, candidate_profile_id)
+            );
+            CREATE TABLE candidate_resumes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER,
+                raw_text TEXT,
+                parse_method TEXT NOT NULL DEFAULT 'digital',
+                uploaded_at DATETIME NOT NULL DEFAULT '2026-01-03 00:00:00'
+            );
+            CREATE TABLE job_attachments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER,
+                mime_type TEXT,
+                uploaded_at DATETIME NOT NULL DEFAULT '2026-01-03 00:00:00'
+            );
+            CREATE TABLE candidate_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-05 00:00:00'
+            );
+            CREATE TABLE client_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-05 00:00:00'
+            );
+            CREATE TABLE job_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-05 00:00:00'
+            );
+            CREATE TABLE tags (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00'
+            );
+            CREATE TABLE candidate_tags (
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                PRIMARY KEY (candidate_profile_id, tag_id)
+            );
+            CREATE TABLE calendar_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                event_type TEXT NOT NULL DEFAULT 'interview',
+                status TEXT NOT NULL DEFAULT 'scheduled',
+                starts_at DATETIME,
+                ends_at DATETIME,
+                all_day INTEGER NOT NULL DEFAULT 0,
+                description TEXT,
+                candidate_profile_id INTEGER REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+                job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
+                client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-05 00:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-06 00:00:00'
+            );
+            CREATE TABLE event_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                calendar_event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-05 00:00:00'
+            );
+            CREATE TABLE skill_aliases (
+                surface_form TEXT PRIMARY KEY,
+                canonical_name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'hard_skill',
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00'
+            );
+            CREATE TABLE app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            INSERT INTO candidate_sources (id, key, label, is_default) VALUES
+                (1, 'naukri', 'Naukri', 1),
+                (2, 'direct', 'Direct', 1),
+                (3, 'custom_board', 'Custom Board', 0);
+            INSERT INTO clients (id, name) VALUES (1, 'Acme');
+            INSERT INTO jobs (id, client_id, title) VALUES (1, 1, 'Rust Engineer');
+            INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (1, 1, 'Applied', 0, 'applied');
+            INSERT INTO candidate_profiles (id, first_name, last_name, email, source, source_id, tags)
+                VALUES (1, 'Ada', 'Lovelace', 'ada@example.com', 'naukri', 1, 'Rust');
+            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id)
+                VALUES (1, 1, 1, 1);
+            INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, raw_text)
+                VALUES (1, 1, 'ada.pdf', '/tmp/ada.pdf', 'Analytical Engine pioneer');
+            INSERT INTO job_attachments (id, job_id, file_name, file_path)
+                VALUES (1, 1, 'jd.pdf', '/tmp/jd.pdf');
+            INSERT INTO candidate_notes (id, candidate_profile_id, job_application_id, content)
+                VALUES (1, 1, 1, 'Strong math background');
+            INSERT INTO client_notes (id, client_id, content) VALUES (1, 1, 'VIP');
+            INSERT INTO job_notes (id, job_id, content) VALUES (1, 1, 'Urgent');
+            INSERT INTO tags (id, name) VALUES (1, 'Rust');
+            INSERT INTO candidate_tags (candidate_profile_id, tag_id) VALUES (1, 1);
+            INSERT INTO calendar_events (id, title, candidate_profile_id, job_id, job_application_id, client_id)
+                VALUES (1, 'Intro', 1, 1, 1, 1);
+            INSERT INTO event_notes (id, calendar_event_id, content) VALUES (1, 1, 'Send link');
+            INSERT INTO skill_aliases (surface_form, canonical_name) VALUES ('rustlang', 'Rust');
+            INSERT INTO app_settings (key, value) VALUES ('ocr_engine', 'off');
+            PRAGMA user_version = 4;
+            "#,
+        )?;
+
+        let db = Database::new(conn)?;
+        let c = db.read_conn();
+
+        let user_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(user_version, 5);
+
+        let fk_violations: i64 =
+            c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+        assert_eq!(fk_violations, 0);
+
+        // Built-in source uses deterministic UUIDv7; custom source gets generated UUIDv7
+        let naukri_id: String = c.query_row(
+            "SELECT id FROM candidate_sources WHERE key = 'naukri'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(naukri_id, "00000000-0000-7000-8000-000000000001");
+        let custom_id: String = c.query_row(
+            "SELECT id FROM candidate_sources WHERE key = 'custom_board'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(uuid::Uuid::parse_str(&custom_id).is_ok());
+
+        // Candidate source_id points at deterministic naukri ID & sync metadata is backfilled
+        let (cand_id, src_id, deleted_at, sync_seq): (String, String, Option<String>, i64) = c
+            .query_row(
+                "SELECT id, source_id, deleted_at, sync_seq FROM candidate_profiles WHERE email = 'ada@example.com'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        assert_eq!(src_id, "00000000-0000-7000-8000-000000000001");
+        assert_eq!(deleted_at, None);
+        assert_eq!(sync_seq, 0);
+
+        // File storage metadata defaults backfilled
+        let (sha, has_local, has_remote, pending, verified): (
+            Option<String>,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+        ) = c.query_row(
+            "SELECT sha256, has_local, has_remote, pending_upload, remote_verified_at FROM candidate_resumes WHERE candidate_profile_id = ?1",
+            params![&cand_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        assert_eq!(sha, None);
+        assert_eq!(has_local, 1);
+        assert_eq!(has_remote, 0);
+        assert_eq!(pending, 0);
+        assert_eq!(verified, None);
+
+        // Legacy tables dropped
+        let legacy_count: i64 = c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE '%_v4_legacy'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(legacy_count, 0);
+
+        // FTS5 rebuilt against new UUIDv7 candidate_profile_id
+        let fts_count: i64 = c.query_row(
+            "SELECT COUNT(*) FROM candidate_search_fts WHERE candidate_profile_id = ?1 AND resume_text MATCH 'analytical'",
+            params![&cand_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(fts_count, 1);
+
+        drop(c);
+        assert_eq!(db.get_setting("ocr_engine")?.as_deref(), Some("off"));
+        assert_eq!(db.list_skill_aliases()?.len(), 1);
+        assert_eq!(db.list_clients()?.len(), 1);
+        assert_eq!(db.list_jobs(None)?.len(), 1);
 
         Ok(())
     }
@@ -1404,15 +1768,15 @@ mod tests {
             ..Default::default()
         })?;
         let resume = db.add_resume(
-            candidate.id,
+            &candidate.id,
             "linus.pdf",
             "/tmp/linus.pdf",
             Some(100),
             Some("Original text"),
         )?;
 
-        db.update_resume_raw_text(resume.id, "Kernel maintainer in C", "ocr")?;
-        let updated = db.get_resume_by_id(resume.id)?.expect("resume exists");
+        db.update_resume_raw_text(&resume.id, "Kernel maintainer in C", "ocr")?;
+        let updated = db.get_resume_by_id(&resume.id)?.expect("resume exists");
         assert_eq!(updated.raw_text.as_deref(), Some("Kernel maintainer in C"));
         assert_eq!(updated.parse_method, "ocr");
 
@@ -1420,14 +1784,14 @@ mod tests {
         assert_eq!(hits.len(), 1);
 
         db.update_resume_file_and_text(
-            resume.id,
+            &resume.id,
             "linus_v2.docx",
             "/tmp/linus_v2.docx",
             Some(250),
             "Git creator and systems engineer",
             "digital",
         )?;
-        let updated2 = db.get_resume_by_id(resume.id)?.expect("resume exists");
+        let updated2 = db.get_resume_by_id(&resume.id)?.expect("resume exists");
         assert_eq!(updated2.file_name, "linus_v2.docx");
         assert_eq!(updated2.file_size, Some(250));
         assert_eq!(updated2.parse_method, "digital");
@@ -1435,11 +1799,11 @@ mod tests {
         let hits2 = db.search_candidates_fts("Git", 10)?;
         assert_eq!(hits2.len(), 1);
 
-        db.update_resume_parse_method(resume.id, "ocr")?;
-        let updated3 = db.get_resume_by_id(resume.id)?.expect("resume exists");
+        db.update_resume_parse_method(&resume.id, "ocr")?;
+        let updated3 = db.get_resume_by_id(&resume.id)?.expect("resume exists");
         assert_eq!(updated3.parse_method, "ocr");
 
-        assert!(db.update_resume_raw_text(999_999, "missing", "ocr").is_err());
+        assert!(db.update_resume_raw_text("missing-id", "missing", "ocr").is_err());
         Ok(())
     }
 
@@ -1522,7 +1886,7 @@ mod tests {
             notes: None,
         })?;
         let job1 = db.create_job(&NewJob {
-            client_id: client.id,
+            client_id: client.id.clone(),
             title: "Job 1".into(),
             department: None,
             location: None,
@@ -1538,7 +1902,7 @@ mod tests {
             save_as_client_default: None,
         })?;
         let job2 = db.create_job(&NewJob {
-            client_id: client.id,
+            client_id: client.id.clone(),
             title: "Job 2".into(),
             department: None,
             location: None,
@@ -1554,8 +1918,8 @@ mod tests {
             save_as_client_default: None,
         })?;
 
-        let stages1 = db.list_stages_for_job(job1.id)?;
-        let stages2 = db.list_stages_for_job(job2.id)?;
+        let stages1 = db.list_stages_for_job(&job1.id)?;
+        let stages2 = db.list_stages_for_job(&job2.id)?;
         let screening = stages1.iter().find(|s| s.name == "Screening").unwrap().clone();
         let interview = stages1.iter().find(|s| s.name == "Interview").unwrap().clone();
         let shortlisted = stages1.iter().find(|s| s.name == "Shortlisted").unwrap().clone();
@@ -1565,7 +1929,7 @@ mod tests {
 
         // Swapping stages & inserting a new middle stage must not collide on UNIQUE(job_id, position)
         let swapped = db.update_job_pipeline(
-            job1.id,
+            &job1.id,
             &UpdateJobPipeline {
                 stages: vec![
                     UpdatePipelineStageInput {
@@ -1574,22 +1938,22 @@ mod tests {
                         stage_type: StageType::Screening,
                     },
                     UpdatePipelineStageInput {
-                        id: Some(interview.id),
+                        id: Some(interview.id.clone()),
                         name: "Interview".into(),
                         stage_type: StageType::Interview,
                     },
                     UpdatePipelineStageInput {
-                        id: Some(screening.id),
+                        id: Some(screening.id.clone()),
                         name: "Screening".into(),
                         stage_type: StageType::Screening,
                     },
                     UpdatePipelineStageInput {
-                        id: Some(shortlisted.id),
+                        id: Some(shortlisted.id.clone()),
                         name: "Shortlisted".into(),
                         stage_type: StageType::Shortlisted,
                     },
                     UpdatePipelineStageInput {
-                        id: Some(offer.id),
+                        id: Some(offer.id.clone()),
                         name: "Offer".into(),
                         stage_type: StageType::Offer,
                     },
@@ -1604,19 +1968,19 @@ mod tests {
 
         // Reject cross-job migration target
         let err_cross_job = db.update_job_pipeline(
-            job1.id,
+            &job1.id,
             &UpdateJobPipeline {
                 stages: vec![
                     UpdatePipelineStageInput {
-                        id: Some(interview.id),
+                        id: Some(interview.id.clone()),
                         name: "Interview".into(),
                         stage_type: StageType::Interview,
                     },
                 ],
                 save_as_client_default: false,
                 delete_stage_migrations: vec![StageDeleteMigration {
-                    stage_id: screening.id,
-                    move_to_stage_id: Some(other_stage.id),
+                    stage_id: screening.id.clone(),
+                    move_to_stage_id: Some(other_stage.id.clone()),
                 }],
             },
         );
@@ -1624,19 +1988,19 @@ mod tests {
 
         // Reject migrating to a deleted stage
         let err_deleted_target = db.update_job_pipeline(
-            job1.id,
+            &job1.id,
             &UpdateJobPipeline {
                 stages: vec![
                     UpdatePipelineStageInput {
-                        id: Some(interview.id),
+                        id: Some(interview.id.clone()),
                         name: "Interview".into(),
                         stage_type: StageType::Interview,
                     },
                 ],
                 save_as_client_default: false,
                 delete_stage_migrations: vec![StageDeleteMigration {
-                    stage_id: screening.id,
-                    move_to_stage_id: Some(offer.id),
+                    stage_id: screening.id.clone(),
+                    move_to_stage_id: Some(offer.id.clone()),
                 }],
             },
         );
@@ -1644,10 +2008,10 @@ mod tests {
 
         // Reject updating a stage ID belonging to another job
         let err_wrong_stage = db.update_job_pipeline(
-            job1.id,
+            &job1.id,
             &UpdateJobPipeline {
                 stages: vec![UpdatePipelineStageInput {
-                    id: Some(other_stage.id),
+                    id: Some(other_stage.id.clone()),
                     name: "Hijacked".into(),
                     stage_type: StageType::Screening,
                 }],
@@ -1665,33 +2029,33 @@ mod tests {
             ..Default::default()
         })?;
         let app = db.submit_candidate_to_job(&NewJobApplication {
-            job_id: job1.id,
-            candidate_profile_id: cand.id,
-            current_stage_id: Some(screening.id),
+            job_id: job1.id.clone(),
+            candidate_profile_id: cand.id.clone(),
+            current_stage_id: Some(screening.id.clone()),
             stage_position: Some(0),
             rating: None,
             status: Some("active".into()),
         })?;
 
         db.update_job_pipeline(
-            job1.id,
+            &job1.id,
             &UpdateJobPipeline {
                 stages: vec![UpdatePipelineStageInput {
-                    id: Some(interview.id),
+                    id: Some(interview.id.clone()),
                     name: "Interview".into(),
                     stage_type: StageType::Interview,
                 }],
                 save_as_client_default: false,
                 delete_stage_migrations: vec![StageDeleteMigration {
-                    stage_id: screening.id,
-                    move_to_stage_id: Some(hired.id),
+                    stage_id: screening.id.clone(),
+                    move_to_stage_id: Some(hired.id.clone()),
                 }],
             },
         )?;
 
-        let (stage_id, status): (i64, String) = db.read_conn().query_row(
+        let (stage_id, status): (String, String) = db.read_conn().query_row(
             "SELECT current_stage_id, status FROM job_applications WHERE id = ?1",
-            params![app.id],
+            params![&app.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         assert_eq!(stage_id, hired.id);
@@ -1715,7 +2079,7 @@ mod tests {
             notes: None,
         })?;
         let job = db.create_job(&NewJob {
-            client_id: client.id,
+            client_id: client.id.clone(),
             title: "Engineer".into(),
             department: None,
             location: None,
@@ -1730,7 +2094,7 @@ mod tests {
             pipeline_stages: None,
             save_as_client_default: None,
         })?;
-        let stages = db.list_stages_for_job(job.id)?;
+        let stages = db.list_stages_for_job(&job.id)?;
         let hired = stages.iter().find(|s| s.stage_type == StageType::Hired).unwrap();
 
         let c1 = db.create_candidate_profile(&NewCandidateProfile {
@@ -1747,32 +2111,32 @@ mod tests {
         })?;
 
         let a1 = db.submit_candidate_to_job(&NewJobApplication {
-            job_id: job.id,
-            candidate_profile_id: c1.id,
-            current_stage_id: Some(hired.id),
+            job_id: job.id.clone(),
+            candidate_profile_id: c1.id.clone(),
+            current_stage_id: Some(hired.id.clone()),
             stage_position: Some(0),
             rating: None,
             status: Some("hired".into()),
         })?;
         let a2 = db.submit_candidate_to_job(&NewJobApplication {
-            job_id: job.id,
-            candidate_profile_id: c2.id,
-            current_stage_id: Some(hired.id),
+            job_id: job.id.clone(),
+            candidate_profile_id: c2.id.clone(),
+            current_stage_id: Some(hired.id.clone()),
             stage_position: Some(1),
             rating: None,
             status: Some("hired".into()),
         })?;
 
-        db.move_candidate_stage(a2.id, hired.id, 0)?;
+        db.move_candidate_stage(&a2.id, &hired.id, 0)?;
 
         let p1: i32 = db.read_conn().query_row(
             "SELECT stage_position FROM job_applications WHERE id = ?1",
-            params![a1.id],
+            params![&a1.id],
             |r| r.get(0),
         )?;
         let p2: i32 = db.read_conn().query_row(
             "SELECT stage_position FROM job_applications WHERE id = ?1",
-            params![a2.id],
+            params![&a2.id],
             |r| r.get(0),
         )?;
         assert_eq!(p2, 0);
@@ -1789,16 +2153,16 @@ mod tests {
             source: Some("custom_portal".into()),
             ..Default::default()
         })?;
-        let (src, src_id): (String, Option<i64>) = db.read_conn().query_row(
+        let (src, src_id): (String, Option<String>) = db.read_conn().query_row(
             "SELECT source, source_id FROM candidate_profiles WHERE id = ?1",
-            params![created.id],
+            params![&created.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         assert_eq!(src, "custom_portal");
         assert!(src_id.is_some());
 
         db.update_candidate_profile(
-            created.id,
+            &created.id,
             &UpdateCandidateProfile {
                 first_name: "Dev".into(),
                 last_name: "One".into(),
@@ -1806,9 +2170,9 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        let (src2, src_id2): (String, Option<i64>) = db.read_conn().query_row(
+        let (src2, src_id2): (String, Option<String>) = db.read_conn().query_row(
             "SELECT source, source_id FROM candidate_profiles WHERE id = ?1",
-            params![created.id],
+            params![&created.id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         assert_eq!(src2, "another_board");

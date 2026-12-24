@@ -10,11 +10,11 @@
     weekDays: Date[];
     today: Date;
     eventsByDay: Map<string, CalendarEventItem[]>;
-    draggedEventId: number | null;
+    draggedEventId: string | null;
     dropTargetKey: string | null;
     onOpenNewAt: (day: Date, hour: number) => void;
     onContextMenu: (e: MouseEvent, ev: CalendarEventItem) => void;
-    onDragStart: (id: number) => void;
+    onDragStart: (id: string) => void;
     onDragEnd: () => void;
     onSetDropTarget: (key: string | null) => void;
     onReschedule: (day: Date, hour: number) => void;
@@ -34,7 +34,7 @@
     onReschedule,
   }: Props = $props();
 
-  let expandedNoteIds = $state<Record<number, boolean>>({});
+  let expandedNoteIds = $state<Record<string, boolean>>({});
 
   function toggleInlineNotes(ev: CalendarEventItem) {
     const next = !expandedNoteIds[ev.id];

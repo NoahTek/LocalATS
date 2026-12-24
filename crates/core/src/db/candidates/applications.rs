@@ -18,7 +18,7 @@ fn validate_rating(rating: Option<i32>) -> Result<()> {
 }
 
 impl Database {
-    pub fn delete_job_application(&self, id: i64) -> Result<()> {
+    pub fn delete_job_application(&self, id: &str) -> Result<()> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let submission_label: Option<String> = tx
@@ -52,7 +52,7 @@ impl Database {
     }
 
     /// List all client job submissions for a specific candidate in the Talent Pool
-    pub fn list_submissions_for_candidate(&self, candidate_profile_id: i64) -> Result<Vec<SubmissionDetail>> {
+    pub fn list_submissions_for_candidate(&self, candidate_profile_id: &str) -> Result<Vec<SubmissionDetail>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             r#"
@@ -94,9 +94,9 @@ impl Database {
 
         // If current_stage_id is not provided, default to the job's initial stage (position 0).
         // When provided, verify the stage exists and belongs to the target job.
-        let stage_id: Option<i64> = match app.current_stage_id {
+        let stage_id: Option<String> = match app.current_stage_id.as_deref() {
             Some(id) => {
-                let stage_job_id: i64 = tx
+                let stage_job_id: String = tx
                     .query_row(
                         "SELECT job_id FROM pipeline_stages WHERE id = ?1",
                         params![id],
@@ -111,7 +111,7 @@ impl Database {
                         app.job_id
                     );
                 }
-                Some(id)
+                Some(id.to_string())
             }
             None => {
                 tx.query_row(
@@ -124,13 +124,15 @@ impl Database {
 
         let status = app.status.clone().unwrap_or_else(|| "active".to_string());
         let stage_position = app.stage_position.unwrap_or(0);
+        let id = crate::db::new_uuid_v7();
 
         tx.execute(
             r#"
-            INSERT INTO job_applications (job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             "#,
             params![
+                &id,
                 app.job_id,
                 app.candidate_profile_id,
                 stage_id,
@@ -140,7 +142,6 @@ impl Database {
             ],
         )?;
 
-        let id = tx.last_insert_rowid();
         let application = {
             let mut stmt = tx.prepare(
                 r#"
@@ -149,7 +150,7 @@ impl Database {
                 "#,
             )?;
 
-            stmt.query_row(params![id], |row| {
+            stmt.query_row(params![&id], |row| {
                 Ok(JobApplication {
                     id: row.get(0)?,
                     job_id: row.get(1)?,
@@ -168,11 +169,11 @@ impl Database {
         Ok(application)
     }
 
-    pub fn move_candidate_stage(&self, application_id: i64, target_stage_id: i64, new_position: i32) -> Result<()> {
+    pub fn move_candidate_stage(&self, application_id: &str, target_stage_id: &str, new_position: i32) -> Result<()> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        let (job_id, old_stage_id, current_status): (i64, Option<i64>, String) = tx
+        let (job_id, old_stage_id, current_status): (String, Option<String>, String) = tx
             .query_row(
                 "SELECT job_id, current_stage_id, status FROM job_applications WHERE id = ?1",
                 params![application_id],
@@ -180,7 +181,7 @@ impl Database {
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
-        let (target_stage_job_id, target_stage_type): (i64, String) = tx
+        let (target_stage_job_id, target_stage_type): (String, String) = tx
             .query_row(
                 "SELECT job_id, stage_type FROM pipeline_stages WHERE id = ?1",
                 params![target_stage_id],
@@ -207,7 +208,7 @@ impl Database {
             }
         };
 
-        let mut target_ids: Vec<i64> = {
+        let mut target_ids: Vec<String> = {
             let mut stmt = tx.prepare(
                 r#"
                 SELECT id FROM job_applications
@@ -219,18 +220,18 @@ impl Database {
                 "#,
             )?;
             let rows = stmt.query_map(params![job_id, target_stage_id, application_id], |r| {
-                r.get::<_, i64>(0)
+                r.get::<_, String>(0)
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
         let insert_idx = (new_position.max(0) as usize).min(target_ids.len());
-        target_ids.insert(insert_idx, application_id);
+        target_ids.insert(insert_idx, application_id.to_string());
 
-        let stage_changed = old_stage_id != Some(target_stage_id);
+        let stage_changed = old_stage_id.as_deref() != Some(target_stage_id);
 
         for (idx, id) in target_ids.iter().enumerate() {
-            if *id == application_id && stage_changed {
+            if id == application_id && stage_changed {
                 tx.execute(
                     r#"
                     UPDATE job_applications
@@ -255,8 +256,8 @@ impl Database {
             }
         }
 
-        if let Some(prev_stage_id) = old_stage_id.filter(|&sid| sid != target_stage_id) {
-            let old_ids: Vec<i64> = {
+        if let Some(prev_stage_id) = old_stage_id.as_deref().filter(|&sid| sid != target_stage_id) {
+            let old_ids: Vec<String> = {
                 let mut stmt = tx.prepare(
                     r#"
                     SELECT id FROM job_applications
@@ -266,7 +267,7 @@ impl Database {
                     ORDER BY stage_position ASC, updated_at DESC
                     "#,
                 )?;
-                let rows = stmt.query_map(params![job_id, prev_stage_id], |r| r.get::<_, i64>(0))?;
+                let rows = stmt.query_map(params![job_id, prev_stage_id], |r| r.get::<_, String>(0))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
 
@@ -282,7 +283,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn update_application_rating(&self, application_id: i64, rating: Option<i32>) -> Result<()> {
+    pub fn update_application_rating(&self, application_id: &str, rating: Option<i32>) -> Result<()> {
         validate_rating(rating)?;
         let conn = self.write_conn();
         let affected = conn.execute(
@@ -300,7 +301,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn update_application_status(&self, application_id: i64, status: &str) -> Result<()> {
+    pub fn update_application_status(&self, application_id: &str, status: &str) -> Result<()> {
         match status {
             "active" | "hired" | "rejected" | "withdrawn" => {}
             _ => anyhow::bail!("Invalid application status: {}", status),
@@ -308,7 +309,7 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        let (job_id, current_stage_id): (i64, Option<i64>) = tx
+        let (job_id, current_stage_id): (String, Option<String>) = tx
             .query_row(
                 "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1",
                 params![application_id],
@@ -316,7 +317,7 @@ impl Database {
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
-        let new_stage_id: Option<i64> = match status {
+        let new_stage_id: Option<String> = match status {
             "hired" | "rejected" => tx
                 .query_row(
                     "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type = ?2 ORDER BY position ASC LIMIT 1",
@@ -326,6 +327,7 @@ impl Database {
                 .ok(),
             "active" => {
                 let is_terminal = current_stage_id
+                    .as_deref()
                     .and_then(|sid| {
                         tx.query_row(
                             "SELECT stage_type FROM pipeline_stages WHERE id = ?1",
@@ -410,19 +412,19 @@ impl Database {
         cards: impl IntoIterator<Item = &'a mut CandidateBoardCard>,
         all_notes: &[CandidateNote],
     ) {
-        let mut notes_by_candidate: HashMap<i64, Vec<&CandidateNote>> = HashMap::new();
+        let mut notes_by_candidate: HashMap<&str, Vec<&CandidateNote>> = HashMap::new();
         for note in all_notes {
             notes_by_candidate
-                .entry(note.candidate_profile_id)
+                .entry(note.candidate_profile_id.as_str())
                 .or_default()
                 .push(note);
         }
 
         for card in cards {
-            if let Some(notes) = notes_by_candidate.get(&card.candidate_profile_id) {
+            if let Some(notes) = notes_by_candidate.get(card.candidate_profile_id.as_str()) {
                 card.notes = notes
                     .iter()
-                    .filter(|n| n.pinned || n.job_application_id == Some(card.application_id))
+                    .filter(|n| n.pinned || n.job_application_id.as_deref() == Some(card.application_id.as_str()))
                     .map(|&n| n.clone())
                     .collect();
             } else {
@@ -431,7 +433,7 @@ impl Database {
         }
     }
 
-    pub fn list_board_cards_for_job(&self, job_id: i64) -> Result<Vec<CandidateBoardCard>> {
+    pub fn list_board_cards_for_job(&self, job_id: &str) -> Result<Vec<CandidateBoardCard>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             r#"
@@ -485,8 +487,8 @@ impl Database {
     /// Fetch board cards (with attached pinned/application notes) for multiple jobs in two queries.
     pub fn list_board_cards_for_jobs(
         &self,
-        job_ids: &[i64],
-    ) -> Result<HashMap<i64, Vec<CandidateBoardCard>>> {
+        job_ids: &[String],
+    ) -> Result<HashMap<String, Vec<CandidateBoardCard>>> {
         if job_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -515,8 +517,8 @@ impl Database {
         );
         let mut stmt = conn.prepare(&cards_sql)?;
         let mut job_cards = stmt
-            .query_map(params_from_iter(job_ids.iter().copied()), |row| {
-                let job_id: i64 = row.get(0)?;
+            .query_map(params_from_iter(job_ids.iter()), |row| {
+                let job_id: String = row.get(0)?;
                 let card = Self::map_board_card_row(row, 1)?;
                 Ok((job_id, card))
             })?
@@ -545,7 +547,7 @@ impl Database {
             let mut note_stmt = conn.prepare(&notes_sql)?;
             let all_notes = note_stmt
                 .query_map(
-                    params_from_iter(job_ids.iter().copied()),
+                    params_from_iter(job_ids.iter()),
                     Self::map_candidate_note_row,
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -553,7 +555,7 @@ impl Database {
             Self::attach_notes_to_cards(job_cards.iter_mut().map(|(_, card)| card), &all_notes);
         }
 
-        let mut grouped: HashMap<i64, Vec<CandidateBoardCard>> = HashMap::new();
+        let mut grouped: HashMap<String, Vec<CandidateBoardCard>> = HashMap::new();
         for (job_id, card) in job_cards {
             grouped.entry(job_id).or_default().push(card);
         }

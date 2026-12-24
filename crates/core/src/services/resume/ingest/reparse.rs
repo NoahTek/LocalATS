@@ -84,8 +84,8 @@ pub fn reparse_staged_resume(
 /// Re-extract and re-parse an already-ingested candidate resume, updating its stored text and profile metadata.
 pub fn reparse_candidate_resume(
     db: &Database,
-    candidate_id: i64,
-    resume_id: i64,
+    candidate_id: &str,
+    resume_id: &str,
     ocr_engine: &str,
 ) -> Result<crate::services::ats::CandidateDetails> {
     let details = crate::services::ats::get_candidate_details(db, candidate_id)?
@@ -264,7 +264,7 @@ mod tests {
         std::fs::write(&temp_file, b"%PDF-1.4 outside").unwrap();
         let resume = db
             .add_resume(
-                profile.id,
+                &profile.id,
                 "outside.pdf",
                 &temp_file.to_string_lossy(),
                 Some(16),
@@ -272,7 +272,7 @@ mod tests {
             )
             .unwrap();
 
-        let err = reparse_candidate_resume(&db, profile.id, resume.id, "off").unwrap_err();
+        let err = reparse_candidate_resume(&db, &profile.id, &resume.id, "off").unwrap_err();
         let _ = std::fs::remove_file(&temp_file);
 
         assert!(

@@ -48,7 +48,7 @@ pub(crate) struct UpdateResumeTextRequest {
 pub(crate) struct CommitResumesBody {
     items: Vec<CommitResumeItem>,
     source: Option<String>,
-    job_id: Option<i64>,
+    job_id: Option<String>,
 }
 
 pub(crate) async fn reparse_staged_resume_handler(
@@ -74,11 +74,11 @@ pub(crate) async fn reparse_staged_resume_handler(
 
 pub(crate) async fn reparse_candidate_resume_handler(
     State(state): State<ServerState>,
-    AxumPath((candidate_id, resume_id)): AxumPath<(i64, i64)>,
+    AxumPath((candidate_id, resume_id)): AxumPath<(String, String)>,
     Json(body): Json<ReparseCandidateBody>,
 ) -> Result<Json<CandidateDetails>, ApiError> {
     let res = run_heavy_blocking(&state.db, move |db| {
-        resume::reparse_candidate_resume(&db, candidate_id, resume_id, &body.ocr_engine)
+        resume::reparse_candidate_resume(&db, &candidate_id, &resume_id, &body.ocr_engine)
             .map_err(map_db_err)
     })
     .await?;
@@ -87,11 +87,11 @@ pub(crate) async fn reparse_candidate_resume_handler(
 
 pub(crate) async fn update_candidate_resume_text_handler(
     State(state): State<ServerState>,
-    AxumPath((candidate_id, resume_id)): AxumPath<(i64, i64)>,
+    AxumPath((candidate_id, resume_id)): AxumPath<(String, String)>,
     Json(body): Json<UpdateResumeTextRequest>,
 ) -> Result<Json<CandidateDetails>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_candidate_resume_text(&db, candidate_id, resume_id, &body.raw_text)
+        ats::update_candidate_resume_text(&db, &candidate_id, &resume_id, &body.raw_text)
             .map_err(ApiError::from)
     })
     .await?;
@@ -126,10 +126,10 @@ pub(crate) async fn set_ocr_engine(
 
 pub(crate) async fn delete_candidate_resume(
     State(state): State<ServerState>,
-    AxumPath(resume_id): AxumPath<i64>,
+    AxumPath(resume_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_candidate_resume(&db, resume_id).map_err(ApiError::from)
+        ats::delete_candidate_resume(&db, &resume_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -272,7 +272,7 @@ pub(crate) async fn commit_ingest_resumes(
             &db,
             &body.items,
             body.source.as_deref(),
-            body.job_id,
+            body.job_id.as_deref(),
             true,
         ))
     })
@@ -300,10 +300,11 @@ fn content_disposition_for_resume(file_name: &str) -> (&'static str, &'static st
 
 pub(crate) async fn serve_resume_file(
     State(state): State<ServerState>,
-    AxumPath(resume_id): AxumPath<i64>,
+    AxumPath(resume_id): AxumPath<String>,
 ) -> Result<Response, ApiError> {
+    let resume_id_for_db = resume_id.clone();
     let record = run_blocking(&state.db, move |db| {
-        db.get_resume_by_id(resume_id).map_err(map_db_err)
+        db.get_resume_by_id(&resume_id_for_db).map_err(map_db_err)
     })
     .await?
     .ok_or_else(|| ApiError::not_found(format!("Resume #{resume_id} not found")))?;

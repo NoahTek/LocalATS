@@ -5,8 +5,8 @@
   import { ats } from "../lib/state.svelte";
   import Modal from "./Modal.svelte";
 
-  let selectedClientId = $state<number>(0);
-  let selectedJobId = $state<number>(0);
+  let selectedClientId = $state<string>("");
+  let selectedJobId = $state<string>("");
   let selectedRating = $state<number | null>(null);
   let clientSearch = $state("");
   let jobSearch = $state("");
@@ -33,13 +33,13 @@
   });
 
   const visibleSelectedJobId = $derived(
-    filteredJobs.some((j) => j.id === selectedJobId) ? selectedJobId : 0
+    filteredJobs.some((j) => j.id === selectedJobId) ? selectedJobId : ""
   );
 
   $effect(() => {
     const modal = ats.submitModal;
     if (!modal) return;
-    const initialClient = ats.selectedClientId ?? ats.clients[0]?.id ?? 0;
+    const initialClient = ats.selectedClientId ?? ats.clients[0]?.id ?? "";
     selectedClientId = initialClient;
     selectedRating = null;
     clientSearch = "";
@@ -47,11 +47,11 @@
     void loadJobsForClient(initialClient, ats.selectedJobId);
   });
 
-  async function loadJobsForClient(clientId: number, preferredJobId: number | null = null) {
+  async function loadJobsForClient(clientId: string, preferredJobId: string | null = null) {
     const reqId = ++loadJobsReqId;
     if (!clientId) {
       clientJobs = [];
-      selectedJobId = 0;
+      selectedJobId = "";
       jobsError = null;
       loadingJobs = false;
       return;
@@ -65,12 +65,12 @@
       if (preferredJobId && jobs.some((j) => j.id === preferredJobId)) {
         selectedJobId = preferredJobId;
       } else {
-        selectedJobId = jobs[0]?.id ?? 0;
+        selectedJobId = jobs[0]?.id ?? "";
       }
     } catch (err) {
       if (reqId !== loadJobsReqId) return;
       clientJobs = [];
-      selectedJobId = 0;
+      selectedJobId = "";
       jobsError = `Failed to load requisitions: ${formatError(err)}`;
     } finally {
       if (reqId === loadJobsReqId) loadingJobs = false;

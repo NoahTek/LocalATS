@@ -5,7 +5,7 @@ import { buildCalendarEventIcs } from "../src/lib/ics.ts";
 
 function makeEvent(overrides: Partial<CalendarEventItem> = {}): CalendarEventItem {
   return {
-    id: 42,
+    id: "42",
     title: "Technical Interview",
     event_type: "interview",
     starts_at: "2026-12-10T10:00:00.000Z",
@@ -13,9 +13,9 @@ function makeEvent(overrides: Partial<CalendarEventItem> = {}): CalendarEventIte
     all_day: false,
     location: "Google Meet",
     description: "System design round",
-    candidate_profile_id: 1,
-    job_id: 2,
-    client_id: 3,
+    candidate_profile_id: "1",
+    job_id: "2",
+    client_id: "3",
     status: "scheduled",
     candidate_name: "Ada Lovelace",
     job_title: "Staff Rust Engineer",

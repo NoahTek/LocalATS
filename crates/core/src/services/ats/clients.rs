@@ -27,7 +27,7 @@ pub struct PatchClient {
 /// Normalize and update a client account.
 pub fn update_client(
     db: &Database,
-    client_id: i64,
+    client_id: &str,
     mut client: UpdateClient,
 ) -> Result<Client, AtsError> {
     client.name = client.name.trim().to_string();
@@ -51,7 +51,7 @@ pub fn update_client(
 }
 
 /// Delete a client account, cascade-delete its jobs and applications, and clean up managed job description files.
-pub fn delete_client(db: &Database, client_id: i64) -> Result<(), AtsError> {
+pub fn delete_client(db: &Database, client_id: &str) -> Result<(), AtsError> {
     let paths = db.delete_client(client_id).map_err(map_db_err)?;
     job_attachments::delete_stored_job_files(&paths);
     Ok(())
@@ -60,7 +60,7 @@ pub fn delete_client(db: &Database, client_id: i64) -> Result<(), AtsError> {
 /// Partially update a client account, preserving omitted fields and clearing `Some(None)` nullable fields.
 pub fn patch_client(
     db: &Database,
-    client_id: i64,
+    client_id: &str,
     patch: PatchClient,
 ) -> Result<Client, AtsError> {
     db.patch_client_tx(
@@ -129,7 +129,7 @@ pub fn list_clients(
     }
 }
 
-pub fn get_client(db: &Database, client_id: i64) -> Result<Client, AtsError> {
+pub fn get_client(db: &Database, client_id: &str) -> Result<Client, AtsError> {
     db.get_client(client_id)
         .map_err(map_db_err)?
         .ok_or_else(|| AtsError::NotFound(format!("Client {client_id} not found")))

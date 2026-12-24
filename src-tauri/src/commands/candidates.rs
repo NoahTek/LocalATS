@@ -4,9 +4,10 @@ use localats_core::models::{
     TagRecord, UpdateCandidateProfile,
 };
 use localats_core::services::ats::{self, CandidateDetails};
+use localats_core::services::storage::FileKind;
 use tauri::State;
 
-use super::{err_str, run_db};
+use super::{delete_managed_file_and_cancel_upload, err_str, run_db};
 
 #[tauri::command]
 pub async fn list_candidates(
@@ -133,7 +134,7 @@ pub async fn delete_candidate_resume(
     resume_id: String,
 ) -> Result<(), String> {
     run_db(db, move |db| {
-        ats::delete_candidate_resume(db, &resume_id).map_err(String::from)
+        delete_managed_file_and_cancel_upload(db, FileKind::Resume, &resume_id)
     })
     .await
 }

@@ -60,6 +60,13 @@ impl ApiError {
         }
     }
 
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            message: msg.into(),
+        }
+    }
+
     pub fn internal(msg: impl Into<String>) -> Self {
         let detail = msg.into();
         eprintln!("[localats-server] Internal error: {detail}");

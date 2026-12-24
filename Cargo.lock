@@ -2650,6 +2650,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "uuid",
  "zip 2.6.1",
@@ -2661,6 +2662,8 @@ version = "0.3.1-alpha.2"
 dependencies = [
  "anyhow",
  "localats-core",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -2670,6 +2673,8 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

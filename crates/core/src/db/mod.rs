@@ -4,7 +4,13 @@ mod clients;
 mod jobs;
 mod migrate_v5;
 mod notes;
+mod sync;
 mod tags_sources;
+
+pub use sync::{
+    normalize_sync_timestamp, now_sync_timestamp, parse_sync_timestamp, SYNC_LAST_PULL_SEQ_KEY,
+    SYNC_SERVER_SEQ_KEY,
+};
 
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::Path;
@@ -550,27 +556,55 @@ impl Database {
     }
 
     fn sync_candidate_fts_conn(conn: &Connection, candidate_profile_id: &str) -> Result<()> {
-        type FtsProfileRow = (String, String, Option<String>, Option<String>, Option<String>);
+        type FtsProfileRow = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
         let row: Option<FtsProfileRow> = conn
             .query_row(
                 r#"
-                SELECT first_name, last_name, email, current_title, tags
+                SELECT first_name, last_name, email, current_title, tags, deleted_at
                 FROM candidate_profiles WHERE id = ?1
                 "#,
                 params![candidate_profile_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
 
-        let Some((first_name, last_name, email, current_title, tags)) = row else {
+        let Some((first_name, last_name, email, current_title, tags, deleted_at)) = row else {
+            conn.execute(
+                "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+                params![candidate_profile_id],
+            )?;
             return Ok(());
         };
+
+        if deleted_at.is_some() {
+            conn.execute(
+                "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+                params![candidate_profile_id],
+            )?;
+            return Ok(());
+        }
 
         let raw_resume_text: Option<String> = conn
             .query_row(
                 r#"
                 SELECT raw_text FROM candidate_resumes
-                WHERE candidate_profile_id = ?1
+                WHERE candidate_profile_id = ?1 AND deleted_at IS NULL
                 ORDER BY uploaded_at DESC, id DESC
                 LIMIT 1
                 "#,

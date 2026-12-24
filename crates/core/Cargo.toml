@@ -24,6 +24,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
 cfb = "0.14"
 anyhow = "1.0"
+sha2 = "0.11"
 tempfile = "3.17"
 
 [dev-dependencies]

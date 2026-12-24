@@ -9,7 +9,7 @@ use axum::{Json, Router};
 
 pub use common::ServerState;
 use common::security_guard;
-use routes::{assets, calendar, candidates, clients, jobs, resumes};
+use routes::{assets, calendar, candidates, clients, jobs, resumes, storage, sync};
 
 async fn api_not_found() -> (StatusCode, Json<serde_json::Value>) {
     (
@@ -104,6 +104,18 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/event-notes/{id}",
             patch(calendar::update_event_note_handler).delete(calendar::delete_event_note_handler),
+        )
+        .route("/sync/status", get(sync::get_sync_status))
+        .route("/sync/pull", get(sync::pull_sync_changes))
+        .route("/sync/push", post(sync::push_sync_changes))
+        .route("/storage/items", get(storage::list_storage_items))
+        .route("/storage/summary", get(storage::get_storage_summary))
+        .route(
+            "/storage/files/{kind}/{id}",
+            put(storage::upload_storage_file)
+                .layer(DefaultBodyLimit::max(resumes::MAX_UPLOAD_BODY_BYTES))
+                .get(storage::download_storage_file)
+                .delete(storage::delete_storage_file),
         )
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(state.clone(), security_guard));

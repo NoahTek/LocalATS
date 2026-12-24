@@ -3,6 +3,7 @@ pub mod client;
 pub mod job;
 pub mod pipeline;
 pub mod candidate;
+pub mod sync;
 
 pub use calendar::{
     CalendarEventFilter, CalendarEventItem, CalendarEventStatus, CalendarEventType, EventNote,
@@ -21,4 +22,8 @@ pub use candidate::{
     CandidateResume, CandidateNote,
     SubmissionDetail, CandidateBoardCard, CandidatePoolEntry,
     CandidateSource, TagRecord,
+};
+pub use sync::{
+    SyncApplyPullResult, SyncChange, SyncConflict, SyncPullResponse, SyncPushRequest,
+    SyncPushResult, SyncStatusInfo, SyncTable,
 };

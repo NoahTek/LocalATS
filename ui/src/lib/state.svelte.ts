@@ -1,6 +1,10 @@
 import { formatError } from "./format";
 import {
   api,
+  DEFAULT_SYNC_RUNTIME_STATUS,
+  type BulkFileAction,
+  type BulkFileRef,
+  type BulkFileResult,
   type CalendarEventItem,
   type CandidateBoardCard,
   type CandidateDetails,
@@ -11,11 +15,18 @@ import {
   type Client,
   type ClientNote,
   type EventNote,
+  type FileKind,
   type Job,
   type JobAttachment,
   type JobBoardData,
   type JobNote,
   type PipelineStage,
+  type StorageItem,
+  type StorageLocation,
+  type StorageSummary,
+  type SyncConfig,
+  type SyncRuntimeStatus,
+  type SyncStatusInfo,
   type TagRecord,
 } from "./api";
 import {
@@ -40,6 +51,7 @@ import {
 import * as ingestStore from "./store/ingest";
 import * as jobStore from "./store/jobs";
 import * as modalStore from "./store/modals";
+import * as syncActions from "./store/sync";
 import * as tabStore from "./store/tabs";
 import * as talentStore from "./store/talent";
 import { readBoolPref, UI_PREF_KEYS, writeBoolPref } from "./store/uiPrefs";
@@ -352,3 +364,59 @@ const _missingFromContext: Exclude<keyof typeof ats, keyof AtsStoreContext> exte
   : never = true;
 void _ctx;
 void _missingFromContext;
+
+class SyncStoreState implements syncActions.SyncStoreContext {
+  syncConfig = $state<SyncConfig | null>(null);
+  syncStatus = $state<SyncRuntimeStatus>({ ...DEFAULT_SYNC_RUNTIME_STATUS });
+  storageItems = $state<StorageItem[]>([]);
+  storageSummary = $state<StorageSummary | null>(null);
+  loadingStorage = $state(false);
+  syncBusy = $state(false);
+  lastBulkResult = $state<BulkFileResult | null>(null);
+
+  showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number) {
+    ats.showNotice(kind, message, autoHideMs);
+  }
+}
+
+export function createSyncStore() {
+  const state = new SyncStoreState();
+  return Object.assign(state, {
+    initSyncStore(): Promise<void> {
+      return syncActions.initSyncStore(state);
+    },
+    disposeSyncStore(): void {
+      syncActions.disposeSyncStore(state);
+    },
+    loadSyncConfig(): Promise<SyncConfig | null> {
+      return syncActions.loadSyncConfig(state);
+    },
+    saveSyncConfig(config: SyncConfig): Promise<SyncConfig | null> {
+      return syncActions.saveSyncConfig(state, config);
+    },
+    testServerConnection(
+      serverUrl: string,
+      authToken?: string | null
+    ): Promise<SyncStatusInfo | null> {
+      return syncActions.testServerConnection(state, serverUrl, authToken);
+    },
+    triggerSyncNow(): Promise<SyncRuntimeStatus | null> {
+      return syncActions.triggerSyncNow(state);
+    },
+    loadStorage(
+      kind?: FileKind | null,
+      location?: StorageLocation | null
+    ): Promise<void> {
+      return syncActions.loadStorage(state, kind, location);
+    },
+    runBulkFileAction(
+      action: BulkFileAction,
+      items: BulkFileRef[]
+    ): Promise<BulkFileResult | null> {
+      return syncActions.runBulkFileAction(state, action, items);
+    },
+  });
+}
+
+export const syncStore = createSyncStore();
+export type { SyncStoreContext } from "./store/sync";

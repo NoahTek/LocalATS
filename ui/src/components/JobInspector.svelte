@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import {
     ArrowRight,
     BriefcaseBusiness,
@@ -13,7 +14,7 @@
     SlidersHorizontal,
     Trash2,
   } from "@lucide/svelte";
-  import { isTauri, type StageType } from "../lib/api";
+  import { isTauri, type StageType, type StorageLocation } from "../lib/api";
   import {
     employmentLabel,
     formatDate,
@@ -22,7 +23,7 @@
     formatSize,
     jobStatusBadgeClass,
   } from "../lib/format";
-  import { ats } from "../lib/state.svelte";
+  import { ats, syncStore } from "../lib/state.svelte";
   import { JD_ACCEPT, pickJdPathsTauri } from "../lib/utils/jobAttachments";
   import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
   import NotesLog from "./NotesLog.svelte";
@@ -38,6 +39,13 @@
     rejected: "border-red/60",
   };
 
+  const LOCATION_BADGE: Record<StorageLocation, { label: string; className: string }> = {
+    local: { label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" },
+    server: { label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" },
+    both: { label: "Both", className: "border border-green/30 bg-green/15 text-green" },
+    pending: { label: "Pending", className: "border border-yellow/30 bg-yellow/15 text-yellow" },
+  };
+
   let confirmDeleteAttachmentId = $state<string | null>(null);
   let uploadingAttachments = $state(false);
   let showEditPipeline = $state(false);
@@ -50,6 +58,19 @@
   const board = $derived(job ? (ats.jobBoardsCache[job.id] ?? null) : null);
   const notes = $derived(job ? (ats.jobNotesCache[job.id] ?? []) : []);
   const attachments = $derived(job ? (ats.jobAttachmentsCache[job.id] ?? []) : []);
+  const attachmentLocations = $derived.by(() => {
+    const map = new Map<string, StorageLocation>();
+    for (const item of syncStore.storageItems) {
+      if (item.kind === "job_attachment") map.set(item.id, item.location);
+    }
+    return map;
+  });
+
+  onMount(() => {
+    if (syncStore.storageItems.length === 0 && !syncStore.loadingStorage) {
+      void syncStore.loadStorage();
+    }
+  });
 
   const jobOverflowItems = $derived.by((): InspectorOverflowItem[] => {
     if (!job) return [];
@@ -255,17 +276,29 @@
               {@const meta = [formatSize(att.file_size), formatDate(att.uploaded_at)]
                 .filter(Boolean)
                 .join(" · ")}
+              {@const location = attachmentLocations.get(att.id)}
+              {@const badge = location ? LOCATION_BADGE[location] : null}
               <div
                 class="flex items-center justify-between gap-2 rounded-md border border-surface-0 bg-mantle/60 px-2.5 py-1.5"
               >
                 <div class="flex min-w-0 items-center gap-2">
                   <FileText class="size-3.5 shrink-0 text-blue" />
                   <div class="min-w-0">
-                    <div
-                      class="truncate text-xs font-medium text-text"
-                      title={att.file_name}
-                    >
-                      {att.file_name}
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        class="truncate text-xs font-medium text-text"
+                        title={att.file_name}
+                      >
+                        {att.file_name}
+                      </span>
+                      {#if badge}
+                        <span
+                          class={`shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold tracking-wide uppercase ${badge.className}`}
+                          title={`Storage location: ${badge.label}`}
+                        >
+                          {badge.label}
+                        </span>
+                      {/if}
                     </div>
                     {#if meta}
                       <div class="truncate text-[0.6875rem] text-overlay-0">{meta}</div>

@@ -1,0 +1,237 @@
+import {
+  api,
+  isTauri,
+  type BulkFileAction,
+  type BulkFileRef,
+  type BulkFileResult,
+  type FileKind,
+  type StorageItem,
+  type StorageLocation,
+  type StorageSummary,
+  type SyncConfig,
+  type SyncRuntimeStatus,
+  type SyncStatusInfo,
+} from "../api";
+import { formatError } from "../format";
+import type { NoticeState } from "../store-types";
+
+export interface SyncStoreContext {
+  syncConfig: SyncConfig | null;
+  syncStatus: SyncRuntimeStatus;
+  storageItems: StorageItem[];
+  storageSummary: StorageSummary | null;
+  loadingStorage: boolean;
+  syncBusy: boolean;
+  lastBulkResult: BulkFileResult | null;
+  showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number): void;
+}
+
+const unlistenByContext = new WeakMap<object, () => void>();
+const initPromiseByContext = new WeakMap<object, Promise<void>>();
+const storageReqIdByContext = new WeakMap<object, number>();
+const lastFilterByContext = new WeakMap<
+  object,
+  { kind?: FileKind | null; location?: StorageLocation | null }
+>();
+
+export async function initSyncStore(ctx: SyncStoreContext): Promise<void> {
+  const existing = initPromiseByContext.get(ctx);
+  if (existing) return existing;
+
+  const task = (async () => {
+    if (isTauri && !unlistenByContext.has(ctx)) {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const unlisten = await listen<SyncRuntimeStatus>("sync:status", (event) => {
+          ctx.syncStatus = event.payload;
+        });
+        unlistenByContext.set(ctx, unlisten);
+      } catch (e) {
+        ctx.showNotice("error", `Failed to subscribe to sync status: ${formatError(e)}`);
+      }
+    }
+
+    await Promise.all([
+      loadSyncConfig(ctx),
+      api
+        .getSyncStatus()
+        .then((status) => {
+          ctx.syncStatus = status;
+        })
+        .catch(() => {
+          // Non-fatal during initial bootstrap (e.g. before server auth prompt).
+        }),
+    ]);
+  })();
+
+  initPromiseByContext.set(ctx, task);
+  try {
+    await task;
+  } catch (e) {
+    initPromiseByContext.delete(ctx);
+    throw e;
+  }
+}
+
+export function disposeSyncStore(ctx: SyncStoreContext): void {
+  const unlisten = unlistenByContext.get(ctx);
+  if (unlisten) {
+    unlisten();
+    unlistenByContext.delete(ctx);
+  }
+  initPromiseByContext.delete(ctx);
+}
+
+export async function loadSyncConfig(ctx: SyncStoreContext): Promise<SyncConfig | null> {
+  try {
+    const config = await api.getSyncConfig();
+    ctx.syncConfig = config;
+    return config;
+  } catch (e) {
+    ctx.showNotice("error", `Failed to load sync configuration: ${formatError(e)}`);
+    return null;
+  }
+}
+
+export async function saveSyncConfig(
+  ctx: SyncStoreContext,
+  config: SyncConfig
+): Promise<SyncConfig | null> {
+  ctx.syncBusy = true;
+  try {
+    const saved = await api.saveSyncConfig(config);
+    ctx.syncConfig = saved;
+    if (saved) {
+      ctx.showNotice("success", "Sync settings saved.");
+    }
+    return saved;
+  } catch (e) {
+    ctx.showNotice("error", `Failed to save sync settings: ${formatError(e)}`);
+    return null;
+  } finally {
+    ctx.syncBusy = false;
+  }
+}
+
+export async function testServerConnection(
+  ctx: SyncStoreContext,
+  serverUrl: string,
+  authToken?: string | null
+): Promise<SyncStatusInfo | null> {
+  ctx.syncBusy = true;
+  try {
+    const result = await api.testServerConnection(serverUrl, authToken);
+    if (result) {
+      ctx.showNotice(
+        "success",
+        `Connected to server (seq ${result.server_seq}, ${result.pending_local_changes} pending).`
+      );
+    }
+    return result;
+  } catch (e) {
+    ctx.showNotice("error", `Connection test failed: ${formatError(e)}`);
+    return null;
+  } finally {
+    ctx.syncBusy = false;
+  }
+}
+
+export async function triggerSyncNow(ctx: SyncStoreContext): Promise<SyncRuntimeStatus | null> {
+  ctx.syncBusy = true;
+  try {
+    const status = await api.triggerSyncNow();
+    if (status) {
+      ctx.syncStatus = status;
+      if (status.state === "error" && status.last_error) {
+        ctx.showNotice("error", `Sync failed: ${status.last_error}`);
+      } else {
+        ctx.showNotice("success", "Sync complete.");
+      }
+    }
+    return status;
+  } catch (e) {
+    ctx.showNotice("error", `Sync failed: ${formatError(e)}`);
+    return null;
+  } finally {
+    ctx.syncBusy = false;
+  }
+}
+
+export async function loadStorage(
+  ctx: SyncStoreContext,
+  kind?: FileKind | null,
+  location?: StorageLocation | null
+): Promise<void> {
+  const reqId = (storageReqIdByContext.get(ctx) ?? 0) + 1;
+  storageReqIdByContext.set(ctx, reqId);
+  lastFilterByContext.set(ctx, { kind, location });
+  ctx.loadingStorage = true;
+  try {
+    const [items, summary] = await Promise.all([
+      api.listStorageItems(kind, location),
+      api.getStorageSummary(),
+    ]);
+    if (storageReqIdByContext.get(ctx) !== reqId) return;
+    ctx.storageItems = items;
+    ctx.storageSummary = summary;
+  } catch (e) {
+    if (storageReqIdByContext.get(ctx) !== reqId) return;
+    ctx.showNotice("error", `Failed to load storage items: ${formatError(e)}`);
+  } finally {
+    if (storageReqIdByContext.get(ctx) === reqId) {
+      ctx.loadingStorage = false;
+    }
+  }
+}
+
+const BULK_ACTION_LABELS: Record<BulkFileAction, string> = {
+  backup: "Backed up",
+  download: "Downloaded",
+  remove_local: "Removed local copy of",
+  remove_remote: "Removed server copy of",
+};
+
+export async function runBulkFileAction(
+  ctx: SyncStoreContext,
+  action: BulkFileAction,
+  items: BulkFileRef[]
+): Promise<BulkFileResult | null> {
+  if (items.length === 0) return null;
+  ctx.syncBusy = true;
+  try {
+    let result: BulkFileResult;
+    switch (action) {
+      case "backup":
+        result = await api.bulkBackupFiles(items);
+        break;
+      case "download":
+        result = await api.bulkDownloadFiles(items);
+        break;
+      case "remove_local":
+        result = await api.bulkRemoveLocalFiles(items);
+        break;
+      case "remove_remote":
+        result = await api.bulkRemoveRemoteFiles(items);
+        break;
+    }
+    ctx.lastBulkResult = result;
+
+    const lastFilter = lastFilterByContext.get(ctx);
+    await loadStorage(ctx, lastFilter?.kind, lastFilter?.location);
+
+    const okCount = result.succeeded.length;
+    const skipCount = result.skipped.length;
+    const failCount = result.failed.length;
+    const parts = [`${BULK_ACTION_LABELS[action]} ${okCount} file${okCount === 1 ? "" : "s"}`];
+    if (skipCount > 0) parts.push(`${skipCount} skipped`);
+    if (failCount > 0) parts.push(`${failCount} failed`);
+    ctx.showNotice(failCount > 0 ? "error" : "success", `${parts.join(", ")}.`);
+
+    return result;
+  } catch (e) {
+    ctx.showNotice("error", `Bulk file action failed: ${formatError(e)}`);
+    return null;
+  } finally {
+    ctx.syncBusy = false;
+  }
+}

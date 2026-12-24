@@ -16,6 +16,7 @@
   import OverviewView from "./components/OverviewView.svelte";
   import PipelineBoard from "./components/PipelineBoard.svelte";
   import SettingsView from "./components/SettingsView.svelte";
+  import StorageView from "./components/StorageView.svelte";
   import SubmitModal from "./components/SubmitModal.svelte";
   import TalentPoolView from "./components/TalentPoolView.svelte";
   import { isTauri } from "./lib/api";
@@ -199,6 +200,8 @@
             <TalentPoolView />
           {:else if ats.currentTab === "clients"}
             <ClientsView />
+          {:else if ats.currentTab === "storage"}
+            <StorageView />
           {:else}
             <SettingsView />
           {/if}

@@ -33,6 +33,7 @@ pub(crate) async fn pull_sync_changes(
         Some(n) => n.min(MAX_PULL_LIMIT),
     };
     let res = run_blocking(&state.db, move |db| {
+        db.promote_unsequenced_changes().map_err(map_db_err)?;
         db.pull_sync_changes(since_seq, limit).map_err(map_db_err)
     })
     .await?;

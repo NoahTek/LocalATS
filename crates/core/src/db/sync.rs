@@ -609,6 +609,66 @@ impl Database {
         Ok(changes)
     }
 
+    /// Promote any local unsequenced rows (`sync_seq = 0`) on the server to strictly
+    /// monotonic `sync_seq` values so normal REST mutations appear in subsequent
+    /// `pull_sync_changes` responses without touching every route handler.
+    ///
+    /// Uses a read-only fast path when no rows have `sync_seq = 0`.
+    /// Must only be called on the server database (never on a desktop client DB,
+    /// where `sync_seq = 0` marks pending local edits waiting to be pushed).
+    pub fn promote_unsequenced_changes(&self) -> Result<usize> {
+        {
+            let conn = self.read_conn();
+            let mut has_pending = false;
+            for &table in SyncTable::ALL {
+                let sql = format!("SELECT 1 FROM {} WHERE sync_seq = 0 LIMIT 1", table.as_str());
+                let exists: Option<i64> = conn.query_row(&sql, [], |r| r.get(0)).optional()?;
+                if exists.is_some() {
+                    has_pending = true;
+                    break;
+                }
+            }
+            if !has_pending {
+                return Ok(0);
+            }
+        }
+
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let mut current_seq = read_server_seq_conn(&tx)?;
+        let mut promoted = 0_usize;
+
+        for &table in SyncTable::ALL {
+            let select_sql = format!(
+                "SELECT rowid FROM {} WHERE sync_seq = 0 ORDER BY updated_at ASC, rowid ASC",
+                table.as_str()
+            );
+            let mut stmt = tx.prepare(&select_sql)?;
+            let rowids: Vec<i64> = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+
+            if rowids.is_empty() {
+                continue;
+            }
+
+            let update_sql = format!("UPDATE {} SET sync_seq = ?1 WHERE rowid = ?2", table.as_str());
+            let mut update_stmt = tx.prepare(&update_sql)?;
+            for rowid in rowids {
+                current_seq += 1;
+                update_stmt.execute(params![current_seq, rowid])?;
+                promoted += 1;
+            }
+        }
+
+        if promoted > 0 {
+            set_setting_i64_conn(&tx, SYNC_SERVER_SEQ_KEY, current_seq)?;
+        }
+        tx.commit()?;
+        Ok(promoted)
+    }
+
     /// Query changes strictly after `since_seq` ordered by ascending `sync_seq`
     /// with deterministic cursor pagination (`has_more`, `next_seq`, `server_seq`).
     pub fn pull_sync_changes(&self, since_seq: i64, limit: usize) -> Result<SyncPullResponse> {
@@ -996,6 +1056,17 @@ mod tests {
         let server = Database::open_in_memory()?;
         let desktop_a = Database::open_in_memory()?;
         let desktop_b = Database::open_in_memory()?;
+
+        // Normalize the default candidate_sources seed timestamp across replicas
+        // so opening DBs across a wall-clock second boundary cannot trigger a
+        // spurious 1s CURRENT_TIMESTAMP LWW mismatch on identical seed rows.
+        const SEED_TS: &str = "2020-01-01T00:00:00.000000Z";
+        for db in [&server, &desktop_a, &desktop_b] {
+            db.write_conn().execute(
+                "UPDATE candidate_sources SET created_at = ?1, updated_at = ?1",
+                params![SEED_TS],
+            )?;
+        }
 
         // Create client & child job locally on desktop A (sync_seq = 0).
         let client = desktop_a.create_client(&NewClient {

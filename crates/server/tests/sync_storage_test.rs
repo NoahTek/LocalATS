@@ -520,3 +520,546 @@ async fn test_storage_delete_last_copy_guard() {
     let del: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(del["ok"], json!(true));
 }
+
+fn find_two_seeded_resume_ids(db: &Database) -> (String, String) {
+    let candidates = db.list_candidate_profiles(None).expect("list candidates");
+    let mut ids = Vec::new();
+    for c in &candidates {
+        if let Some(d) = get_candidate_details(db, &c.id).expect("get details") {
+            for r in d.resumes {
+                ids.push(r.id);
+                if ids.len() == 2 {
+                    return (ids.remove(0), ids.remove(0));
+                }
+            }
+        }
+    }
+    panic!("expected at least 2 seeded resumes, found {}", ids.len());
+}
+
+async fn push_via_http(app: &axum::Router, req: &SyncPushRequest) -> SyncPushResult {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/sync/push")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+async fn pull_via_http(app: &axum::Router, since_seq: i64) -> SyncPullResponse {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/sync/pull?since_seq={since_seq}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn test_e2e_offline_desktop_edit_pushes_on_reconnect() {
+    let (app, server_db, _dir, _guard) = setup_test_app(None, true).await;
+
+    let desktop_db = Database::open_in_memory().expect("desktop db");
+
+    // Offline edit on desktop creates client + job with UUIDv7 IDs and sync_seq = 0.
+    let client = desktop_db
+        .create_client(&localats_core::models::NewClient {
+            name: "Offline Desktop Client".into(),
+            website: Some("https://offline.example".into()),
+            contact_name: Some("Maya".into()),
+            contact_email: Some("maya@offline.example".into()),
+            contact_phone: None,
+            fee_percentage: Some(12.5),
+            notes: Some("Created while offline".into()),
+        })
+        .expect("create offline client");
+    let job = desktop_db
+        .create_job(&localats_core::models::NewJob {
+            client_id: client.id.clone(),
+            title: "Offline Systems Engineer".into(),
+            department: None,
+            location: Some("Remote".into()),
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: Some("INR".into()),
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: Some("Created offline".into()),
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })
+        .expect("create offline job");
+
+    let dirty: Vec<SyncChange> = desktop_db
+        .collect_dirty_changes(None)
+        .expect("dirty changes")
+        .into_iter()
+        .filter(|c| c.table != SyncTable::CandidateSources)
+        .collect();
+    assert!(dirty.len() >= 2);
+    assert!(desktop_db.count_pending_local_changes().unwrap() >= dirty.len());
+
+    // Reconnect: push dirty changes to server via HTTP.
+    let push_res = push_via_http(
+        &app,
+        &SyncPushRequest {
+            device_id: Some("desktop-a".into()),
+            changes: dirty.clone(),
+        },
+    )
+    .await;
+    assert_eq!(push_res.accepted, dirty.len());
+    assert_eq!(push_res.skipped, 0);
+    assert!(push_res.conflicts.is_empty());
+
+    // Server DB now contains the offline desktop edits.
+    assert_eq!(
+        server_db.get_client(&client.id).unwrap().unwrap().name,
+        "Offline Desktop Client"
+    );
+    assert_eq!(
+        server_db.get_job(&job.id).unwrap().unwrap().title,
+        "Offline Systems Engineer"
+    );
+
+    // Pull echo back onto desktop clears all pushed local changes.
+    let pull_res = pull_via_http(&app, 0).await;
+    let apply_res = desktop_db
+        .apply_sync_pull(&pull_res.changes, pull_res.next_seq)
+        .expect("apply pull");
+    assert!(apply_res.conflicts.is_empty());
+    let remaining_non_seed: Vec<SyncChange> = desktop_db
+        .collect_dirty_changes(None)
+        .expect("remaining dirty")
+        .into_iter()
+        .filter(|c| c.table != SyncTable::CandidateSources)
+        .collect();
+    assert!(remaining_non_seed.is_empty());
+}
+
+#[tokio::test]
+async fn test_e2e_browser_edit_on_server_desktop_pulls_without_conflict() {
+    let (app, _server_db, _dir, _guard) = setup_test_app(None, true).await;
+
+    let desktop_db = Database::open_in_memory().expect("desktop db");
+
+    // Establish synced baseline client on both server and desktop.
+    let client_id = uuid::Uuid::now_v7().to_string();
+    let base_push = push_via_http(
+        &app,
+        &SyncPushRequest {
+            device_id: Some("desktop-a".into()),
+            changes: vec![client_change(
+                &client_id,
+                "Initial Shared Client",
+                "2026-06-01T10:00:00.000000Z",
+                None,
+            )],
+        },
+    )
+    .await;
+    assert_eq!(base_push.accepted, 1);
+    let p0 = pull_via_http(&app, 0).await;
+    desktop_db
+        .apply_sync_pull(&p0.changes, p0.next_seq)
+        .expect("apply baseline");
+    assert_eq!(
+        desktop_db.get_client(&client_id).unwrap().unwrap().name,
+        "Initial Shared Client"
+    );
+
+    // Simulate a browser edit landing on the server (sequenced for pull).
+    let edit_push = push_via_http(
+        &app,
+        &SyncPushRequest {
+            device_id: Some("browser-web".into()),
+            changes: vec![client_change(
+                &client_id,
+                "Updated In Browser",
+                "2026-06-01T11:00:00.000000Z",
+                None,
+            )],
+        },
+    )
+    .await;
+    assert_eq!(edit_push.accepted, 1);
+    assert!(edit_push.conflicts.is_empty());
+
+    // Desktop pulls incrementally from its last cursor with zero conflicts.
+    let p1 = pull_via_http(&app, p0.next_seq).await;
+    assert_eq!(p1.changes.len(), 1);
+    let apply = desktop_db
+        .apply_sync_pull(&p1.changes, p1.next_seq)
+        .expect("apply browser edit");
+    assert_eq!(apply.applied, 1);
+    assert_eq!(apply.skipped, 0);
+    assert!(apply.conflicts.is_empty());
+    assert_eq!(
+        desktop_db.get_client(&client_id).unwrap().unwrap().name,
+        "Updated In Browser"
+    );
+}
+
+#[tokio::test]
+async fn test_e2e_concurrent_offline_edits_lww_no_uuidv7_collision() {
+    let (app, server_db, _dir, _guard) = setup_test_app(None, true).await;
+
+    let desktop_db = Database::open_in_memory().expect("desktop db");
+
+    // Shared baseline client.
+    let client_id = uuid::Uuid::now_v7().to_string();
+    push_via_http(
+        &app,
+        &SyncPushRequest {
+            device_id: Some("desktop-a".into()),
+            changes: vec![client_change(
+                &client_id,
+                "Baseline Co",
+                "2026-07-01T09:00:00.000000Z",
+                None,
+            )],
+        },
+    )
+    .await;
+    let base_pull = pull_via_http(&app, 0).await;
+    desktop_db
+        .apply_sync_pull(&base_pull.changes, base_pull.next_seq)
+        .expect("apply baseline");
+
+    // Server creates a new job (UUIDv7) and updates client at T2 = 10:05Z.
+    let server_job = server_db
+        .create_job(&localats_core::models::NewJob {
+            client_id: client_id.clone(),
+            title: "Server Job".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: Some("INR".into()),
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })
+        .expect("server job");
+    let server_job_changes: Vec<SyncChange> = server_db
+        .collect_dirty_changes(None)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.table == SyncTable::Jobs && c.id == server_job.id)
+        .collect();
+    let mut server_batch = server_job_changes;
+    server_batch.push(client_change(
+        &client_id,
+        "Server Newer Name",
+        "2026-07-01T10:05:00.000000Z",
+        None,
+    ));
+    let server_push = push_via_http(
+        &app,
+        &SyncPushRequest {
+            device_id: Some("server-web".into()),
+            changes: server_batch,
+        },
+    )
+    .await;
+    assert_eq!(server_push.accepted, 2);
+
+    // Concurrently, desktop offline creates a distinct job (UUIDv7) and edits the client at older T1 = 10:01Z.
+    let desktop_job = desktop_db
+        .create_job(&localats_core::models::NewJob {
+            client_id: client_id.clone(),
+            title: "Desktop Job".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: Some("INR".into()),
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })
+        .expect("desktop job");
+    assert_ne!(desktop_job.id, server_job.id, "UUIDv7 IDs must not collide");
+    let mut desktop_batch: Vec<SyncChange> = desktop_db
+        .collect_dirty_changes(None)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.table == SyncTable::Jobs && c.id == desktop_job.id)
+        .collect();
+    desktop_batch.push(client_change(
+        &client_id,
+        "Desktop Older Name",
+        "2026-07-01T10:01:00.000000Z",
+        None,
+    ));
+
+    let desktop_push = push_via_http(
+        &app,
+        &SyncPushRequest {
+            device_id: Some("desktop-a".into()),
+            changes: desktop_batch,
+        },
+    )
+    .await;
+    // Desktop job is accepted; older client edit is skipped with LWW conflict.
+    assert_eq!(desktop_push.accepted, 1);
+    assert_eq!(desktop_push.skipped, 1);
+    assert_eq!(desktop_push.conflicts.len(), 1);
+    assert_eq!(desktop_push.conflicts[0].reason, "lww_stale_timestamp");
+
+    // Server has both jobs without collision and keeps the newer client name.
+    assert_eq!(
+        server_db.get_client(&client_id).unwrap().unwrap().name,
+        "Server Newer Name"
+    );
+    assert!(server_db.get_job(&server_job.id).unwrap().is_some());
+    assert!(server_db.get_job(&desktop_job.id).unwrap().is_some());
+
+    // Desktop pulls and converges to the exact same state.
+    let converge_pull = pull_via_http(&app, base_pull.next_seq).await;
+    desktop_db
+        .apply_sync_pull(&converge_pull.changes, converge_pull.next_seq)
+        .expect("converge desktop");
+    assert_eq!(
+        desktop_db.get_client(&client_id).unwrap().unwrap().name,
+        "Server Newer Name"
+    );
+    assert!(desktop_db.get_job(&server_job.id).unwrap().is_some());
+    assert!(desktop_db.get_job(&desktop_job.id).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn test_e2e_offline_file_save_upload_sha256_and_server_only_cleanup() {
+    let (app, server_db, dir, _guard) = setup_test_app(None, true).await;
+    let resume_id = find_seeded_resume_id(&server_db);
+
+    // Save a real file on disk representing an offline desktop resume save.
+    let local_file_path = dir.path().join("offline_resume.pdf");
+    let raw_bytes = b"%PDF-1.4\n% Offline resume payload for E2E sync verification\n%%EOF\n";
+    std::fs::write(&local_file_path, raw_bytes).expect("write offline file");
+    let local_sha = localats_core::services::storage::compute_file_sha256(&local_file_path)
+        .expect("hash local file");
+
+    // Mark pending upload on server_db (representing metadata synced before blob upload).
+    server_db
+        .mark_file_pending_upload(FileKind::Resume, &resume_id, &local_sha)
+        .expect("mark pending upload");
+
+    // Reconnect: upload file bytes via HTTP PUT and verify SHA-256.
+    let upload_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(raw_bytes.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upload_res.status(), StatusCode::OK);
+    let body = upload_res.into_body().collect().await.unwrap().to_bytes();
+    let upload_json: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(upload_json["sha256"].as_str(), Some(local_sha.as_str()));
+
+    // Verify server_only cleanup: delete local copy after remote SHA-256 is verified.
+    server_db
+        .mark_file_local_removed(FileKind::Resume, &resume_id)
+        .expect("mark local removed");
+    std::fs::remove_file(&local_file_path).expect("remove local file");
+    assert!(!local_file_path.exists());
+
+    // Confirm item is now reported as server_only (`server` location).
+    let items = server_db
+        .list_storage_items(
+            Some(FileKind::Resume),
+            Some(localats_core::services::storage::StorageLocation::Server),
+        )
+        .expect("list server_only items");
+    let item = items
+        .iter()
+        .find(|i| i.id == resume_id)
+        .expect("resume should be in server_only location");
+    assert!(!item.has_local);
+    assert!(item.has_remote);
+    assert!(!item.pending_upload);
+    assert_eq!(item.sha256.as_deref(), Some(local_sha.as_str()));
+
+    // Download from server still serves exact matching bytes and SHA-256.
+    let dl_res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_res.status(), StatusCode::OK);
+    let downloaded = dl_res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(compute_bytes_sha256(&downloaded), local_sha);
+    assert_eq!(downloaded.as_ref(), raw_bytes.as_slice());
+}
+
+#[tokio::test]
+async fn test_e2e_bulk_actions_respect_last_copy_guard() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let (resume_only_remote, resume_both) = find_two_seeded_resume_ids(&db);
+
+    let bytes_a = b"%PDF-1.4\nresume-a-only-remote\n%%EOF\n".to_vec();
+    let bytes_b = b"%PDF-1.4\nresume-b-both-copies\n%%EOF\n".to_vec();
+    let sha_b = compute_bytes_sha256(&bytes_b);
+
+    // Upload both resumes to remote storage.
+    for (id, bytes) in [(&resume_only_remote, &bytes_a), (&resume_both, &bytes_b)] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/storage/files/resume/{id}"))
+                    .header(header::HOST, "127.0.0.1:3000")
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from(bytes.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    // resume_only_remote has no local copy (last remaining copy on server).
+    db.mark_file_local_removed(FileKind::Resume, &resume_only_remote)
+        .expect("remove local for resume_only_remote");
+    // resume_both has both local and remote copies.
+    db.mark_file_local_present(
+        FileKind::Resume,
+        &resume_both,
+        "dummy/both.pdf",
+        bytes_b.len() as i64,
+        &sha_b,
+    )
+    .expect("mark local present for resume_both");
+
+    // Bulk delete across both items: only-remote MUST return 409 Conflict, both MUST return 200 OK.
+    let mut results = Vec::new();
+    for id in [&resume_only_remote, &resume_both] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/storage/files/resume/{id}"))
+                    .header(header::HOST, "127.0.0.1:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        results.push((id.clone(), res.status()));
+    }
+
+    assert_eq!(results[0].1, StatusCode::CONFLICT);
+    assert_eq!(results[1].1, StatusCode::OK);
+
+    // Guarded resume's remote copy is still present and downloadable.
+    let check_res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/storage/files/resume/{resume_only_remote}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(check_res.status(), StatusCode::OK);
+    let body = check_res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), bytes_a.as_slice());
+
+    // Unguarded resume is no longer marked remote.
+    let items = db
+        .list_storage_items(Some(FileKind::Resume), None)
+        .expect("list resumes");
+    let both_after = items.iter().find(|i| i.id == resume_both).expect("both resume");
+    assert!(!both_after.has_remote);
+}
+
+#[tokio::test]
+async fn test_e2e_rest_client_create_pulled_via_sync() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+
+    // Baseline pull promotes any seeded rows so we have a clean cursor.
+    let baseline = pull_via_http(&app, 0).await;
+
+    // Browser creates a client via the normal REST endpoint (which leaves sync_seq = 0).
+    let create_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "Browser REST Corp",
+                        "website": "https://browser-rest.example"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_res.status(), StatusCode::OK);
+    let created_json: serde_json::Value = serde_json::from_slice(
+        &create_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let client_id = created_json["id"].as_str().expect("client id").to_string();
+
+    // Desktop pulls incrementally and receives the REST-created client automatically.
+    let after = pull_via_http(&app, baseline.next_seq).await;
+    let found = after
+        .changes
+        .iter()
+        .find(|c| c.table == SyncTable::Clients && c.id == client_id);
+    assert!(found.is_some(), "expected REST-created client in pull response");
+    assert!(found.unwrap().sync_seq > baseline.next_seq);
+    assert_eq!(
+        found.unwrap().payload.get("name").and_then(|v| v.as_str()),
+        Some("Browser REST Corp")
+    );
+}

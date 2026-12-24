@@ -1,0 +1,689 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    AlertTriangle,
+    ArrowDown,
+    ArrowUp,
+    BriefcaseBusiness,
+    CheckCircle2,
+    Cloud,
+    CloudDownload,
+    CloudUpload,
+    Database,
+    FileText,
+    HardDrive,
+    Loader2,
+    Paperclip,
+    RefreshCw,
+    Server,
+    Trash2,
+    User,
+    X,
+  } from "@lucide/svelte";
+  import {
+    isTauri,
+    type BulkFileAction,
+    type BulkFileRef,
+    type FileKind,
+    type StorageItem,
+    type StorageLocation,
+  } from "../lib/api";
+  import { formatDate } from "../lib/format";
+  import { ats, syncStore } from "../lib/state.svelte";
+
+  type LocationFilter = "all" | StorageLocation;
+  type KindFilter = "all" | FileKind;
+  type SortKey = "uploaded_at" | "file_size" | "location";
+
+  const LOCATION_ORDER: Record<StorageLocation, number> = {
+    pending: 0,
+    local: 1,
+    both: 2,
+    server: 3,
+  };
+
+  const LOCATION_META: Record<StorageLocation, { label: string; badgeClass: string }> = {
+    local: {
+      label: "Local",
+      badgeClass: "bg-blue/15 text-blue border border-blue/30",
+    },
+    server: {
+      label: "Server",
+      badgeClass: "bg-mauve/15 text-mauve border border-mauve/30",
+    },
+    both: {
+      label: "Both",
+      badgeClass: "bg-green/15 text-green border border-green/30",
+    },
+    pending: {
+      label: "Pending",
+      badgeClass: "bg-yellow/15 text-yellow border border-yellow/30",
+    },
+  };
+
+  const LOCATION_FILTERS: { value: LocationFilter; label: string }[] = [
+    { value: "all", label: "All" },
+    { value: "local", label: "Local" },
+    { value: "server", label: "Server" },
+    { value: "both", label: "Both" },
+    { value: "pending", label: "Pending" },
+  ];
+
+  const KIND_FILTERS: { value: KindFilter; label: string }[] = [
+    { value: "all", label: "All types" },
+    { value: "resume", label: "Resume" },
+    { value: "job_attachment", label: "Job attachment" },
+  ];
+
+  let locationFilter = $state<LocationFilter>("all");
+  let kindFilter = $state<KindFilter>("all");
+  let sortKey = $state<SortKey>("uploaded_at");
+  let sortDir = $state<"asc" | "desc">("desc");
+  let selectedKeys = $state<Set<string>>(new Set());
+  let activeAction = $state<BulkFileAction | null>(null);
+  let showResultBanner = $state(false);
+  let selectAllEl = $state<HTMLInputElement | null>(null);
+
+  function itemKey(item: Pick<StorageItem, "kind" | "id">): string {
+    return `${item.kind}:${item.id}`;
+  }
+
+  function formatBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = bytes / 1024;
+    let unitIdx = 0;
+    while (value >= 1024 && unitIdx < units.length - 1) {
+      value /= 1024;
+      unitIdx += 1;
+    }
+    return `${value >= 10 ? value.toFixed(1).replace(/\.0$/, "") : value.toFixed(2).replace(/\.?0+$/, "")} ${units[unitIdx]}`;
+  }
+
+  onMount(() => {
+    void syncStore.loadStorage();
+  });
+
+  const filteredItems = $derived.by(() => {
+    const items = syncStore.storageItems.filter((item) => {
+      if (locationFilter !== "all" && item.location !== locationFilter) return false;
+      if (kindFilter !== "all" && item.kind !== kindFilter) return false;
+      return true;
+    });
+
+    const dir = sortDir === "asc" ? 1 : -1;
+    return [...items].sort((a, b) => {
+      if (sortKey === "file_size") {
+        return (a.file_size - b.file_size) * dir;
+      }
+      if (sortKey === "location") {
+        const diff = LOCATION_ORDER[a.location] - LOCATION_ORDER[b.location];
+        return (diff !== 0 ? diff : a.file_name.localeCompare(b.file_name)) * dir;
+      }
+      const ta = Date.parse(a.uploaded_at) || 0;
+      const tb = Date.parse(b.uploaded_at) || 0;
+      return (ta - tb) * dir;
+    });
+  });
+
+  const filteredKeySet = $derived(new Set(filteredItems.map(itemKey)));
+
+  const selectedItems = $derived(
+    filteredItems.filter((item) => selectedKeys.has(itemKey(item)))
+  );
+
+  const selectedCount = $derived(selectedItems.length);
+  const allFilteredSelected = $derived(
+    filteredItems.length > 0 && selectedCount === filteredItems.length
+  );
+  const someFilteredSelected = $derived(
+    selectedCount > 0 && selectedCount < filteredItems.length
+  );
+
+  const summary = $derived.by(() => {
+    if (syncStore.storageSummary) return syncStore.storageSummary;
+    let local_bytes = 0;
+    let server_bytes = 0;
+    let local_only_count = 0;
+    let server_only_count = 0;
+    let both_count = 0;
+    let pending_count = 0;
+    for (const item of syncStore.storageItems) {
+      if (item.has_local) local_bytes += item.file_size;
+      if (item.has_remote) server_bytes += item.file_size;
+      if (item.location === "local") local_only_count += 1;
+      else if (item.location === "server") server_only_count += 1;
+      else if (item.location === "both") both_count += 1;
+      else if (item.location === "pending") pending_count += 1;
+    }
+    return {
+      local_bytes,
+      server_bytes,
+      local_only_count,
+      server_only_count,
+      both_count,
+      pending_count,
+      total_count: syncStore.storageItems.length,
+    };
+  });
+
+  const localOnlySelectedCount = $derived(
+    selectedItems.filter((i) => i.has_local && !i.has_remote).length
+  );
+  const serverOnlySelectedCount = $derived(
+    selectedItems.filter((i) => i.has_remote && !i.has_local).length
+  );
+
+  const bulkResult = $derived(showResultBanner ? syncStore.lastBulkResult : null);
+
+  $effect(() => {
+    if (selectAllEl) {
+      selectAllEl.indeterminate = someFilteredSelected;
+    }
+  });
+
+  // Drop stale selections whenever items reload.
+  $effect(() => {
+    const validKeys = new Set(syncStore.storageItems.map(itemKey));
+    let changed = false;
+    const next = new Set<string>();
+    for (const key of selectedKeys) {
+      if (validKeys.has(key)) next.add(key);
+      else changed = true;
+    }
+    if (changed) selectedKeys = next;
+  });
+
+  function toggleRow(item: StorageItem) {
+    const key = itemKey(item);
+    const next = new Set(selectedKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    selectedKeys = next;
+  }
+
+  function toggleSelectAll() {
+    if (allFilteredSelected) {
+      const next = new Set(selectedKeys);
+      for (const key of filteredKeySet) next.delete(key);
+      selectedKeys = next;
+    } else {
+      const next = new Set(selectedKeys);
+      for (const key of filteredKeySet) next.add(key);
+      selectedKeys = next;
+    }
+  }
+
+  function clearSelection() {
+    selectedKeys = new Set();
+  }
+
+  function toggleSortDir() {
+    sortDir = sortDir === "asc" ? "desc" : "asc";
+  }
+
+  function setLocationFromCard(loc: LocationFilter) {
+    locationFilter = locationFilter === loc ? "all" : loc;
+  }
+
+  async function runBulk(action: BulkFileAction) {
+    if (selectedItems.length === 0 || syncStore.syncBusy) return;
+    const refs: BulkFileRef[] = selectedItems.map((i) => ({ kind: i.kind, id: i.id }));
+    activeAction = action;
+    try {
+      const res = await syncStore.runBulkFileAction(action, refs);
+      if (res) {
+        showResultBanner = true;
+        selectedKeys = new Set();
+      }
+    } finally {
+      activeAction = null;
+    }
+  }
+
+  function openParent(item: StorageItem) {
+    if (item.kind === "resume") {
+      ats.selectTab("talent_pool");
+      void ats.openCandidateTab(item.parent_id, { focus: true });
+    } else {
+      ats.selectTab("clients");
+      void ats.openJobTab(item.parent_id, { focus: true });
+    }
+  }
+
+  const desktopOnlyTooltip = isTauri
+    ? undefined
+    : "Available only in the LocalATS desktop app";
+</script>
+
+<div class="flex flex-1 flex-col overflow-hidden bg-base">
+  <!-- Header -->
+  <div class="flex shrink-0 items-center justify-between gap-4 border-b border-surface-0 px-6 py-4">
+    <div>
+      <h1 class="text-base font-bold text-text">Storage</h1>
+      <p class="mt-0.5 text-xs text-subtext-0">
+        Inspect where resumes and job attachments live across this device and your server.
+      </p>
+    </div>
+
+    <button
+      type="button"
+      disabled={syncStore.loadingStorage || syncStore.syncBusy}
+      onclick={() => void syncStore.loadStorage()}
+      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
+    >
+      <RefreshCw class={`size-3.5 ${syncStore.loadingStorage ? "animate-spin" : ""}`} />
+      <span>Refresh</span>
+    </button>
+  </div>
+
+  <!-- Body -->
+  <div class="flex flex-1 flex-col gap-4 overflow-y-auto p-6">
+    <!-- Summary Bar -->
+    <div class="grid grid-cols-2 gap-3 lg:grid-cols-6">
+      <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
+        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-blue/15 text-blue">
+          <HardDrive class="size-4" />
+        </div>
+        <div class="min-w-0">
+          <div class="truncate text-[0.6875rem] font-medium text-overlay-0">Local disk used</div>
+          <div class="text-sm font-bold text-text">{formatBytes(summary.local_bytes)}</div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
+        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-mauve/15 text-mauve">
+          <Server class="size-4" />
+        </div>
+        <div class="min-w-0">
+          <div class="truncate text-[0.6875rem] font-medium text-overlay-0">Server used</div>
+          <div class="text-sm font-bold text-text">{formatBytes(summary.server_bytes)}</div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onclick={() => setLocationFromCard("local")}
+        class={`flex cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition ${
+          locationFilter === "local"
+            ? "border-blue bg-blue/10"
+            : "border-surface-0 bg-mantle hover:border-surface-1"
+        }`}
+      >
+        <span class="text-[0.6875rem] font-medium text-overlay-0">Local only</span>
+        <span class="mt-0.5 text-sm font-bold text-blue">{summary.local_only_count}</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => setLocationFromCard("both")}
+        class={`flex cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition ${
+          locationFilter === "both"
+            ? "border-green bg-green/10"
+            : "border-surface-0 bg-mantle hover:border-surface-1"
+        }`}
+      >
+        <span class="text-[0.6875rem] font-medium text-overlay-0">Both</span>
+        <span class="mt-0.5 text-sm font-bold text-green">{summary.both_count}</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => setLocationFromCard("server")}
+        class={`flex cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition ${
+          locationFilter === "server"
+            ? "border-mauve bg-mauve/10"
+            : "border-surface-0 bg-mantle hover:border-surface-1"
+        }`}
+      >
+        <span class="text-[0.6875rem] font-medium text-overlay-0">Server only</span>
+        <span class="mt-0.5 text-sm font-bold text-mauve">{summary.server_only_count}</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => setLocationFromCard("pending")}
+        class={`flex cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition ${
+          locationFilter === "pending"
+            ? "border-yellow bg-yellow/10"
+            : "border-surface-0 bg-mantle hover:border-surface-1"
+        }`}
+      >
+        <span class="text-[0.6875rem] font-medium text-overlay-0">Pending upload</span>
+        <span class="mt-0.5 text-sm font-bold text-yellow">{summary.pending_count}</span>
+      </button>
+    </div>
+
+    <!-- Filters & Sorting -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex items-center rounded-md border border-surface-0 bg-mantle p-0.5">
+          {#each LOCATION_FILTERS as f (f.value)}
+            <button
+              type="button"
+              onclick={() => (locationFilter = f.value)}
+              class={`cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition ${
+                locationFilter === f.value
+                  ? "bg-surface-0 text-text shadow-xs"
+                  : "text-subtext-0 hover:text-text"
+              }`}
+            >
+              {f.label}
+            </button>
+          {/each}
+        </div>
+
+        <select
+          aria-label="Filter by file type"
+          bind:value={kindFilter}
+          class="rounded-md border border-surface-0 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
+        >
+          {#each KIND_FILTERS as f (f.value)}
+            <option value={f.value}>{f.label}</option>
+          {/each}
+        </select>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <span class="text-xs text-overlay-0">
+          {filteredItems.length} of {syncStore.storageItems.length} files
+        </span>
+
+        <label class="flex items-center gap-1.5 text-xs text-subtext-0">
+          <span>Sort</span>
+          <select
+            aria-label="Sort files"
+            bind:value={sortKey}
+            class="rounded-md border border-surface-0 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
+          >
+            <option value="uploaded_at">Uploaded date</option>
+            <option value="file_size">Size</option>
+            <option value="location">Location</option>
+          </select>
+        </label>
+
+        <button
+          type="button"
+          onclick={toggleSortDir}
+          title={sortDir === "asc" ? "Ascending order" : "Descending order"}
+          aria-label={`Sort direction: ${sortDir === "asc" ? "ascending" : "descending"}`}
+          class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border border-surface-0 bg-mantle text-subtext-1 transition hover:border-blue hover:text-blue"
+        >
+          {#if sortDir === "asc"}
+            <ArrowUp class="size-3.5" />
+          {:else}
+            <ArrowDown class="size-3.5" />
+          {/if}
+        </button>
+      </div>
+    </div>
+
+    <!-- Bulk Action Bar -->
+    {#if selectedCount > 0}
+      <div class="flex flex-col gap-2 rounded-lg border border-blue/40 bg-mantle px-4 py-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="rounded bg-blue/15 px-2 py-0.5 text-xs font-semibold text-blue">
+              {selectedCount} selected
+            </span>
+            <button
+              type="button"
+              onclick={clearSelection}
+              class="inline-flex cursor-pointer items-center gap-1 text-xs text-subtext-0 hover:text-text"
+            >
+              <X class="size-3" />
+              <span>Clear</span>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!isTauri || syncStore.syncBusy}
+              title={desktopOnlyTooltip ?? "Upload selected local files to server"}
+              onclick={() => void runBulk("backup")}
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-green hover:text-green disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {#if activeAction === "backup"}
+                <Loader2 class="size-3.5 animate-spin" />
+              {:else}
+                <CloudUpload class="size-3.5" />
+              {/if}
+              <span>Back up to server</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!isTauri || syncStore.syncBusy}
+              title={desktopOnlyTooltip ?? "Download selected server files to this device"}
+              onclick={() => void runBulk("download")}
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {#if activeAction === "download"}
+                <Loader2 class="size-3.5 animate-spin" />
+              {:else}
+                <CloudDownload class="size-3.5" />
+              {/if}
+              <span>Download locally</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!isTauri || syncStore.syncBusy}
+              title={desktopOnlyTooltip ??
+                "Remove local copies that are safely stored on the server"}
+              onclick={() => void runBulk("remove_local")}
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-yellow hover:text-yellow disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {#if activeAction === "remove_local"}
+                <Loader2 class="size-3.5 animate-spin" />
+              {:else}
+                <Trash2 class="size-3.5" />
+              {/if}
+              <span>Remove local copy</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={syncStore.syncBusy}
+              title="Remove server copies that still exist locally (last-copy files are protected)"
+              onclick={() => void runBulk("remove_remote")}
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-red/40 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {#if activeAction === "remove_remote"}
+                <Loader2 class="size-3.5 animate-spin" />
+              {:else}
+                <Cloud class="size-3.5" />
+              {/if}
+              <span>Remove from server</span>
+            </button>
+          </div>
+        </div>
+
+        {#if localOnlySelectedCount > 0 || serverOnlySelectedCount > 0}
+          <div class="flex items-center gap-1.5 text-[0.6875rem] text-yellow">
+            <AlertTriangle class="size-3 shrink-0" />
+            <span>
+              Last-copy safety is enforced:
+              {#if localOnlySelectedCount > 0}
+                {localOnlySelectedCount} local-only file{localOnlySelectedCount === 1 ? "" : "s"} cannot have local copy removed.
+              {/if}
+              {#if serverOnlySelectedCount > 0}
+                {serverOnlySelectedCount} server-only file{serverOnlySelectedCount === 1 ? "" : "s"} cannot be removed from server.
+              {/if}
+            </span>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    <!-- Last Bulk Result Summary -->
+    {#if bulkResult}
+      {@const okCount = bulkResult.succeeded.length}
+      {@const skipCount = bulkResult.skipped.length}
+      {@const failCount = bulkResult.failed.length}
+      <div
+        class={`rounded-lg border px-4 py-2.5 text-xs ${
+          failCount > 0
+            ? "border-red/40 bg-red/10 text-red"
+            : skipCount > 0
+              ? "border-yellow/40 bg-yellow/10 text-yellow"
+              : "border-green/40 bg-green/10 text-green"
+        }`}
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-medium">
+            {#if failCount > 0}
+              <AlertTriangle class="size-4 shrink-0" />
+            {:else}
+              <CheckCircle2 class="size-4 shrink-0" />
+            {/if}
+            <span>
+              {okCount} succeeded, {skipCount} skipped, {failCount} failed
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss result summary"
+            onclick={() => (showResultBanner = false)}
+            class="cursor-pointer rounded p-0.5 opacity-80 hover:opacity-100"
+          >
+            <X class="size-3.5" />
+          </button>
+        </div>
+
+        {#if bulkResult.skipped.length > 0 || bulkResult.failed.length > 0}
+          <ul class="mt-2 space-y-1 text-[0.6875rem] text-subtext-1">
+            {#each bulkResult.skipped as skip (`skip:${skip.kind}:${skip.id}`)}
+              <li>Skipped <span class="font-mono">{skip.id}</span>: {skip.reason}</li>
+            {/each}
+            {#each bulkResult.failed as fail (`fail:${fail.kind}:${fail.id}`)}
+              <li class="text-red">Failed <span class="font-mono">{fail.id}</span>: {fail.error}</li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
+
+    <!-- Files Table -->
+    <div class="overflow-hidden rounded-lg border border-surface-0 bg-mantle">
+      {#if syncStore.loadingStorage && syncStore.storageItems.length === 0}
+        <div class="flex items-center justify-center gap-2 px-6 py-12 text-xs text-overlay-0">
+          <Loader2 class="size-4 animate-spin" />
+          <span>Loading storage inventory...</span>
+        </div>
+      {:else if filteredItems.length === 0}
+        <div class="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+          <Database class="size-6 text-overlay-0" />
+          <div class="text-xs font-medium text-text">No files match these filters</div>
+          <div class="text-[0.6875rem] text-overlay-0">
+            {#if syncStore.storageItems.length === 0}
+              Resumes and job attachments will appear here once added.
+            {:else}
+              Try clearing the location or file type filter.
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <div class="overflow-x-auto">
+          <table class="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr class="border-b border-surface-0 bg-crust/60 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+                <th class="w-9 px-3 py-2.5">
+                  <input
+                    bind:this={selectAllEl}
+                    type="checkbox"
+                    aria-label="Select all filtered files"
+                    checked={allFilteredSelected}
+                    onchange={toggleSelectAll}
+                    class="h-3.5 w-3.5 cursor-pointer accent-blue"
+                  />
+                </th>
+                <th class="px-3 py-2.5">File</th>
+                <th class="px-3 py-2.5">Parent</th>
+                <th class="px-3 py-2.5">Location</th>
+                <th class="px-3 py-2.5 text-right">Size</th>
+                <th class="px-3 py-2.5 text-right">Uploaded</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-surface-0">
+              {#each filteredItems as item (itemKey(item))}
+                {@const key = itemKey(item)}
+                {@const isSelected = selectedKeys.has(key)}
+                {@const loc = LOCATION_META[item.location]}
+                <tr
+                  class={`transition ${
+                    isSelected ? "bg-blue/8" : "hover:bg-surface-0/40"
+                  }`}
+                >
+                  <td class="px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${item.file_name}`}
+                      checked={isSelected}
+                      onchange={() => toggleRow(item)}
+                      class="h-3.5 w-3.5 cursor-pointer accent-blue"
+                    />
+                  </td>
+
+                  <td class="max-w-[280px] px-3 py-2.5">
+                    <div class="flex min-w-0 items-center gap-2">
+                      {#if item.kind === "resume"}
+                        <FileText class="size-3.5 shrink-0 text-blue" />
+                      {:else}
+                        <Paperclip class="size-3.5 shrink-0 text-green" />
+                      {/if}
+                      <div class="min-w-0">
+                        <div class="truncate font-medium text-text" title={item.file_name}>
+                          {item.file_name}
+                        </div>
+                        <div class="text-[0.6875rem] text-overlay-0">
+                          {item.kind === "resume" ? "Resume" : "Job attachment"}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+
+                  <td class="max-w-[220px] px-3 py-2.5">
+                    <button
+                      type="button"
+                      onclick={() => openParent(item)}
+                      class="inline-flex max-w-full cursor-pointer items-center gap-1 truncate text-blue hover:underline"
+                      title={item.kind === "resume"
+                        ? `Open candidate ${item.parent_label}`
+                        : `Open job ${item.parent_label}`}
+                    >
+                      {#if item.kind === "resume"}
+                        <User class="size-3 shrink-0" />
+                      {:else}
+                        <BriefcaseBusiness class="size-3 shrink-0" />
+                      {/if}
+                      <span class="truncate">{item.parent_label}</span>
+                    </button>
+                  </td>
+
+                  <td class="px-3 py-2.5">
+                    <span
+                      class={`inline-flex items-center rounded px-1.5 py-0.5 text-[0.625rem] font-semibold tracking-wide uppercase ${loc.badgeClass}`}
+                    >
+                      {loc.label}
+                    </span>
+                  </td>
+
+                  <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[0.6875rem] text-subtext-1">
+                    {formatBytes(item.file_size)}
+                  </td>
+
+                  <td class="whitespace-nowrap px-3 py-2.5 text-right text-[0.6875rem] text-overlay-0">
+                    {formatDate(item.uploaded_at)}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </div>
+  </div>
+</div>

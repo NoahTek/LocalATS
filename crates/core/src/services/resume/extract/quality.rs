@@ -87,14 +87,9 @@ pub fn is_text_quality_sufficient(text: &str) -> bool {
 
     let lower_text = trimmed.to_ascii_lowercase();
     let re_bad_coi_tld = re!(r"@[a-z0-9._-]+\.coi\b");
-    if lower_text.contains("@giail.")
+    !(lower_text.contains("@giail.")
         || lower_text.contains("@yaho.coi")
-        || re_bad_coi_tld.is_match(&lower_text)
-    {
-        return false;
-    }
-
-    true
+        || re_bad_coi_tld.is_match(&lower_text))
 }
 
 pub(super) fn clean_extracted_text(text: &str) -> String {

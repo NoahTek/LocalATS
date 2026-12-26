@@ -30,6 +30,7 @@
   } from "../lib/api";
   import { formatDate } from "../lib/format";
   import { ats, syncStore } from "../lib/state.svelte";
+  import Select from "./Select.svelte";
 
   type LocationFilter = "all" | StorageLocation;
   type KindFilter = "all" | FileKind;
@@ -42,23 +43,35 @@
     server: 3,
   };
 
-  const LOCATION_META: Record<StorageLocation, { label: string; badgeClass: string }> = {
-    local: {
-      label: "Local",
-      badgeClass: "bg-blue/15 text-blue border border-blue/30",
-    },
-    server: {
-      label: "Server",
-      badgeClass: "bg-mauve/15 text-mauve border border-mauve/30",
-    },
-    both: {
-      label: "Both",
-      badgeClass: "bg-green/15 text-green border border-green/30",
-    },
-    pending: {
-      label: "Pending",
-      badgeClass: "bg-yellow/15 text-yellow border border-yellow/30",
-    },
+  const LOCATION_BADGES: Record<StorageLocation, { label: string; badgeClass: string }[]> = {
+    local: [
+      {
+        label: "Local",
+        badgeClass: "bg-blue/15 text-blue border border-blue/30",
+      },
+    ],
+    server: [
+      {
+        label: "Server",
+        badgeClass: "bg-mauve/15 text-mauve border border-mauve/30",
+      },
+    ],
+    both: [
+      {
+        label: "Local",
+        badgeClass: "bg-blue/15 text-blue border border-blue/30",
+      },
+      {
+        label: "Server",
+        badgeClass: "bg-mauve/15 text-mauve border border-mauve/30",
+      },
+    ],
+    pending: [
+      {
+        label: "Pending",
+        badgeClass: "bg-yellow/15 text-yellow border border-yellow/30",
+      },
+    ],
   };
 
   const LOCATION_FILTERS: { value: LocationFilter; label: string }[] = [
@@ -73,6 +86,12 @@
     { value: "all", label: "All types" },
     { value: "resume", label: "Resume" },
     { value: "job_attachment", label: "Job attachment" },
+  ];
+
+  const SORT_OPTIONS: { value: SortKey; label: string }[] = [
+    { value: "uploaded_at", label: "Uploaded date" },
+    { value: "file_size", label: "Size" },
+    { value: "location", label: "Storage" },
   ];
 
   let locationFilter = $state<LocationFilter>("all");
@@ -134,6 +153,7 @@
   );
 
   const selectedCount = $derived(selectedItems.length);
+  const selectionActive = $derived(selectedCount > 0);
   const allFilteredSelected = $derived(
     filteredItems.length > 0 && selectedCount === filteredItems.length
   );
@@ -279,7 +299,7 @@
   </div>
 
   <!-- Body -->
-  <div class="flex flex-1 flex-col gap-4 overflow-y-auto p-6">
+  <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
     <!-- Summary Bar -->
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-6">
       <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
@@ -374,15 +394,12 @@
           {/each}
         </div>
 
-        <select
-          aria-label="Filter by file type"
+        <Select
+          ariaLabel="Filter by file type"
           bind:value={kindFilter}
-          class="rounded-md border border-surface-0 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
-        >
-          {#each KIND_FILTERS as f (f.value)}
-            <option value={f.value}>{f.label}</option>
-          {/each}
-        </select>
+          options={KIND_FILTERS}
+          class="w-36"
+        />
       </div>
 
       <div class="flex items-center gap-2">
@@ -390,18 +407,15 @@
           {filteredItems.length} of {syncStore.storageItems.length} files
         </span>
 
-        <label class="flex items-center gap-1.5 text-xs text-subtext-0">
+        <div class="flex items-center gap-1.5 text-xs text-subtext-0">
           <span>Sort</span>
-          <select
-            aria-label="Sort files"
+          <Select
+            ariaLabel="Sort files"
             bind:value={sortKey}
-            class="rounded-md border border-surface-0 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none"
-          >
-            <option value="uploaded_at">Uploaded date</option>
-            <option value="file_size">Size</option>
-            <option value="location">Location</option>
-          </select>
-        </label>
+            options={SORT_OPTIONS}
+            class="w-36"
+          />
+        </div>
 
         <button
           type="button"
@@ -567,7 +581,7 @@
     {/if}
 
     <!-- Files Table -->
-    <div class="overflow-hidden rounded-lg border border-surface-0 bg-mantle">
+    <div class="shrink-0 overflow-hidden rounded-lg border border-surface-0 bg-mantle">
       {#if syncStore.loadingStorage && syncStore.storageItems.length === 0}
         <div class="flex items-center justify-center gap-2 px-6 py-12 text-xs text-overlay-0">
           <Loader2 class="size-4 animate-spin" />
@@ -597,12 +611,16 @@
                     aria-label="Select all filtered files"
                     checked={allFilteredSelected}
                     onchange={toggleSelectAll}
-                    class="h-3.5 w-3.5 cursor-pointer accent-blue"
+                    class={`h-3.5 w-3.5 cursor-pointer accent-blue transition-opacity ${
+                      selectionActive
+                        ? "opacity-100"
+                        : "opacity-0 hover:opacity-100 focus:opacity-100"
+                    }`}
                   />
                 </th>
                 <th class="px-3 py-2.5">File</th>
                 <th class="px-3 py-2.5">Parent</th>
-                <th class="px-3 py-2.5">Location</th>
+                <th class="px-3 py-2.5">Storage</th>
                 <th class="px-3 py-2.5 text-right">Size</th>
                 <th class="px-3 py-2.5 text-right">Uploaded</th>
               </tr>
@@ -611,9 +629,9 @@
               {#each filteredItems as item (itemKey(item))}
                 {@const key = itemKey(item)}
                 {@const isSelected = selectedKeys.has(key)}
-                {@const loc = LOCATION_META[item.location]}
+                {@const badges = LOCATION_BADGES[item.location]}
                 <tr
-                  class={`transition ${
+                  class={`group transition ${
                     isSelected ? "bg-blue/8" : "hover:bg-surface-0/40"
                   }`}
                 >
@@ -623,7 +641,11 @@
                       aria-label={`Select ${item.file_name}`}
                       checked={isSelected}
                       onchange={() => toggleRow(item)}
-                      class="h-3.5 w-3.5 cursor-pointer accent-blue"
+                      class={`h-3.5 w-3.5 cursor-pointer accent-blue transition-opacity ${
+                        selectionActive
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      }`}
                     />
                   </td>
 
@@ -664,11 +686,15 @@
                   </td>
 
                   <td class="px-3 py-2.5">
-                    <span
-                      class={`inline-flex items-center rounded px-1.5 py-0.5 text-[0.625rem] font-semibold tracking-wide uppercase ${loc.badgeClass}`}
-                    >
-                      {loc.label}
-                    </span>
+                    <div class="flex flex-wrap items-center gap-1">
+                      {#each badges as badge (badge.label)}
+                        <span
+                          class={`inline-flex items-center rounded px-1.5 py-0.5 text-[0.625rem] font-semibold tracking-wide uppercase ${badge.badgeClass}`}
+                        >
+                          {badge.label}
+                        </span>
+                      {/each}
+                    </div>
                   </td>
 
                   <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[0.6875rem] text-subtext-1">

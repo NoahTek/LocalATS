@@ -39,11 +39,14 @@
     rejected: "border-red/60",
   };
 
-  const LOCATION_BADGE: Record<StorageLocation, { label: string; className: string }> = {
-    local: { label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" },
-    server: { label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" },
-    both: { label: "Both", className: "border border-green/30 bg-green/15 text-green" },
-    pending: { label: "Pending", className: "border border-yellow/30 bg-yellow/15 text-yellow" },
+  const LOCATION_BADGES: Record<StorageLocation, { label: string; className: string }[]> = {
+    local: [{ label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" }],
+    server: [{ label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" }],
+    both: [
+      { label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" },
+      { label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" },
+    ],
+    pending: [{ label: "Pending", className: "border border-yellow/30 bg-yellow/15 text-yellow" }],
   };
 
   let confirmDeleteAttachmentId = $state<string | null>(null);
@@ -277,7 +280,7 @@
                 .filter(Boolean)
                 .join(" · ")}
               {@const location = attachmentLocations.get(att.id)}
-              {@const badge = location ? LOCATION_BADGE[location] : null}
+              {@const badges = location ? LOCATION_BADGES[location] : []}
               <div
                 class="flex items-center justify-between gap-2 rounded-md border border-surface-0 bg-mantle/60 px-2.5 py-1.5"
               >
@@ -291,14 +294,14 @@
                       >
                         {att.file_name}
                       </span>
-                      {#if badge}
+                      {#each badges as badge (badge.label)}
                         <span
                           class={`shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold tracking-wide uppercase ${badge.className}`}
-                          title={`Storage location: ${badge.label}`}
+                          title={`Storage: ${badge.label}`}
                         >
                           {badge.label}
                         </span>
-                      {/if}
+                      {/each}
                     </div>
                     {#if meta}
                       <div class="truncate text-[0.6875rem] text-overlay-0">{meta}</div>

@@ -62,7 +62,8 @@ LocalATS includes a multi-stage [`Dockerfile`](Dockerfile), [`.dockerignore`](.d
    cp docker-compose.yml ~/localats-test/
    ```
    - `~/localats/.env`: `CONTAINER_NAME=localats`, `LOCALATS_IMAGE=localats-server:stable`, `LOCALATS_PORT=3002`, `LOCALATS_SEED=false`, `LOCALATS_TOKEN=<prod-token>`
-   - `~/localats-test/.env`: `CONTAINER_NAME=localats-test`, `LOCALATS_IMAGE=localats-server:test`, `LOCALATS_PORT=3003`, `LOCALATS_SEED=true`, `LOCALATS_TOKEN=<test-token>`
+   - `~/localats-test/.env`: `CONTAINER_NAME=localats-test`, `LOCALATS_IMAGE=localats-server:test`, `LOCALATS_PORT=3003`, `LOCALATS_SEED=false`, `LOCALATS_TOKEN=<test-token>`
+   - *(Optional)* Set `LOCALATS_DATA_HOST_DIR=/path/on/other-drive` in `.env` to store the SQLite DB and uploaded files on a different mounted drive instead of `./data`.
 
 3. **Start each stack:**
    ```bash

@@ -319,10 +319,21 @@ fn prepare_write_columns(
 
     let same_blob_sha = if is_client_pull && table.is_file_backed() {
         match (
-            existing.and_then(|e| e.payload.get("sha256")).and_then(Value::as_str),
-            change.payload.get("sha256").and_then(Value::as_str),
+            existing,
+            existing
+                .and_then(|e| e.payload.get("sha256"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+            change
+                .payload
+                .get("sha256")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
         ) {
-            (Some(ex_sha), Some(inc_sha)) if !ex_sha.is_empty() && ex_sha == inc_sha => true,
+            (Some(_), Some(ex_sha), Some(inc_sha)) => ex_sha == inc_sha,
+            // Legacy v4->v5 migrated rows have sha256 = NULL on both client and server;
+            // echoing or updating metadata must not clobber has_local/pending_upload/file_path.
+            (Some(_), None, None) => true,
             _ => false,
         }
     } else {
@@ -1566,6 +1577,65 @@ mod tests {
         assert_eq!(has_local, 0);
         assert_eq!(has_remote, 1);
         assert_eq!(pending_upload, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn client_pull_preserves_has_local_for_legacy_null_sha_file_rows() -> Result<()> {
+        let server = Database::open_in_memory()?;
+        let client_db = Database::open_in_memory()?;
+
+        let client = client_db.create_client(&NewClient {
+            name: "Legacy Co".into(),
+            website: None,
+            contact_name: None,
+            contact_email: None,
+            contact_phone: None,
+            fee_percentage: None,
+            notes: None,
+        })?;
+        let job = client_db.create_job(&NewJob {
+            client_id: client.id.clone(),
+            title: "Engineer".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })?;
+        let att_id = "01950000-0000-7000-8000-000000000502";
+        client_db.write_conn().execute(
+            "INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, sha256, has_local, has_remote, pending_upload, uploaded_at, updated_at, deleted_at, sync_seq)
+             VALUES (?1, ?2, 'legacy.pdf', '/local/legacy.pdf', 1234, NULL, 1, 0, 0, '2030-01-01T10:00:00Z', '2030-01-01T10:00:00Z', NULL, 0)",
+            params![att_id, job.id],
+        )?;
+
+        let dirty = client_db.collect_dirty_changes(None)?;
+        server.apply_sync_push(&SyncPushRequest {
+            device_id: Some("desktop".into()),
+            changes: dirty,
+        })?;
+
+        let pull = server.pull_sync_changes(0, 100)?;
+        client_db.apply_sync_pull(&pull.changes, pull.next_seq)?;
+
+        let (has_local, has_remote, file_path, sync_seq): (i64, i64, String, i64) =
+            client_db.read_conn().query_row(
+                "SELECT has_local, has_remote, file_path, sync_seq FROM job_attachments WHERE id = ?1",
+                params![att_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        assert_eq!(has_local, 1);
+        assert_eq!(has_remote, 0);
+        assert_eq!(file_path, "/local/legacy.pdf");
+        assert!(sync_seq > 0);
         Ok(())
     }
 }

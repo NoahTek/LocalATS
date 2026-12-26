@@ -13,4 +13,4 @@ services:
       LOCALATS_SEED: "${LOCALATS_SEED:-false}"
       LOCALATS_OCR_ENGINE: "${LOCALATS_OCR_ENGINE:-off}"
     volumes:
-      - ./data:/data
+      - "${LOCALATS_DATA_HOST_DIR:-./data}:/data"

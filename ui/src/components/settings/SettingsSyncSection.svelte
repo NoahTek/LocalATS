@@ -18,6 +18,7 @@
   import { isTauri } from "../../lib/api/client";
   import { formatError, formatSize } from "../../lib/format";
   import { syncStore } from "../../lib/state.svelte";
+  import Select from "../Select.svelte";
 
   type IntervalOption = {
     value: number;
@@ -175,6 +176,20 @@
   const knownInterval = $derived(
     intervalOptions.some((opt) => opt.value === syncIntervalSecs)
   );
+  const intervalSelectOptions = $derived([
+    ...intervalOptions.map((opt) => ({
+      value: String(opt.value),
+      label: opt.label,
+    })),
+    ...(knownInterval
+      ? []
+      : [
+          {
+            value: String(syncIntervalSecs),
+            label: `Every ${syncIntervalSecs} seconds`,
+          },
+        ]),
+  ]);
   const lastSyncedAt = $derived(
     syncStore.syncStatus.last_synced_at ?? syncStore.syncConfig?.last_synced_at ?? null
   );
@@ -259,34 +274,28 @@
             </label>
 
             <div class="grid gap-3 sm:grid-cols-2">
-              <label class="flex flex-col gap-1">
+              <div class="flex flex-col gap-1">
                 <span class="text-xs font-semibold text-text">Sync Interval</span>
-                <select
-                  bind:value={syncIntervalSecs}
-                  disabled={loading}
-                  class="w-full rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none disabled:opacity-60"
-                >
-                  {#each intervalOptions as opt (opt.value)}
-                    <option value={opt.value}>{opt.label}</option>
-                  {/each}
-                  {#if !knownInterval}
-                    <option value={syncIntervalSecs}>Every {syncIntervalSecs} seconds</option>
-                  {/if}
-                </select>
-              </label>
+                <div class={loading ? "pointer-events-none opacity-60" : ""}>
+                  <Select
+                    ariaLabel="Sync Interval"
+                    value={String(syncIntervalSecs)}
+                    options={intervalSelectOptions}
+                    onchange={(v) => (syncIntervalSecs = Number(v))}
+                  />
+                </div>
+              </div>
 
-              <label class="flex flex-col gap-1">
+              <div class="flex flex-col gap-1">
                 <span class="text-xs font-semibold text-text">Default File Storage Mode</span>
-                <select
-                  bind:value={defaultStorageMode}
-                  disabled={loading}
-                  class="w-full rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text focus:border-blue focus:outline-none disabled:opacity-60"
-                >
-                  {#each storageModeOptions as opt (opt.value)}
-                    <option value={opt.value}>{opt.label}</option>
-                  {/each}
-                </select>
-              </label>
+                <div class={loading ? "pointer-events-none opacity-60" : ""}>
+                  <Select
+                    ariaLabel="Default File Storage Mode"
+                    bind:value={defaultStorageMode}
+                    options={storageModeOptions}
+                  />
+                </div>
+              </div>
             </div>
 
             <div class="flex flex-wrap items-center gap-2 pt-1">

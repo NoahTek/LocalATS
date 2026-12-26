@@ -79,8 +79,8 @@ const MAX_DOC_FILE_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_OLE2_STREAM_BYTES: u64 = 25 * 1024 * 1024;
 
 fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
-    let file = fs::File::open(path)
-        .with_context(|| format!("Failed to open DOC file at {:?}", path))?;
+    let file =
+        fs::File::open(path).with_context(|| format!("Failed to open DOC file at {:?}", path))?;
     let mut bytes = Vec::new();
     file.take(max_bytes + 1)
         .read_to_end(&mut bytes)
@@ -124,7 +124,11 @@ pub(super) fn extract_text_from_doc_with_converted(
         }
         DocKind::Rtf => anyhow::bail!("Failed to convert RTF file to DOCX at {:?}", path),
         DocKind::Html | DocKind::DocxZip | DocKind::Unknown => {
-            anyhow::bail!("Unsupported DOC/RTF conversion kind {:?} at {:?}", kind, path)
+            anyhow::bail!(
+                "Unsupported DOC/RTF conversion kind {:?} at {:?}",
+                kind,
+                path
+            )
         }
     }
 }
@@ -179,9 +183,8 @@ pub(super) fn html_to_markdown(html: &str) -> String {
     let s = re_non_text.replace_all(&s, " ");
 
     // 2. Convert hyperlinks: <a href="...">text</a> -> [text](url)
-    let re_link = re!(
-        r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a>"#
-    );
+    let re_link =
+        re!(r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a>"#);
     let re_tags = re!(r"<[^>]+>");
     let s = re_link.replace_all(&s, |caps: &regex::Captures| {
         let raw_url = caps
@@ -347,8 +350,8 @@ fn decode_html_entities(s: &str) -> String {
 
 fn extract_text_from_ole2_doc(bytes: &[u8]) -> Result<String> {
     let cursor = Cursor::new(bytes);
-    let mut comp = cfb::CompoundFile::open(cursor)
-        .context("Failed to parse OLE2 Compound Document (.doc)")?;
+    let mut comp =
+        cfb::CompoundFile::open(cursor).context("Failed to parse OLE2 Compound Document (.doc)")?;
 
     let word_doc_stream = comp
         .open_stream("WordDocument")
@@ -360,7 +363,8 @@ fn extract_text_from_ole2_doc(bytes: &[u8]) -> Result<String> {
     }
 
     let read_u16 = |buf: &[u8], off: usize| -> Option<u16> {
-        buf.get(off..off + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+        buf.get(off..off + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
     };
     let read_u32 = |buf: &[u8], off: usize| -> Option<u32> {
         buf.get(off..off + 4)
@@ -381,8 +385,7 @@ fn extract_text_from_ole2_doc(bytes: &[u8]) -> Result<String> {
 
     if lcb_clx > 0 && comp.exists(table_name) {
         if let Ok(stream) = comp.open_stream(table_name) {
-            if let Ok(table_stream) =
-                read_stream_bounded(stream, MAX_OLE2_STREAM_BYTES, table_name)
+            if let Ok(table_stream) = read_stream_bounded(stream, MAX_OLE2_STREAM_BYTES, table_name)
             {
                 if let Some(clx_end) = fc_clx.checked_add(lcb_clx) {
                     if clx_end <= table_stream.len() {
@@ -519,9 +522,7 @@ fn parse_msdoc_clx_bounded(
     }
 
     // Normalize MS-DOC special characters (\r -> \n, \x07 table cell -> \t, \x0B soft break -> \n)
-    let normalized = out
-        .replace(['\r', '\x0B'], "\n")
-        .replace('\x07', "\t");
+    let normalized = out.replace(['\r', '\x0B'], "\n").replace('\x07', "\t");
     Some(normalized)
 }
 
@@ -592,10 +593,19 @@ mod tests {
     #[test]
     fn classify_doc_bytes_variants() {
         assert_eq!(classify_doc_bytes(b"PK\x03\x04rest"), DocKind::DocxZip);
-        assert_eq!(classify_doc_bytes(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"), DocKind::Ole2);
+        assert_eq!(
+            classify_doc_bytes(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"),
+            DocKind::Ole2
+        );
         assert_eq!(classify_doc_bytes(b"{\\rtf1\\ansi hello}"), DocKind::Rtf);
-        assert_eq!(classify_doc_bytes(b"\xEF\xBB\xBF  <!DOCTYPE html><html>"), DocKind::Html);
-        assert_eq!(classify_doc_bytes(b"<html><body>Hi</body></html>"), DocKind::Html);
+        assert_eq!(
+            classify_doc_bytes(b"\xEF\xBB\xBF  <!DOCTYPE html><html>"),
+            DocKind::Html
+        );
+        assert_eq!(
+            classify_doc_bytes(b"<html><body>Hi</body></html>"),
+            DocKind::Html
+        );
         assert_eq!(classify_doc_bytes(b"plain text file"), DocKind::Unknown);
 
         assert!(looks_like_html(b"<html><head></head></html>"));
@@ -720,9 +730,8 @@ mod tests {
         fs::write(&doc_path, b"dummy").unwrap();
         write_minimal_docx(&docx_path, "Converted Resume");
 
-        let text =
-            extract_text_from_doc_with_converted(&doc_path, DocKind::Ole2, Some(&docx_path))
-                .unwrap();
+        let text = extract_text_from_doc_with_converted(&doc_path, DocKind::Ole2, Some(&docx_path))
+            .unwrap();
         let _ = fs::remove_file(&doc_path);
         let _ = fs::remove_file(&docx_path);
         assert_eq!(text, "# Converted Resume");

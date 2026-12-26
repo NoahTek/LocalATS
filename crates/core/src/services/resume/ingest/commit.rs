@@ -21,7 +21,10 @@ fn copy_file_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
         .write(true)
         .create_new(true)
         .open(dest)?;
-    let copy_res = std::io::copy(&mut file.by_ref().take(max_bytes.saturating_add(1)), &mut out);
+    let copy_res = std::io::copy(
+        &mut file.by_ref().take(max_bytes.saturating_add(1)),
+        &mut out,
+    );
     drop(out);
     match copy_res {
         Ok(copied) if copied <= max_bytes => Ok(()),
@@ -38,15 +41,13 @@ fn copy_file_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
 
 use crate::db::Database;
 use crate::get_app_data_dir;
-use crate::models::{
-    CandidateProfile, CandidateResume, NewCandidateProfile, NewJobApplication,
-};
+use crate::models::{CandidateProfile, CandidateResume, NewCandidateProfile, NewJobApplication};
 use crate::services::files;
 
 use super::super::{
-    extract_text_from_file_with_ocr, has_usable_resume_text,
-    parse_candidate_metadata_with_aliases, resolve_ocr_engine, CommitIngestResult,
-    CommitResumeItem, IngestedCandidateRecord, ParsedResume,
+    extract_text_from_file_with_ocr, has_usable_resume_text, parse_candidate_metadata_with_aliases,
+    resolve_ocr_engine, CommitIngestResult, CommitResumeItem, IngestedCandidateRecord,
+    ParsedResume,
 };
 use super::staging::{
     cleanup_staged_file_if_managed, get_resume_staging_dir, is_in_staging_dir,
@@ -119,7 +120,8 @@ fn update_existing_and_attach_resume(
     clean_tags: Option<String>,
     attach: AttachResumeInput<'_>,
 ) -> Result<(CandidateProfile, CandidateResume, bool, Option<String>)> {
-    let profile = update_existing_from_commit_item(db, existing, item, email, source_str, clean_tags)?;
+    let profile =
+        update_existing_from_commit_item(db, existing, item, email, source_str, clean_tags)?;
     let mut resume = db.add_resume(
         &profile.id,
         attach.safe_file_name,
@@ -288,12 +290,17 @@ pub fn commit_reviewed_resumes_checked(
         let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_file_name);
         let target_path = storage_dir.join(&unique_filename);
         let copy_res = if require_staged_dir {
-            fs::copy(src_path, &target_path).map(|_| ()).map_err(anyhow::Error::from)
+            fs::copy(src_path, &target_path)
+                .map(|_| ())
+                .map_err(anyhow::Error::from)
         } else {
             copy_file_bounded(src_path, &target_path, MAX_RESUME_COPY_BYTES)
         };
         if let Err(err) = copy_res {
-            errors.push(format!("{}: failed to store file ({})", item.file_name, err));
+            errors.push(format!(
+                "{}: failed to store file ({})",
+                item.file_name, err
+            ));
             continue;
         }
         let file_size = fs::metadata(&target_path).map(|m| m.len() as i64).ok();
@@ -302,7 +309,10 @@ pub fn commit_reviewed_resumes_checked(
             Some(s) => s,
             None => {
                 let _ = fs::remove_file(&target_path);
-                errors.push(format!("{}: stored file path is not valid UTF-8", item.file_name));
+                errors.push(format!(
+                    "{}: stored file path is not valid UTF-8",
+                    item.file_name
+                ));
                 continue;
             }
         };
@@ -371,7 +381,11 @@ pub fn commit_reviewed_resumes_checked(
             languages_json: non_empty_json(&item.languages),
             source: Some(source_str.clone()),
             tags: clean_tags.clone(),
-            notes: Some(format!("Ingested from {} ({} chars).", safe_file_name, raw_text.len())),
+            notes: Some(format!(
+                "Ingested from {} ({} chars).",
+                safe_file_name,
+                raw_text.len()
+            )),
         };
 
         match db.create_candidate_with_resume_tx(
@@ -472,7 +486,10 @@ pub fn commit_reviewed_resumes_checked(
 
 /// Ingest a resume file (PDF, DOCX, or DOC): extracts text, parses metadata, copies file to
 /// persistent storage, creates or finds candidate profile, and inserts candidate resume record.
-pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateProfile, CandidateResume)> {
+pub fn ingest_resume_file(
+    db: &Database,
+    file_path: &Path,
+) -> Result<(CandidateProfile, CandidateResume)> {
     let original_name = file_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -549,9 +566,9 @@ pub fn ingest_resume_file(db: &Database, file_path: &Path) -> Result<(CandidateP
         };
 
         // 5. Insert Candidate Resume Record
-        let target_path_str = target_path
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("Stored resume path is not valid UTF-8: {:?}", target_path))?;
+        let target_path_str = target_path.to_str().ok_or_else(|| {
+            anyhow::anyhow!("Stored resume path is not valid UTF-8: {:?}", target_path)
+        })?;
         let resume = db.add_resume(
             &profile.id,
             &stored_name,
@@ -597,7 +614,10 @@ fn create_profile_from_parsed(db: &Database, parsed: &ParsedResume) -> Result<Ca
         languages_json: non_empty_json(&parsed.languages),
         source: Some("resume_ingestion".to_string()),
         tags: tags_str,
-        notes: Some(format!("Auto-ingested from resume ({} characters extracted).", parsed.raw_text.len())),
+        notes: Some(format!(
+            "Auto-ingested from resume ({} characters extracted).",
+            parsed.raw_text.len()
+        )),
     };
 
     db.create_candidate_profile(&new_profile)
@@ -609,9 +629,12 @@ pub fn open_resume_in_external_viewer(resume_path: &Path) -> Result<()> {
         anyhow::bail!("Resume file does not exist at {:?}", resume_path);
     }
     let storage_dir = get_resume_storage_dir()?;
-    let canonical_storage = storage_dir
-        .canonicalize()
-        .with_context(|| format!("Failed to resolve resume storage directory {:?}", storage_dir))?;
+    let canonical_storage = storage_dir.canonicalize().with_context(|| {
+        format!(
+            "Failed to resolve resume storage directory {:?}",
+            storage_dir
+        )
+    })?;
     let canonical_path = resume_path
         .canonicalize()
         .with_context(|| format!("Failed to resolve resume path {:?}", resume_path))?;
@@ -626,28 +649,39 @@ pub fn open_resume_in_external_viewer(resume_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Delete resume files that live inside LocalATS's managed resume storage directory.
-pub fn delete_stored_resume_files(paths: &[String]) {
-    let Ok(storage_dir) = get_resume_storage_dir() else {
-        return;
-    };
+fn delete_stored_resume_files_in_dir(storage_dir: &Path, paths: &[String]) {
     let Ok(canonical_storage) = storage_dir.canonicalize() else {
         return;
     };
 
     for raw in paths {
         let path = Path::new(raw);
-        if !path.exists() {
+        let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let Ok(canonical_parent) = parent.canonicalize() else {
+            continue;
+        };
+        if !canonical_parent.starts_with(&canonical_storage) {
             continue;
         }
-        let canonical = match path.canonicalize() {
-            Ok(p) => p,
-            Err(_) => continue,
+        let candidate = canonical_parent.join(file_name);
+        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+            continue;
         };
-        if canonical.starts_with(&canonical_storage) {
-            let _ = fs::remove_file(canonical);
+        let file_type = meta.file_type();
+        if file_type.is_symlink() || file_type.is_file() {
+            let _ = fs::remove_file(&candidate);
         }
     }
+}
+
+/// Delete resume files that live inside LocalATS's managed resume storage directory.
+pub fn delete_stored_resume_files(paths: &[String]) {
+    let Ok(storage_dir) = get_resume_storage_dir() else {
+        return;
+    };
+    delete_stored_resume_files_in_dir(&storage_dir, paths);
 }
 
 #[cfg(test)]
@@ -699,5 +733,50 @@ mod tests {
         let err = open_resume_in_external_viewer(&bad_ext).unwrap_err();
         let _ = fs::remove_file(&bad_ext);
         assert!(err.to_string().contains("unsupported resume file type"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_stored_resume_files_unlinks_symlink_without_deleting_target() {
+        let storage = tempfile::tempdir().unwrap();
+        let active = storage.path().join("active.pdf");
+        let link = storage.path().join("alias.pdf");
+        fs::write(&active, b"active content").unwrap();
+        std::os::unix::fs::symlink(&active, &link).unwrap();
+
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside_target = outside_dir.path().join("outside.pdf");
+        let outside_link = storage.path().join("outside_alias.pdf");
+        fs::write(&outside_target, b"outside content").unwrap();
+        std::os::unix::fs::symlink(&outside_target, &outside_link).unwrap();
+
+        let dir_link = storage.path().join("dir_alias");
+        std::os::unix::fs::symlink(outside_dir.path(), &dir_link).unwrap();
+        let through_dir_link = dir_link.join("outside.pdf");
+
+        let regular = storage.path().join("regular.pdf");
+        fs::write(&regular, b"regular content").unwrap();
+
+        delete_stored_resume_files_in_dir(
+            storage.path(),
+            &[
+                link.to_string_lossy().into_owned(),
+                outside_link.to_string_lossy().into_owned(),
+                through_dir_link.to_string_lossy().into_owned(),
+                regular.to_string_lossy().into_owned(),
+            ],
+        );
+
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "symlink should be unlinked"
+        );
+        assert!(active.exists(), "active target inside storage must remain");
+        assert!(
+            fs::symlink_metadata(&outside_link).is_err(),
+            "symlink to outside target should be unlinked"
+        );
+        assert!(outside_target.exists(), "outside target must remain");
+        assert!(!regular.exists(), "regular managed file should be deleted");
     }
 }

@@ -26,7 +26,11 @@ impl Database {
             "UPDATE candidate_resumes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, id],
         )?;
-        crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateResumes, id)?;
+        crate::db::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CandidateResumes,
+            id,
+        )?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(file_path)
@@ -72,7 +76,10 @@ impl Database {
         Ok(resume)
     }
 
-    pub fn list_resumes_for_candidate(&self, candidate_profile_id: &str) -> Result<Vec<CandidateResume>> {
+    pub fn list_resumes_for_candidate(
+        &self,
+        candidate_profile_id: &str,
+    ) -> Result<Vec<CandidateResume>> {
         let conn = self.read_conn();
         let sql = format!(
             "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC"
@@ -87,7 +94,10 @@ impl Database {
         Ok(list)
     }
 
-    pub fn get_latest_resume_for_candidate(&self, candidate_profile_id: &str) -> Result<Option<CandidateResume>> {
+    pub fn get_latest_resume_for_candidate(
+        &self,
+        candidate_profile_id: &str,
+    ) -> Result<Option<CandidateResume>> {
         let conn = self.read_conn();
         let sql = format!(
             "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC LIMIT 1"

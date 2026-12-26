@@ -4,10 +4,10 @@ use localats_core::models::NewJob;
 use localats_core::services::ats::{self, PatchJob};
 
 use crate::dto::{
-    CreateJobRequest, CreateJobResponse, DEFAULT_LIST_LIMIT, DeleteJobRequest, DeleteJobResponse,
-    GetJobRequest, GetJobResponse, GetOverviewRequest, GetOverviewResponse, JobDto, JobSummaryDto,
-    ListJobsRequest, ListJobsResponse, MAX_LIST_LIMIT, OverviewBoardDto, OverviewStageDto,
-    UpdateJobRequest, paginate_vec, require_delete_confirmation, validate_limit,
+    paginate_vec, require_delete_confirmation, validate_limit, CreateJobRequest, CreateJobResponse,
+    DeleteJobRequest, DeleteJobResponse, GetJobRequest, GetJobResponse, GetOverviewRequest,
+    GetOverviewResponse, JobDto, JobSummaryDto, ListJobsRequest, ListJobsResponse,
+    OverviewBoardDto, OverviewStageDto, UpdateJobRequest, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -106,10 +106,7 @@ pub async fn list_jobs(
         .await
 }
 
-pub async fn get_job(
-    state: &McpState,
-    req: GetJobRequest,
-) -> Result<GetJobResponse, McpAppError> {
+pub async fn get_job(state: &McpState, req: GetJobRequest) -> Result<GetJobResponse, McpAppError> {
     let job_id = req.job_id;
     let include_stages = req.include_stages.unwrap_or(true);
     let include_notes = req.include_notes.unwrap_or(true);
@@ -171,10 +168,7 @@ pub async fn create_job(
         .await
 }
 
-pub async fn update_job(
-    state: &McpState,
-    req: UpdateJobRequest,
-) -> Result<JobDto, McpAppError> {
+pub async fn update_job(state: &McpState, req: UpdateJobRequest) -> Result<JobDto, McpAppError> {
     state.ensure_writable()?;
     let job_id = req.job_id.clone();
     let patch: PatchJob = req.into();

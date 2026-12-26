@@ -74,13 +74,11 @@ impl EducationDatabase {
             .degrees
             .into_iter()
             .filter_map(|r| {
-                Regex::new(&r.pattern)
-                    .ok()
-                    .map(|regex| CompiledDegreeRule {
-                        regex,
-                        level: r.level,
-                        rank: r.rank,
-                    })
+                Regex::new(&r.pattern).ok().map(|regex| CompiledDegreeRule {
+                    regex,
+                    level: r.level,
+                    rank: r.rank,
+                })
             })
             .collect();
 
@@ -148,12 +146,7 @@ impl EducationDatabase {
         dedup_and_sort_educations(entries)
     }
 
-    fn scan_lines(
-        &self,
-        lines: &[String],
-        strict_verb_guard: bool,
-        out: &mut Vec<EducationEntry>,
-    ) {
+    fn scan_lines(&self, lines: &[String], strict_verb_guard: bool, out: &mut Vec<EducationEntry>) {
         for (i, line) in lines.iter().enumerate() {
             let lower = line.to_lowercase();
             if lower.contains("to be an asset")
@@ -178,10 +171,7 @@ impl EducationDatabase {
                 let end_idx = m.end();
                 let tail = &line[end_idx..];
 
-                let delim_idx = [",", ";", "|"]
-                    .iter()
-                    .filter_map(|d| tail.find(d))
-                    .min();
+                let delim_idx = [",", ";", "|"].iter().filter_map(|d| tail.find(d)).min();
 
                 let context_window = if let Some(d) = delim_idx {
                     line[start_idx..end_idx + d].to_string()
@@ -203,10 +193,13 @@ impl EducationDatabase {
 
                 let specialization = self.find_specialization(&context_window);
 
-                let graduation_year = self
-                    .extract_graduation_year(line)
-                    .or_else(|| lines.get(i + 1).and_then(|n| self.extract_graduation_year(n)));
-                let institution = self.extract_institution(line, lines.get(i + 1).map(String::as_str));
+                let graduation_year = self.extract_graduation_year(line).or_else(|| {
+                    lines
+                        .get(i + 1)
+                        .and_then(|n| self.extract_graduation_year(n))
+                });
+                let institution =
+                    self.extract_institution(line, lines.get(i + 1).map(String::as_str));
                 let canonical =
                     EducationEntry::format_canonical(&rule.level, specialization.as_deref());
 
@@ -295,11 +288,7 @@ fn dedup_and_sort_educations(entries: Vec<EducationEntry>) -> Vec<EducationEntry
     for entry in entries {
         let key = (
             entry.level.to_lowercase(),
-            entry
-                .specialization
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase(),
+            entry.specialization.as_deref().unwrap_or("").to_lowercase(),
         );
 
         by_key

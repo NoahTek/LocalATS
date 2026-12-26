@@ -121,6 +121,16 @@ pub fn load_auth_token() -> Result<Option<String>> {
     with_config_lock(|| load_token_with_backend(true, &sync_token_path()))
 }
 
+/// Load the device-local sync configuration JSON without accessing the OS keychain
+/// or token fallback file. `auth_token` is always `None`.
+pub fn load_sync_config_without_token() -> Result<SyncConfig> {
+    let path = sync_config_path();
+    with_config_lock(|| {
+        let (cfg, _, _) = load_config_json_unlocked(&path)?;
+        Ok(cfg)
+    })
+}
+
 /// Load the device-local sync configuration from `{app_data_dir}/sync_config.json`.
 ///
 /// If the file does not exist yet, a default configuration with a freshly
@@ -298,7 +308,9 @@ fn read_secret_file(path: &Path) -> Result<Option<String>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("Failed to stat token file {:?}", path)),
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to stat token file {:?}", path))
+        }
     };
     if !meta.file_type().is_file() {
         bail!("Refusing to read non-regular token file at {:?}", path);
@@ -472,7 +484,8 @@ fn save_config_json_unlocked(path: &Path, config: &SyncConfig) -> Result<()> {
     normalized.sync_interval_secs = clamp_sync_interval_secs(normalized.sync_interval_secs);
     normalized.auth_token = None;
 
-    let bytes = serde_json::to_vec_pretty(&normalized).context("Failed to serialize sync config")?;
+    let bytes =
+        serde_json::to_vec_pretty(&normalized).context("Failed to serialize sync config")?;
     write_file_atomic(path, &bytes, SYNC_CONFIG_FILENAME)
 }
 
@@ -654,7 +667,10 @@ mod tests {
         assert!(raw.contains("\"server_only\""));
         assert!(!raw.contains("secret-token"), "token leaked to JSON: {raw}");
         assert!(!raw.contains("auth_token"), "auth_token key in JSON: {raw}");
-        assert_eq!(fs::read_to_string(&token_path).expect("read token"), "secret-token");
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("read token"),
+            "secret-token"
+        );
 
         #[cfg(unix)]
         {
@@ -675,7 +691,10 @@ mod tests {
         entries.sort();
         assert_eq!(
             entries,
-            vec![SYNC_CONFIG_FILENAME.to_string(), SYNC_TOKEN_FILENAME.to_string()]
+            vec![
+                SYNC_CONFIG_FILENAME.to_string(),
+                SYNC_TOKEN_FILENAME.to_string()
+            ]
         );
 
         // Overwrite with LocalOnly and clear token to verify atomic replacement & cleanup.
@@ -705,9 +724,18 @@ mod tests {
         assert_eq!(loaded.auth_token.as_deref(), Some("legacy-secret"));
 
         let raw = fs::read_to_string(&path).expect("read migrated json");
-        assert!(!raw.contains("legacy-secret"), "legacy secret still in JSON: {raw}");
-        assert!(!raw.contains("auth_token"), "auth_token key still in JSON: {raw}");
-        assert_eq!(fs::read_to_string(&token_path).expect("read token"), "legacy-secret");
+        assert!(
+            !raw.contains("legacy-secret"),
+            "legacy secret still in JSON: {raw}"
+        );
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("read token"),
+            "legacy-secret"
+        );
     }
 
     #[test]
@@ -750,7 +778,10 @@ mod tests {
 
         let loaded = load_sync_config_from_path(&path).expect("reload");
         assert_eq!(loaded.last_sync_seq, 55);
-        assert_eq!(loaded.last_synced_at.as_deref(), Some("2026-12-26T00:00:00Z"));
+        assert_eq!(
+            loaded.last_synced_at.as_deref(),
+            Some("2026-12-26T00:00:00Z")
+        );
         assert_eq!(loaded.default_storage_mode, DefaultStorageMode::ServerOnly);
         assert_eq!(loaded.auth_token.as_deref(), Some("keep-me"));
     }
@@ -760,7 +791,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
 
-        assert_eq!(load_token_with_backend(false, &fallback).expect("load empty"), None);
+        assert_eq!(
+            load_token_with_backend(false, &fallback).expect("load empty"),
+            None
+        );
 
         store_token_with_backend("  tok-abc  ", false, &fallback).expect("store");
         assert_eq!(
@@ -770,12 +804,18 @@ mod tests {
 
         // Storing whitespace clears the token.
         store_token_with_backend("   ", false, &fallback).expect("store empty");
-        assert_eq!(load_token_with_backend(false, &fallback).expect("load cleared"), None);
+        assert_eq!(
+            load_token_with_backend(false, &fallback).expect("load cleared"),
+            None
+        );
         assert!(!fallback.exists());
 
         store_token_with_backend("tok-xyz", false, &fallback).expect("store again");
         clear_token_with_backend(false, &fallback).expect("clear");
-        assert_eq!(load_token_with_backend(false, &fallback).expect("load after clear"), None);
+        assert_eq!(
+            load_token_with_backend(false, &fallback).expect("load after clear"),
+            None
+        );
     }
 
     #[test]
@@ -884,11 +924,20 @@ mod tests {
 
         assert!(!has_token);
         assert!(!updated.enabled);
-        assert!(!token_path.exists(), "legacy token resurrected in fallback file");
+        assert!(
+            !token_path.exists(),
+            "legacy token resurrected in fallback file"
+        );
 
         let raw = fs::read_to_string(&path).expect("read json");
-        assert!(!raw.contains("legacy-secret"), "legacy secret still in JSON: {raw}");
-        assert!(!raw.contains("auth_token"), "auth_token key still in JSON: {raw}");
+        assert!(
+            !raw.contains("legacy-secret"),
+            "legacy secret still in JSON: {raw}"
+        );
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
 
         let reloaded = load_sync_config_from_path(&path).expect("reload");
         assert_eq!(reloaded.auth_token, None);
@@ -921,9 +970,18 @@ mod tests {
         );
 
         let raw = fs::read_to_string(&path).expect("read json");
-        assert!(!raw.contains("legacy-secret"), "legacy secret still in JSON: {raw}");
-        assert!(!raw.contains("new-secret"), "new secret leaked to JSON: {raw}");
-        assert!(!raw.contains("auth_token"), "auth_token key still in JSON: {raw}");
+        assert!(
+            !raw.contains("legacy-secret"),
+            "legacy secret still in JSON: {raw}"
+        );
+        assert!(
+            !raw.contains("new-secret"),
+            "new secret leaked to JSON: {raw}"
+        );
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
 
         let reloaded = load_sync_config_from_path(&path).expect("reload");
         assert_eq!(reloaded.auth_token.as_deref(), Some("new-secret"));
@@ -949,7 +1007,10 @@ mod tests {
         assert!(!token_path.exists());
 
         let raw = fs::read_to_string(&path).expect("read json");
-        assert!(!raw.contains("auth_token"), "auth_token key still in JSON: {raw}");
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
     }
 
     #[test]
@@ -979,7 +1040,10 @@ mod tests {
         );
 
         let raw = fs::read_to_string(&path).expect("read json");
-        assert!(!raw.contains("auth_token"), "auth_token key still in JSON: {raw}");
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
     }
 
     #[test]
@@ -1008,21 +1072,16 @@ mod tests {
         );
 
         // Transient keyring error with no fallback file -> Err(...)
-        let err = load_token_with_reader(
-            Some(|| Err(anyhow::anyhow!("keyring locked"))),
-            &fallback,
-        )
-        .expect_err("keyring error must propagate when no fallback exists");
+        let err =
+            load_token_with_reader(Some(|| Err(anyhow::anyhow!("keyring locked"))), &fallback)
+                .expect_err("keyring error must propagate when no fallback exists");
         assert!(err.to_string().contains("keyring locked"));
 
         // Transient keyring error WITH fallback file -> Ok(Some(fallback))
         fs::write(&fallback, "fallback-tok").expect("write fallback");
         assert_eq!(
-            load_token_with_reader(
-                Some(|| Err(anyhow::anyhow!("keyring locked"))),
-                &fallback,
-            )
-            .expect("fallback rescues keyring error"),
+            load_token_with_reader(Some(|| Err(anyhow::anyhow!("keyring locked"))), &fallback,)
+                .expect("fallback rescues keyring error"),
             Some("fallback-tok".to_string())
         );
 

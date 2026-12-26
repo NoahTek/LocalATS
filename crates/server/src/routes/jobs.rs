@@ -10,9 +10,7 @@ use localats_core::models::{
 };
 use localats_core::services::ats::{self, JobBoardData};
 use localats_core::services::job_attachments;
-use localats_core::services::storage::{
-    compute_file_sha256, resolve_stored_blob_path, FileKind,
-};
+use localats_core::services::storage::{compute_file_sha256, resolve_stored_blob_path, FileKind};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
@@ -54,10 +52,7 @@ pub(crate) async fn create_job(
     State(state): State<ServerState>,
     Json(job): Json<NewJob>,
 ) -> Result<Json<Job>, ApiError> {
-    let res = run_blocking(&state.db, move |db| {
-        db.create_job(&job).map_err(map_db_err)
-    })
-    .await?;
+    let res = run_blocking(&state.db, move |db| db.create_job(&job).map_err(map_db_err)).await?;
     Ok(Json(res))
 }
 
@@ -170,7 +165,6 @@ pub(crate) async fn upload_job_attachments(
     AxumPath(job_id): AxumPath<String>,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<JobAttachment>>, ApiError> {
-    let _permit = acquire_heavy_work_permit().await?;
     let batch_dir = localats_core::get_app_data_dir()
         .join("tmp")
         .join(format!("localats-jd-{}", Uuid::new_v4()));
@@ -231,6 +225,8 @@ pub(crate) async fn upload_job_attachments(
     if staged.is_empty() {
         return Err(ApiError::bad_request("No files uploaded."));
     }
+
+    let _permit = acquire_heavy_work_permit().await?;
 
     let attachments = run_blocking(&state.db, move |db| {
         let out = job_attachments::attach_job_files_from_paths(&db, &job_id, &staged)

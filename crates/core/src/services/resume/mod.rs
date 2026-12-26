@@ -1,6 +1,6 @@
-use std::sync::OnceLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 use crate::db::Database;
 use crate::models::{CandidateProfile, CandidateResume};
@@ -294,7 +294,10 @@ mod tests {
     #[test]
     fn strip_markdown_headings_and_bold() {
         let md = "### Senior Engineer\n\n**Acme Corp** — *2020 to Present*";
-        assert_eq!(strip_markdown(md), "Senior Engineer\nAcme Corp — 2020 to Present");
+        assert_eq!(
+            strip_markdown(md),
+            "Senior Engineer\nAcme Corp — 2020 to Present"
+        );
     }
 
     #[test]

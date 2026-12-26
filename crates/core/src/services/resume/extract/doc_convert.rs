@@ -6,9 +6,9 @@ use std::time::Duration;
 use anyhow::Context;
 
 use super::doc::DocKind;
-use super::process::{find_cli_binary, run_command_with_timeout};
 #[cfg(windows)]
 use super::process::no_window;
+use super::process::{find_cli_binary, run_command_with_timeout};
 use crate::services::files;
 
 pub(super) struct ConvertedDocx {
@@ -32,7 +32,9 @@ pub(super) fn convert_doc_to_docx(path: &Path, kind: DocKind) -> anyhow::Result<
         .with_context(|| format!("Failed to convert {:?} to docx", path))?;
 
     Ok(ConvertedDocx {
-        _temp_dir: batch._temp_dir.context("missing temp dir for doc conversion")?,
+        _temp_dir: batch
+            ._temp_dir
+            .context("missing temp dir for doc conversion")?,
         path: converted,
     })
 }
@@ -140,7 +142,9 @@ fn convert_staged_batch(
 }
 
 fn is_nonempty_file(path: &Path) -> bool {
-    fs::metadata(path).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)
+    fs::metadata(path)
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
 }
 
 fn is_valid_converted_docx(path: &Path) -> bool {
@@ -156,7 +160,10 @@ pub(in crate::services::resume) fn normalized_docx_display_name(original: &str) 
     }
     let lower = original.to_ascii_lowercase();
     let (stem, ext) = if lower.ends_with(".docx") {
-        (&original[..original.len() - 5], &original[original.len() - 5..])
+        (
+            &original[..original.len() - 5],
+            &original[original.len() - 5..],
+        )
     } else if lower.ends_with(".doc") || lower.ends_with(".rtf") {
         (&original[..original.len() - 4], ".docx")
     } else {
@@ -228,7 +235,10 @@ pub(in crate::services::resume) fn normalize_docs_batch_to_dir(
     }
 }
 
-pub(in crate::services::resume) fn normalize_doc_to_docx_path(src: &Path, dest_docx: &Path) -> bool {
+pub(in crate::services::resume) fn normalize_doc_to_docx_path(
+    src: &Path,
+    dest_docx: &Path,
+) -> bool {
     let Ok(kind @ (DocKind::Ole2 | DocKind::Rtf)) = super::doc::sniff_doc_kind(src) else {
         return false;
     };
@@ -293,13 +303,24 @@ fn find_soffice_binary() -> Option<PathBuf> {
         if let Ok(entries) = fs::read_dir("/opt") {
             let mut opt_matches: Vec<PathBuf> = entries
                 .flatten()
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with("libreoffice"))
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("libreoffice")
+                })
                 .map(|entry| entry.path().join("program").join("soffice"))
                 .filter(|cand| is_executable_file(cand))
                 .collect();
             opt_matches.sort_by(|a, b| {
-                let a_ver = a.parent().and_then(|p| p.parent()).map(libreoffice_version_key);
-                let b_ver = b.parent().and_then(|p| p.parent()).map(libreoffice_version_key);
+                let a_ver = a
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(libreoffice_version_key);
+                let b_ver = b
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(libreoffice_version_key);
                 a_ver.cmp(&b_ver).then_with(|| a.cmp(b))
             });
             if let Some(found) = opt_matches.pop() {
@@ -407,15 +428,9 @@ fn path_to_file_uri(path: &Path) -> String {
     }
     for byte in slash_path.bytes() {
         match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'/'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b':' => encoded.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                encoded.push(byte as char)
+            }
             _ => encoded.push_str(&format!("%{:02X}", byte)),
         }
     }
@@ -529,7 +544,10 @@ mod tests {
             normalized_docx_display_name("Naukri_BalaKumar[5y_0m].doc"),
             "Naukri_BalaKumar[5y_0m].docx"
         );
-        assert_eq!(normalized_docx_display_name("Jane.Doe.DOC"), "Jane.Doe.docx");
+        assert_eq!(
+            normalized_docx_display_name("Jane.Doe.DOC"),
+            "Jane.Doe.docx"
+        );
         assert_eq!(normalized_docx_display_name("cv.rtf"), "cv.docx");
         assert_eq!(normalized_docx_display_name("already.docx"), "already.docx");
         assert_eq!(normalized_docx_display_name(""), "resume.docx");

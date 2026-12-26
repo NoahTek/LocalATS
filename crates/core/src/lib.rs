@@ -17,7 +17,10 @@ const STAGING_DIR_TTL: Duration = Duration::from_secs(3600);
 /// (case-insensitive).
 pub fn should_seed_from_env() -> bool {
     match std::env::var("LOCALATS_SEED") {
-        Ok(val) => matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
+        Ok(val) => matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        ),
         Err(_) => true,
     }
 }

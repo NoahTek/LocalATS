@@ -55,13 +55,20 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Job application {} not found", id);
         }
-        crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobApplications, id)?;
+        crate::db::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::JobApplications,
+            id,
+        )?;
         tx.commit()?;
         Ok(())
     }
 
     /// List all client job submissions for a specific candidate in the Talent Pool
-    pub fn list_submissions_for_candidate(&self, candidate_profile_id: &str) -> Result<Vec<SubmissionDetail>> {
+    pub fn list_submissions_for_candidate(
+        &self,
+        candidate_profile_id: &str,
+    ) -> Result<Vec<SubmissionDetail>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             r#"
@@ -80,21 +87,23 @@ impl Database {
             "#,
         )?;
 
-        let list = stmt.query_map(params![candidate_profile_id], |row| {
-            Ok(SubmissionDetail {
-                application_id: row.get(0)?,
-                job_id: row.get(1)?,
-                job_title: row.get(2)?,
-                client_id: row.get(3)?,
-                client_name: row.get(4)?,
-                stage_id: row.get(5)?,
-                stage_name: row.get(6)?,
-                stage_type: row.get(7)?,
-                status: row.get(8)?,
-                rating: row.get(9)?,
-                applied_at: row.get(10)?,
-            })
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let list = stmt
+            .query_map(params![candidate_profile_id], |row| {
+                Ok(SubmissionDetail {
+                    application_id: row.get(0)?,
+                    job_id: row.get(1)?,
+                    job_title: row.get(2)?,
+                    client_id: row.get(3)?,
+                    client_name: row.get(4)?,
+                    stage_id: row.get(5)?,
+                    stage_name: row.get(6)?,
+                    stage_type: row.get(7)?,
+                    status: row.get(8)?,
+                    rating: row.get(9)?,
+                    applied_at: row.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(list)
     }
@@ -205,7 +214,12 @@ impl Database {
         Ok(application)
     }
 
-    pub fn move_candidate_stage(&self, application_id: &str, target_stage_id: &str, new_position: i32) -> Result<()> {
+    pub fn move_candidate_stage(
+        &self,
+        application_id: &str,
+        target_stage_id: &str,
+        new_position: i32,
+    ) -> Result<()> {
         let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
@@ -295,10 +309,17 @@ impl Database {
                     params![target_stage_id, idx as i32, &now, id],
                 )?;
             }
-            crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobApplications, id)?;
+            crate::db::sync::clear_sync_conflict_for_row(
+                &tx,
+                crate::models::SyncTable::JobApplications,
+                id,
+            )?;
         }
 
-        if let Some(prev_stage_id) = old_stage_id.as_deref().filter(|&sid| sid != target_stage_id) {
+        if let Some(prev_stage_id) = old_stage_id
+            .as_deref()
+            .filter(|&sid| sid != target_stage_id)
+        {
             let old_ids: Vec<String> = {
                 let mut stmt = tx.prepare(
                     r#"
@@ -310,7 +331,8 @@ impl Database {
                     ORDER BY stage_position ASC, updated_at DESC
                     "#,
                 )?;
-                let rows = stmt.query_map(params![job_id, prev_stage_id], |r| r.get::<_, String>(0))?;
+                let rows =
+                    stmt.query_map(params![job_id, prev_stage_id], |r| r.get::<_, String>(0))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
 
@@ -319,7 +341,11 @@ impl Database {
                     "UPDATE job_applications SET stage_position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
                     params![idx as i32, &now, id],
                 )?;
-                crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobApplications, id)?;
+                crate::db::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::JobApplications,
+                    id,
+                )?;
             }
         }
 
@@ -327,7 +353,11 @@ impl Database {
         Ok(())
     }
 
-    pub fn update_application_rating(&self, application_id: &str, rating: Option<i32>) -> Result<()> {
+    pub fn update_application_rating(
+        &self,
+        application_id: &str,
+        rating: Option<i32>,
+    ) -> Result<()> {
         validate_rating(rating)?;
         let now = crate::db::now_sync_timestamp();
         let conn = self.write_conn();
@@ -344,7 +374,11 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Job application {} not found", application_id);
         }
-        crate::db::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::JobApplications, application_id)?;
+        crate::db::sync::clear_sync_conflict_for_row(
+            &conn,
+            crate::models::SyncTable::JobApplications,
+            application_id,
+        )?;
         Ok(())
     }
 
@@ -423,13 +457,20 @@ impl Database {
                 params![status, &now, application_id],
             )?;
         }
-        crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobApplications, application_id)?;
+        crate::db::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::JobApplications,
+            application_id,
+        )?;
 
         tx.commit()?;
         Ok(())
     }
 
-    fn map_board_card_row(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<CandidateBoardCard> {
+    fn map_board_card_row(
+        row: &rusqlite::Row<'_>,
+        offset: usize,
+    ) -> rusqlite::Result<CandidateBoardCard> {
         Ok(CandidateBoardCard {
             application_id: row.get(offset)?,
             candidate_profile_id: row.get(offset + 1)?,
@@ -475,7 +516,10 @@ impl Database {
             if let Some(notes) = notes_by_candidate.get(card.candidate_profile_id.as_str()) {
                 card.notes = notes
                     .iter()
-                    .filter(|n| n.pinned || n.job_application_id.as_deref() == Some(card.application_id.as_str()))
+                    .filter(|n| {
+                        n.pinned
+                            || n.job_application_id.as_deref() == Some(card.application_id.as_str())
+                    })
                     .map(|&n| n.clone())
                     .collect();
             } else {

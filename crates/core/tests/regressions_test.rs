@@ -118,14 +118,21 @@ fn reparse_candidate_resume_sanitizes_name_and_preserves_unmanaged_file() -> Res
     let err = ats::reparse_candidate_resume(&db, &candidate.id, &resume.id, "off")
         .expect_err("reparse_candidate_resume must reject unmanaged file outside storage");
     assert!(
-        err.to_string().contains("outside managed resume storage directory"),
+        err.to_string()
+            .contains("outside managed resume storage directory"),
         "unexpected error: {err}"
     );
-    assert!(outside.exists(), "unmanaged file outside storage must not be deleted");
+    assert!(
+        outside.exists(),
+        "unmanaged file outside storage must not be deleted"
+    );
 
     // Also explicitly verify delete_stored_resume_files leaves unmanaged files untouched
     delete_stored_resume_files(&[outside.to_string_lossy().to_string()]);
-    assert!(outside.exists(), "delete_stored_resume_files must refuse unmanaged files");
+    assert!(
+        outside.exists(),
+        "delete_stored_resume_files must refuse unmanaged files"
+    );
     Ok(())
 }
 
@@ -141,10 +148,18 @@ fn update_job_pipeline_reorders_without_collision_and_validates_migrations() -> 
     let stages_a = db.list_stages_for_job(&job_a.id)?;
     let middle_a: Vec<_> = stages_a
         .iter()
-        .filter(|s| !matches!(s.stage_type, StageType::Applied | StageType::Hired | StageType::Rejected))
+        .filter(|s| {
+            !matches!(
+                s.stage_type,
+                StageType::Applied | StageType::Hired | StageType::Rejected
+            )
+        })
         .cloned()
         .collect();
-    assert!(middle_a.len() >= 2, "expected at least 2 default middle stages");
+    assert!(
+        middle_a.len() >= 2,
+        "expected at least 2 default middle stages"
+    );
 
     // Swap first two middle stages
     let mut swapped = middle_a.clone();
@@ -167,7 +182,12 @@ fn update_job_pipeline_reorders_without_collision_and_validates_migrations() -> 
 
     let updated_middle: Vec<_> = updated
         .iter()
-        .filter(|s| !matches!(s.stage_type, StageType::Applied | StageType::Hired | StageType::Rejected))
+        .filter(|s| {
+            !matches!(
+                s.stage_type,
+                StageType::Applied | StageType::Hired | StageType::Rejected
+            )
+        })
         .collect();
     assert_eq!(updated_middle[0].id, middle_a[1].id);
     assert_eq!(updated_middle[1].id, middle_a[0].id);
@@ -191,7 +211,10 @@ fn update_job_pipeline_reorders_without_collision_and_validates_migrations() -> 
             save_as_client_default: false,
         },
     );
-    assert!(err_deleted.is_err(), "migration to a deleted stage must fail");
+    assert!(
+        err_deleted.is_err(),
+        "migration to a deleted stage must fail"
+    );
 
     // Reject migration pointing to another job's stage
     let stages_b = db.list_stages_for_job(&job_b.id)?;
@@ -213,7 +236,10 @@ fn update_job_pipeline_reorders_without_collision_and_validates_migrations() -> 
             save_as_client_default: false,
         },
     );
-    assert!(err_cross_job.is_err(), "migration to another job's stage must fail");
+    assert!(
+        err_cross_job.is_err(),
+        "migration to another job's stage must fail"
+    );
     Ok(())
 }
 
@@ -227,8 +253,18 @@ fn move_candidate_stage_reorders_within_hired_and_rejected() -> Result<()> {
     let client = db.create_client(&make_client("Beta"))?;
     let job = db.create_job(&make_job(&client.id, "Engineer"))?;
     let stages = db.list_stages_for_job(&job.id)?;
-    let hired_id = stages.iter().find(|s| s.stage_type == StageType::Hired).unwrap().id.clone();
-    let rejected_id = stages.iter().find(|s| s.stage_type == StageType::Rejected).unwrap().id.clone();
+    let hired_id = stages
+        .iter()
+        .find(|s| s.stage_type == StageType::Hired)
+        .unwrap()
+        .id
+        .clone();
+    let rejected_id = stages
+        .iter()
+        .find(|s| s.stage_type == StageType::Rejected)
+        .unwrap()
+        .id
+        .clone();
 
     let c1 = db.create_candidate_profile(&make_profile("A", "One", "a1@example.com", None))?;
     let c2 = db.create_candidate_profile(&make_profile("B", "Two", "b2@example.com", None))?;
@@ -297,7 +333,10 @@ fn candidate_profile_source_id_synced_on_create_and_update() -> Result<()> {
     };
 
     let sid_initial = read_source_id(&created.id);
-    assert!(sid_initial.is_some(), "source_id should be populated on create");
+    assert!(
+        sid_initial.is_some(),
+        "source_id should be populated on create"
+    );
 
     db.update_candidate_profile(
         &created.id,
@@ -311,8 +350,14 @@ fn candidate_profile_source_id_synced_on_create_and_update() -> Result<()> {
     )?;
 
     let sid_updated = read_source_id(&created.id);
-    assert!(sid_updated.is_some(), "source_id should remain populated on update");
-    assert_ne!(sid_initial, sid_updated, "source_id should change when source name changes");
+    assert!(
+        sid_updated.is_some(),
+        "source_id should remain populated on update"
+    );
+    assert_ne!(
+        sid_initial, sid_updated,
+        "source_id should change when source name changes"
+    );
     Ok(())
 }
 
@@ -322,7 +367,8 @@ fn notes_crud_and_partial_update_preservation() -> Result<()> {
     let db = Database::open_in_memory()?;
     let client = db.create_client(&make_client("NoteCo"))?;
     let job = db.create_job(&make_job(&client.id, "Designer"))?;
-    let cand = db.create_candidate_profile(&make_profile("Dan", "Note", "dan@example.com", None))?;
+    let cand =
+        db.create_candidate_profile(&make_profile("Dan", "Note", "dan@example.com", None))?;
     let app = db.submit_candidate_to_job(&NewJobApplication {
         job_id: job.id.clone(),
         candidate_profile_id: cand.id.clone(),
@@ -418,9 +464,16 @@ fn fts_handles_near_keyword_and_honors_empty_query_limit() -> Result<()> {
     db.create_candidate_profile(&make_profile("Grace", "Hopper", "grace@example.com", None))?;
 
     let q = Database::build_fts_query("NEAR");
-    assert!(q.is_some(), "literal NEAR should produce a valid quoted FTS query");
+    assert!(
+        q.is_some(),
+        "literal NEAR should produce a valid quoted FTS query"
+    );
     let res = db.search_candidates_fts("NEAR", 10);
-    assert!(res.is_ok(), "search_candidates_fts(\"NEAR\") must not error: {:?}", res.err());
+    assert!(
+        res.is_ok(),
+        "search_candidates_fts(\"NEAR\") must not error: {:?}",
+        res.err()
+    );
 
     let limited = db.search_candidates_fts("", 2)?;
     assert_eq!(limited.len(), 2, "empty query fallback must honor limit");
@@ -437,10 +490,21 @@ fn move_candidate_stage_preserves_withdrawn_status() -> Result<()> {
     let client = db.create_client(&make_client("WithdrawCo"))?;
     let job = db.create_job(&make_job(&client.id, "Backend Dev"))?;
     let stages = db.list_stages_for_job(&job.id)?;
-    let applied_id = stages.iter().find(|s| s.stage_type == StageType::Applied).unwrap().id.clone();
-    let hired_id = stages.iter().find(|s| s.stage_type == StageType::Hired).unwrap().id.clone();
+    let applied_id = stages
+        .iter()
+        .find(|s| s.stage_type == StageType::Applied)
+        .unwrap()
+        .id
+        .clone();
+    let hired_id = stages
+        .iter()
+        .find(|s| s.stage_type == StageType::Hired)
+        .unwrap()
+        .id
+        .clone();
 
-    let cand = db.create_candidate_profile(&make_profile("Pat", "Exit", "pat@example.com", None))?;
+    let cand =
+        db.create_candidate_profile(&make_profile("Pat", "Exit", "pat@example.com", None))?;
     let app = db.submit_candidate_to_job(&NewJobApplication {
         job_id: job.id,
         candidate_profile_id: cand.id,
@@ -458,7 +522,10 @@ fn move_candidate_stage_preserves_withdrawn_status() -> Result<()> {
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     assert_eq!(stage_id, hired_id);
-    assert_eq!(status, "withdrawn", "moving a withdrawn application must preserve withdrawn status");
+    assert_eq!(
+        status, "withdrawn",
+        "moving a withdrawn application must preserve withdrawn status"
+    );
     Ok(())
 }
 
@@ -468,7 +535,10 @@ fn commit_reviewed_resumes_checked_rolls_back_on_failed_commit() -> Result<()> {
     let db = Database::open_in_memory()?;
     let tmp = tempfile::tempdir()?;
     let src = tmp.path().join("atomic_fail.txt");
-    std::fs::write(&src, "Rollback User\nrollback@example.com\nRust engineer with SQLite experience.\n")?;
+    std::fs::write(
+        &src,
+        "Rollback User\nrollback@example.com\nRust engineer with SQLite experience.\n",
+    )?;
 
     let item = CommitResumeItem {
         staged_path: src.to_string_lossy().to_string(),
@@ -490,15 +560,22 @@ fn commit_reviewed_resumes_checked_rolls_back_on_failed_commit() -> Result<()> {
         languages: vec![],
         tags: Some("rust, sqlite".to_string()),
         update_if_duplicate: false,
-        raw_text: Some("Rollback User\nrollback@example.com\nRust engineer with SQLite experience.".to_string()),
+        raw_text: Some(
+            "Rollback User\nrollback@example.com\nRust engineer with SQLite experience."
+                .to_string(),
+        ),
         parse_method: Some("digital".to_string()),
     };
 
     // Non-existent job_id triggers an FK failure inside create_candidate_with_resume_tx
-    let res = commit_reviewed_resumes_checked(&db, &[item], Some("test"), Some("missing-job"), false);
+    let res =
+        commit_reviewed_resumes_checked(&db, &[item], Some("test"), Some("missing-job"), false);
     assert_eq!(res.created, 0, "failed commit must not report created");
     assert_eq!(res.submitted, 0, "failed commit must not report submitted");
-    assert!(res.ingested.is_empty(), "failed commit must not include ingested records");
+    assert!(
+        res.ingested.is_empty(),
+        "failed commit must not include ingested records"
+    );
     assert_eq!(res.errors.len(), 1, "failed commit must record error");
     assert!(
         db.get_candidate_by_email("rollback@example.com")?.is_none(),

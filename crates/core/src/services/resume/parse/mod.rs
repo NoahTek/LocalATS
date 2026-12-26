@@ -29,14 +29,9 @@ pub fn parse_candidate_metadata_with_aliases(
     let (first_name, last_name) = name::extract_name(&plain, file_name);
     let (mut current_title, mut current_company) =
         headline::extract_experience_headline(&plain, &sections);
-    let location = super::LocationDatabase::global().find_location(
-        &plain,
-        &sections,
-        &first_name,
-        &last_name,
-    );
-    let educations =
-        super::EducationDatabase::global().extract_educations(&plain, &sections);
+    let location =
+        super::LocationDatabase::global().find_location(&plain, &sections, &first_name, &last_name);
+    let educations = super::EducationDatabase::global().extract_educations(&plain, &sections);
     let (experiences, total_experience_years) =
         super::extract_experience_timeline(&plain, file_name, &sections);
     if let Some(first_exp) = experiences.first() {

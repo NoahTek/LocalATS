@@ -43,7 +43,10 @@ pub async fn update_calendar_event(
 }
 
 #[tauri::command]
-pub async fn delete_calendar_event(db: State<'_, Database>, event_id: String) -> Result<(), String> {
+pub async fn delete_calendar_event(
+    db: State<'_, Database>,
+    event_id: String,
+) -> Result<(), String> {
     run_db(db, move |db| {
         db.delete_calendar_event(&event_id).map_err(err_str)
     })
@@ -55,7 +58,10 @@ pub async fn list_event_notes(
     db: State<'_, Database>,
     event_id: String,
 ) -> Result<Vec<EventNote>, String> {
-    run_db(db, move |db| db.list_event_notes(&event_id).map_err(err_str)).await
+    run_db(db, move |db| {
+        db.list_event_notes(&event_id).map_err(err_str)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -87,5 +93,8 @@ pub async fn update_event_note(
 
 #[tauri::command]
 pub async fn delete_event_note(db: State<'_, Database>, note_id: String) -> Result<(), String> {
-    run_db(db, move |db| db.delete_event_note(&note_id).map_err(err_str)).await
+    run_db(db, move |db| {
+        db.delete_event_note(&note_id).map_err(err_str)
+    })
+    .await
 }

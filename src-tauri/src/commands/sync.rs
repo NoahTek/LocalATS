@@ -17,7 +17,8 @@ use tauri::{AppHandle, State};
 
 use crate::sync::client::SyncClient;
 use crate::sync::config::{
-    load_sync_config, update_sync_config_and_token, DefaultStorageMode, SyncConfig, TokenUpdate,
+    load_auth_token, load_sync_config, load_sync_config_without_token,
+    update_sync_config_and_token, DefaultStorageMode, SyncConfig, TokenUpdate,
 };
 use crate::sync::worker::{
     managed_download_path, normalize_server_url, remove_local_file_if_exists,
@@ -237,12 +238,9 @@ pub async fn test_server_connection(
         None => {
             let target_url = server_url.clone();
             tauri::async_runtime::spawn_blocking(move || -> Result<Option<String>, String> {
-                let cfg = load_sync_config().map_err(err_str)?;
+                let cfg = load_sync_config_without_token().map_err(err_str)?;
                 if should_reuse_stored_token(Some(cfg.server_url.as_str()), &target_url) {
-                    Ok(cfg
-                        .auth_token
-                        .map(|t| t.trim().to_string())
-                        .filter(|t| !t.is_empty()))
+                    load_auth_token().map_err(err_str)
                 } else {
                     Ok(None)
                 }
@@ -296,9 +294,7 @@ pub async fn trigger_sync_now(
 }
 
 #[tauri::command]
-pub async fn get_sync_status(
-    manager: State<'_, SyncManager>,
-) -> Result<SyncRuntimeStatus, String> {
+pub async fn get_sync_status(manager: State<'_, SyncManager>) -> Result<SyncRuntimeStatus, String> {
     Ok(manager.status())
 }
 
@@ -370,17 +366,18 @@ pub(crate) async fn run_bulk_backup(
         let db_path = db.clone();
         let kind = file_ref.kind;
         let id = file_ref.id.clone();
-        let prep = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<(PathBuf, String)> {
-            let (_, path) = resolve_local_file_record(&db_path, kind, &id)?;
-            if !path.exists() {
-                anyhow::bail!("Local file not found at {:?}", path);
-            }
-            let sha = compute_file_sha256(&path)?;
-            db_path.mark_file_pending_upload(kind, &id, &sha)?;
-            Ok((path, sha))
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+        let prep =
+            tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<(PathBuf, String)> {
+                let (_, path) = resolve_local_file_record(&db_path, kind, &id)?;
+                if !path.exists() {
+                    anyhow::bail!("Local file not found at {:?}", path);
+                }
+                let sha = compute_file_sha256(&path)?;
+                db_path.mark_file_pending_upload(kind, &id, &sha)?;
+                Ok((path, sha))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
 
         let (file_path, local_sha) = match prep {
             Ok(pair) => pair,
@@ -746,7 +743,9 @@ fn verify_file_size_and_sha(
     if expected_size > 0 && actual_size != expected_size {
         return Err((
             StorageRepairOutcome::Unrepairable,
-            format!("{label} size mismatch: expected {expected_size} bytes, got {actual_size} bytes"),
+            format!(
+                "{label} size mismatch: expected {expected_size} bytes, got {actual_size} bytes"
+            ),
         ));
     }
     let actual_sha = compute_file_sha256(path).map_err(|e| {
@@ -1548,13 +1547,8 @@ mod tests {
         let bytes = fs::read(&resume_path).unwrap();
         let sha = compute_bytes_sha256(&bytes);
 
-        db.mark_file_uploaded(
-            FileKind::Resume,
-            &resume_id,
-            &sha,
-            "2026-01-01T00:00:00Z",
-        )
-        .unwrap();
+        db.mark_file_uploaded(FileKind::Resume, &resume_id, &sha, "2026-01-01T00:00:00Z")
+            .unwrap();
         // Keep has_local = 1 in SQLite, but remove the file from disk.
         fs::remove_file(&resume_path).unwrap();
 
@@ -1717,7 +1711,8 @@ mod tests {
         assert!(report.unrepairable.is_empty());
         assert!(report.failed.is_empty());
 
-        let expected_path = storage_blob_path(&resume_dir, FileKind::Resume, &resume_id, "grace.pdf");
+        let expected_path =
+            storage_blob_path(&resume_dir, FileKind::Resume, &resume_id, "grace.pdf");
         assert!(expected_path.exists());
         assert_eq!(fs::read(&expected_path).unwrap(), resume_bytes);
     }
@@ -1920,13 +1915,7 @@ mod tests {
             Some("https://ats.example.com"),
             ""
         ));
-        assert!(!should_reuse_stored_token(
-            Some(""),
-            ""
-        ));
-        assert!(!should_reuse_stored_token(
-            None,
-            "https://ats.example.com"
-        ));
+        assert!(!should_reuse_stored_token(Some(""), ""));
+        assert!(!should_reuse_stored_token(None, "https://ats.example.com"));
     }
 }

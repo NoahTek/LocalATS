@@ -3,17 +3,17 @@ use std::collections::{BTreeMap, HashMap};
 use localats_core::models::{CalendarEventFilter, JobStatus};
 use localats_core::services::ats;
 use localats_core::services::skills::SkillTaxonomy;
-use rmcp::ErrorData as McpProtocolError;
 use rmcp::model::{ReadResourceResult, Resource, ResourceContents, ResourceTemplate};
+use rmcp::ErrorData as McpProtocolError;
 use serde::Serialize;
 
 use crate::dto::{
-    CandidateBoardCardDto, CandidateDetailsResponse, CustomSkillAliasDto,
-    DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS, GetClientResponse,
-    GetJobBoardResponse, GetJobResponse, GetOverviewResponse, JobSummaryDto,
-    ListCalendarEventsResponse, ListClientsResponse, ListJobsResponse, ListSourcesResponse,
-    ListTagsResponse, MAX_LIST_LIMIT, OverviewBoardDto, OverviewStageDto, SkillCategoryDto,
-    paginate_vec, truncate_chars,
+    paginate_vec, truncate_chars, CandidateBoardCardDto, CandidateDetailsResponse,
+    CustomSkillAliasDto, GetClientResponse, GetJobBoardResponse, GetJobResponse,
+    GetOverviewResponse, JobSummaryDto, ListCalendarEventsResponse, ListClientsResponse,
+    ListJobsResponse, ListSourcesResponse, ListTagsResponse, OverviewBoardDto, OverviewStageDto,
+    SkillCategoryDto, DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS,
+    MAX_LIST_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -117,14 +117,15 @@ fn parse_resource_id(raw: &str, entity_label: &str) -> Result<String, McpAppErro
 fn json_resource(uri: &str, payload: &impl Serialize) -> Result<ReadResourceResult, McpAppError> {
     let text = serde_json::to_string_pretty(payload)
         .map_err(|e| McpAppError::internal(format!("Failed to serialize resource '{uri}': {e}")))?;
-    Ok(ReadResourceResult::new(vec![
-        ResourceContents::text(text, uri).with_mime_type("application/json"),
-    ]))
+    Ok(ReadResourceResult::new(vec![ResourceContents::text(
+        text, uri,
+    )
+    .with_mime_type("application/json")]))
 }
 
 fn text_resource(uri: &str, text: String) -> ReadResourceResult {
     ReadResourceResult::new(vec![
-        ResourceContents::text(text, uri).with_mime_type("text/plain"),
+        ResourceContents::text(text, uri).with_mime_type("text/plain")
     ])
 }
 
@@ -424,10 +425,9 @@ async fn read_candidate(
 ) -> Result<ReadResourceResult, McpAppError> {
     let response = state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, &candidate_id)?
-                .ok_or_else(|| {
-                    McpAppError::not_found(format!("Candidate {candidate_id} not found"))
-                })?;
+            let details = ats::get_candidate_details(&db, &candidate_id)?.ok_or_else(|| {
+                McpAppError::not_found(format!("Candidate {candidate_id} not found"))
+            })?;
             Ok(CandidateDetailsResponse::from_core(
                 details,
                 false,

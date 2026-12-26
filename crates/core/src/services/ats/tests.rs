@@ -396,11 +396,13 @@ fn test_patch_note_helpers_and_empty_search_limit() {
     let cn_pin_kept =
         patch_note(&db, &cn.id, Some("Updated text"), None, None).expect("patch content");
     assert_eq!(cn_pin_kept.content, "Updated text");
-    assert_eq!(cn_pin_kept.job_application_id.as_deref(), Some(app_id.as_str()));
+    assert_eq!(
+        cn_pin_kept.job_application_id.as_deref(),
+        Some(app_id.as_str())
+    );
     assert!(cn_pin_kept.pinned);
 
-    let cn_cleared =
-        patch_note(&db, &cn.id, None, Some(None), Some(false)).expect("clear app_id");
+    let cn_cleared = patch_note(&db, &cn.id, None, Some(None), Some(false)).expect("clear app_id");
     assert_eq!(cn_cleared.content, "Updated text");
     assert_eq!(cn_cleared.job_application_id, None);
     assert!(!cn_cleared.pinned);
@@ -415,8 +417,7 @@ fn test_patch_note_helpers_and_empty_search_limit() {
     ));
 
     // Client note partial update
-    let cln =
-        add_client_note(&db, &clients[0].id, "Client note", true).expect("add client note");
+    let cln = add_client_note(&db, &clients[0].id, "Client note", true).expect("add client note");
     let cln_patched =
         patch_client_note(&db, &cln.id, Some("Client note 2"), None).expect("patch client note");
     assert_eq!(cln_patched.content, "Client note 2");

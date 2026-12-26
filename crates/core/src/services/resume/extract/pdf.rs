@@ -16,8 +16,12 @@ fn extract_pdf_oxide_markdown(path: &Path) -> Result<String> {
             reading_order_mode: pdf_oxide::converters::ReadingOrderMode::TopToBottomLeftToRight,
             ..Default::default()
         };
-        doc.to_markdown_all(&opts)
-            .with_context(|| format!("Failed to convert PDF to markdown with pdf_oxide at {:?}", path))
+        doc.to_markdown_all(&opts).with_context(|| {
+            format!(
+                "Failed to convert PDF to markdown with pdf_oxide at {:?}",
+                path
+            )
+        })
     }));
 
     match outcome {
@@ -82,7 +86,10 @@ pub(super) fn finalize_pdf_with_digital_fallback(
 }
 
 /// Extract clean text from a PDF file, returning `(text, parse_method)`.
-pub fn extract_text_from_pdf_with_method(path: &Path, ocr: OcrEngine) -> Result<(String, &'static str)> {
+pub fn extract_text_from_pdf_with_method(
+    path: &Path,
+    ocr: OcrEngine,
+) -> Result<(String, &'static str)> {
     let (digital_text, digital_err) = extract_digital_pdf_text(path);
 
     if is_text_quality_sufficient(&strip_markdown(&digital_text)) {

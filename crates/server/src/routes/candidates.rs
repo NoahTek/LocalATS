@@ -321,10 +321,7 @@ pub(crate) async fn delete_source(
 pub(crate) async fn list_tags(
     State(state): State<ServerState>,
 ) -> Result<Json<Vec<TagRecord>>, ApiError> {
-    let tags = run_blocking(&state.db, move |db| {
-        db.list_tags().map_err(map_db_err)
-    })
-    .await?;
+    let tags = run_blocking(&state.db, move |db| db.list_tags().map_err(map_db_err)).await?;
     Ok(Json(tags))
 }
 

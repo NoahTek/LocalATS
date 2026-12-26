@@ -305,7 +305,10 @@ fn capture_regular_file_fingerprint(path: &Path) -> Result<LocalFileFingerprint>
     let meta = fs::symlink_metadata(path)
         .with_context(|| format!("Failed to stat local file {:?}", path))?;
     if !meta.file_type().is_file() {
-        bail!("Refusing to operate on non-regular file (symlink/directory) at {:?}", path);
+        bail!(
+            "Refusing to operate on non-regular file (symlink/directory) at {:?}",
+            path
+        );
     }
     Ok(LocalFileFingerprint {
         len: meta.len(),
@@ -356,7 +359,9 @@ fn is_in_tombstone_gc_failure_cooldown(
     now_unix_secs: i64,
 ) -> bool {
     match last_failure_unix_secs {
-        Some(failed_at) => now_unix_secs.saturating_sub(failed_at) < TOMBSTONE_GC_FAILURE_COOLDOWN_SECS,
+        Some(failed_at) => {
+            now_unix_secs.saturating_sub(failed_at) < TOMBSTONE_GC_FAILURE_COOLDOWN_SECS
+        }
         None => false,
     }
 }
@@ -704,10 +709,11 @@ async fn execute_sync_phases(
         let has_more = page.has_more;
 
         let db_for_pull = db.clone();
-        let applied =
-            tauri::async_runtime::spawn_blocking(move || db_for_pull.apply_sync_pull(&changes, next_seq))
-                .await
-                .context("Failed to join apply_sync_pull task")??;
+        let applied = tauri::async_runtime::spawn_blocking(move || {
+            db_for_pull.apply_sync_pull(&changes, next_seq)
+        })
+        .await
+        .context("Failed to join apply_sync_pull task")??;
 
         conflict_count += applied.conflicts.len();
         let new_cursor = applied.cursor_seq.max(next_seq);
@@ -847,10 +853,11 @@ async fn upload_single_pending_item(
 ) -> Result<()> {
     let id_owned = id.to_string();
     let db_for_path = db.clone();
-    let (_, file_path) =
-        tauri::async_runtime::spawn_blocking(move || resolve_local_file_record(&db_for_path, kind, &id_owned))
-            .await
-            .context("Resolve local file path task failed")??;
+    let (_, file_path) = tauri::async_runtime::spawn_blocking(move || {
+        resolve_local_file_record(&db_for_path, kind, &id_owned)
+    })
+    .await
+    .context("Resolve local file path task failed")??;
 
     let fp_path = file_path.clone();
     let (fingerprint, local_sha) = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
@@ -985,8 +992,11 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                 manager.set_status(&app_handle, status);
             }
 
-            let wait_secs =
-                compute_retry_delay_secs(cfg.sync_interval_secs, consecutive_failures, auth_failure);
+            let wait_secs = compute_retry_delay_secs(
+                cfg.sync_interval_secs,
+                consecutive_failures,
+                auth_failure,
+            );
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
                 _ = manager.notified() => {
@@ -1019,12 +1029,20 @@ mod tests {
 
     #[test]
     fn auth_and_terminal_conflict_helpers() {
-        assert!(is_auth_error("Health check failed (401 Unauthorized): bad token"));
-        assert!(is_auth_error("Pull sync changes failed (403 Forbidden): denied"));
-        assert!(!is_auth_error("Pull sync changes failed (500 Internal Server Error)"));
+        assert!(is_auth_error(
+            "Health check failed (401 Unauthorized): bad token"
+        ));
+        assert!(is_auth_error(
+            "Pull sync changes failed (403 Forbidden): denied"
+        ));
+        assert!(!is_auth_error(
+            "Pull sync changes failed (500 Internal Server Error)"
+        ));
 
         assert!(is_terminal_conflict_reason("unique_constraint_conflict"));
-        assert!(is_terminal_conflict_reason("foreign_key_constraint_conflict"));
+        assert!(is_terminal_conflict_reason(
+            "foreign_key_constraint_conflict"
+        ));
         assert!(!is_terminal_conflict_reason("stale_timestamp"));
     }
 
@@ -1155,31 +1173,41 @@ mod tests {
 
         // First observation records URL and preserves any existing cursor.
         db.set_last_pull_seq(42).expect("set initial seq");
-        assert!(!detect_and_reset_cursor_on_server_url_change(&db, "https://a.example.com")
-            .expect("first url"));
+        assert!(
+            !detect_and_reset_cursor_on_server_url_change(&db, "https://a.example.com")
+                .expect("first url")
+        );
         assert_eq!(db.get_last_pull_seq().expect("seq"), 42);
         assert_eq!(
-            db.get_setting(LAST_SERVER_URL_SETTING_KEY).expect("setting"),
+            db.get_setting(LAST_SERVER_URL_SETTING_KEY)
+                .expect("setting"),
             Some("https://a.example.com".to_string())
         );
 
         // Same URL keeps cursor intact.
-        assert!(!detect_and_reset_cursor_on_server_url_change(&db, "https://a.example.com")
-            .expect("same url"));
+        assert!(
+            !detect_and_reset_cursor_on_server_url_change(&db, "https://a.example.com")
+                .expect("same url")
+        );
         assert_eq!(db.get_last_pull_seq().expect("seq"), 42);
 
         // Changed URL immediately resets SQLite pull cursor to 0 and persists new URL.
-        assert!(detect_and_reset_cursor_on_server_url_change(&db, "https://b.example.com")
-            .expect("changed url"));
+        assert!(
+            detect_and_reset_cursor_on_server_url_change(&db, "https://b.example.com")
+                .expect("changed url")
+        );
         assert_eq!(db.get_last_pull_seq().expect("seq reset"), 0);
         assert_eq!(
-            db.get_setting(LAST_SERVER_URL_SETTING_KEY).expect("setting updated"),
+            db.get_setting(LAST_SERVER_URL_SETTING_KEY)
+                .expect("setting updated"),
             Some("https://b.example.com".to_string())
         );
 
         // Simulated restart with new URL sees no change and stays at 0.
-        assert!(!detect_and_reset_cursor_on_server_url_change(&db, "https://b.example.com")
-            .expect("after restart"));
+        assert!(
+            !detect_and_reset_cursor_on_server_url_change(&db, "https://b.example.com")
+                .expect("after restart")
+        );
         assert_eq!(db.get_last_pull_seq().expect("seq stays 0"), 0);
     }
 

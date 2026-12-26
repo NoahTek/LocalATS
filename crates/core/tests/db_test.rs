@@ -77,7 +77,10 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
         rating: Some(5),
         status: Some("active".to_string()),
     })?;
-    assert_eq!(application.current_stage_id.as_deref(), Some(screening_stage.id.as_str()));
+    assert_eq!(
+        application.current_stage_id.as_deref(),
+        Some(screening_stage.id.as_str())
+    );
 
     // 6. Verify cross-job submissions for candidate
     let submissions = db.list_submissions_for_candidate(&candidate.id)?;
@@ -97,7 +100,10 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     db.move_candidate_stage(&application.id, &interview_stage.id, 0)?;
 
     let updated_submissions = db.list_submissions_for_candidate(&candidate.id)?;
-    assert_eq!(updated_submissions[0].stage_name, Some("Interview".to_string()));
+    assert_eq!(
+        updated_submissions[0].stage_name,
+        Some("Interview".to_string())
+    );
 
     // 9. Add resume and test FTS5 search
     db.add_resume(
@@ -117,8 +123,14 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
     let pool_hits = db.query_talent_pool("asynchronous", None, 10, None)?;
     assert_eq!(pool_hits.len(), 1);
     assert_eq!(pool_hits[0].submission_count, 1);
-    let snippet = pool_hits[0].cv_snippet.as_deref().expect("expected cv_snippet");
-    assert!(snippet.contains("[[asynchronous]]"), "unexpected snippet: {snippet}");
+    let snippet = pool_hits[0]
+        .cv_snippet
+        .as_deref()
+        .expect("expected cv_snippet");
+    assert!(
+        snippet.contains("[[asynchronous]]"),
+        "unexpected snippet: {snippet}"
+    );
 
     // Search by keyword in name or tags
     let name_search = db.search_candidates_fts("Hardik", 10)?;
@@ -177,7 +189,10 @@ fn test_database_lifecycle_and_multi_client_workflow() -> Result<()> {
         .filter(|c| c.stage_id == interview_stage.id)
         .map(|c| c.application_id)
         .collect();
-    assert_eq!(ordered, vec![app3.id.clone(), application.id.clone(), app2.id.clone()]);
+    assert_eq!(
+        ordered,
+        vec![app3.id.clone(), application.id.clone(), app2.id.clone()]
+    );
 
     // Move app2 to index 1 (middle)
     db.move_candidate_stage(&app2.id, &interview_stage.id, 1)?;
@@ -207,7 +222,10 @@ fn test_file_backed_wal_concurrent_reads_and_writes() -> anyhow::Result<()> {
         fee_percentage: None,
         notes: None,
     })?;
-    assert_eq!(db.get_client(&seed_client.id)?.map(|c| c.name), Some("Initial WAL Client".to_string()));
+    assert_eq!(
+        db.get_client(&seed_client.id)?.map(|c| c.name),
+        Some("Initial WAL Client".to_string())
+    );
 
     let writer_db = db.clone();
     let reader_db = db.clone();
@@ -657,7 +675,9 @@ fn test_v4_database_upgrades_to_v6_with_rfc3339_timestamps() -> Result<()> {
     assert_eq!(user_version, 6);
 
     let fk_violations: i64 =
-        conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+        conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })?;
     assert_eq!(fk_violations, 0);
 
     let timestamp_checks = [
@@ -674,9 +694,18 @@ fn test_v4_database_upgrades_to_v6_with_rfc3339_timestamps() -> Result<()> {
         ("event_notes", "created_at"),
     ];
     for (table, col) in timestamp_checks {
-        let ts: String = conn.query_row(&format!("SELECT {col} FROM {table} LIMIT 1"), [], |r| r.get(0))?;
-        assert!(!ts.contains(' '), "{table}.{col} should not contain space separator: {ts}");
-        assert!(ts.contains('T') && ts.ends_with('Z'), "{table}.{col} should be RFC 3339 UTC: {ts}");
+        let ts: String =
+            conn.query_row(&format!("SELECT {col} FROM {table} LIMIT 1"), [], |r| {
+                r.get(0)
+            })?;
+        assert!(
+            !ts.contains(' '),
+            "{table}.{col} should not contain space separator: {ts}"
+        );
+        assert!(
+            ts.contains('T') && ts.ends_with('Z'),
+            "{table}.{col} should be RFC 3339 UTC: {ts}"
+        );
     }
 
     Ok(())
@@ -776,14 +805,20 @@ fn test_intermediate_text_keyed_db_missing_v5_columns_migrates_cleanly() -> Resu
         [],
         |r| r.get(0),
     )?;
-    assert!(has_deleted_at, "expected deleted_at column to be added by COLUMN_MIGRATIONS");
+    assert!(
+        has_deleted_at,
+        "expected deleted_at column to be added by COLUMN_MIGRATIONS"
+    );
 
     let has_resume_blob_sha256: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('candidate_resumes') WHERE name = 'sha256')",
         [],
         |r| r.get(0),
     )?;
-    assert!(has_resume_blob_sha256, "expected sha256 column on candidate_resumes");
+    assert!(
+        has_resume_blob_sha256,
+        "expected sha256 column on candidate_resumes"
+    );
 
     Ok(())
 }

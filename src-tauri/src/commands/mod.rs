@@ -112,11 +112,10 @@ pub(crate) async fn ensure_local_file_for_open(
     // Local file is missing; check whether a remote copy is available for on-demand download.
     let db_meta = db.clone();
     let id_meta = id.to_string();
-    let meta = tauri::async_runtime::spawn_blocking(move || {
-        find_storage_item(&db_meta, kind, &id_meta)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let meta =
+        tauri::async_runtime::spawn_blocking(move || find_storage_item(&db_meta, kind, &id_meta))
+            .await
+            .map_err(|e| e.to_string())??;
 
     let Some(meta) = meta else {
         return Err(format!("{kind} '{id}' not found"));
@@ -129,9 +128,7 @@ pub(crate) async fn ensure_local_file_for_open(
     }
 
     if !config.enabled || config.server_url.trim().is_empty() {
-        return Err(
-            "File is stored on the server and server is currently unreachable".to_string(),
-        );
+        return Err("File is stored on the server and server is currently unreachable".to_string());
     }
 
     let client = SyncClient::from_config(config).map_err(|_| {
@@ -297,21 +294,29 @@ mod tests {
         let edited_note = ats::update_note(&db, &note.id, "Edited note", None, false).unwrap();
         assert_eq!(edited_note.content, "Edited note");
         db.delete_note(&note.id).unwrap();
-        let details = ats::get_candidate_details(&db, &target.id).unwrap().unwrap();
+        let details = ats::get_candidate_details(&db, &target.id)
+            .unwrap()
+            .unwrap();
         assert!(!details.notes.iter().any(|n| n.id == note.id));
 
         // Rating and status on submission
         if let Some(sub) = details.submissions.first() {
-            db.update_application_rating(&sub.application_id, Some(3)).unwrap();
-            db.update_application_status(&sub.application_id, "rejected").unwrap();
-            let refreshed = ats::get_candidate_details(&db, &target.id).unwrap().unwrap();
+            db.update_application_rating(&sub.application_id, Some(3))
+                .unwrap();
+            db.update_application_status(&sub.application_id, "rejected")
+                .unwrap();
+            let refreshed = ats::get_candidate_details(&db, &target.id)
+                .unwrap()
+                .unwrap();
             assert_eq!(refreshed.submissions[0].rating, Some(3));
             assert_eq!(refreshed.submissions[0].status, "rejected");
         }
 
         // Delete candidate
         ats::delete_candidate(&db, &target.id).unwrap();
-        assert!(ats::get_candidate_details(&db, &target.id).unwrap().is_none());
+        assert!(ats::get_candidate_details(&db, &target.id)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -417,7 +422,10 @@ mod tests {
         ats::delete_client(&db, &client.id).unwrap();
         assert!(db.get_client(&client.id).unwrap().is_none());
         assert!(db.list_jobs(Some(&client.id)).unwrap().is_empty());
-        assert_eq!(db.list_candidate_profiles(None).unwrap().len(), cand_count_before);
+        assert_eq!(
+            db.list_candidate_profiles(None).unwrap().len(),
+            cand_count_before
+        );
     }
 
     #[test]
@@ -426,20 +434,28 @@ mod tests {
         seed_sample_data_if_empty(&db).expect("seed");
 
         let client = db.list_clients().unwrap().into_iter().next().unwrap();
-        let job = db.list_jobs(Some(&client.id)).unwrap().into_iter().next().unwrap();
+        let job = db
+            .list_jobs(Some(&client.id))
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
 
         assert!(ats::add_client_note(&db, &client.id, "   ", false).is_err());
         let c_note = ats::add_client_note(&db, &client.id, "  Fee agreed at 18%  ", false).unwrap();
         assert_eq!(c_note.content, "Fee agreed at 18%");
-        let c_edited = ats::update_client_note(&db, &c_note.id, "Fee updated to 20%", true).unwrap();
+        let c_edited =
+            ats::update_client_note(&db, &c_note.id, "Fee updated to 20%", true).unwrap();
         assert_eq!(c_edited.content, "Fee updated to 20%");
         assert!(c_edited.pinned);
         assert_eq!(db.list_client_notes(&client.id).unwrap().len(), 1);
 
         assert!(ats::add_job_note(&db, &job.id, "   ", false).is_err());
-        let j_note = ats::add_job_note(&db, &job.id, "  Prioritize Rust + SQLite  ", false).unwrap();
+        let j_note =
+            ats::add_job_note(&db, &job.id, "  Prioritize Rust + SQLite  ", false).unwrap();
         assert_eq!(j_note.content, "Prioritize Rust + SQLite");
-        let j_edited = ats::update_job_note(&db, &j_note.id, "Prioritize distributed systems", true).unwrap();
+        let j_edited =
+            ats::update_job_note(&db, &j_note.id, "Prioritize distributed systems", true).unwrap();
         assert_eq!(j_edited.content, "Prioritize distributed systems");
         assert!(j_edited.pinned);
         assert_eq!(db.list_job_notes(&job.id).unwrap().len(), 1);
@@ -579,10 +595,7 @@ mod tests {
             .and_then(|s| s.get("csp"))
             .and_then(|c| c.as_str())
             .expect("app.security.csp must be a non-null string");
-        assert!(
-            !csp.trim().is_empty(),
-            "app.security.csp must not be empty"
-        );
+        assert!(!csp.trim().is_empty(), "app.security.csp must not be empty");
     }
 
     #[test]
@@ -830,13 +843,8 @@ mod tests {
                 Some("alan"),
             )
             .unwrap();
-        db.mark_file_uploaded(
-            FileKind::Resume,
-            &resume.id,
-            &sha,
-            "2026-12-24T12:00:00Z",
-        )
-        .unwrap();
+        db.mark_file_uploaded(FileKind::Resume, &resume.id, &sha, "2026-12-24T12:00:00Z")
+            .unwrap();
         db.mark_file_local_removed(FileKind::Resume, &resume.id)
             .unwrap();
 

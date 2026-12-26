@@ -99,7 +99,14 @@ pub(super) fn backup_db_before_v5(conn: &Connection, db_path: &Path) -> Result<(
 
 /// Returns true if the database has legacy integer-keyed entity tables that need v4 -> v5 migration.
 pub(super) fn needs_v5_migration(conn: &Connection) -> Result<bool> {
-    for table in ["clients", "jobs", "candidate_profiles", "calendar_events", "tags", "candidate_sources"] {
+    for table in [
+        "clients",
+        "jobs",
+        "candidate_profiles",
+        "calendar_events",
+        "tags",
+        "candidate_sources",
+    ] {
         let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{table}\")"))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -164,8 +171,7 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
 
         // Drop all triggers so legacy FTS triggers don't interfere.
         let trigger_names: Vec<String> = {
-            let mut stmt =
-                tx.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")?;
+            let mut stmt = tx.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -182,8 +188,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         for &table in LEGACY_TABLES {
             if tables_before.contains(table) {
                 let legacy_name = format!("{table}_v4_legacy");
-                tx.execute(&format!("ALTER TABLE \"{table}\" RENAME TO \"{legacy_name}\""), [])
-                    .with_context(|| format!("Failed to rename {table} to {legacy_name}"))?;
+                tx.execute(
+                    &format!("ALTER TABLE \"{table}\" RENAME TO \"{legacy_name}\""),
+                    [],
+                )
+                .with_context(|| format!("Failed to rename {table} to {legacy_name}"))?;
                 renamed.insert(table);
             }
         }
@@ -217,7 +226,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         if renamed.contains("skill_aliases") {
             let cols = Database::get_table_columns(&tx, "skill_aliases_v4_legacy")?;
             let cat = col_or_default(&cols, "category", "'hard_skill'");
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -234,7 +247,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 0: clients ───────────────────────────────────────────────
         if renamed.contains("clients") {
             let cols = Database::get_table_columns(&tx, "clients_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -282,7 +299,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 0: candidate_sources ─────────────────────────────────────
         if renamed.contains("candidate_sources") {
             let cols = Database::get_table_columns(&tx, "candidate_sources_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -332,7 +353,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 0: tags ──────────────────────────────────────────────────
         if renamed.contains("tags") {
             let cols = Database::get_table_columns(&tx, "tags_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -364,7 +389,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 1: jobs ──────────────────────────────────────────────────
         if renamed.contains("jobs") {
             let cols = Database::get_table_columns(&tx, "jobs_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -426,7 +455,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 1: candidate_profiles ────────────────────────────────────
         if renamed.contains("candidate_profiles") {
             let cols = Database::get_table_columns(&tx, "candidate_profiles_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -561,7 +594,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 1: client_notes ──────────────────────────────────────────
         if renamed.contains("client_notes") {
             let cols = Database::get_table_columns(&tx, "client_notes_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -603,7 +640,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 2: pipeline_stages ───────────────────────────────────────
         if renamed.contains("pipeline_stages") {
             let cols = Database::get_table_columns(&tx, "pipeline_stages_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -649,7 +690,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 2: job_notes ─────────────────────────────────────────────
         if renamed.contains("job_notes") {
             let cols = Database::get_table_columns(&tx, "job_notes_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -691,7 +736,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 2: job_attachments ───────────────────────────────────────
         if renamed.contains("job_attachments") {
             let cols = Database::get_table_columns(&tx, "job_attachments_v4_legacy")?;
-            let uploaded = col_or_default(&cols, "uploaded_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let uploaded = col_or_default(
+                &cols,
+                "uploaded_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {uploaded})")
             } else {
@@ -736,7 +785,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 2: candidate_resumes ─────────────────────────────────────
         if renamed.contains("candidate_resumes") {
             let cols = Database::get_table_columns(&tx, "candidate_resumes_v4_legacy")?;
-            let uploaded = col_or_default(&cols, "uploaded_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let uploaded = col_or_default(
+                &cols,
+                "uploaded_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {uploaded})")
             } else {
@@ -783,9 +836,8 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
 
         // ── Tier 2: candidate_tags ────────────────────────────────────────
         if renamed.contains("candidate_tags") {
-            let mut stmt = tx.prepare(
-                "SELECT candidate_profile_id, tag_id FROM candidate_tags_v4_legacy",
-            )?;
+            let mut stmt =
+                tx.prepare("SELECT candidate_profile_id, tag_id FROM candidate_tags_v4_legacy")?;
             let mut rows = stmt.query([])?;
             let mut insert_stmt = tx.prepare(
                 "INSERT OR IGNORE INTO candidate_tags (candidate_profile_id, tag_id, updated_at, deleted_at, sync_seq)
@@ -814,7 +866,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         if renamed.contains("job_applications") {
             let cols = Database::get_table_columns(&tx, "job_applications_v4_legacy")?;
             if cols.contains("job_id") && cols.contains("candidate_profile_id") {
-                let applied = col_or_default(&cols, "applied_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+                let applied = col_or_default(
+                    &cols,
+                    "applied_at",
+                    "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+                );
                 let updated = if cols.contains("updated_at") {
                     format!("COALESCE(updated_at, {applied})")
                 } else {
@@ -846,8 +902,8 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                         continue;
                     };
                     let old_stage_id: Option<i64> = r.get(3)?;
-                    let new_stage_id: Option<&str> = old_stage_id
-                        .and_then(|sid| stage_map.get(&sid).map(String::as_str));
+                    let new_stage_id: Option<&str> =
+                        old_stage_id.and_then(|sid| stage_map.get(&sid).map(String::as_str));
                     let new_id = new_uuid_v7();
                     insert_stmt.execute(params![
                         &new_id,
@@ -873,7 +929,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 4: candidate_notes ───────────────────────────────────────
         if renamed.contains("candidate_notes") {
             let cols = Database::get_table_columns(&tx, "candidate_notes_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -899,8 +959,8 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     continue;
                 };
                 let old_app_id: Option<i64> = r.get(1)?;
-                let new_app_id: Option<&str> = old_app_id
-                    .and_then(|aid| app_map.get(&aid).map(String::as_str));
+                let new_app_id: Option<&str> =
+                    old_app_id.and_then(|aid| app_map.get(&aid).map(String::as_str));
                 insert_stmt.execute(params![
                     new_uuid_v7(),
                     new_cand_id,
@@ -921,7 +981,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 4: calendar_events ───────────────────────────────────────
         if renamed.contains("calendar_events") {
             let cols = Database::get_table_columns(&tx, "calendar_events_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -1001,7 +1065,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
         // ── Tier 5: event_notes ───────────────────────────────────────────
         if renamed.contains("event_notes") {
             let cols = Database::get_table_columns(&tx, "event_notes_v4_legacy")?;
-            let created = col_or_default(&cols, "created_at", "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')");
+            let created = col_or_default(
+                &cols,
+                "created_at",
+                "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            );
             let updated = if cols.contains("updated_at") {
                 format!("COALESCE(updated_at, {created})")
             } else {
@@ -1060,11 +1128,10 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
 
         // Verify referential integrity inside the transaction before committing so any
         // violation rolls back instead of committing user_version = 5 on a corrupt DB.
-        let fk_violations: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM pragma_foreign_key_check",
-            [],
-            |r| r.get(0),
-        )?;
+        let fk_violations: i64 =
+            tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
         if fk_violations > 0 {
             anyhow::bail!(
                 "Foreign key check failed with {fk_violations} violation(s) during v5 migration"

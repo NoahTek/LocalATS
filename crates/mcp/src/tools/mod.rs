@@ -1,13 +1,13 @@
 use std::sync::OnceLock;
 
-use rmcp::ErrorData as McpProtocolError;
 use rmcp::handler::server::tool::schema_for_input;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations,
 };
+use rmcp::ErrorData as McpProtocolError;
 use schemars::JsonSchema;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::dto::*;
 use crate::error::McpAppError;
@@ -617,7 +617,9 @@ pub async fn call_tool(
         "get_job_board" => run_typed(args, |req| pipeline::get_job_board(state, req)).await,
 
         // Domain 2: Candidates & Resumes
-        "search_candidates" => run_typed(args, |req| candidates::search_candidates(state, req)).await,
+        "search_candidates" => {
+            run_typed(args, |req| candidates::search_candidates(state, req)).await
+        }
         "get_candidate_details" => {
             run_typed(args, |req| candidates::get_candidate_details(state, req)).await
         }
@@ -636,7 +638,10 @@ pub async fn call_tool(
             run_typed(args, |req| resumes::reparse_candidate_resume(state, req)).await
         }
         "update_candidate_resume_text" => {
-            run_typed(args, |req| resumes::update_candidate_resume_text(state, req)).await
+            run_typed(args, |req| {
+                resumes::update_candidate_resume_text(state, req)
+            })
+            .await
         }
         "delete_candidate_resume" => {
             run_typed(args, |req| resumes::delete_candidate_resume(state, req)).await

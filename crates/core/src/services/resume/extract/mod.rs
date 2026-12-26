@@ -32,8 +32,8 @@ pub(super) use ocr::run_ocr_fallback_with_audit;
 pub use pdf::{
     extract_text_from_pdf, extract_text_from_pdf_with_method, extract_text_from_pdf_with_ocr,
 };
-pub use quality::is_text_quality_sufficient;
 pub(super) use quality::has_usable_resume_text;
+pub use quality::is_text_quality_sufficient;
 
 /// Unified resume text extractor supporting `.pdf`, `.docx`, and `.doc`.
 pub fn extract_text_from_file(path: &Path) -> Result<String> {
@@ -46,7 +46,10 @@ pub fn extract_text_from_file_with_ocr(path: &Path, ocr: OcrEngine) -> Result<St
 }
 
 /// Unified resume text extractor returning `(text, parse_method)`.
-pub fn extract_text_from_file_with_method(path: &Path, ocr: OcrEngine) -> Result<(String, &'static str)> {
+pub fn extract_text_from_file_with_method(
+    path: &Path,
+    ocr: OcrEngine,
+) -> Result<(String, &'static str)> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -195,7 +198,13 @@ pub(super) fn extract_texts_batch_with_audit(
                     }
                 }
                 if any_pages
-                    && run_lit_batch_parse_dir(&lit_bin, in_tmp.path(), out_tmp.path(), backend, true)
+                    && run_lit_batch_parse_dir(
+                        &lit_bin,
+                        in_tmp.path(),
+                        out_tmp.path(),
+                        backend,
+                        true,
+                    )
                 {
                     for (b_idx, slot) in batch_texts.iter_mut().enumerate() {
                         let sub_out = out_tmp.path().join(format!("doc_{b_idx}"));
@@ -224,10 +233,8 @@ pub(super) fn extract_texts_batch_with_audit(
                             .arg("--mode")
                             .arg("ocr")
                             .arg("--keep-furniture");
-                        let output = run_command_with_timeout(
-                            &mut indra_cmd,
-                            Duration::from_secs(300),
-                        );
+                        let output =
+                            run_command_with_timeout(&mut indra_cmd, Duration::from_secs(300));
                         if output.map(|o| o.status.success()).unwrap_or(false) {
                             for (b_idx, slot) in batch_texts.iter_mut().enumerate() {
                                 let md_path = out_tmp.path().join(format!("doc_{b_idx}.md"));
@@ -422,8 +429,11 @@ mod tests {
 
         // 2. HTML without extension
         let html_path = dir.join(format!("localats_sniff_html_{pid}"));
-        std::fs::write(&html_path, b"<html><body><h1>Extensionless HTML</h1></body></html>")
-            .unwrap();
+        std::fs::write(
+            &html_path,
+            b"<html><body><h1>Extensionless HTML</h1></body></html>",
+        )
+        .unwrap();
         let (text, method) =
             extract_text_from_file_with_method(&html_path, OcrEngine::Off).unwrap();
         let _ = std::fs::remove_file(&html_path);

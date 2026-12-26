@@ -10,9 +10,7 @@ use localats_core::services::files::sanitize_filename;
 use localats_core::services::resume::{
     self, resolve_ocr_engine, CommitIngestResult, CommitResumeItem, OcrEngine, PreviewIngestResult,
 };
-use localats_core::services::storage::{
-    compute_file_sha256, resolve_stored_blob_path, FileKind,
-};
+use localats_core::services::storage::{compute_file_sha256, resolve_stored_blob_path, FileKind};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
@@ -241,8 +239,10 @@ pub(crate) async fn ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<IngestBatchResult>, ApiError> {
-    let _permit = acquire_heavy_work_permit().await?;
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
+    let mut batch_guard = TempDirGuard::new(batch_dir);
+    let _permit = acquire_heavy_work_permit().await?;
+    let batch_dir = batch_guard.disarm();
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || {
         let out = ats::ingest_resumes(&db, &staged_paths);
@@ -265,8 +265,10 @@ pub(crate) async fn preview_ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<PreviewIngestResult>, ApiError> {
-    let _permit = acquire_heavy_work_permit().await?;
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
+    let mut batch_guard = TempDirGuard::new(batch_dir);
+    let _permit = acquire_heavy_work_permit().await?;
+    let batch_dir = batch_guard.disarm();
     let has_zip = staged_paths
         .iter()
         .any(|p| p.to_ascii_lowercase().ends_with(".zip"));

@@ -22,7 +22,8 @@ impl Database {
                 created_at: row.get(4)?,
             })
         })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     pub fn create_candidate_source(&self, label: &str) -> Result<CandidateSource> {
@@ -99,7 +100,11 @@ impl Database {
             "UPDATE candidate_sources SET key = ?1, label = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
             params![new_key, trimmed, &now, id],
         )?;
-        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateSources, id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CandidateSources,
+            id,
+        )?;
         if old_key != new_key {
             tx.execute(
                 "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM candidate_profiles WHERE (source_id = ?2 OR source = ?3) AND deleted_at IS NULL)",
@@ -160,12 +165,19 @@ impl Database {
             "UPDATE candidate_sources SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, id],
         )?;
-        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateSources, id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CandidateSources,
+            id,
+        )?;
         tx.commit()?;
         Ok(())
     }
 
-    pub(super) fn sync_candidate_tags_from_profile_conn(conn: &Connection, candidate_id: &str) -> Result<()> {
+    pub(super) fn sync_candidate_tags_from_profile_conn(
+        conn: &Connection,
+        candidate_id: &str,
+    ) -> Result<()> {
         let now = super::now_sync_timestamp();
         let tags_raw: Option<String> = conn
             .query_row(
@@ -293,7 +305,11 @@ impl Database {
             "UPDATE candidate_profiles SET tags = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
             params![csv, &now, candidate_id],
         )?;
-        super::sync::clear_sync_conflict_for_row(conn, crate::models::SyncTable::CandidateProfiles, candidate_id)?;
+        super::sync::clear_sync_conflict_for_row(
+            conn,
+            crate::models::SyncTable::CandidateProfiles,
+            candidate_id,
+        )?;
         Self::sync_candidate_fts_conn(conn, candidate_id)?;
         Ok(())
     }
@@ -319,7 +335,8 @@ impl Database {
                 created_at: row.get(3)?,
             })
         })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     pub fn create_tag(&self, name: &str) -> Result<TagRecord> {

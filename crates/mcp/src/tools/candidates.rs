@@ -2,11 +2,11 @@ use localats_core::models::NewCandidateProfile;
 use localats_core::services::ats::{self, PatchCandidateProfile};
 
 use crate::dto::{
-    CandidateDetailsResponse, CandidateProfileDto, CandidateSearchEntryDto, CreateCandidateRequest,
-    DEFAULT_MAX_RESUME_CHARS, DEFAULT_SEARCH_LIMIT, DeleteCandidateRequest,
-    DeleteCandidateResponse, GetCandidateDetailsRequest, MAX_SEARCH_LIMIT,
-    SearchCandidatesRequest, SearchCandidatesResponse, UpdateCandidateRequest,
-    require_delete_confirmation, validate_limit, validate_resume_chars,
+    require_delete_confirmation, validate_limit, validate_resume_chars, CandidateDetailsResponse,
+    CandidateProfileDto, CandidateSearchEntryDto, CreateCandidateRequest, DeleteCandidateRequest,
+    DeleteCandidateResponse, GetCandidateDetailsRequest, SearchCandidatesRequest,
+    SearchCandidatesResponse, UpdateCandidateRequest, DEFAULT_MAX_RESUME_CHARS,
+    DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -63,10 +63,9 @@ pub async fn get_candidate_details(
 
     state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, &candidate_id)?
-                .ok_or_else(|| {
-                    McpAppError::not_found(format!("Candidate {candidate_id} not found"))
-                })?;
+            let details = ats::get_candidate_details(&db, &candidate_id)?.ok_or_else(|| {
+                McpAppError::not_found(format!("Candidate {candidate_id} not found"))
+            })?;
 
             Ok(CandidateDetailsResponse::from_core(
                 details,

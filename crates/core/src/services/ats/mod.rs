@@ -29,9 +29,7 @@ pub enum AtsError {
 impl fmt::Display for AtsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound(msg) | Self::Validation(msg) | Self::Internal(msg) => {
-                f.write_str(msg)
-            }
+            Self::NotFound(msg) | Self::Validation(msg) | Self::Internal(msg) => f.write_str(msg),
         }
     }
 }

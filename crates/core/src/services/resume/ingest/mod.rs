@@ -7,8 +7,8 @@ use crate::models::{CandidateProfile, UpdateCandidateProfile};
 use crate::services::files;
 
 use super::{
-    has_usable_resume_text, parse_candidate_metadata_with_aliases, EducationEntry,
-    ExperienceEntry, ResumePreviewItem,
+    has_usable_resume_text, parse_candidate_metadata_with_aliases, EducationEntry, ExperienceEntry,
+    ResumePreviewItem,
 };
 
 mod commit;
@@ -73,7 +73,9 @@ pub(super) fn build_merged_profile_update(
         current_company: patch
             .current_company
             .or_else(|| existing.current_company.clone()),
-        current_title: patch.current_title.or_else(|| existing.current_title.clone()),
+        current_title: patch
+            .current_title
+            .or_else(|| existing.current_title.clone()),
         location: patch.location.or_else(|| existing.location.clone()),
         highest_education,
         educations_json: non_empty_json(patch.educations)
@@ -87,8 +89,7 @@ pub(super) fn build_merged_profile_update(
             .or_else(|| existing.additional_links_json.clone()),
         certifications_json: non_empty_json(patch.certifications)
             .or_else(|| existing.certifications_json.clone()),
-        languages_json: non_empty_json(patch.languages)
-            .or_else(|| existing.languages_json.clone()),
+        languages_json: non_empty_json(patch.languages).or_else(|| existing.languages_json.clone()),
         source: Some(patch.source),
         tags: patch.tags.or_else(|| existing.tags.clone()),
         notes: existing.notes.clone(),

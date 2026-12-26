@@ -107,10 +107,7 @@ pub fn patch_client(
     )
 }
 
-pub fn list_clients(
-    db: &Database,
-    status_filter: Option<&str>,
-) -> Result<Vec<Client>, AtsError> {
+pub fn list_clients(db: &Database, status_filter: Option<&str>) -> Result<Vec<Client>, AtsError> {
     match status_filter
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()

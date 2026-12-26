@@ -16,7 +16,11 @@ fn normalize_optional_email(email: Option<&str>) -> Option<String> {
 impl Database {
     fn resolve_or_create_source_id_conn(conn: &Connection, source: &str) -> Result<String> {
         let trimmed = source.trim();
-        let key = if trimmed.is_empty() { "direct" } else { trimmed };
+        let key = if trimmed.is_empty() {
+            "direct"
+        } else {
+            trimmed
+        };
         let existing: Option<String> = conn
             .query_row(
                 "SELECT id FROM candidate_sources WHERE key = ?1 AND deleted_at IS NULL",
@@ -42,7 +46,9 @@ impl Database {
     ) -> Result<Option<CandidateProfile>> {
         let sql = format!("SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
-        let profile = stmt.query_row(params![id], map_candidate_profile_row).optional()?;
+        let profile = stmt
+            .query_row(params![id], map_candidate_profile_row)
+            .optional()?;
         Ok(profile)
     }
 
@@ -179,7 +185,11 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Candidate profile {} not found", id);
         }
-        crate::db::sync::clear_sync_conflict_for_row(tx, crate::models::SyncTable::CandidateProfiles, id)?;
+        crate::db::sync::clear_sync_conflict_for_row(
+            tx,
+            crate::models::SyncTable::CandidateProfiles,
+            id,
+        )?;
 
         Self::sync_candidate_tags_from_profile_conn(tx, id)?;
         Self::sync_candidate_fts_conn(tx, id)?;
@@ -219,7 +229,11 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Candidate profile {} not found", id);
         }
-        crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateProfiles, id)?;
+        crate::db::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CandidateProfiles,
+            id,
+        )?;
 
         // Clear quarantined conflicts for cascaded child records before soft-deleting them
         tx.execute(
@@ -298,7 +312,10 @@ impl Database {
         Ok(profile)
     }
 
-    pub fn list_candidate_profiles(&self, source_filter: Option<&str>) -> Result<Vec<CandidateProfile>> {
+    pub fn list_candidate_profiles(
+        &self,
+        source_filter: Option<&str>,
+    ) -> Result<Vec<CandidateProfile>> {
         let conn = self.read_conn();
         let mut profiles = Vec::new();
 

@@ -99,8 +99,8 @@ fn validate_base_url(base_url: &str) -> Result<String> {
         bail!("Sync server URL must not be empty");
     }
 
-    let parsed = Url::parse(trimmed)
-        .with_context(|| format!("Invalid sync server URL '{trimmed}'"))?;
+    let parsed =
+        Url::parse(trimmed).with_context(|| format!("Invalid sync server URL '{trimmed}'"))?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
         bail!("Sync server URL must use http or https scheme (got '{scheme}')");
@@ -246,7 +246,10 @@ impl SyncClient {
         .context("Upload file read task failed")??;
 
         let encoded_id = encode_path_segment(valid_id);
-        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, encoded_id);
+        let url = format!(
+            "{}/api/storage/files/{}/{}",
+            self.base_url, kind, encoded_id
+        );
         let resp = self
             .apply_auth(
                 self.http
@@ -280,7 +283,10 @@ impl SyncClient {
     pub async fn download_file(&self, kind: FileKind, id: &str, dest_path: &Path) -> Result<u64> {
         let valid_id = validate_file_id(id)?;
         let encoded_id = encode_path_segment(valid_id);
-        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, encoded_id);
+        let url = format!(
+            "{}/api/storage/files/{}/{}",
+            self.base_url, kind, encoded_id
+        );
         let resp = self
             .apply_auth(self.http.get(&url).timeout(DEFAULT_FILE_TRANSFER_TIMEOUT))
             .send()
@@ -316,7 +322,10 @@ impl SyncClient {
                 self.base_url, kind, encoded_id
             )
         } else {
-            format!("{}/api/storage/files/{}/{}", self.base_url, kind, encoded_id)
+            format!(
+                "{}/api/storage/files/{}/{}",
+                self.base_url, kind, encoded_id
+            )
         };
         let mut req = self.apply_auth(self.http.delete(&url).timeout(DEFAULT_REQUEST_TIMEOUT));
         if let Some(sha) = local_sha256
@@ -546,9 +555,8 @@ fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
 
     if let Err(err) = fs::rename(&tmp_path, dest) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| {
-            format!("Failed to atomically move {:?} into {:?}", tmp_path, dest)
-        });
+        return Err(err)
+            .with_context(|| format!("Failed to atomically move {:?} into {:?}", tmp_path, dest));
     }
 
     Ok(())
@@ -610,7 +618,9 @@ mod tests {
                 "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-            stream.write_all(resp_headers.as_bytes()).expect("write headers");
+            stream
+                .write_all(resp_headers.as_bytes())
+                .expect("write headers");
             stream.write_all(&body).expect("write body");
             stream.flush().expect("flush");
 
@@ -692,8 +702,9 @@ mod tests {
             push_json.as_bytes().to_vec(),
         );
         let client = SyncClient::new(&url, None).expect("client");
-        let pushed = tauri::async_runtime::block_on(client.push_changes(&SyncPushRequest::default()))
-            .expect("push_changes");
+        let pushed =
+            tauri::async_runtime::block_on(client.push_changes(&SyncPushRequest::default()))
+                .expect("push_changes");
         assert_eq!(pushed.accepted, 1);
         assert_eq!(pushed.server_seq, 13);
         let raw_req = handle.join().expect("server thread");
@@ -760,11 +771,8 @@ mod tests {
         let dest = dir.path().join("downloads").join("jd.docx");
         let payload = b"binary attachment payload".to_vec();
 
-        let (url, handle) = spawn_single_response_server(
-            "200 OK",
-            "application/octet-stream",
-            payload.clone(),
-        );
+        let (url, handle) =
+            spawn_single_response_server("200 OK", "application/octet-stream", payload.clone());
         let client = SyncClient::new(&url, None).expect("client");
         let written = tauri::async_runtime::block_on(client.download_file(
             FileKind::JobAttachment,
@@ -908,9 +916,12 @@ mod tests {
     #[test]
     fn rejects_invalid_file_ids() {
         let client = SyncClient::new("http://127.0.0.1:3131", None).expect("client");
-        let err = tauri::async_runtime::block_on(
-            client.delete_remote_file(FileKind::Resume, "../secret", None, false),
-        )
+        let err = tauri::async_runtime::block_on(client.delete_remote_file(
+            FileKind::Resume,
+            "../secret",
+            None,
+            false,
+        ))
         .expect_err("traversal id must fail");
         assert!(err.to_string().contains("Invalid file id"), "{err}");
     }
@@ -944,14 +955,11 @@ mod tests {
     #[test]
     fn truncates_large_error_responses() {
         let oversized = vec![b'x'; MAX_ERROR_BODY_BYTES * 3];
-        let (url, handle) = spawn_single_response_server(
-            "500 Internal Server Error",
-            "text/plain",
-            oversized,
-        );
+        let (url, handle) =
+            spawn_single_response_server("500 Internal Server Error", "text/plain", oversized);
         let client = SyncClient::new(&url, None).expect("client");
-        let err = tauri::async_runtime::block_on(client.health_check())
-            .expect_err("500 must error");
+        let err =
+            tauri::async_runtime::block_on(client.health_check()).expect_err("500 must error");
         let msg = err.to_string();
         assert!(msg.len() <= MAX_ERROR_BODY_BYTES + 128, "len={}", msg.len());
         let _ = handle.join();
@@ -994,7 +1002,10 @@ mod tests {
             &dest,
         ))
         .expect_err("oversized content-length must fail");
-        assert!(err.to_string().contains("exceeds maximum allowed size"), "{err}");
+        assert!(
+            err.to_string().contains("exceeds maximum allowed size"),
+            "{err}"
+        );
         assert!(!dest.exists());
         let _ = handle.join();
 
@@ -1018,7 +1029,10 @@ mod tests {
                 .await
         })
         .expect_err("oversized chunked stream must fail");
-        assert!(err.to_string().contains("exceeds maximum allowed size"), "{err}");
+        assert!(
+            err.to_string().contains("exceeds maximum allowed size"),
+            "{err}"
+        );
         assert!(!dest_chunked.exists());
         let _ = handle.join();
     }

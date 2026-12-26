@@ -539,9 +539,8 @@ impl Database {
         let conn = self.read_conn();
         match kind {
             FileKind::Resume => {
-                let sql = format!(
-                    "{RESUME_STORAGE_SELECT} WHERE cr.id = ?1 AND cr.deleted_at IS NULL"
-                );
+                let sql =
+                    format!("{RESUME_STORAGE_SELECT} WHERE cr.id = ?1 AND cr.deleted_at IS NULL");
                 Ok(conn
                     .query_row(&sql, params![id], map_resume_storage_item)
                     .optional()?)
@@ -698,7 +697,8 @@ impl Database {
     ) -> Result<bool> {
         let cutoff = tombstone_retention_cutoff(TOMBSTONE_BLOB_RETENTION_DAYS);
         let protected = self.load_protected_storage_rows(&cutoff)?;
-        let target_canon = fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf());
+        let target_canon =
+            fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf());
         for row in protected {
             if row.kind != kind || row.id == exclude_id {
                 continue;
@@ -975,7 +975,9 @@ impl Database {
                 parent_label,
             })
         })?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        mapped
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     fn load_storage_audit_rows(
@@ -1015,9 +1017,14 @@ impl Database {
         &self,
         scope_filter: Option<StorageAuditScope>,
     ) -> Result<Vec<StorageAuditRow>> {
-        let resume_where = format!("cr.deleted_at IS NULL{}", Self::scope_extra_sql("cr", scope_filter));
-        let attachment_where =
-            format!("ja.deleted_at IS NULL{}", Self::scope_extra_sql("ja", scope_filter));
+        let resume_where = format!(
+            "cr.deleted_at IS NULL{}",
+            Self::scope_extra_sql("cr", scope_filter)
+        );
+        let attachment_where = format!(
+            "ja.deleted_at IS NULL{}",
+            Self::scope_extra_sql("ja", scope_filter)
+        );
         self.load_storage_audit_rows(&resume_where, &attachment_where, true, false, &[])
     }
 
@@ -1591,15 +1598,18 @@ impl Database {
             let symlink_meta = match fs::symlink_metadata(&managed_path) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let fallback_candidate = (!row.file_path.is_empty()).then(|| {
-                        let raw = Path::new(&row.file_path);
-                        let parent = raw.parent()?;
-                        if parent != canonical_dir.as_path() && parent != dir {
-                            return None;
-                        }
-                        let candidate = canonical_dir.join(raw.file_name()?);
-                        (candidate.parent() == Some(canonical_dir.as_path())).then_some(candidate)
-                    }).flatten();
+                    let fallback_candidate = (!row.file_path.is_empty())
+                        .then(|| {
+                            let raw = Path::new(&row.file_path);
+                            let parent = raw.parent()?;
+                            if parent != canonical_dir.as_path() && parent != dir {
+                                return None;
+                            }
+                            let candidate = canonical_dir.join(raw.file_name()?);
+                            (candidate.parent() == Some(canonical_dir.as_path()))
+                                .then_some(candidate)
+                        })
+                        .flatten();
                     let found = match fallback_candidate {
                         Some(fb_path) => match fs::symlink_metadata(&fb_path) {
                             Ok(m) => Some((fb_path, m)),
@@ -1693,7 +1703,8 @@ impl Database {
                 continue;
             }
 
-            if protected_paths.contains(&managed_path) || protected_paths.contains(&canonical_path) {
+            if protected_paths.contains(&managed_path) || protected_paths.contains(&canonical_path)
+            {
                 if !dry_run {
                     if let Err(db_err) =
                         self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
@@ -1746,7 +1757,8 @@ impl Database {
                 }
             };
 
-            if let Err(db_err) = self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id) {
+            if let Err(db_err) = self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
+            {
                 failed_count += 1;
                 push_entry(
                     &mut entries,
@@ -2128,13 +2140,25 @@ mod tests {
 
         let fallback = dir.path().join("legacy.pdf");
         assert_eq!(
-            resolve_stored_blob_path(dir.path(), FileKind::Resume, "abc-123", "../Jane Doe.pdf", &fallback),
+            resolve_stored_blob_path(
+                dir.path(),
+                FileKind::Resume,
+                "abc-123",
+                "../Jane Doe.pdf",
+                &fallback
+            ),
             fallback
         );
 
         fs::write(&resume_path, b"pdf-bytes").unwrap();
         assert_eq!(
-            resolve_stored_blob_path(dir.path(), FileKind::Resume, "abc-123", "../Jane Doe.pdf", &fallback),
+            resolve_stored_blob_path(
+                dir.path(),
+                FileKind::Resume,
+                "abc-123",
+                "../Jane Doe.pdf",
+                &fallback
+            ),
             resume_path
         );
     }
@@ -2170,7 +2194,13 @@ mod tests {
 
         // 3. Size mismatch resume
         let resume_size_bad = db
-            .add_resume(&candidate_id, "size_bad.pdf", "/tmp/size_bad.pdf", Some(50), None)
+            .add_resume(
+                &candidate_id,
+                "size_bad.pdf",
+                "/tmp/size_bad.pdf",
+                Some(50),
+                None,
+            )
             .unwrap();
         let size_bad_bytes = b"short";
         let size_bad_path = storage_blob_path(
@@ -2219,7 +2249,11 @@ mod tests {
         fs::write(resume_dir.path().join(".upload-123.tmp"), b"tmp").unwrap();
         fs::write(att_dir.path().join(".download-456.tmp"), b"tmp").unwrap();
         fs::create_dir(resume_dir.path().join("subdir")).unwrap();
-        fs::write(resume_dir.path().join("subdir").join("nested.pdf"), b"nested").unwrap();
+        fs::write(
+            resume_dir.path().join("subdir").join("nested.pdf"),
+            b"nested",
+        )
+        .unwrap();
 
         let report = db
             .audit_storage(StorageAuditScope::Local, resume_dir.path(), att_dir.path())
@@ -2232,7 +2266,11 @@ mod tests {
         assert_eq!(report.orphaned_count, 2);
         assert_eq!(report.entries.len(), 3);
 
-        let missing = report.entries.iter().find(|e| e.id == att_missing_id).unwrap();
+        let missing = report
+            .entries
+            .iter()
+            .find(|e| e.id == att_missing_id)
+            .unwrap();
         assert_eq!(missing.status, StorageAuditStatus::Missing);
         assert_eq!(missing.actual_size, None);
 
@@ -2320,7 +2358,10 @@ mod tests {
 
         let list = db.list_storage_items(None, None).unwrap();
         assert_eq!(
-            list.iter().find(|i| i.id == resume_id).unwrap().parent_label,
+            list.iter()
+                .find(|i| i.id == resume_id)
+                .unwrap()
+                .parent_label,
             candidate_id
         );
         assert_eq!(
@@ -2515,9 +2556,18 @@ mod tests {
         assert_eq!(real_report.failed_count, 0);
         assert!(!orphan_resume.exists());
         assert!(!orphan_att.exists());
-        assert_eq!(real_report.entries[0].outcome, StorageRepairOutcome::Repaired);
-        assert_eq!(real_report.entries[1].outcome, StorageRepairOutcome::Repaired);
-        assert_eq!(real_report.entries[2].outcome, StorageRepairOutcome::Skipped);
+        assert_eq!(
+            real_report.entries[0].outcome,
+            StorageRepairOutcome::Repaired
+        );
+        assert_eq!(
+            real_report.entries[1].outcome,
+            StorageRepairOutcome::Repaired
+        );
+        assert_eq!(
+            real_report.entries[2].outcome,
+            StorageRepairOutcome::Skipped
+        );
     }
 
     #[test]
@@ -2548,12 +2598,8 @@ mod tests {
         // Also verify an active record whose has_local/has_remote flag is 0 for the audited scope
         // is still protected from deletion.
         let att_bytes = b"active jd with has_local=0";
-        let att_path = storage_blob_path(
-            att_dir.path(),
-            FileKind::JobAttachment,
-            &att_id,
-            "jd.docx",
-        );
+        let att_path =
+            storage_blob_path(att_dir.path(), FileKind::JobAttachment, &att_id, "jd.docx");
         fs::write(&att_path, att_bytes).unwrap();
         db.write_conn()
             .execute(
@@ -2565,7 +2611,11 @@ mod tests {
         let targets = vec![
             OrphanFileTarget {
                 kind: FileKind::Resume,
-                file_name: resume_path.file_name().unwrap().to_string_lossy().into_owned(),
+                file_name: resume_path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
             },
             OrphanFileTarget {
                 kind: FileKind::JobAttachment,
@@ -2603,7 +2653,11 @@ mod tests {
 
         fs::write(resume_dir.path().join(".hidden.tmp"), b"hidden").unwrap();
         fs::create_dir(resume_dir.path().join("subdir")).unwrap();
-        fs::write(resume_dir.path().join("subdir").join("nested.pdf"), b"nested").unwrap();
+        fs::write(
+            resume_dir.path().join("subdir").join("nested.pdf"),
+            b"nested",
+        )
+        .unwrap();
         fs::write(outside_dir.path().join("secret.pdf"), b"secret").unwrap();
 
         let targets = vec![
@@ -2734,9 +2788,17 @@ mod tests {
             .unwrap()
             .contains("referenced"));
         assert!(external_file.exists());
-        assert!(resume_dir.path().join("escape_link.pdf").symlink_metadata().is_ok());
+        assert!(resume_dir
+            .path()
+            .join("escape_link.pdf")
+            .symlink_metadata()
+            .is_ok());
         assert!(active_path.exists());
-        assert!(resume_dir.path().join("active_alias.pdf").symlink_metadata().is_ok());
+        assert!(resume_dir
+            .path()
+            .join("active_alias.pdf")
+            .symlink_metadata()
+            .is_ok());
     }
 
     #[test]
@@ -2762,12 +2824,8 @@ mod tests {
             .unwrap();
 
         // Recently soft-deleted attachment (within 30-day retention) must NOT show as orphan.
-        let att_path = storage_blob_path(
-            att_dir.path(),
-            FileKind::JobAttachment,
-            &att_id,
-            "jd.docx",
-        );
+        let att_path =
+            storage_blob_path(att_dir.path(), FileKind::JobAttachment, &att_id, "jd.docx");
         fs::write(&att_path, b"retained tombstone").unwrap();
         let recent_ts = tombstone_retention_cutoff(5);
         db.write_conn()
@@ -3048,7 +3106,13 @@ mod tests {
         let ext_path = external_dir.path().join("ext.pdf");
         fs::write(&ext_path, b"keep me").unwrap();
         let ext_resume = db
-            .add_resume(&cand_id, "ext.pdf", &ext_path.to_string_lossy(), Some(7), None)
+            .add_resume(
+                &cand_id,
+                "ext.pdf",
+                &ext_path.to_string_lossy(),
+                Some(7),
+                None,
+            )
             .unwrap();
         db.write_conn()
             .execute(
@@ -3060,10 +3124,18 @@ mod tests {
         // Symlink inside managed dir pointing to another file inside managed dir must be rejected.
         let target_path = resume_dir.path().join("target.pdf");
         fs::write(&target_path, b"victim").unwrap();
-        let link_path = resume_dir.path().join(format!("{}_link.pdf", uuid::Uuid::new_v4()));
+        let link_path = resume_dir
+            .path()
+            .join(format!("{}_link.pdf", uuid::Uuid::new_v4()));
         symlink(&target_path, &link_path).unwrap();
         let link_resume = db
-            .add_resume(&cand_id, "link.pdf", &link_path.to_string_lossy(), Some(6), None)
+            .add_resume(
+                &cand_id,
+                "link.pdf",
+                &link_path.to_string_lossy(),
+                Some(6),
+                None,
+            )
             .unwrap();
         db.write_conn()
             .execute(

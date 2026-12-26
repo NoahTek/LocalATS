@@ -122,12 +122,8 @@ pub async fn update_client_note(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = ats::patch_client_note(
-                &db,
-                &req.note_id,
-                req.content.as_deref(),
-                req.pinned,
-            )?;
+            let note =
+                ats::patch_client_note(&db, &req.note_id, req.content.as_deref(), req.pinned)?;
             Ok(ClientNoteDto::from(note))
         })
         .await
@@ -168,12 +164,8 @@ pub async fn add_job_note(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = ats::add_job_note(
-                &db,
-                &req.job_id,
-                &req.content,
-                req.pinned.unwrap_or(false),
-            )?;
+            let note =
+                ats::add_job_note(&db, &req.job_id, &req.content, req.pinned.unwrap_or(false))?;
             Ok(JobNoteDto::from(note))
         })
         .await
@@ -186,12 +178,7 @@ pub async fn update_job_note(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = ats::patch_job_note(
-                &db,
-                &req.note_id,
-                req.content.as_deref(),
-                req.pinned,
-            )?;
+            let note = ats::patch_job_note(&db, &req.note_id, req.content.as_deref(), req.pinned)?;
             Ok(JobNoteDto::from(note))
         })
         .await
@@ -250,12 +237,8 @@ pub async fn update_event_note(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let note = ats::patch_event_note(
-                &db,
-                &req.note_id,
-                req.content.as_deref(),
-                req.pinned,
-            )?;
+            let note =
+                ats::patch_event_note(&db, &req.note_id, req.content.as_deref(), req.pinned)?;
             Ok(EventNoteDto::from(note))
         })
         .await

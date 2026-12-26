@@ -125,8 +125,14 @@ pub(super) fn clean_extracted_text(text: &str) -> String {
     for line in joined.lines() {
         let mut segments: Vec<String> = Vec::new();
         if let Some(m) = re_wide_gap.find(line) {
-            let left = line[..m.start()].split_whitespace().collect::<Vec<_>>().join(" ");
-            let right = line[m.end()..].split_whitespace().collect::<Vec<_>>().join(" ");
+            let left = line[..m.start()]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let right = line[m.end()..]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             if !left.is_empty()
                 && !right.is_empty()
                 && !left.ends_with(':')

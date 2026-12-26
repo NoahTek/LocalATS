@@ -9,6 +9,8 @@ use localats_server::{build_router, ServerState};
 
 const STAGING_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 const TOMBSTONE_GC_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(25);
+const MIN_RECOMMENDED_TOKEN_LEN: usize = 16;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
@@ -20,6 +22,16 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+
+    if let Some(ref token) = auth_token {
+        if token.len() < MIN_RECOMMENDED_TOKEN_LEN {
+            eprintln!(
+                "WARNING: LOCALATS_TOKEN is shorter than {MIN_RECOMMENDED_TOKEN_LEN} characters ({} chars). \
+                 Use a strong random token of at least {MIN_RECOMMENDED_TOKEN_LEN} characters.",
+                token.len()
+            );
+        }
+    }
 
     let allow_insecure_bind = std::env::var("LOCALATS_ALLOW_INSECURE_BIND")
         .ok()
@@ -120,14 +132,41 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            let _ = shutdown_tx.send(true);
-        })
-        .await?;
+    let (drain_tx, mut drain_rx) = tokio::sync::watch::channel(false);
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+        let _ = drain_tx.send(true);
+    });
 
-    let _ = cleanup_handle.await;
+    let server = std::future::IntoFuture::into_future(server);
+    tokio::pin!(server);
+    let drain_timed_out = tokio::select! {
+        res = &mut server => {
+            res?;
+            false
+        }
+        _ = async {
+            let _ = drain_rx.changed().await;
+            tokio::time::sleep(GRACEFUL_SHUTDOWN_TIMEOUT).await;
+        } => {
+            eprintln!(
+                "WARNING: Graceful shutdown drain timed out after {}s; forcing exit.",
+                GRACEFUL_SHUTDOWN_TIMEOUT.as_secs()
+            );
+            true
+        }
+    };
+
+    if drain_timed_out {
+        let _ = tokio::time::timeout(Duration::from_secs(1), cleanup_handle).await;
+    } else {
+        let _ = tokio::time::timeout(Duration::from_secs(5), cleanup_handle).await;
+    }
 
     Ok(())
 }
@@ -144,9 +183,7 @@ fn run_server_tombstone_gc(db: &Database) {
     {
         Ok(dir) => dir,
         Err(err) => {
-            eprintln!(
-                "Tombstone GC skipped: failed to resolve job attachment storage dir: {err}"
-            );
+            eprintln!("Tombstone GC skipped: failed to resolve job attachment storage dir: {err}");
             return;
         }
     };

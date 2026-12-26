@@ -217,9 +217,8 @@ fn attach_job_file_from_path_inner(
     if let Err(err) = out_file.sync_all() {
         drop(out_file);
         let _ = fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| {
-            format!("Failed to sync staged job attachment at {:?}", tmp_path)
-        });
+        return Err(err)
+            .with_context(|| format!("Failed to sync staged job attachment at {:?}", tmp_path));
     }
     drop(out_file);
 
@@ -263,28 +262,39 @@ fn attach_job_file_from_path_inner(
     Ok(attachment)
 }
 
-/// Delete job description files that live inside LocalATS's managed storage directory.
-pub fn delete_stored_job_files(paths: &[String]) {
-    let Ok(storage_dir) = get_job_description_storage_dir() else {
-        return;
-    };
+fn delete_stored_job_files_in_dir(storage_dir: &Path, paths: &[String]) {
     let Ok(canonical_storage) = storage_dir.canonicalize() else {
         return;
     };
 
     for raw in paths {
         let path = Path::new(raw);
-        if !path.exists() {
+        let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let Ok(canonical_parent) = parent.canonicalize() else {
+            continue;
+        };
+        if !canonical_parent.starts_with(&canonical_storage) {
             continue;
         }
-        let canonical = match path.canonicalize() {
-            Ok(p) => p,
-            Err(_) => continue,
+        let candidate = canonical_parent.join(file_name);
+        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+            continue;
         };
-        if canonical.starts_with(&canonical_storage) {
-            let _ = fs::remove_file(canonical);
+        let file_type = meta.file_type();
+        if file_type.is_symlink() || file_type.is_file() {
+            let _ = fs::remove_file(&candidate);
         }
     }
+}
+
+/// Delete job description files that live inside LocalATS's managed storage directory.
+pub fn delete_stored_job_files(paths: &[String]) {
+    let Ok(storage_dir) = get_job_description_storage_dir() else {
+        return;
+    };
+    delete_stored_job_files_in_dir(&storage_dir, paths);
 }
 
 /// Launch the external system viewer for a managed job description file.
@@ -386,5 +396,50 @@ mod tests {
             err.to_string().contains("not a regular file"),
             "unexpected error: {err}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_stored_job_files_unlinks_symlink_without_deleting_target() {
+        let storage = tempfile::tempdir().unwrap();
+        let active = storage.path().join("active.pdf");
+        let link = storage.path().join("alias.pdf");
+        fs::write(&active, b"active content").unwrap();
+        std::os::unix::fs::symlink(&active, &link).unwrap();
+
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside_target = outside_dir.path().join("outside.pdf");
+        let outside_link = storage.path().join("outside_alias.pdf");
+        fs::write(&outside_target, b"outside content").unwrap();
+        std::os::unix::fs::symlink(&outside_target, &outside_link).unwrap();
+
+        let dir_link = storage.path().join("dir_alias");
+        std::os::unix::fs::symlink(outside_dir.path(), &dir_link).unwrap();
+        let through_dir_link = dir_link.join("outside.pdf");
+
+        let regular = storage.path().join("regular.pdf");
+        fs::write(&regular, b"regular content").unwrap();
+
+        delete_stored_job_files_in_dir(
+            storage.path(),
+            &[
+                link.to_string_lossy().into_owned(),
+                outside_link.to_string_lossy().into_owned(),
+                through_dir_link.to_string_lossy().into_owned(),
+                regular.to_string_lossy().into_owned(),
+            ],
+        );
+
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "symlink should be unlinked"
+        );
+        assert!(active.exists(), "active target inside storage must remain");
+        assert!(
+            fs::symlink_metadata(&outside_link).is_err(),
+            "symlink to outside target should be unlinked"
+        );
+        assert!(outside_target.exists(), "outside target must remain");
+        assert!(!regular.exists(), "regular managed file should be deleted");
     }
 }

@@ -9,10 +9,7 @@ use crate::common::{map_db_err, run_blocking, ApiError, ClientJobNoteBody, Serve
 pub(crate) async fn list_clients(
     State(state): State<ServerState>,
 ) -> Result<Json<Vec<Client>>, ApiError> {
-    let res = run_blocking(&state.db, move |db| {
-        db.list_clients().map_err(map_db_err)
-    })
-    .await?;
+    let res = run_blocking(&state.db, move |db| db.list_clients().map_err(map_db_err)).await?;
     Ok(Json(res))
 }
 

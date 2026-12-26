@@ -2,9 +2,10 @@ use localats_core::models::NewClient;
 use localats_core::services::ats::{self, PatchClient};
 
 use crate::dto::{
-    ClientDto, CreateClientRequest, DEFAULT_LIST_LIMIT, DeleteClientRequest, DeleteClientResponse,
-    GetClientRequest, GetClientResponse, ListClientsRequest, ListClientsResponse, MAX_LIST_LIMIT,
-    UpdateClientRequest, paginate_vec, require_delete_confirmation, validate_limit,
+    paginate_vec, require_delete_confirmation, validate_limit, ClientDto, CreateClientRequest,
+    DeleteClientRequest, DeleteClientResponse, GetClientRequest, GetClientResponse,
+    ListClientsRequest, ListClientsResponse, UpdateClientRequest, DEFAULT_LIST_LIMIT,
+    MAX_LIST_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;

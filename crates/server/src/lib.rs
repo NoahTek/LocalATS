@@ -1,6 +1,8 @@
 mod common;
 mod routes;
 
+use std::sync::Arc;
+
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::middleware;
@@ -8,7 +10,10 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 
 pub use common::ServerState;
-use common::security_guard;
+use common::{
+    security_guard, AuthRateLimiter, SecurityGuardState, DEFAULT_REQUEST_TIMEOUT,
+    UPLOAD_REQUEST_TIMEOUT,
+};
 use routes::{assets, calendar, candidates, clients, jobs, resumes, storage, sync};
 
 async fn api_not_found() -> (StatusCode, Json<serde_json::Value>) {
@@ -23,32 +28,68 @@ pub fn build_router(state: ServerState) -> Router {
     let api_routes = Router::new()
         .route("/health", get(assets::health))
         .route("/overview", get(assets::get_overview_data))
-        .route("/clients", get(clients::list_clients).post(clients::create_client))
+        .route(
+            "/clients",
+            get(clients::list_clients).post(clients::create_client),
+        )
         .route("/clients/archived", get(clients::list_archived_clients))
-        .route("/clients/{id}", put(clients::update_client).delete(clients::delete_client))
-        .route("/clients/{id}/notes", get(clients::list_client_notes).post(clients::add_client_note))
-        .route("/client-notes/{id}", patch(clients::update_client_note).delete(clients::delete_client_note))
+        .route(
+            "/clients/{id}",
+            put(clients::update_client).delete(clients::delete_client),
+        )
+        .route(
+            "/clients/{id}/notes",
+            get(clients::list_client_notes).post(clients::add_client_note),
+        )
+        .route(
+            "/client-notes/{id}",
+            patch(clients::update_client_note).delete(clients::delete_client_note),
+        )
         .route("/jobs", get(jobs::list_jobs).post(jobs::create_job))
         .route("/jobs/archived", get(jobs::list_archived_jobs))
         .route("/jobs/{id}", put(jobs::update_job).delete(jobs::delete_job))
         .route("/jobs/{id}/board", get(jobs::get_job_board))
         .route("/jobs/{id}/pipeline", put(jobs::update_job_pipeline))
-        .route("/jobs/{id}/notes", get(jobs::list_job_notes).post(jobs::add_job_note))
+        .route(
+            "/jobs/{id}/notes",
+            get(jobs::list_job_notes).post(jobs::add_job_note),
+        )
         .route(
             "/jobs/{id}/attachments",
             get(jobs::list_job_attachments)
                 .post(jobs::upload_job_attachments)
                 .layer(DefaultBodyLimit::max(resumes::MAX_UPLOAD_BODY_BYTES)),
         )
-        .route("/job-notes/{id}", patch(jobs::update_job_note).delete(jobs::delete_job_note))
+        .route(
+            "/job-notes/{id}",
+            patch(jobs::update_job_note).delete(jobs::delete_job_note),
+        )
         .route("/job-attachments/{id}", delete(jobs::delete_job_attachment))
-        .route("/job-attachments/{id}/file", get(jobs::serve_job_attachment_file))
+        .route(
+            "/job-attachments/{id}/file",
+            get(jobs::serve_job_attachment_file),
+        )
         .route("/applications", post(candidates::submit_candidate_to_job))
-        .route("/applications/{id}", delete(candidates::delete_job_application))
-        .route("/applications/{id}/move", post(candidates::move_candidate_stage))
-        .route("/applications/{id}/rating", patch(candidates::update_application_rating))
-        .route("/applications/{id}/status", patch(candidates::update_application_status))
-        .route("/candidates", get(candidates::list_candidates).post(candidates::create_candidate))
+        .route(
+            "/applications/{id}",
+            delete(candidates::delete_job_application),
+        )
+        .route(
+            "/applications/{id}/move",
+            post(candidates::move_candidate_stage),
+        )
+        .route(
+            "/applications/{id}/rating",
+            patch(candidates::update_application_rating),
+        )
+        .route(
+            "/applications/{id}/status",
+            patch(candidates::update_application_status),
+        )
+        .route(
+            "/candidates",
+            get(candidates::list_candidates).post(candidates::create_candidate),
+        )
         .route("/candidates/search", get(candidates::search_candidates))
         .route(
             "/candidates/{id}",
@@ -57,13 +98,31 @@ pub fn build_router(state: ServerState) -> Router {
                 .delete(candidates::delete_candidate),
         )
         .route("/candidates/{id}/notes", post(candidates::add_note))
-        .route("/candidates/retag", post(candidates::retag_all_candidates_handler))
-        .route("/notes/{id}", patch(candidates::update_note).delete(candidates::delete_note))
+        .route(
+            "/candidates/retag",
+            post(candidates::retag_all_candidates_handler),
+        )
+        .route(
+            "/notes/{id}",
+            patch(candidates::update_note).delete(candidates::delete_note),
+        )
         .route("/talent-pool", get(candidates::query_talent_pool))
-        .route("/sources", get(candidates::list_sources).post(candidates::create_source))
-        .route("/sources/{id}", patch(candidates::update_source).delete(candidates::delete_source))
-        .route("/tags", get(candidates::list_tags).post(candidates::create_tag))
-        .route("/tags/{id}", patch(candidates::update_tag).delete(candidates::delete_tag))
+        .route(
+            "/sources",
+            get(candidates::list_sources).post(candidates::create_source),
+        )
+        .route(
+            "/sources/{id}",
+            patch(candidates::update_source).delete(candidates::delete_source),
+        )
+        .route(
+            "/tags",
+            get(candidates::list_tags).post(candidates::create_tag),
+        )
+        .route(
+            "/tags/{id}",
+            patch(candidates::update_tag).delete(candidates::delete_tag),
+        )
         .route("/resumes/{id}", delete(resumes::delete_candidate_resume))
         .route(
             "/resumes/ingest",
@@ -76,7 +135,10 @@ pub fn build_router(state: ServerState) -> Router {
                 .layer(DefaultBodyLimit::max(resumes::MAX_UPLOAD_BODY_BYTES)),
         )
         .route("/resumes/commit", post(resumes::commit_ingest_resumes))
-        .route("/resumes/reparse", post(resumes::reparse_staged_resume_handler))
+        .route(
+            "/resumes/reparse",
+            post(resumes::reparse_staged_resume_handler),
+        )
         .route(
             "/candidates/{id}/resumes/{resume_id}",
             put(resumes::update_candidate_resume_text_handler),
@@ -86,7 +148,10 @@ pub fn build_router(state: ServerState) -> Router {
             post(resumes::reparse_candidate_resume_handler),
         )
         .route("/resumes/{id}/file", get(resumes::serve_resume_file))
-        .route("/settings/ocr", get(resumes::get_ocr_engine).put(resumes::set_ocr_engine))
+        .route(
+            "/settings/ocr",
+            get(resumes::get_ocr_engine).put(resumes::set_ocr_engine),
+        )
         .route(
             "/calendar-events",
             get(calendar::list_calendar_events_handler)
@@ -129,7 +194,15 @@ pub fn build_router(state: ServerState) -> Router {
                 .delete(storage::delete_storage_file),
         )
         .fallback(api_not_found)
-        .layer(middleware::from_fn_with_state(state.clone(), security_guard));
+        .layer(middleware::from_fn_with_state(
+            SecurityGuardState {
+                server: state.clone(),
+                auth_limiter: Arc::new(AuthRateLimiter::new()),
+                request_timeout: DEFAULT_REQUEST_TIMEOUT,
+                upload_request_timeout: UPLOAD_REQUEST_TIMEOUT,
+            },
+            security_guard,
+        ));
 
     Router::new()
         .nest("/api", api_routes)

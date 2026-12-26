@@ -19,8 +19,14 @@ use super::{
 };
 
 #[tauri::command]
-pub async fn list_jobs(db: State<'_, Database>, client_id: Option<String>) -> Result<Vec<Job>, String> {
-    run_db(db, move |db| db.list_jobs(client_id.as_deref()).map_err(err_str)).await
+pub async fn list_jobs(
+    db: State<'_, Database>,
+    client_id: Option<String>,
+) -> Result<Vec<Job>, String> {
+    run_db(db, move |db| {
+        db.list_jobs(client_id.as_deref()).map_err(err_str)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -28,7 +34,10 @@ pub async fn list_archived_jobs(
     db: State<'_, Database>,
     client_id: Option<String>,
 ) -> Result<Vec<Job>, String> {
-    run_db(db, move |db| db.list_archived_jobs(client_id.as_deref()).map_err(err_str)).await
+    run_db(db, move |db| {
+        db.list_archived_jobs(client_id.as_deref()).map_err(err_str)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -50,11 +59,17 @@ pub async fn update_job(
 
 #[tauri::command]
 pub async fn delete_job(db: State<'_, Database>, job_id: String) -> Result<(), String> {
-    run_db(db, move |db| ats::delete_job(db, &job_id).map_err(String::from)).await
+    run_db(db, move |db| {
+        ats::delete_job(db, &job_id).map_err(String::from)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn get_job_board(db: State<'_, Database>, job_id: String) -> Result<JobBoardData, String> {
+pub async fn get_job_board(
+    db: State<'_, Database>,
+    job_id: String,
+) -> Result<JobBoardData, String> {
     run_db(db, move |db| {
         ats::get_job_board(db, &job_id).map_err(String::from)
     })
@@ -104,7 +119,10 @@ pub async fn submit_candidate_to_job(
 }
 
 #[tauri::command]
-pub async fn list_job_notes(db: State<'_, Database>, job_id: String) -> Result<Vec<JobNote>, String> {
+pub async fn list_job_notes(
+    db: State<'_, Database>,
+    job_id: String,
+) -> Result<Vec<JobNote>, String> {
     run_db(db, move |db| db.list_job_notes(&job_id).map_err(err_str)).await
 }
 

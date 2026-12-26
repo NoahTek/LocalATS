@@ -68,8 +68,10 @@ const DESCRIPTION_STOP_WORDS: &[&str] = &[
 ];
 
 fn normalize_word_token(raw: &str) -> String {
-    raw.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']'))
-        .to_lowercase()
+    raw.trim_matches(|c: char| {
+        matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']')
+    })
+    .to_lowercase()
 }
 
 fn word_spans(s: &str) -> Vec<(usize, usize, &str)> {
@@ -245,9 +247,9 @@ fn extract_title_prefix(s: &str) -> Option<(String, &str)> {
                         | "coordinator"
                         | "architect"
                 )
-                && spans
-                    .get(i + 2)
-                    .is_some_and(|(_, _, w)| !DESCRIPTION_STOP_WORDS.contains(&normalize_word_token(w).as_str()))
+                && spans.get(i + 2).is_some_and(|(_, _, w)| {
+                    !DESCRIPTION_STOP_WORDS.contains(&normalize_word_token(w).as_str())
+                })
             {
                 of_remaining = 2; // "of" + department noun
                 continue;
@@ -276,7 +278,9 @@ fn extract_title_prefix(s: &str) -> Option<(String, &str)> {
     last_valid.map(|(end_clean, end_span)| (s[..end_clean].to_string(), s[end_span..].trim()))
 }
 
-pub(super) fn parse_title_company_from_fragment(fragment: &str) -> (Option<String>, Option<String>) {
+pub(super) fn parse_title_company_from_fragment(
+    fragment: &str,
+) -> (Option<String>, Option<String>) {
     let clean = fragment.trim();
     if clean.is_empty() || clean.len() > 240 {
         return (None, None);
@@ -304,7 +308,9 @@ pub(super) fn parse_title_company_from_fragment(fragment: &str) -> (Option<Strin
         let mut company = None;
         for part in clean.split('|').map(str::trim).filter(|p| !p.is_empty()) {
             if company.is_none() {
-                if looks_like_company(part) && (!looks_like_title(part) || has_strong_company_token(part)) {
+                if looks_like_company(part)
+                    && (!looks_like_title(part) || has_strong_company_token(part))
+                {
                     company = Some(part.to_string());
                     continue;
                 }
@@ -357,11 +363,9 @@ pub(super) fn parse_title_company_from_fragment(fragment: &str) -> (Option<Strin
             .trim();
         let company = if !rest_clean.is_empty()
             && (had_punct_sep
-                || !rest_clean
-                    .split_whitespace()
-                    .next()
-                    .is_some_and(|w| DESCRIPTION_STOP_WORDS.contains(&normalize_word_token(w).as_str())))
-        {
+                || !rest_clean.split_whitespace().next().is_some_and(|w| {
+                    DESCRIPTION_STOP_WORDS.contains(&normalize_word_token(w).as_str())
+                })) {
             if looks_like_company(rest_clean)
                 && (!looks_like_title(rest_clean) || has_strong_company_token(rest_clean))
             {

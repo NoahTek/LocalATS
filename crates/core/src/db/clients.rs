@@ -11,8 +11,7 @@ const CLIENT_COLS: &str = "\
 
 fn map_client_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Client> {
     let default_stages_json: Option<String> = row.get(8)?;
-    let default_pipeline_stages =
-        default_stages_json.and_then(|s| serde_json::from_str(&s).ok());
+    let default_pipeline_stages = default_stages_json.and_then(|s| serde_json::from_str(&s).ok());
     Ok(Client {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -125,8 +124,7 @@ impl Database {
         super::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::Clients, id)?;
 
         drop(conn);
-        self.get_client(id)?
-            .context("Updated client not found")
+        self.get_client(id)?.context("Updated client not found")
     }
 
     pub fn delete_client(&self, id: &str) -> Result<Vec<String>> {

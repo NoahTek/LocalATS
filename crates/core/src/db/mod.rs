@@ -13,12 +13,12 @@ pub use sync::{
     parse_sync_timestamp, SYNC_LAST_PULL_SEQ_KEY, SYNC_SERVER_SEQ_KEY,
 };
 
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use anyhow::{Context, Result};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::get_app_data_dir;
 use crate::models::{
@@ -205,15 +205,27 @@ const INDEX_MIGRATIONS: &[(&str, &[&str], &str)] = &[
 ];
 
 const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
-    ("candidate_resumes", "parse_method", "TEXT NOT NULL DEFAULT 'digital'"),
+    (
+        "candidate_resumes",
+        "parse_method",
+        "TEXT NOT NULL DEFAULT 'digital'",
+    ),
     ("clients", "default_pipeline_stages", "TEXT"),
     ("jobs", "fee_percentage", "REAL"),
-    ("candidate_profiles", "source_id", "TEXT REFERENCES candidate_sources(id)"),
+    (
+        "candidate_profiles",
+        "source_id",
+        "TEXT REFERENCES candidate_sources(id)",
+    ),
     ("candidate_profiles", "location", "TEXT"),
     ("candidate_profiles", "highest_education", "TEXT"),
     ("candidate_profiles", "educations_json", "TEXT"),
     ("candidate_profiles", "total_experience_years", "REAL"),
-    ("candidate_profiles", "status", "TEXT NOT NULL DEFAULT 'active'"),
+    (
+        "candidate_profiles",
+        "status",
+        "TEXT NOT NULL DEFAULT 'active'",
+    ),
     ("candidate_profiles", "experiences_json", "TEXT"),
     ("candidate_profiles", "additional_links_json", "TEXT"),
     ("candidate_profiles", "certifications_json", "TEXT"),
@@ -223,64 +235,160 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("job_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("event_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     // Sync metadata columns for all 16 synced tables (constant defaults for SQLite ALTER TABLE)
-    ("clients", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "clients",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("clients", "deleted_at", "DATETIME"),
     ("clients", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("jobs", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "jobs",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("jobs", "deleted_at", "DATETIME"),
     ("jobs", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("pipeline_stages", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "pipeline_stages",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("pipeline_stages", "deleted_at", "DATETIME"),
     ("pipeline_stages", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("candidate_profiles", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "candidate_profiles",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("candidate_profiles", "deleted_at", "DATETIME"),
-    ("candidate_profiles", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("job_applications", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "candidate_profiles",
+        "sync_seq",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "job_applications",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("job_applications", "deleted_at", "DATETIME"),
     ("job_applications", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("candidate_resumes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "candidate_resumes",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("candidate_resumes", "deleted_at", "DATETIME"),
-    ("candidate_resumes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("candidate_notes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "candidate_resumes",
+        "sync_seq",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "candidate_notes",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("candidate_notes", "deleted_at", "DATETIME"),
     ("candidate_notes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("client_notes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "client_notes",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("client_notes", "deleted_at", "DATETIME"),
     ("client_notes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("job_notes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "job_notes",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("job_notes", "deleted_at", "DATETIME"),
     ("job_notes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("job_attachments", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "job_attachments",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("job_attachments", "deleted_at", "DATETIME"),
     ("job_attachments", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("skill_aliases", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "skill_aliases",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("skill_aliases", "deleted_at", "DATETIME"),
     ("skill_aliases", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("candidate_sources", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "candidate_sources",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("candidate_sources", "deleted_at", "DATETIME"),
-    ("candidate_sources", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("tags", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "candidate_sources",
+        "sync_seq",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "tags",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("tags", "deleted_at", "DATETIME"),
     ("tags", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("candidate_tags", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "candidate_tags",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("candidate_tags", "deleted_at", "DATETIME"),
     ("candidate_tags", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("calendar_events", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "calendar_events",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("calendar_events", "deleted_at", "DATETIME"),
     ("calendar_events", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-    ("event_notes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    (
+        "event_notes",
+        "updated_at",
+        "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'",
+    ),
     ("event_notes", "deleted_at", "DATETIME"),
     ("event_notes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
     // File storage metadata columns for file-backed tables
     ("candidate_resumes", "sha256", "TEXT"),
-    ("candidate_resumes", "has_local", "INTEGER NOT NULL DEFAULT 1"),
-    ("candidate_resumes", "has_remote", "INTEGER NOT NULL DEFAULT 0"),
-    ("candidate_resumes", "pending_upload", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "candidate_resumes",
+        "has_local",
+        "INTEGER NOT NULL DEFAULT 1",
+    ),
+    (
+        "candidate_resumes",
+        "has_remote",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "candidate_resumes",
+        "pending_upload",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
     ("candidate_resumes", "remote_verified_at", "DATETIME"),
     ("job_attachments", "sha256", "TEXT"),
     ("job_attachments", "has_local", "INTEGER NOT NULL DEFAULT 1"),
-    ("job_attachments", "has_remote", "INTEGER NOT NULL DEFAULT 0"),
-    ("job_attachments", "pending_upload", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "job_attachments",
+        "has_remote",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "job_attachments",
+        "pending_upload",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
     ("job_attachments", "remote_verified_at", "DATETIME"),
 ];
 
@@ -336,8 +444,8 @@ impl Database {
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()
-            .context("Failed to open in-memory SQLite database")?;
+        let conn =
+            Connection::open_in_memory().context("Failed to open in-memory SQLite database")?;
         Self::new(conn)
     }
 
@@ -673,7 +781,11 @@ impl Database {
             "UPDATE candidate_resumes SET raw_text = ?1, parse_method = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
             params![raw_text, parse_method, now, resume_id],
         )?;
-        sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateResumes, resume_id)?;
+        sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CandidateResumes,
+            resume_id,
+        )?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(())
@@ -701,7 +813,11 @@ impl Database {
             "UPDATE candidate_resumes SET file_name = ?1, file_path = ?2, file_size = ?3, raw_text = ?4, parse_method = ?5, updated_at = ?6, sync_seq = 0 WHERE id = ?7 AND deleted_at IS NULL",
             params![file_name, file_path, file_size, raw_text, parse_method, now, resume_id],
         )?;
-        sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateResumes, resume_id)?;
+        sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CandidateResumes,
+            resume_id,
+        )?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(())
@@ -719,7 +835,11 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Resume {resume_id} not found");
         }
-        sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateResumes, resume_id)?;
+        sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CandidateResumes,
+            resume_id,
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -945,114 +1065,165 @@ impl Database {
     /// Re-extracts normalized skill tags from each candidate's latest resume
     /// (or normalizes existing tags when no resume is attached), fills missing
     /// title/company without overwriting manual edits, and refreshes tags & FTS5.
-    /// Returns the number of candidate profiles updated.
+    /// Processes candidates in bounded keyset-paginated batches and returns the
+    /// number of candidate profiles updated.
     pub fn retag_all_candidates(&self) -> Result<usize> {
+        const RETAG_BATCH_SIZE: usize = 200;
+
         let aliases = self.list_skill_aliases()?;
-
-        type RetagCandidateRow = (String, Option<String>, Option<String>, Option<String>, Option<String>);
-        let rows: Vec<RetagCandidateRow> = {
-            let conn = self.read_conn();
-            let mut stmt = conn.prepare(
-                r#"
-                SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (
-                    SELECT cr.raw_text FROM candidate_resumes cr
-                    WHERE cr.candidate_profile_id = cp.id
-                      AND cr.deleted_at IS NULL
-                    ORDER BY cr.uploaded_at DESC, cr.id DESC
-                    LIMIT 1
-                ) AS latest_text
-                FROM candidate_profiles cp
-                WHERE cp.deleted_at IS NULL
-                "#,
-            )?;
-            let mapped = stmt.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })?;
-            mapped.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-
-        // Compute diffs outside any database lock
         let taxonomy = SkillTaxonomy::global();
+        let now = now_sync_timestamp();
+
+        type RetagCandidateRow = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
         type RetagCandidateDiff = (String, Option<String>, Option<String>, Option<String>);
-        let mut diffs: Vec<RetagCandidateDiff> = Vec::new();
 
-        for (cid, existing_tags, existing_title, existing_company, raw_text) in rows {
-            let mut merged = Vec::new();
-            let mut seen = HashSet::new();
-            let mut new_title = existing_title.clone();
-            let mut new_company = existing_company.clone();
+        let mut last_id: Option<String> = None;
+        let mut updated = 0_usize;
 
-            if let Some(text) = raw_text.as_deref() {
-                for tag in taxonomy.extract_skills_with_aliases(text, &aliases) {
-                    if seen.insert(tag.to_lowercase()) {
-                        merged.push(tag);
-                    }
+        loop {
+            let rows: Vec<RetagCandidateRow> = {
+                let conn = self.read_conn();
+                if let Some(after_id) = last_id.as_deref() {
+                    let mut stmt = conn.prepare(
+                        r#"
+                        SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (
+                            SELECT cr.raw_text FROM candidate_resumes cr
+                            WHERE cr.candidate_profile_id = cp.id
+                              AND cr.deleted_at IS NULL
+                            ORDER BY cr.uploaded_at DESC, cr.id DESC
+                            LIMIT 1
+                        ) AS latest_text
+                        FROM candidate_profiles cp
+                        WHERE cp.deleted_at IS NULL
+                          AND cp.id > ?1
+                        ORDER BY cp.id ASC
+                        LIMIT ?2
+                        "#,
+                    )?;
+                    let mapped = stmt
+                        .query_map(params![after_id, RETAG_BATCH_SIZE as i64], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                        })?;
+                    mapped.collect::<rusqlite::Result<Vec<_>>>()?
+                } else {
+                    let mut stmt = conn.prepare(
+                        r#"
+                        SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (
+                            SELECT cr.raw_text FROM candidate_resumes cr
+                            WHERE cr.candidate_profile_id = cp.id
+                              AND cr.deleted_at IS NULL
+                            ORDER BY cr.uploaded_at DESC, cr.id DESC
+                            LIMIT 1
+                        ) AS latest_text
+                        FROM candidate_profiles cp
+                        WHERE cp.deleted_at IS NULL
+                        ORDER BY cp.id ASC
+                        LIMIT ?1
+                        "#,
+                    )?;
+                    let mapped = stmt.query_map(params![RETAG_BATCH_SIZE as i64], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })?;
+                    mapped.collect::<rusqlite::Result<Vec<_>>>()?
                 }
-                let parsed = crate::services::resume::parse_candidate_metadata_with_aliases(
-                    text,
-                    "",
-                    &aliases,
-                );
-                if existing_title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_none()
-                {
-                    new_title = parsed.current_title;
-                }
-                if existing_company
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_none()
-                {
-                    new_company = parsed.current_company;
-                }
-            } else if let Some(existing) = existing_tags.as_deref() {
-                for tag in normalize_tag_list_with_aliases(existing, &aliases) {
-                    if seen.insert(tag.to_lowercase()) {
-                        merged.push(tag);
-                    }
-                }
-            }
-
-            let new_tags = if merged.is_empty() {
-                None
-            } else {
-                Some(merged.join(", "))
             };
 
-            if new_tags != existing_tags
-                || new_title != existing_title
-                || new_company != existing_company
-            {
-                diffs.push((cid, new_tags, new_title, new_company));
+            if rows.is_empty() {
+                break;
+            }
+            let batch_len = rows.len();
+            last_id = rows.last().map(|r| r.0.clone());
+
+            // Compute diffs outside any database lock
+            let mut diffs: Vec<RetagCandidateDiff> = Vec::new();
+            for (cid, existing_tags, existing_title, existing_company, raw_text) in rows {
+                let mut merged = Vec::new();
+                let mut seen = HashSet::new();
+                let mut new_title = existing_title.clone();
+                let mut new_company = existing_company.clone();
+
+                if let Some(text) = raw_text.as_deref() {
+                    for tag in taxonomy.extract_skills_with_aliases(text, &aliases) {
+                        if seen.insert(tag.to_lowercase()) {
+                            merged.push(tag);
+                        }
+                    }
+                    let parsed = crate::services::resume::parse_candidate_metadata_with_aliases(
+                        text, "", &aliases,
+                    );
+                    if existing_title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    {
+                        new_title = parsed.current_title;
+                    }
+                    if existing_company
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    {
+                        new_company = parsed.current_company;
+                    }
+                } else if let Some(existing) = existing_tags.as_deref() {
+                    for tag in normalize_tag_list_with_aliases(existing, &aliases) {
+                        if seen.insert(tag.to_lowercase()) {
+                            merged.push(tag);
+                        }
+                    }
+                }
+
+                let new_tags = if merged.is_empty() {
+                    None
+                } else {
+                    Some(merged.join(", "))
+                };
+
+                if new_tags != existing_tags
+                    || new_title != existing_title
+                    || new_company != existing_company
+                {
+                    diffs.push((cid, new_tags, new_title, new_company));
+                }
+            }
+
+            if !diffs.is_empty() {
+                updated += diffs.len();
+                let mut conn = self.write_conn();
+                let tx = conn.transaction()?;
+
+                for (cid, new_tags, new_title, new_company) in diffs {
+                    tx.execute(
+                        "UPDATE candidate_profiles
+                         SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = ?4, sync_seq = 0
+                         WHERE id = ?5 AND deleted_at IS NULL",
+                        params![new_tags, new_title, new_company, &now, &cid],
+                    )?;
+                    sync::clear_sync_conflict_for_row(
+                        &tx,
+                        crate::models::SyncTable::CandidateProfiles,
+                        &cid,
+                    )?;
+                    Self::sync_candidate_tags_from_profile_conn(&tx, &cid)?;
+                    Self::sync_candidate_fts_conn(&tx, &cid)?;
+                }
+
+                tx.commit()?;
+            }
+
+            if batch_len < RETAG_BATCH_SIZE {
+                break;
             }
         }
 
-        if diffs.is_empty() {
-            return Ok(0);
-        }
-
-        let updated = diffs.len();
-        let now = now_sync_timestamp();
-        let mut conn = self.write_conn();
-        let tx = conn.transaction()?;
-
-        for (cid, new_tags, new_title, new_company) in diffs {
-            tx.execute(
-                "UPDATE candidate_profiles
-                 SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = ?4, sync_seq = 0
-                 WHERE id = ?5 AND deleted_at IS NULL",
-                params![new_tags, new_title, new_company, &now, &cid],
-            )?;
-            sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateProfiles, &cid)?;
-            Self::sync_candidate_tags_from_profile_conn(&tx, &cid)?;
-            Self::sync_candidate_fts_conn(&tx, &cid)?;
-        }
-
-        tx.commit()?;
         Ok(updated)
     }
 
@@ -1256,16 +1427,19 @@ impl Database {
             })
             .optional()
             .map_err(|e| map_err(e.into()))?;
-        let (cur_content, cur_pinned) =
-            existing.ok_or_else(|| map_err(anyhow::anyhow!("{not_found_label} {note_id} not found")))?;
+        let (cur_content, cur_pinned) = existing
+            .ok_or_else(|| map_err(anyhow::anyhow!("{not_found_label} {note_id} not found")))?;
 
         let next_content = content.unwrap_or(&cur_content);
         let next_pinned = pinned.unwrap_or(cur_pinned);
         let now = now_sync_timestamp();
 
         let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL");
-        tx.execute(&update_sql, params![next_content, next_pinned as i64, now, note_id])
-            .map_err(|e| map_err(e.into()))?;
+        tx.execute(
+            &update_sql,
+            params![next_content, next_pinned as i64, now, note_id],
+        )
+        .map_err(|e| map_err(e.into()))?;
         if let Some(sync_table) = crate::models::SyncTable::from_str_name(table) {
             sync::clear_sync_conflict_for_row(&tx, sync_table, note_id).map_err(&map_err)?;
         }
@@ -1274,7 +1448,13 @@ impl Database {
             format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1");
         let row = tx
             .query_row(&select_sql, params![note_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                    r.get(4)?,
+                ))
             })
             .map_err(|e| map_err(e.into()))?;
         tx.commit().map_err(|e| map_err(e.into()))?;
@@ -1394,7 +1574,9 @@ mod tests {
                     Ok((row.get::<_, String>(1)?, row.get::<_, String>(3)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            assert!(indexes.iter().any(|(n, _)| n == "idx_candidate_profiles_email_lower"));
+            assert!(indexes
+                .iter()
+                .any(|(n, _)| n == "idx_candidate_profiles_email_lower"));
             assert!(
                 !indexes.iter().any(|(n, origin)| {
                     n.starts_with("sqlite_autoindex_candidate_profiles_") && origin != "pk"
@@ -1416,7 +1598,10 @@ mod tests {
             email: Some("ada@example.com".to_string()),
             ..Default::default()
         });
-        assert!(dup.is_err(), "expected case-insensitive email uniqueness error");
+        assert!(
+            dup.is_err(),
+            "expected case-insensitive email uniqueness error"
+        );
 
         Ok(())
     }
@@ -1521,7 +1706,10 @@ mod tests {
 
         for (table, col, _) in COLUMN_MIGRATIONS {
             let cols = Database::get_table_columns(&c, table)?;
-            assert!(cols.contains(&col.to_ascii_lowercase()), "missing {table}.{col}");
+            assert!(
+                cols.contains(&col.to_ascii_lowercase()),
+                "missing {table}.{col}"
+            );
         }
 
         // Verify backfills: blank email -> NULL, custom source -> candidate_sources + source_id
@@ -1530,7 +1718,10 @@ mod tests {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        assert!(uuid::Uuid::parse_str(&cand_id).is_ok(), "migrated id should be UUID");
+        assert!(
+            uuid::Uuid::parse_str(&cand_id).is_ok(),
+            "migrated id should be UUID"
+        );
         assert_eq!(email, None);
         assert!(source_id.is_some());
 
@@ -1752,7 +1943,9 @@ mod tests {
         assert_eq!(user_version, 6);
 
         let fk_violations: i64 =
-            c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+            c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
         assert_eq!(fk_violations, 0);
 
         // Built-in source uses deterministic UUIDv7; custom source gets generated UUIDv7
@@ -1880,7 +2073,9 @@ mod tests {
         let updated3 = db.get_resume_by_id(&resume.id)?.expect("resume exists");
         assert_eq!(updated3.parse_method, "ocr");
 
-        assert!(db.update_resume_raw_text("missing-id", "missing", "ocr").is_err());
+        assert!(db
+            .update_resume_raw_text("missing-id", "missing", "ocr")
+            .is_err());
         Ok(())
     }
 
@@ -1948,7 +2143,7 @@ mod tests {
     #[test]
     fn pipeline_swap_migration_validation_and_status_sync() -> Result<()> {
         use crate::models::{
-            StageDeleteMigration, NewClient, NewJob, NewJobApplication, StageType,
+            NewClient, NewJob, NewJobApplication, StageDeleteMigration, StageType,
             UpdateJobPipeline, UpdatePipelineStageInput,
         };
 
@@ -1997,12 +2192,32 @@ mod tests {
 
         let stages1 = db.list_stages_for_job(&job1.id)?;
         let stages2 = db.list_stages_for_job(&job2.id)?;
-        let screening = stages1.iter().find(|s| s.name == "Screening").unwrap().clone();
-        let interview = stages1.iter().find(|s| s.name == "Interview").unwrap().clone();
-        let shortlisted = stages1.iter().find(|s| s.name == "Shortlisted").unwrap().clone();
+        let screening = stages1
+            .iter()
+            .find(|s| s.name == "Screening")
+            .unwrap()
+            .clone();
+        let interview = stages1
+            .iter()
+            .find(|s| s.name == "Interview")
+            .unwrap()
+            .clone();
+        let shortlisted = stages1
+            .iter()
+            .find(|s| s.name == "Shortlisted")
+            .unwrap()
+            .clone();
         let offer = stages1.iter().find(|s| s.name == "Offer").unwrap().clone();
-        let hired = stages1.iter().find(|s| s.stage_type == StageType::Hired).unwrap().clone();
-        let other_stage = stages2.iter().find(|s| s.name == "Screening").unwrap().clone();
+        let hired = stages1
+            .iter()
+            .find(|s| s.stage_type == StageType::Hired)
+            .unwrap()
+            .clone();
+        let other_stage = stages2
+            .iter()
+            .find(|s| s.name == "Screening")
+            .unwrap()
+            .clone();
 
         // Swapping stages & inserting a new middle stage must not collide on UNIQUE(job_id, position)
         let swapped = db.update_job_pipeline(
@@ -2047,13 +2262,11 @@ mod tests {
         let err_cross_job = db.update_job_pipeline(
             &job1.id,
             &UpdateJobPipeline {
-                stages: vec![
-                    UpdatePipelineStageInput {
-                        id: Some(interview.id.clone()),
-                        name: "Interview".into(),
-                        stage_type: StageType::Interview,
-                    },
-                ],
+                stages: vec![UpdatePipelineStageInput {
+                    id: Some(interview.id.clone()),
+                    name: "Interview".into(),
+                    stage_type: StageType::Interview,
+                }],
                 save_as_client_default: false,
                 delete_stage_migrations: vec![StageDeleteMigration {
                     stage_id: screening.id.clone(),
@@ -2067,13 +2280,11 @@ mod tests {
         let err_deleted_target = db.update_job_pipeline(
             &job1.id,
             &UpdateJobPipeline {
-                stages: vec![
-                    UpdatePipelineStageInput {
-                        id: Some(interview.id.clone()),
-                        name: "Interview".into(),
-                        stage_type: StageType::Interview,
-                    },
-                ],
+                stages: vec![UpdatePipelineStageInput {
+                    id: Some(interview.id.clone()),
+                    name: "Interview".into(),
+                    stage_type: StageType::Interview,
+                }],
                 save_as_client_default: false,
                 delete_stage_migrations: vec![StageDeleteMigration {
                     stage_id: screening.id.clone(),
@@ -2172,7 +2383,10 @@ mod tests {
             save_as_client_default: None,
         })?;
         let stages = db.list_stages_for_job(&job.id)?;
-        let hired = stages.iter().find(|s| s.stage_type == StageType::Hired).unwrap();
+        let hired = stages
+            .iter()
+            .find(|s| s.stage_type == StageType::Hired)
+            .unwrap();
 
         let c1 = db.create_candidate_profile(&NewCandidateProfile {
             first_name: "First".into(),
@@ -2377,7 +2591,12 @@ mod tests {
         assert_eq!(sync_seq, 42);
 
         // Inline UNIQUE constraints removed (no origin='u' autoindex)
-        for table in ["pipeline_stages", "job_applications", "candidate_sources", "tags"] {
+        for table in [
+            "pipeline_stages",
+            "job_applications",
+            "candidate_sources",
+            "tags",
+        ] {
             let mut stmt = c.prepare(&format!("PRAGMA index_list(\"{table}\")"))?;
             let origins: Vec<String> = stmt
                 .query_map([], |r| r.get(3))?
@@ -2394,6 +2613,40 @@ mod tests {
             [],
         )?;
 
+        Ok(())
+    }
+
+    #[test]
+    fn retag_all_candidates_processes_multiple_batches() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        {
+            let mut conn = db.write_conn();
+            let tx = conn.transaction()?;
+            for i in 0..205_usize {
+                let id = format!("01950000-0000-7000-8000-00000005{:04}", i);
+                tx.execute(
+                    "INSERT INTO candidate_profiles (id, first_name, last_name, tags, source) VALUES (?1, 'Cand', ?2, 'k8s, rust', 'manual')",
+                    params![id, i.to_string()],
+                )?;
+            }
+            tx.commit()?;
+        }
+
+        let updated = db.retag_all_candidates()?;
+        assert_eq!(updated, 205);
+
+        let updated_again = db.retag_all_candidates()?;
+        assert_eq!(updated_again, 0);
+
+        let last_tags: Option<String> = db.read_conn().query_row(
+            "SELECT tags FROM candidate_profiles WHERE id = '01950000-0000-7000-8000-000000050204'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(
+            last_tags.as_deref().unwrap_or("").contains("Kubernetes"),
+            "expected normalized Kubernetes tag in final batch, got {last_tags:?}"
+        );
         Ok(())
     }
 }

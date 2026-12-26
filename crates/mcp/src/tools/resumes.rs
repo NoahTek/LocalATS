@@ -2,12 +2,12 @@ use localats_core::services::ats;
 use localats_core::services::resume::CommitResumeItem;
 
 use crate::dto::{
-    CandidateDetailsResponse, CandidateResumeSummaryDto, CommitIngestResumesRequest,
-    CommitIngestResumesResponse, DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_MAX_RESUME_CHARS,
-    DeleteCandidateResumeRequest, DeleteResumeResponse, GetResumeTextRequest,
-    GetResumeTextResponse, IngestResumesRequest, IngestResumesResponse, IngestedResumeItemDto,
-    PreviewIngestResumesRequest, PreviewIngestResumesResponse, ReparseCandidateResumeRequest,
-    ResumePreviewSummaryDto, UpdateCandidateResumeTextRequest, slice_chars, validate_resume_chars,
+    slice_chars, validate_resume_chars, CandidateDetailsResponse, CandidateResumeSummaryDto,
+    CommitIngestResumesRequest, CommitIngestResumesResponse, DeleteCandidateResumeRequest,
+    DeleteResumeResponse, GetResumeTextRequest, GetResumeTextResponse, IngestResumesRequest,
+    IngestResumesResponse, IngestedResumeItemDto, PreviewIngestResumesRequest,
+    PreviewIngestResumesResponse, ReparseCandidateResumeRequest, ResumePreviewSummaryDto,
+    UpdateCandidateResumeTextRequest, DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_MAX_RESUME_CHARS,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -25,7 +25,10 @@ fn validate_non_empty_id(id: &str, field: &str) -> Result<(), McpAppError> {
     Ok(())
 }
 
-fn resolve_ingest_paths(state: &McpState, raw_paths: &[String]) -> Result<Vec<String>, McpAppError> {
+fn resolve_ingest_paths(
+    state: &McpState,
+    raw_paths: &[String],
+) -> Result<Vec<String>, McpAppError> {
     let mut resolved = Vec::with_capacity(raw_paths.len());
     for raw in raw_paths {
         let path = state.resolve_allowed_ingest_path(raw)?;
@@ -204,13 +207,8 @@ pub async fn commit_ingest_resumes(
 
     state
         .run_blocking(move |db| {
-            let result = ats::commit_ingest_resumes(
-                &db,
-                &items,
-                source.as_deref(),
-                job_id.as_deref(),
-                true,
-            );
+            let result =
+                ats::commit_ingest_resumes(&db, &items, source.as_deref(), job_id.as_deref(), true);
             let ingested = result
                 .ingested
                 .into_iter()

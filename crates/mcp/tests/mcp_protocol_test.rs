@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use localats_core::{db::Database, init_app_runtime};
 use localats_mcp::{LocalAtsMcpServer, McpState};
 use rmcp::{ServerHandler, ServiceExt};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -192,7 +192,11 @@ async fn test_server_info_tools_resources_and_prompts() {
     assert_eq!(templates.len(), 6);
 
     // 4. resources/read (static)
-    for uri in ["localats://overview", "localats://jobs", "localats://clients"] {
+    for uri in [
+        "localats://overview",
+        "localats://jobs",
+        "localats://clients",
+    ] {
         let read_res = client
             .request("resources/read", json!({ "uri": uri }))
             .await;
@@ -299,12 +303,8 @@ async fn test_server_info_tools_resources_and_prompts() {
             }),
         )
         .await;
-    let job_json: Value = serde_json::from_str(
-        create_job["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    let job_json: Value =
+        serde_json::from_str(create_job["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let job_id = job_json["job"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("missing job id in create_job response: {job_json}"))
@@ -376,26 +376,32 @@ async fn test_server_info_tools_resources_and_prompts() {
 
     // 8. prompts/get (all 4 prompts)
     let prompt_calls = [
-        ("screen_candidates_for_job", json!({ "job_id": job_id.to_string() })),
+        (
+            "screen_candidates_for_job",
+            json!({ "job_id": job_id.to_string() }),
+        ),
         (
             "interview_prep_brief",
             json!({ "candidate_id": candidate_id.to_string(), "job_id": job_id.to_string() }),
         ),
         ("pipeline_status_digest", json!({ "days_lookahead": "7" })),
-        ("client_shortlist_summary", json!({ "job_id": job_id.to_string() })),
+        (
+            "client_shortlist_summary",
+            json!({ "job_id": job_id.to_string() }),
+        ),
     ];
 
     for (name, args) in prompt_calls {
         let resp = client
-            .request(
-                "prompts/get",
-                json!({ "name": name, "arguments": args }),
-            )
+            .request("prompts/get", json!({ "name": name, "arguments": args }))
             .await;
         let messages = resp["result"]["messages"]
             .as_array()
             .unwrap_or_else(|| panic!("expected messages for prompt {name}: {resp}"));
-        assert!(!messages.is_empty(), "prompt {name} returned empty messages");
+        assert!(
+            !messages.is_empty(),
+            "prompt {name} returned empty messages"
+        );
     }
 
     client.close().await;
@@ -405,13 +411,11 @@ async fn test_server_info_tools_resources_and_prompts() {
 async fn test_read_only_mode_filters_tools_and_blocks_writes() {
     let (_dir, state) = setup_state("read_only", true, false);
     let server = LocalAtsMcpServer::new(state.clone());
-    assert!(
-        server
-            .get_info()
-            .instructions
-            .unwrap_or_default()
-            .contains("READ-ONLY")
-    );
+    assert!(server
+        .get_info()
+        .instructions
+        .unwrap_or_default()
+        .contains("READ-ONLY"));
 
     let mut client = McpTestClient::start(state).await;
 
@@ -506,7 +510,10 @@ fn test_stdio_framing_hygiene() {
     );
 
     let stdout_str = String::from_utf8(output.stdout).expect("stdout must be valid UTF-8");
-    let lines: Vec<&str> = stdout_str.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = stdout_str
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     assert!(
         lines.len() >= 2,
         "expected at least 2 JSON-RPC responses on stdout, got: {stdout_str}"

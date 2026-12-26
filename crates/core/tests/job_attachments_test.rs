@@ -31,7 +31,11 @@ impl Drop for CleanupGuard {
     }
 }
 
-fn create_test_client_and_job(db: &Database, client_name: &str, job_title: &str) -> Result<(String, String)> {
+fn create_test_client_and_job(
+    db: &Database,
+    client_name: &str,
+    job_title: &str,
+) -> Result<(String, String)> {
     let client = db.create_client(&NewClient {
         name: client_name.to_string(),
         website: None,
@@ -65,8 +69,14 @@ fn test_sanitize_job_filename() {
     // Strips path traversal and directory prefixes
     assert_eq!(sanitize_job_filename("../../etc/passwd"), "passwd");
     assert_eq!(sanitize_job_filename("/var/tmp/role_jd.pdf"), "role_jd.pdf");
-    assert_eq!(sanitize_job_filename(r"C:\Users\me\docs\JD.docx"), "JD.docx");
-    assert_eq!(sanitize_job_filename("..hidden..file..pdf"), "hiddenfilepdf");
+    assert_eq!(
+        sanitize_job_filename(r"C:\Users\me\docs\JD.docx"),
+        "JD.docx"
+    );
+    assert_eq!(
+        sanitize_job_filename("..hidden..file..pdf"),
+        "hiddenfilepdf"
+    );
 
     // Strips control and unsafe characters, collapses whitespace
     assert_eq!(
@@ -107,7 +117,13 @@ fn test_validate_job_attachment_extension() {
     }
 
     // Disallowed / missing extensions
-    for bad in ["malware.exe", "script.sh", "archive.zip", "no_extension", ".hidden"] {
+    for bad in [
+        "malware.exe",
+        "script.sh",
+        "archive.zip",
+        "no_extension",
+        ".hidden",
+    ] {
         assert!(
             validate_job_attachment_extension(bad).is_err(),
             "expected '{bad}' to be rejected"
@@ -208,7 +224,10 @@ fn test_attach_job_file_from_path_copies_into_managed_storage() -> Result<()> {
         "stored file should live inside managed storage dir"
     );
     assert_eq!(attachment.file_name, "Staff JD.md");
-    assert_eq!(attachment.mime_type.as_deref(), Some("text/markdown; charset=utf-8"));
+    assert_eq!(
+        attachment.mime_type.as_deref(),
+        Some("text/markdown; charset=utf-8")
+    );
     assert_eq!(attachment.file_size, Some(content.len() as i64));
     assert_eq!(fs::read(&stored_path)?, content);
 

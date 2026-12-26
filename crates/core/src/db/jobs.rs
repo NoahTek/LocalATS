@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::models::{
-    EmploymentType, Job, JobAttachment, JobStatus, NewJob, PipelineStage,
-    PipelineStageTemplate, StageType, UpdateJob, UpdateJobPipeline, UpdatePipelineStageInput,
+    EmploymentType, Job, JobAttachment, JobStatus, NewJob, PipelineStage, PipelineStageTemplate,
+    StageType, UpdateJob, UpdateJobPipeline, UpdatePipelineStageInput,
 };
 
 use super::Database;
@@ -77,15 +77,26 @@ impl Database {
                 params![effective_fee, &now, job.client_id],
             )?;
             if affected_client > 0 {
-                super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, &job.client_id)?;
+                super::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::Clients,
+                    &job.client_id,
+                )?;
             }
         }
 
         // Determine middle stages: custom -> company default -> system default
-        let middle_stages: Vec<PipelineStageTemplate> = if let Some(ref custom) = job.pipeline_stages {
+        let middle_stages: Vec<PipelineStageTemplate> = if let Some(ref custom) =
+            job.pipeline_stages
+        {
             custom
                 .iter()
-                .filter(|s| !matches!(s.stage_type, StageType::Applied | StageType::Hired | StageType::Rejected))
+                .filter(|s| {
+                    !matches!(
+                        s.stage_type,
+                        StageType::Applied | StageType::Hired | StageType::Rejected
+                    )
+                })
                 .cloned()
                 .collect()
         } else {
@@ -143,12 +154,15 @@ impl Database {
                 params![json, &now, job.client_id],
             )?;
             if affected_client > 0 {
-                super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, &job.client_id)?;
+                super::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::Clients,
+                    &job.client_id,
+                )?;
             }
         }
 
-        let created = Self::get_job_conn(&tx, &job_id)?
-            .context("Newly created job not found")?;
+        let created = Self::get_job_conn(&tx, &job_id)?.context("Newly created job not found")?;
         tx.commit()?;
         Ok(created)
     }
@@ -315,7 +329,11 @@ impl Database {
                 params![patch.fee_percentage, &now, cid],
             )?;
             if affected_client > 0 {
-                super::sync::clear_sync_conflict_for_row(tx, crate::models::SyncTable::Clients, &cid)?;
+                super::sync::clear_sync_conflict_for_row(
+                    tx,
+                    crate::models::SyncTable::Clients,
+                    &cid,
+                )?;
             }
         }
 
@@ -335,8 +353,9 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let attachment_paths: Vec<String> = {
-            let mut stmt =
-                tx.prepare("SELECT file_path FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NULL")?;
+            let mut stmt = tx.prepare(
+                "SELECT file_path FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NULL",
+            )?;
             let paths = stmt
                 .query_map(params![id], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -498,7 +517,11 @@ impl Database {
             "UPDATE job_attachments SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, attachment_id],
         )?;
-        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobAttachments, attachment_id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::JobAttachments,
+            attachment_id,
+        )?;
         tx.commit()?;
         Ok(file_path)
     }
@@ -551,7 +574,10 @@ impl Database {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(params_from_iter(job_ids.iter()), Self::map_pipeline_stage_row)?
+            .query_map(
+                params_from_iter(job_ids.iter()),
+                Self::map_pipeline_stage_row,
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         let mut grouped: HashMap<String, Vec<PipelineStage>> = HashMap::new();
@@ -700,7 +726,11 @@ impl Database {
                 "UPDATE pipeline_stages SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND job_id = ?3 AND deleted_at IS NULL",
                 params![&now, stage_id, job_id],
             )?;
-            super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, stage_id)?;
+            super::sync::clear_sync_conflict_for_row(
+                &tx,
+                crate::models::SyncTable::PipelineStages,
+                stage_id,
+            )?;
         }
 
         // Park remaining active stages at distinct negative positions without touching updated_at/sync_seq
@@ -713,11 +743,7 @@ impl Database {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
-        let min_active_pos: i64 = active_stages
-            .iter()
-            .map(|(_, pos)| *pos)
-            .min()
-            .unwrap_or(0);
+        let min_active_pos: i64 = active_stages.iter().map(|(_, pos)| *pos).min().unwrap_or(0);
         let temp_base: i64 = min_active_pos.min(0) - 1;
         for (idx, (stage_id, _)) in active_stages.iter().enumerate() {
             let temp_pos: i64 = temp_base - idx as i64;
@@ -732,7 +758,11 @@ impl Database {
             "UPDATE pipeline_stages SET position = 0, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, applied_id],
         )?;
-        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, &applied_id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::PipelineStages,
+            &applied_id,
+        )?;
 
         for (idx, stage) in middle_inputs.iter().enumerate() {
             let pos = (idx + 1) as i32;
@@ -750,7 +780,11 @@ impl Database {
                 if affected != 1 {
                     anyhow::bail!("Pipeline stage {} not found for job {}", id, job_id);
                 }
-                super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, id)?;
+                super::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::PipelineStages,
+                    id,
+                )?;
             } else {
                 tx.execute(
                     "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
@@ -764,12 +798,20 @@ impl Database {
             "UPDATE pipeline_stages SET position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
             params![end_pos, &now, hired_id],
         )?;
-        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, &hired_id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::PipelineStages,
+            &hired_id,
+        )?;
         tx.execute(
             "UPDATE pipeline_stages SET position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
             params![end_pos + 1, &now, rejected_id],
         )?;
-        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, &rejected_id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::PipelineStages,
+            &rejected_id,
+        )?;
 
         if req.save_as_client_default {
             let templates: Vec<PipelineStageTemplate> = middle_inputs
@@ -785,7 +827,11 @@ impl Database {
                 params![json, &now, client_id],
             )?;
             if affected_client > 0 {
-                super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, &client_id)?;
+                super::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::Clients,
+                    &client_id,
+                )?;
             }
         }
 

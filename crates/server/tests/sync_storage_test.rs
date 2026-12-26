@@ -60,18 +60,19 @@ async fn setup_test_app(
     (app, db, dir, guard)
 }
 
-fn client_change(
-    id: &str,
-    name: &str,
-    updated_at: &str,
-    deleted_at: Option<&str>,
-) -> SyncChange {
+fn client_change(id: &str, name: &str, updated_at: &str, deleted_at: Option<&str>) -> SyncChange {
     let mut payload = Map::new();
     payload.insert("id".to_string(), Value::String(id.to_string()));
     payload.insert("name".to_string(), Value::String(name.to_string()));
     payload.insert("status".to_string(), Value::String("active".to_string()));
-    payload.insert("created_at".to_string(), Value::String(updated_at.to_string()));
-    payload.insert("updated_at".to_string(), Value::String(updated_at.to_string()));
+    payload.insert(
+        "created_at".to_string(),
+        Value::String(updated_at.to_string()),
+    );
+    payload.insert(
+        "updated_at".to_string(),
+        Value::String(updated_at.to_string()),
+    );
     if let Some(del) = deleted_at {
         payload.insert("deleted_at".to_string(), Value::String(del.to_string()));
     } else {
@@ -118,7 +119,11 @@ async fn test_sync_and_storage_auth_enforcement() {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "expected 401 for {uri}");
+        assert_eq!(
+            res.status(),
+            StatusCode::UNAUTHORIZED,
+            "expected 401 for {uri}"
+        );
     }
 
     // Authenticated requests succeed
@@ -353,7 +358,10 @@ async fn test_sync_soft_delete_tombstone_propagation() {
     let res = app
         .oneshot(
             Request::builder()
-                .uri(format!("/api/sync/pull?since_seq={}", create_res.server_seq))
+                .uri(format!(
+                    "/api/sync/pull?since_seq={}",
+                    create_res.server_seq
+                ))
                 .header(header::HOST, "127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
@@ -1012,7 +1020,10 @@ async fn test_e2e_bulk_actions_respect_last_copy_guard() {
     let items = db
         .list_storage_items(Some(FileKind::Resume), None)
         .expect("list resumes");
-    let both_after = items.iter().find(|i| i.id == resume_both).expect("both resume");
+    let both_after = items
+        .iter()
+        .find(|i| i.id == resume_both)
+        .expect("both resume");
     assert!(!both_after.has_remote);
 }
 
@@ -1044,10 +1055,9 @@ async fn test_e2e_rest_client_create_pulled_via_sync() {
         .await
         .unwrap();
     assert_eq!(create_res.status(), StatusCode::OK);
-    let created_json: serde_json::Value = serde_json::from_slice(
-        &create_res.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let created_json: serde_json::Value =
+        serde_json::from_slice(&create_res.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     let client_id = created_json["id"].as_str().expect("client id").to_string();
 
     // Desktop pulls incrementally and receives the REST-created client automatically.
@@ -1056,7 +1066,10 @@ async fn test_e2e_rest_client_create_pulled_via_sync() {
         .changes
         .iter()
         .find(|c| c.table == SyncTable::Clients && c.id == client_id);
-    assert!(found.is_some(), "expected REST-created client in pull response");
+    assert!(
+        found.is_some(),
+        "expected REST-created client in pull response"
+    );
     assert!(found.unwrap().sync_seq > baseline.next_seq);
     assert_eq!(
         found.unwrap().payload.get("name").and_then(|v| v.as_str()),
@@ -1116,10 +1129,8 @@ async fn test_storage_files_audit_server_scope_missing_orphaned_and_present() {
     // Place one orphaned file and one dotfile in the managed resume storage dir.
     let resume_dir =
         localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
-    std::fs::write(resume_dir.join("orphan_test.pdf"), b"orphan bytes")
-        .expect("write orphan file");
-    std::fs::write(resume_dir.join(".ignored_tmp"), b"temp dotfile")
-        .expect("write dotfile");
+    std::fs::write(resume_dir.join("orphan_test.pdf"), b"orphan bytes").expect("write orphan file");
+    std::fs::write(resume_dir.join(".ignored_tmp"), b"temp dotfile").expect("write dotfile");
 
     let res = app
         .oneshot(
@@ -1140,7 +1151,9 @@ async fn test_storage_files_audit_server_scope_missing_orphaned_and_present() {
     assert_eq!(report["missing_count"], json!(1));
     assert_eq!(report["orphaned_count"], json!(1));
 
-    let orphans = report["orphaned_files"].as_array().expect("orphaned_files array");
+    let orphans = report["orphaned_files"]
+        .as_array()
+        .expect("orphaned_files array");
     assert_eq!(orphans.len(), 1);
     assert_eq!(orphans[0]["file_name"], json!("orphan_test.pdf"));
 }
@@ -1247,7 +1260,10 @@ async fn test_desktop_synced_blobs_served_via_resource_file_endpoints() {
     let res = app
         .oneshot(
             Request::builder()
-                .uri(format!("/api/job-attachments/{}/file", attachment_record.id))
+                .uri(format!(
+                    "/api/job-attachments/{}/file",
+                    attachment_record.id
+                ))
                 .header(header::HOST, "127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
@@ -1400,8 +1416,14 @@ async fn test_storage_delete_local_sha256_header_validation() {
         .get_storage_item(FileKind::Resume, &resume_id)
         .expect("get_storage_item")
         .expect("resume storage item");
-    assert!(!item_after.has_local, "has_local must remain false on server DB");
-    assert!(!item_after.has_remote, "has_remote must be false after DELETE");
+    assert!(
+        !item_after.has_local,
+        "has_local must remain false on server DB"
+    );
+    assert!(
+        !item_after.has_remote,
+        "has_remote must be false after DELETE"
+    );
 }
 
 #[tokio::test]
@@ -1694,7 +1716,10 @@ async fn test_sync_push_strips_storage_fields_and_prevents_cross_record_blob_del
     payload.insert("has_local".into(), json!(1));
     payload.insert("has_remote".into(), json!(1));
     payload.insert("pending_upload".into(), json!(0));
-    payload.insert("remote_verified_at".into(), json!("2030-01-01T10:00:00.000000Z"));
+    payload.insert(
+        "remote_verified_at".into(),
+        json!("2030-01-01T10:00:00.000000Z"),
+    );
     payload.insert("uploaded_at".into(), json!("2030-01-01T10:00:00.000000Z"));
 
     let push_res = push_via_http(
@@ -1734,7 +1759,9 @@ async fn test_sync_push_strips_storage_fields_and_prevents_cross_record_blob_del
         .oneshot(
             Request::builder()
                 .method(Method::DELETE)
-                .uri(format!("/api/storage/files/resume/{attacker_id}?force=true"))
+                .uri(format!(
+                    "/api/storage/files/resume/{attacker_id}?force=true"
+                ))
                 .header(header::HOST, "127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),

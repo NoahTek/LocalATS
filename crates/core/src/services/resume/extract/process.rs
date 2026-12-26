@@ -1,9 +1,71 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_COMMAND_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct PipeReader {
+    buf: Arc<Mutex<Option<Vec<u8>>>>,
+    done: mpsc::Receiver<()>,
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> PipeReader {
+    let buf = Arc::new(Mutex::new(Some(Vec::new())));
+    let buf_clone = Arc::clone(&buf);
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        if let Some(mut pipe) = pipe {
+            let mut chunk = [0u8; 8192];
+            let mut remaining = MAX_COMMAND_OUTPUT_BYTES;
+            while remaining > 0 {
+                let to_read = (chunk.len() as u64).min(remaining) as usize;
+                match pipe.read(&mut chunk[..to_read]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        match buf_clone.lock() {
+                            Ok(mut guard) => match guard.as_mut() {
+                                Some(data) => data.extend_from_slice(&chunk[..n]),
+                                None => break,
+                            },
+                            Err(_) => break,
+                        }
+                        remaining -= n as u64;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+        let _ = tx.send(());
+    });
+    PipeReader { buf, done: rx }
+}
+
+impl PipeReader {
+    fn finish(self, deadline: Instant) -> Vec<u8> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            let _ = self.done.recv_timeout(remaining);
+        } else {
+            let _ = self.done.try_recv();
+        }
+        match self.buf.lock() {
+            Ok(mut guard) => guard.take().unwrap_or_default(),
+            Err(poisoned) => poisoned.into_inner().take().unwrap_or_default(),
+        }
+    }
+}
+
+impl Drop for PipeReader {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.buf.lock() {
+            guard.take();
+        }
+    }
+}
 
 fn is_executable_file(path: &Path) -> bool {
     #[cfg(unix)]
@@ -71,6 +133,14 @@ pub(super) fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
 ) -> anyhow::Result<Output> {
+    run_command_with_timeout_and_drain(cmd, timeout, PIPE_DRAIN_TIMEOUT)
+}
+
+fn run_command_with_timeout_and_drain(
+    cmd: &mut Command,
+    timeout: Duration,
+    drain_timeout: Duration,
+) -> anyhow::Result<Output> {
     no_window(cmd);
     #[cfg(unix)]
     {
@@ -82,29 +152,15 @@ pub(super) fn run_command_with_timeout(
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn()?;
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let stdout_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stdout_pipe {
-            let _ = pipe.take(MAX_COMMAND_OUTPUT_BYTES).read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stderr_pipe {
-            let _ = pipe.take(MAX_COMMAND_OUTPUT_BYTES).read_to_end(&mut buf);
-        }
-        buf
-    });
+    let stdout_reader = spawn_pipe_reader(child.stdout.take());
+    let stderr_reader = spawn_pipe_reader(child.stderr.take());
 
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
-            let stdout = stdout_handle.join().unwrap_or_default();
-            let stderr = stderr_handle.join().unwrap_or_default();
+            let drain_deadline = Instant::now() + drain_timeout;
+            let stdout = stdout_reader.finish(drain_deadline);
+            let stderr = stderr_reader.finish(drain_deadline);
             return Ok(Output {
                 status,
                 stdout,
@@ -125,8 +181,8 @@ pub(super) fn run_command_with_timeout(
                 let _ = child.kill();
             }
             let _ = child.wait();
-            let _ = stdout_handle.join();
-            let _ = stderr_handle.join();
+            drop(stdout_reader);
+            drop(stderr_reader);
             return Err(anyhow::anyhow!("Command timed out after {:?}", timeout));
         }
         let remaining = deadline - now;
@@ -157,6 +213,44 @@ mod tests {
         assert!(
             err.to_string().contains("timed out"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_and_drain_does_not_hang_on_grandchild_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("echo before-exit; sleep 30 & echo $! > \"$1\"")
+            .arg("sh")
+            .arg(&pid_file);
+
+        let start = Instant::now();
+        let output = run_command_with_timeout_and_drain(
+            &mut cmd,
+            Duration::from_secs(2),
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+
+        if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+            let pid = pid.trim();
+            if !pid.is_empty() {
+                let _ = Command::new("kill").args(["-KILL", pid]).status();
+            }
+        }
+
+        assert!(output.status.success());
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "expected bounded drain wait, took {elapsed:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "before-exit"
         );
     }
 

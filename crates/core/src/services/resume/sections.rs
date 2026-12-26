@@ -86,7 +86,8 @@ fn normalize_heading(raw: &str) -> String {
     let stripped = raw.trim().trim_start_matches(|c: char| {
         matches!(
             c,
-            '#' | '•' | '·'
+            '#' | '•'
+                | '·'
                 | '\u{f0b7}'
                 | '▪'
                 | '▸'
@@ -185,9 +186,7 @@ fn classify_heading(raw: &str) -> Option<SectionKind> {
         | "extracurricular activities"
         | "references" => Some(SectionKind::Personal),
 
-        "achievements" | "awards" | "honors & awards" | "publications" => {
-            Some(SectionKind::Other)
-        }
+        "achievements" | "awards" | "honors & awards" | "publications" => Some(SectionKind::Other),
 
         _ => None,
     }
@@ -227,7 +226,10 @@ I hereby declare the above is true.
 ";
 
         let s = segment_resume(text);
-        assert_eq!(s.header, vec!["Jane Doe", "jane@example.com | +91 9876543210"]);
+        assert_eq!(
+            s.header,
+            vec!["Jane Doe", "jane@example.com | +91 9876543210"]
+        );
         assert_eq!(s.summary, vec!["Senior Rust & TypeScript engineer."]);
         assert_eq!(
             s.experience,

@@ -86,9 +86,7 @@ pub fn get_latest_resume_for_candidate(
     }
     db.get_latest_resume_for_candidate(candidate_id)
         .map_err(map_db_err)?
-        .ok_or_else(|| {
-            AtsError::NotFound(format!("No resumes found for candidate {candidate_id}"))
-        })
+        .ok_or_else(|| AtsError::NotFound(format!("No resumes found for candidate {candidate_id}")))
 }
 
 pub fn preview_ingest_resumes(db: &Database, paths: &[String]) -> PreviewIngestResult {

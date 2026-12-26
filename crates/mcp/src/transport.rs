@@ -172,7 +172,9 @@ impl BoundedSessionManager {
         let expired: Vec<SessionId> = {
             let active_sessions = self.inner.sessions.read().await;
             let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-            guard.last_seen.retain(|id, _| active_sessions.contains_key(id));
+            guard
+                .last_seen
+                .retain(|id, _| active_sessions.contains_key(id));
             let mut to_evict = Vec::new();
             guard.last_seen.retain(|id, last| {
                 if now.duration_since(*last) >= self.idle_timeout {
@@ -266,7 +268,11 @@ impl SessionManager for BoundedSessionManager {
     }
 
     #[allow(refining_impl_trait)]
-    async fn resume(&self, id: &SessionId, last_event_id: String) -> Result<EventStream, Self::Error> {
+    async fn resume(
+        &self,
+        id: &SessionId,
+        last_event_id: String,
+    ) -> Result<EventStream, Self::Error> {
         self.touch(id);
         let stream = self.inner.resume(id, last_event_id).await?;
         Ok(Box::pin(stream))
@@ -486,12 +492,8 @@ pub async fn serve_http(
     let config = build_streamable_config(&effective_allowed_hosts);
     let cancel_token = config.cancellation_token.clone();
 
-    let app = build_http_router_with_config(
-        state,
-        normalized_token,
-        effective_allowed_hosts,
-        config,
-    );
+    let app =
+        build_http_router_with_config(state, normalized_token, effective_allowed_hosts, config);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, loopback_only, "LocalATS MCP HTTP server listening");
@@ -680,7 +682,9 @@ async fn security_guard(
         if let Some(origin) = origin {
             let valid = extract_origin_host(origin)
                 .as_deref()
-                .map(|origin_host| host_matches_allowed(origin_host, &state.effective_allowed_hosts))
+                .map(|origin_host| {
+                    host_matches_allowed(origin_host, &state.effective_allowed_hosts)
+                })
                 .unwrap_or(false);
             if !valid {
                 return StatusCode::FORBIDDEN.into_response();
@@ -761,10 +765,7 @@ mod tests {
         McpState::new(db, false)
     }
 
-    async fn spawn_test_server(
-        auth_token: Option<String>,
-        loopback_only: bool,
-    ) -> SocketAddr {
+    async fn spawn_test_server(auth_token: Option<String>, loopback_only: bool) -> SocketAddr {
         let app = build_http_router(test_state(), auth_token, loopback_only);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -777,13 +778,8 @@ mod tests {
     }
 
     async fn send_raw_http(addr: SocketAddr, request: &str) -> (u16, String) {
-        let mut stream = tokio::net::TcpStream::connect(addr)
-            .await
-            .expect("connect");
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .expect("write");
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        stream.write_all(request.as_bytes()).await.expect("write");
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf).await.expect("read");
         let resp = String::from_utf8_lossy(&buf).to_string();
@@ -916,7 +912,10 @@ mod tests {
             test_state(),
             None,
             false,
-            vec!["api.example.com".to_string(), "internal.local:8443".to_string()],
+            vec![
+                "api.example.com".to_string(),
+                "internal.local:8443".to_string(),
+            ],
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1091,11 +1090,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_session_manager_caps_and_evicts_idle_sessions() {
-        let mgr = BoundedSessionManager::new(
-            2,
-            Duration::from_millis(40),
-            Duration::from_secs(10),
-        );
+        let mgr = BoundedSessionManager::new(2, Duration::from_millis(40), Duration::from_secs(10));
 
         let (id1, _t1) = mgr.create_session().await.expect("session 1");
         let (id2, _t2) = mgr.create_session().await.expect("session 2");

@@ -183,10 +183,7 @@ impl Database {
                             || matches!(
                                 out.last(),
                                 Some(
-                                    FtsToken::LParen
-                                        | FtsToken::And
-                                        | FtsToken::Or
-                                        | FtsToken::Not
+                                    FtsToken::LParen | FtsToken::And | FtsToken::Or | FtsToken::Not
                                 )
                             )
                         {
@@ -252,7 +249,11 @@ impl Database {
         Some(formatted)
     }
 
-    pub fn search_candidates_fts(&self, query: &str, limit: usize) -> Result<Vec<CandidateProfile>> {
+    pub fn search_candidates_fts(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<CandidateProfile>> {
         let Some(fts_query) = Self::build_fts_query(query) else {
             let mut profiles = self.list_candidate_profiles(None)?;
             profiles.truncate(limit);
@@ -289,7 +290,8 @@ impl Database {
         limit: usize,
         status_filter: Option<&str>,
     ) -> Result<Vec<CandidatePoolEntry>> {
-        let (entries, _) = self.query_talent_pool_paged(query, source_filter, status_filter, limit, 0)?;
+        let (entries, _) =
+            self.query_talent_pool_paged(query, source_filter, status_filter, limit, 0)?;
         Ok(entries)
     }
 
@@ -333,7 +335,13 @@ impl Database {
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(
-                params![fts_query, source_filter, target_status, fetch_limit, offset_i64],
+                params![
+                    fts_query,
+                    source_filter,
+                    target_status,
+                    fetch_limit,
+                    offset_i64
+                ],
                 |row| {
                     let raw_snip: Option<String> = row.get(22)?;
                     let cv_snippet = raw_snip.filter(|s| s.contains("[[") && s.contains("]]"));
@@ -357,13 +365,16 @@ impl Database {
                 "#
             );
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params![src, target_status, fetch_limit, offset_i64], |row| {
-                Ok(CandidatePoolEntry {
-                    profile: map_candidate_profile_row(row)?,
-                    cv_snippet: None,
-                    submission_count: row.get(22)?,
-                })
-            })?;
+            let rows = stmt.query_map(
+                params![src, target_status, fetch_limit, offset_i64],
+                |row| {
+                    Ok(CandidatePoolEntry {
+                        profile: map_candidate_profile_row(row)?,
+                        cv_snippet: None,
+                        submission_count: row.get(22)?,
+                    })
+                },
+            )?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         } else {
             let sql = format!(
@@ -490,7 +501,8 @@ mod tests {
         })?;
 
         // OR + grouping + NOT
-        let hits = db.query_talent_pool("(rust OR golang) AND kubernetes NOT intern", None, 20, None)?;
+        let hits =
+            db.query_talent_pool("(rust OR golang) AND kubernetes NOT intern", None, 20, None)?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].profile.first_name, "Alice");
 

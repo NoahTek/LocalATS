@@ -51,9 +51,7 @@ impl McpState {
     pub fn resolve_allowed_ingest_path(&self, raw: &str) -> Result<PathBuf, McpAppError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            return Err(McpAppError::validation(
-                "Ingest path must not be empty.",
-            ));
+            return Err(McpAppError::validation("Ingest path must not be empty."));
         }
         if trimmed.contains('\0') {
             return Err(McpAppError::validation(

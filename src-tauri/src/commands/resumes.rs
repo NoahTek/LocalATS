@@ -144,7 +144,10 @@ pub async fn open_resume_external(
 
 #[tauri::command]
 pub async fn get_ocr_engine(db: State<'_, Database>) -> Result<String, String> {
-    run_db(db, |db| Ok(resume::resolve_ocr_engine(db).as_str().to_string())).await
+    run_db(db, |db| {
+        Ok(resume::resolve_ocr_engine(db).as_str().to_string())
+    })
+    .await
 }
 
 #[tauri::command]

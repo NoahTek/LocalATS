@@ -64,7 +64,7 @@ export async function saveTextFile(opts: SaveTextFileOptions): Promise<boolean> 
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
   return true;
 }
 

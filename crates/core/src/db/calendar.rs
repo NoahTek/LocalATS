@@ -89,7 +89,9 @@ fn map_event_note_row(row: &Row<'_>) -> rusqlite::Result<EventNote> {
 
 fn ensure_active_parent(conn: &Connection, table: &str, label: &str, id: &str) -> Result<()> {
     let sql = format!("SELECT 1 FROM {table} WHERE id = ?1 AND deleted_at IS NULL");
-    let exists: Option<i64> = conn.query_row(&sql, params![id], |row| row.get(0)).optional()?;
+    let exists: Option<i64> = conn
+        .query_row(&sql, params![id], |row| row.get(0))
+        .optional()?;
     if exists.is_none() {
         anyhow::bail!("{label} {id} not found");
     }
@@ -130,7 +132,10 @@ impl Database {
         Self::get_calendar_event_conn(&conn, id)
     }
 
-    pub fn list_calendar_events(&self, filter: &CalendarEventFilter) -> Result<Vec<CalendarEventItem>> {
+    pub fn list_calendar_events(
+        &self,
+        filter: &CalendarEventFilter,
+    ) -> Result<Vec<CalendarEventItem>> {
         let conn = self.read_conn();
         let mut sql = String::from(SELECT_CALENDAR_EVENT_SQL);
         let mut conditions: Vec<String> = vec!["e.deleted_at IS NULL".to_string()];
@@ -145,7 +150,10 @@ impl Database {
         }
         if let Some(end) = filter.end {
             values.push(Value::Text(end.to_rfc3339()));
-            conditions.push(format!("datetime(e.starts_at) <= datetime(?{})", values.len()));
+            conditions.push(format!(
+                "datetime(e.starts_at) <= datetime(?{})",
+                values.len()
+            ));
         }
         if let Some(event_type) = filter.event_type {
             values.push(Value::Text(event_type.as_str().to_string()));
@@ -175,7 +183,10 @@ impl Database {
         sql.push_str(" ORDER BY e.starts_at IS NULL ASC, e.starts_at ASC, e.id ASC");
 
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), map_calendar_event_row)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(values.iter()),
+            map_calendar_event_row,
+        )?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -352,7 +363,10 @@ impl Database {
 
         ensure_active_calendar_parents(
             &tx,
-            patch.candidate_profile_id.as_ref().and_then(|v| v.as_deref()),
+            patch
+                .candidate_profile_id
+                .as_ref()
+                .and_then(|v| v.as_deref()),
             patch.job_id.as_ref().and_then(|v| v.as_deref()),
             patch.job_application_id.as_ref().and_then(|v| v.as_deref()),
             patch.client_id.as_ref().and_then(|v| v.as_deref()),
@@ -398,7 +412,11 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Calendar event {} not found", id);
         }
-        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CalendarEvents, id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CalendarEvents,
+            id,
+        )?;
 
         let updated = Self::get_calendar_event_conn(&tx, id)?;
         tx.commit()?;
@@ -416,7 +434,11 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Calendar event {} not found", id);
         }
-        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CalendarEvents, id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CalendarEvents,
+            id,
+        )?;
         tx.execute(
             "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM event_notes WHERE calendar_event_id = ?2 AND deleted_at IS NULL)",
             params![crate::models::SyncTable::EventNotes.as_str(), id],
@@ -443,7 +465,12 @@ impl Database {
         Ok(out)
     }
 
-    pub fn add_event_note(&self, calendar_event_id: &str, content: &str, pinned: bool) -> Result<EventNote> {
+    pub fn add_event_note(
+        &self,
+        calendar_event_id: &str,
+        content: &str,
+        pinned: bool,
+    ) -> Result<EventNote> {
         let trimmed = content.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Note content cannot be empty");
@@ -465,12 +492,19 @@ impl Database {
             "INSERT INTO event_notes (id, calendar_event_id, content, pinned, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
             params![&id, calendar_event_id, trimmed, pinned as i64, &now],
         )?;
-        let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1 AND deleted_at IS NULL");
+        let sql = format!(
+            "SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1 AND deleted_at IS NULL"
+        );
         let note = conn.query_row(&sql, params![&id], map_event_note_row)?;
         Ok(note)
     }
 
-    pub fn update_event_note(&self, note_id: &str, content: &str, pinned: bool) -> Result<EventNote> {
+    pub fn update_event_note(
+        &self,
+        note_id: &str,
+        content: &str,
+        pinned: bool,
+    ) -> Result<EventNote> {
         let trimmed = content.trim();
         if trimmed.is_empty() {
             anyhow::bail!("Note content cannot be empty");
@@ -484,8 +518,14 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Event note {} not found", note_id);
         }
-        super::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::EventNotes, note_id)?;
-        let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1 AND deleted_at IS NULL");
+        super::sync::clear_sync_conflict_for_row(
+            &conn,
+            crate::models::SyncTable::EventNotes,
+            note_id,
+        )?;
+        let sql = format!(
+            "SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1 AND deleted_at IS NULL"
+        );
         let note = conn.query_row(&sql, params![note_id], map_event_note_row)?;
         Ok(note)
     }
@@ -500,7 +540,11 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Event note {} not found", note_id);
         }
-        super::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::EventNotes, note_id)?;
+        super::sync::clear_sync_conflict_for_row(
+            &conn,
+            crate::models::SyncTable::EventNotes,
+            note_id,
+        )?;
         Ok(())
     }
 }

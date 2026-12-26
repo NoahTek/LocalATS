@@ -45,7 +45,10 @@ pub async fn list_client_notes(
     db: State<'_, Database>,
     client_id: String,
 ) -> Result<Vec<ClientNote>, String> {
-    run_db(db, move |db| db.list_client_notes(&client_id).map_err(err_str)).await
+    run_db(db, move |db| {
+        db.list_client_notes(&client_id).map_err(err_str)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -77,5 +80,8 @@ pub async fn update_client_note(
 
 #[tauri::command]
 pub async fn delete_client_note(db: State<'_, Database>, note_id: String) -> Result<(), String> {
-    run_db(db, move |db| db.delete_client_note(&note_id).map_err(err_str)).await
+    run_db(db, move |db| {
+        db.delete_client_note(&note_id).map_err(err_str)
+    })
+    .await
 }

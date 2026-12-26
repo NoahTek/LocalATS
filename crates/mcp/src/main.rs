@@ -16,7 +16,10 @@ enum Transport {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "localats-mcp", about = "LocalATS Model Context Protocol (MCP) server")]
+#[command(
+    name = "localats-mcp",
+    about = "LocalATS Model Context Protocol (MCP) server"
+)]
 struct Cli {
     /// Override the LocalATS data directory (sets LOCALATS_DATA_DIR).
     #[arg(long, env = "LOCALATS_DATA_DIR")]
@@ -43,7 +46,11 @@ struct Cli {
     allow_insecure_bind: bool,
 
     /// Allowed root directories for resume ingestion (repeatable or comma-separated).
-    #[arg(long = "ingest-root", env = "LOCALATS_INGEST_ROOTS", value_delimiter = ',')]
+    #[arg(
+        long = "ingest-root",
+        env = "LOCALATS_INGEST_ROOTS",
+        value_delimiter = ','
+    )]
     ingest_roots: Vec<PathBuf>,
 
     /// Explicitly allow ingesting resumes from any local path in stdio mode when no --ingest-root is set.

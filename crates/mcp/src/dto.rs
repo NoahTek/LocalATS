@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use localats_core::models::{
-    CalendarEventItem, CalendarEventStatus, CalendarEventType, CandidateBoardCard,
-    CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume, CandidateSource, Client,
-    ClientNote, EmploymentType, EventNote, Job, JobApplication, JobNote, JobStatus,
-    NewCalendarEvent, NewCandidateProfile, NewClient, NewJob, NewJobApplication, PipelineStage,
+    CalendarEventItem, CalendarEventStatus, CalendarEventType, CandidateBoardCard, CandidateNote,
+    CandidatePoolEntry, CandidateProfile, CandidateResume, CandidateSource, Client, ClientNote,
+    EmploymentType, EventNote, Job, JobApplication, JobNote, JobStatus, NewCalendarEvent,
+    NewCandidateProfile, NewClient, NewJob, NewJobApplication, PipelineStage,
     PipelineStageTemplate, StageDeleteMigration, StageType, SubmissionDetail, TagRecord,
     UpdateCalendarEvent, UpdateJobPipeline, UpdatePipelineStageInput,
 };
@@ -74,7 +74,11 @@ pub fn slice_chars(text: &str, offset_chars: usize, max_chars: usize) -> (String
     }
 
     let has_more = end_char < total_chars;
-    (text[start_byte..end_byte].to_string(), total_chars, has_more)
+    (
+        text[start_byte..end_byte].to_string(),
+        total_chars,
+        has_more,
+    )
 }
 
 /// Validate and normalize a bounded pagination limit.
@@ -166,9 +170,7 @@ where
 /// - omitted => `None` (preserve existing value)
 /// - explicit `null` => deserialization error (rejected as validation error)
 /// - value => `Some(value)` (update column)
-pub fn deserialize_non_null_patch_option<'de, T, D>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error>
+pub fn deserialize_non_null_patch_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
@@ -1311,11 +1313,7 @@ impl CandidateDetailsResponse {
                 .resumes
                 .iter()
                 .map(|r| {
-                    CandidateResumeSummaryDto::from_resume(
-                        r,
-                        include_resume_text,
-                        max_resume_chars,
-                    )
+                    CandidateResumeSummaryDto::from_resume(r, include_resume_text, max_resume_chars)
                 })
                 .collect(),
         }
@@ -1512,7 +1510,9 @@ define_delete_response!(DeleteCalendarEventResponse, deleted_event_id);
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestResumesRequest {
-    #[schemars(description = "Absolute local file paths (.pdf, .docx, .doc, .rtf, .zip) to ingest.")]
+    #[schemars(
+        description = "Absolute local file paths (.pdf, .docx, .doc, .rtf, .zip) to ingest."
+    )]
     pub paths: Vec<String>,
     #[schemars(
         description = "Include truncated raw_text (up to 4000 chars) on returned resume summaries (default false)."
@@ -2443,7 +2443,9 @@ pub struct DeleteSkillAliasResponse {
 pub struct NormalizeSkillsRequest {
     #[schemars(description = "List of surface skill strings to normalize.")]
     pub skills: Option<Vec<String>>,
-    #[schemars(description = "Free-form text (e.g. JD or CV excerpt) to extract canonical skills from.")]
+    #[schemars(
+        description = "Free-form text (e.g. JD or CV excerpt) to extract canonical skills from."
+    )]
     pub text: Option<String>,
 }
 
@@ -2505,9 +2507,13 @@ pub struct GetCalendarEventResponse {
 #[serde(deny_unknown_fields)]
 pub struct CreateCalendarEventRequest {
     pub title: String,
-    #[schemars(description = "Optional event start timestamp in RFC 3339 format. Omit or pass null to create an unscheduled event.")]
+    #[schemars(
+        description = "Optional event start timestamp in RFC 3339 format. Omit or pass null to create an unscheduled event."
+    )]
     pub starts_at: Option<String>,
-    #[schemars(description = "Optional event end timestamp in RFC 3339 format (must be >= starts_at).")]
+    #[schemars(
+        description = "Optional event end timestamp in RFC 3339 format (must be >= starts_at)."
+    )]
     pub ends_at: Option<String>,
     pub event_type: Option<CalendarEventTypeDto>,
     pub status: Option<CalendarEventStatusDto>,
@@ -2637,10 +2643,9 @@ mod tests {
 
     #[test]
     fn test_double_option_and_non_null_patch_deserialization() {
-        let req: UpdateClientRequest = serde_json::from_str(
-            r#"{"client_id": "1", "website": null, "fee_percentage": 15.0}"#,
-        )
-        .expect("deserialize update_client");
+        let req: UpdateClientRequest =
+            serde_json::from_str(r#"{"client_id": "1", "website": null, "fee_percentage": 15.0}"#)
+                .expect("deserialize update_client");
         assert_eq!(req.client_id, "1");
         assert_eq!(req.name, None);
         assert_eq!(req.website, Some(None));
@@ -2660,10 +2665,9 @@ mod tests {
             serde_json::from_str(r#"{"candidate_id": "3", "first_name": null}"#);
         assert!(cand_bad.is_err());
 
-        let event_req: UpdateCalendarEventRequest = serde_json::from_str(
-            r#"{"event_id": "4", "ends_at": null, "location": "Zoom"}"#,
-        )
-        .expect("deserialize update_calendar_event");
+        let event_req: UpdateCalendarEventRequest =
+            serde_json::from_str(r#"{"event_id": "4", "ends_at": null, "location": "Zoom"}"#)
+                .expect("deserialize update_calendar_event");
         assert_eq!(event_req.ends_at, Some(None));
         assert_eq!(event_req.location, Some(Some("Zoom".to_string())));
 

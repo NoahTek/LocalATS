@@ -55,9 +55,9 @@ impl ServerHandler for LocalAtsMcpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpProtocolError> {
-        Ok(ListToolsResult::with_all_items(tools::list_tools_for_state(
-            &self.state,
-        )))
+        Ok(ListToolsResult::with_all_items(
+            tools::list_tools_for_state(&self.state),
+        ))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {

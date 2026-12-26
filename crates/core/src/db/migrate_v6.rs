@@ -181,7 +181,12 @@ const SYNCED_TABLE_TIMESTAMPS: &[SyncedTableTimestamps] = &[
     SyncedTableTimestamps {
         table: "candidate_resumes",
         pk_cols: &["id"],
-        ts_cols: &["uploaded_at", "updated_at", "deleted_at", "remote_verified_at"],
+        ts_cols: &[
+            "uploaded_at",
+            "updated_at",
+            "deleted_at",
+            "remote_verified_at",
+        ],
     },
     SyncedTableTimestamps {
         table: "candidate_notes",
@@ -201,7 +206,12 @@ const SYNCED_TABLE_TIMESTAMPS: &[SyncedTableTimestamps] = &[
     SyncedTableTimestamps {
         table: "job_attachments",
         pk_cols: &["id"],
-        ts_cols: &["uploaded_at", "updated_at", "deleted_at", "remote_verified_at"],
+        ts_cols: &[
+            "uploaded_at",
+            "updated_at",
+            "deleted_at",
+            "remote_verified_at",
+        ],
     },
     SyncedTableTimestamps {
         table: "skill_aliases",
@@ -267,7 +277,8 @@ fn rebuild_table_without_inline_unique(
     tx.execute_batch(create_new_sql)
         .with_context(|| format!("Failed to create {tmp_table} during v6 migration"))?;
 
-    let copy_sql = format!("INSERT INTO {tmp_table} ({copy_col_list}) SELECT {copy_col_list} FROM {table}");
+    let copy_sql =
+        format!("INSERT INTO {tmp_table} ({copy_col_list}) SELECT {copy_col_list} FROM {table}");
     tx.execute(&copy_sql, [])
         .with_context(|| format!("Failed to copy rows from {table} into {tmp_table}"))?;
 

@@ -3,18 +3,15 @@ use std::fmt::Write as _;
 
 use chrono::{Duration, Utc};
 use localats_core::models::{
-    CalendarEventFilter, CalendarEventItem, CandidateBoardCard, CandidateNote,
-    CandidatePoolEntry, CandidateProfile, Client, EventNote, Job, JobNote, JobStatus,
-    PipelineStage, StageType,
+    CalendarEventFilter, CalendarEventItem, CandidateBoardCard, CandidateNote, CandidatePoolEntry,
+    CandidateProfile, Client, EventNote, Job, JobNote, JobStatus, PipelineStage, StageType,
 };
 use localats_core::services::ats::{self, CandidateDetails};
+use rmcp::model::{GetPromptResult, JsonObject, Prompt, PromptArgument, PromptMessage, Role};
 use rmcp::ErrorData as McpProtocolError;
-use rmcp::model::{
-    GetPromptResult, JsonObject, Prompt, PromptArgument, PromptMessage, Role,
-};
 use serde_json::Value;
 
-use crate::dto::{DEFAULT_GET_RESUME_TEXT_CHARS, truncate_chars};
+use crate::dto::{truncate_chars, DEFAULT_GET_RESUME_TEXT_CHARS};
 use crate::error::McpAppError;
 use crate::state::McpState;
 
@@ -127,9 +124,7 @@ fn parse_i64_value(val: &Value, key: &str) -> Result<i64, McpAppError> {
             McpAppError::validation(format!("Argument '{key}' must be an integer."))
         }),
         Value::String(s) => s.trim().parse::<i64>().map_err(|_| {
-            McpAppError::validation(format!(
-                "Argument '{key}' must be an integer (got '{s}')."
-            ))
+            McpAppError::validation(format!("Argument '{key}' must be an integer (got '{s}')."))
         }),
         _ => Err(McpAppError::validation(format!(
             "Argument '{key}' must be an integer or numeric string."
@@ -287,7 +282,10 @@ fn format_job_section(out: &mut String, job: &Job, client: Option<&Client>, note
         let trimmed = desc.trim();
         if !trimmed.is_empty() {
             let fence = markdown_fence_for(trimmed);
-            let _ = writeln!(out, "\n### Job Description\n{fence}text\n{trimmed}\n{fence}");
+            let _ = writeln!(
+                out,
+                "\n### Job Description\n{fence}text\n{trimmed}\n{fence}"
+            );
         }
     }
     if !notes.is_empty() {
@@ -317,7 +315,9 @@ pub async fn get_prompt(
         "interview_prep_brief" => prompt_interview_prep(state, &args).await,
         "pipeline_status_digest" => prompt_pipeline_digest(state, &args).await,
         "client_shortlist_summary" => prompt_client_shortlist(state, &args).await,
-        _ => Err(McpAppError::validation(format!("Unknown prompt: '{name}'."))),
+        _ => Err(McpAppError::validation(format!(
+            "Unknown prompt: '{name}'."
+        ))),
     };
     result.map_err(Into::into)
 }
@@ -341,7 +341,8 @@ async fn prompt_screen_candidates(
 ) -> Result<GetPromptResult, McpAppError> {
     let job_id = arg_required_id(args, "job_id")?;
     let search_query = arg_optional_string(args, "search_query")?;
-    let limit = arg_optional_usize_bounded(args, "limit", DEFAULT_SEARCH_LIMIT, 1, MAX_SEARCH_LIMIT)?;
+    let limit =
+        arg_optional_usize_bounded(args, "limit", DEFAULT_SEARCH_LIMIT, 1, MAX_SEARCH_LIMIT)?;
     let search_query_for_db = search_query.clone();
 
     let ctx = state
@@ -358,14 +359,8 @@ async fn prompt_screen_candidates(
                     .map(|c| c.candidate_profile_id.clone())
                     .collect();
                 let fetch_limit = limit.saturating_add(submitted_ids.len());
-                let (entries, _) = ats::query_talent_pool_paged(
-                    &db,
-                    query,
-                    None,
-                    Some("active"),
-                    fetch_limit,
-                    0,
-                )?;
+                let (entries, _) =
+                    ats::query_talent_pool_paged(&db, query, None, Some("active"), fetch_limit, 0)?;
                 entries
                     .into_iter()
                     .filter(|e| !submitted_ids.contains(&e.profile.id))
@@ -395,7 +390,10 @@ async fn prompt_screen_candidates(
 
     let mut cards_by_stage: HashMap<String, Vec<&CandidateBoardCard>> = HashMap::new();
     for card in &ctx.cards {
-        cards_by_stage.entry(card.stage_id.clone()).or_default().push(card);
+        cards_by_stage
+            .entry(card.stage_id.clone())
+            .or_default()
+            .push(card);
     }
 
     let _ = writeln!(
@@ -405,7 +403,10 @@ async fn prompt_screen_candidates(
         ctx.stages.len()
     );
     for stage in &ctx.stages {
-        let stage_cards = cards_by_stage.get(&stage.id).map(Vec::as_slice).unwrap_or(&[]);
+        let stage_cards = cards_by_stage
+            .get(&stage.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let _ = writeln!(
             text,
             "\n### Stage: {} (type: {}, ID: {}, count: {})",
@@ -481,11 +482,14 @@ async fn prompt_screen_candidates(
         "\n## Instructions\nProvide:\n1. A structured fit scorecard for each pipeline candidate and talent-pool match against the job requirements.\n2. Specific strengths, gaps/risks, and questions to verify.\n3. Recommended rating (1-5) and concrete next actions (stage moves for existing applications or new submissions for bench matches)."
     );
 
-    Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
-        .with_description(format!(
-            "Screening brief for job '{}' (ID: {}).",
-            ctx.job.title, ctx.job.id
-        )))
+    Ok(
+        GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description(
+            format!(
+                "Screening brief for job '{}' (ID: {}).",
+                ctx.job.title, ctx.job.id
+            ),
+        ),
+    )
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -509,10 +513,9 @@ async fn prompt_interview_prep(
 
     let ctx = state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, &candidate_id)?
-                .ok_or_else(|| {
-                    McpAppError::not_found(format!("Candidate {candidate_id} not found"))
-                })?;
+            let details = ats::get_candidate_details(&db, &candidate_id)?.ok_or_else(|| {
+                McpAppError::not_found(format!("Candidate {candidate_id} not found"))
+            })?;
 
             let latest_resume = match ats::get_latest_resume_for_candidate(&db, &candidate_id) {
                 Ok(resume) => {
@@ -680,7 +683,10 @@ async fn prompt_interview_prep(
         );
         let _ = writeln!(text, "{fence}text\n{excerpt}\n{fence}");
     } else {
-        let _ = writeln!(text, "\n## Latest Resume\nNo extracted resume text available.");
+        let _ = writeln!(
+            text,
+            "\n## Latest Resume\nNo extracted resume text available."
+        );
     }
 
     if let Some((job, notes)) = &ctx.target_job {
@@ -719,12 +725,11 @@ async fn prompt_interview_prep(
         "\n## Instructions\nProduce an actionable interviewer prep brief covering:\n1. Candidate snapshot & career trajectory highlights.\n2. Alignment and potential gaps relative to the target job.\n3. Targeted technical and behavioral verification questions.\n4. Areas to probe (including any timeline, scope, or compensation/logistics items) and interview logistics."
     );
 
-    Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
-        .with_description(format!(
-            "Interview prep brief for {} (ID: {}).",
-            p.full_name(),
-            p.id
-        )))
+    Ok(
+        GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description(
+            format!("Interview prep brief for {} (ID: {}).", p.full_name(), p.id),
+        ),
+    )
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -817,7 +822,10 @@ async fn prompt_pipeline_digest(
         if let Some(board) = ctx.boards.get(&job.id) {
             let mut by_stage: HashMap<String, Vec<&CandidateBoardCard>> = HashMap::new();
             for card in &board.cards {
-                by_stage.entry(card.stage_id.clone()).or_default().push(card);
+                by_stage
+                    .entry(card.stage_id.clone())
+                    .or_default()
+                    .push(card);
             }
             let _ = writeln!(text, "- **Total Active Cards:** {}", board.cards.len());
             for stage in &board.stages {
@@ -886,12 +894,15 @@ async fn prompt_pipeline_digest(
         "\n## Instructions\nGenerate an executive recruiting digest highlighting:\n1. Stage bottlenecks and pipeline conversion health.\n2. Stale/aging candidates needing immediate follow-up.\n3. Open requisitions summary.\n4. Upcoming interviews and deadlines requiring preparation."
     );
 
-    Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
-        .with_description(format!(
-            "Pipeline status digest ({} jobs, {}-day lookahead).",
-            ctx.jobs.len(),
-            ctx.days_lookahead
-        )))
+    Ok(
+        GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description(
+            format!(
+                "Pipeline status digest ({} jobs, {}-day lookahead).",
+                ctx.jobs.len(),
+                ctx.days_lookahead
+            ),
+        ),
+    )
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -940,8 +951,11 @@ async fn prompt_client_shortlist(
             let client = ats::get_client(&db, &job.client_id)?;
             let board = ats::get_job_board(&db, &job_id)?;
 
-            let stage_map: HashMap<String, PipelineStage> =
-                board.stages.into_iter().map(|s| (s.id.clone(), s)).collect();
+            let stage_map: HashMap<String, PipelineStage> = board
+                .stages
+                .into_iter()
+                .map(|s| (s.id.clone(), s))
+                .collect();
 
             let mut candidates = Vec::new();
             for card in board.cards {
@@ -1054,10 +1068,13 @@ async fn prompt_client_shortlist(
         "\n## Instructions\nWrite a polished, client-ready shortlist brief comparing the top candidates, highlighting key strengths, location/compensation alignment, and recommended next scheduling steps."
     );
 
-    Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
-        .with_description(format!(
-            "Client shortlist summary for '{}' ({} candidates).",
-            ctx.job.title,
-            ctx.candidates.len()
-        )))
+    Ok(
+        GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description(
+            format!(
+                "Client shortlist summary for '{}' ({} candidates).",
+                ctx.job.title,
+                ctx.candidates.len()
+            ),
+        ),
+    )
 }

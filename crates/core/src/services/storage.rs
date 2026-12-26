@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -276,7 +276,144 @@ fn infer_mime_type(file_name: &str) -> Option<String> {
         .map(|e| mime_type_for_extension(e).to_string())
 }
 
+fn map_resume_storage_item(row: &Row<'_>) -> rusqlite::Result<StorageItem> {
+    let id: String = row.get(0)?;
+    let file_name: String = row.get(1)?;
+    let file_size: i64 = row.get(2)?;
+    let sha256: Option<String> = row.get(3)?;
+    let has_local: bool = row.get::<_, i64>(4)? != 0;
+    let has_remote: bool = row.get::<_, i64>(5)? != 0;
+    let pending_upload: bool = row.get::<_, i64>(6)? != 0;
+    let remote_verified_at: Option<String> = row.get(7)?;
+    let parent_id: String = row.get(8)?;
+    let raw_label: String = row.get(9)?;
+    let uploaded_at: String = row.get(10)?;
+
+    let parent_label = if raw_label.is_empty() {
+        parent_id.clone()
+    } else {
+        raw_label
+    };
+    let location = StorageLocation::resolve(has_local, has_remote, pending_upload);
+    let mime_type = infer_mime_type(&file_name);
+
+    Ok(StorageItem {
+        id,
+        kind: FileKind::Resume,
+        file_name,
+        file_size: file_size.max(0),
+        mime_type,
+        sha256,
+        has_local,
+        has_remote,
+        pending_upload,
+        remote_verified_at,
+        location,
+        parent_id,
+        parent_label,
+        uploaded_at,
+    })
+}
+
+fn map_job_attachment_storage_item(row: &Row<'_>) -> rusqlite::Result<StorageItem> {
+    let id: String = row.get(0)?;
+    let file_name: String = row.get(1)?;
+    let file_size: i64 = row.get(2)?;
+    let mime_type: Option<String> = row.get(3)?;
+    let sha256: Option<String> = row.get(4)?;
+    let has_local: bool = row.get::<_, i64>(5)? != 0;
+    let has_remote: bool = row.get::<_, i64>(6)? != 0;
+    let pending_upload: bool = row.get::<_, i64>(7)? != 0;
+    let remote_verified_at: Option<String> = row.get(8)?;
+    let parent_id: String = row.get(9)?;
+    let raw_label: String = row.get(10)?;
+    let uploaded_at: String = row.get(11)?;
+
+    let parent_label = if raw_label.is_empty() {
+        parent_id.clone()
+    } else {
+        raw_label
+    };
+    let location = StorageLocation::resolve(has_local, has_remote, pending_upload);
+    let resolved_mime_type = mime_type.or_else(|| infer_mime_type(&file_name));
+
+    Ok(StorageItem {
+        id,
+        kind: FileKind::JobAttachment,
+        file_name,
+        file_size: file_size.max(0),
+        mime_type: resolved_mime_type,
+        sha256,
+        has_local,
+        has_remote,
+        pending_upload,
+        remote_verified_at,
+        location,
+        parent_id,
+        parent_label,
+        uploaded_at,
+    })
+}
+
+const RESUME_STORAGE_SELECT: &str = r#"
+    SELECT
+        cr.id,
+        cr.file_name,
+        COALESCE(cr.file_size, 0),
+        cr.sha256,
+        cr.has_local,
+        cr.has_remote,
+        cr.pending_upload,
+        cr.remote_verified_at,
+        cr.candidate_profile_id,
+        TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, '')),
+        cr.uploaded_at
+    FROM candidate_resumes cr
+    LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id AND cp.deleted_at IS NULL
+"#;
+
+const JOB_ATTACHMENT_STORAGE_SELECT: &str = r#"
+    SELECT
+        ja.id,
+        ja.file_name,
+        COALESCE(ja.file_size, 0),
+        ja.mime_type,
+        ja.sha256,
+        ja.has_local,
+        ja.has_remote,
+        ja.pending_upload,
+        ja.remote_verified_at,
+        ja.job_id,
+        COALESCE(j.title, ''),
+        ja.uploaded_at
+    FROM job_attachments ja
+    LEFT JOIN jobs j ON ja.job_id = j.id AND j.deleted_at IS NULL
+"#;
+
 impl Database {
+    /// Look up a single active storage item by primary key.
+    pub fn get_storage_item(&self, kind: FileKind, id: &str) -> Result<Option<StorageItem>> {
+        let conn = self.read_conn();
+        match kind {
+            FileKind::Resume => {
+                let sql = format!(
+                    "{RESUME_STORAGE_SELECT} WHERE cr.id = ?1 AND cr.deleted_at IS NULL"
+                );
+                Ok(conn
+                    .query_row(&sql, params![id], map_resume_storage_item)
+                    .optional()?)
+            }
+            FileKind::JobAttachment => {
+                let sql = format!(
+                    "{JOB_ATTACHMENT_STORAGE_SELECT} WHERE ja.id = ?1 AND ja.deleted_at IS NULL"
+                );
+                Ok(conn
+                    .query_row(&sql, params![id], map_job_attachment_storage_item)
+                    .optional()?)
+            }
+        }
+    }
+
     /// List active resumes and job attachments with unified storage metadata.
     ///
     /// Results are ordered newest-first by `uploaded_at DESC, id DESC`.
@@ -289,64 +426,11 @@ impl Database {
         let mut items = Vec::new();
 
         if matches!(kind_filter, None | Some(FileKind::Resume)) {
-            let mut stmt = conn.prepare(
-                r#"
-                SELECT
-                    cr.id,
-                    cr.file_name,
-                    COALESCE(cr.file_size, 0),
-                    cr.sha256,
-                    cr.has_local,
-                    cr.has_remote,
-                    cr.pending_upload,
-                    cr.remote_verified_at,
-                    cr.candidate_profile_id,
-                    TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, '')),
-                    cr.uploaded_at
-                FROM candidate_resumes cr
-                LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id
-                WHERE cr.deleted_at IS NULL
-                ORDER BY cr.uploaded_at DESC, cr.id DESC
-                "#,
-            )?;
-            let rows = stmt.query_map([], |row| {
-                let id: String = row.get(0)?;
-                let file_name: String = row.get(1)?;
-                let file_size: i64 = row.get(2)?;
-                let sha256: Option<String> = row.get(3)?;
-                let has_local: bool = row.get::<_, i64>(4)? != 0;
-                let has_remote: bool = row.get::<_, i64>(5)? != 0;
-                let pending_upload: bool = row.get::<_, i64>(6)? != 0;
-                let remote_verified_at: Option<String> = row.get(7)?;
-                let parent_id: String = row.get(8)?;
-                let raw_label: String = row.get(9)?;
-                let uploaded_at: String = row.get(10)?;
-
-                let parent_label = if raw_label.is_empty() {
-                    parent_id.clone()
-                } else {
-                    raw_label
-                };
-                let location = StorageLocation::resolve(has_local, has_remote, pending_upload);
-                let mime_type = infer_mime_type(&file_name);
-
-                Ok(StorageItem {
-                    id,
-                    kind: FileKind::Resume,
-                    file_name,
-                    file_size: file_size.max(0),
-                    mime_type,
-                    sha256,
-                    has_local,
-                    has_remote,
-                    pending_upload,
-                    remote_verified_at,
-                    location,
-                    parent_id,
-                    parent_label,
-                    uploaded_at,
-                })
-            })?;
+            let sql = format!(
+                "{RESUME_STORAGE_SELECT} WHERE cr.deleted_at IS NULL ORDER BY cr.uploaded_at DESC, cr.id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], map_resume_storage_item)?;
             for row in rows {
                 let item = row?;
                 if location_filter.map_or(true, |loc| item.location == loc) {
@@ -356,66 +440,11 @@ impl Database {
         }
 
         if matches!(kind_filter, None | Some(FileKind::JobAttachment)) {
-            let mut stmt = conn.prepare(
-                r#"
-                SELECT
-                    ja.id,
-                    ja.file_name,
-                    COALESCE(ja.file_size, 0),
-                    ja.mime_type,
-                    ja.sha256,
-                    ja.has_local,
-                    ja.has_remote,
-                    ja.pending_upload,
-                    ja.remote_verified_at,
-                    ja.job_id,
-                    COALESCE(j.title, ''),
-                    ja.uploaded_at
-                FROM job_attachments ja
-                LEFT JOIN jobs j ON ja.job_id = j.id
-                WHERE ja.deleted_at IS NULL
-                ORDER BY ja.uploaded_at DESC, ja.id DESC
-                "#,
-            )?;
-            let rows = stmt.query_map([], |row| {
-                let id: String = row.get(0)?;
-                let file_name: String = row.get(1)?;
-                let file_size: i64 = row.get(2)?;
-                let mime_type: Option<String> = row.get(3)?;
-                let sha256: Option<String> = row.get(4)?;
-                let has_local: bool = row.get::<_, i64>(5)? != 0;
-                let has_remote: bool = row.get::<_, i64>(6)? != 0;
-                let pending_upload: bool = row.get::<_, i64>(7)? != 0;
-                let remote_verified_at: Option<String> = row.get(8)?;
-                let parent_id: String = row.get(9)?;
-                let raw_label: String = row.get(10)?;
-                let uploaded_at: String = row.get(11)?;
-
-                let parent_label = if raw_label.is_empty() {
-                    parent_id.clone()
-                } else {
-                    raw_label
-                };
-                let location = StorageLocation::resolve(has_local, has_remote, pending_upload);
-                let resolved_mime_type = mime_type.or_else(|| infer_mime_type(&file_name));
-
-                Ok(StorageItem {
-                    id,
-                    kind: FileKind::JobAttachment,
-                    file_name,
-                    file_size: file_size.max(0),
-                    mime_type: resolved_mime_type,
-                    sha256,
-                    has_local,
-                    has_remote,
-                    pending_upload,
-                    remote_verified_at,
-                    location,
-                    parent_id,
-                    parent_label,
-                    uploaded_at,
-                })
-            })?;
+            let sql = format!(
+                "{JOB_ATTACHMENT_STORAGE_SELECT} WHERE ja.deleted_at IS NULL ORDER BY ja.uploaded_at DESC, ja.id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], map_job_attachment_storage_item)?;
             for row in rows {
                 let item = row?;
                 if location_filter.map_or(true, |loc| item.location == loc) {
@@ -512,12 +541,13 @@ impl Database {
     /// Mark a file as queued for upload to the remote server.
     pub fn mark_file_pending_upload(&self, kind: FileKind, id: &str, sha256: &str) -> Result<()> {
         let sha = normalize_sha256(sha256)?;
+        let now = now_sync_timestamp();
         let sql = format!(
-            "UPDATE {} SET sha256 = ?1, pending_upload = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2 AND deleted_at IS NULL",
+            "UPDATE {} SET sha256 = ?1, pending_upload = 1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
             kind.table_name()
         );
         let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![sha, id])?;
+        let affected = conn.execute(&sql, params![sha, now, id])?;
         if affected == 0 {
             anyhow::bail!("{} '{}' not found", kind, id);
         }
@@ -534,8 +564,9 @@ impl Database {
             "SELECT has_remote, sha256, remote_verified_at FROM {} WHERE id = ?1 AND deleted_at IS NULL",
             table
         );
+        let now = now_sync_timestamp();
         let update_sql = format!(
-            "UPDATE {} SET has_local = 0, pending_upload = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND deleted_at IS NULL",
+            "UPDATE {} SET has_local = 0, pending_upload = 0, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
             table
         );
 
@@ -567,7 +598,7 @@ impl Database {
             );
         }
 
-        tx.execute(&update_sql, params![id])?;
+        tx.execute(&update_sql, params![now, id])?;
         tx.commit()?;
         Ok(())
     }
@@ -633,12 +664,13 @@ impl Database {
         sha256: &str,
     ) -> Result<()> {
         let sha = normalize_sha256(sha256)?;
+        let now = now_sync_timestamp();
         let sql = format!(
-            "UPDATE {} SET file_path = ?1, file_size = ?2, sha256 = ?3, has_local = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?4 AND deleted_at IS NULL",
+            "UPDATE {} SET file_path = ?1, file_size = ?2, sha256 = ?3, has_local = 1, updated_at = ?4 WHERE id = ?5 AND deleted_at IS NULL",
             kind.table_name()
         );
         let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![file_path, file_size.max(0), sha, id])?;
+        let affected = conn.execute(&sql, params![file_path, file_size.max(0), sha, now, id])?;
         if affected == 0 {
             anyhow::bail!("{} '{}' not found", kind, id);
         }
@@ -688,7 +720,7 @@ impl Database {
                     cr.candidate_profile_id,
                     TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, ''))
                 FROM candidate_resumes cr
-                LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id
+                LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id AND cp.deleted_at IS NULL
                 WHERE cr.deleted_at IS NULL AND cr.{flag_col} = 1
                 ORDER BY cr.uploaded_at DESC, cr.id DESC
                 "#
@@ -728,7 +760,7 @@ impl Database {
                     ja.job_id,
                     COALESCE(j.title, '')
                 FROM job_attachments ja
-                LEFT JOIN jobs j ON ja.job_id = j.id
+                LEFT JOIN jobs j ON ja.job_id = j.id AND j.deleted_at IS NULL
                 WHERE ja.deleted_at IS NULL AND ja.{flag_col} = 1
                 ORDER BY ja.uploaded_at DESC, ja.id DESC
                 "#
@@ -865,17 +897,17 @@ impl Database {
                 if file_name.starts_with('.') {
                     continue;
                 }
-                let file_type = entry.file_type()?;
-                if !file_type.is_file() {
-                    continue;
-                }
                 let path = entry.path();
+                let meta = match fs::metadata(&path) {
+                    Ok(m) if m.is_file() => m,
+                    _ => continue,
+                };
                 let is_known = known_paths.contains(&path)
                     || fs::canonicalize(&path)
                         .map(|c| known_paths.contains(&c))
                         .unwrap_or(false);
                 if !is_known {
-                    let file_size = entry.metadata()?.len() as i64;
+                    let file_size = meta.len() as i64;
                     orphaned_files.push(OrphanedFileEntry {
                         kind,
                         file_name,
@@ -1383,5 +1415,188 @@ mod tests {
             .map(|o| o.file_name.as_str())
             .collect();
         assert_eq!(orphan_names, vec!["orphan_jd.pdf", "orphan_cv.pdf"]);
+    }
+
+    #[test]
+    fn get_storage_item_and_soft_deleted_parent_fallback() {
+        let db = Database::open_in_memory().unwrap();
+        let (candidate_id, job_id, resume_id, attachment_id) = seed_fixture(&db);
+
+        let resume = db
+            .get_storage_item(FileKind::Resume, &resume_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resume.parent_label, "Ada Lovelace");
+
+        let attachment = db
+            .get_storage_item(FileKind::JobAttachment, &attachment_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(attachment.parent_label, "Rust Engineer");
+
+        assert!(db
+            .get_storage_item(FileKind::Resume, "nonexistent")
+            .unwrap()
+            .is_none());
+
+        // Soft-delete parents -> parent_label falls back to parent_id in get/list/audit.
+        {
+            let conn = db.write_conn();
+            conn.execute(
+                "UPDATE candidate_profiles SET deleted_at = '2026-12-26T00:00:00Z' WHERE id = ?1",
+                params![&candidate_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE jobs SET deleted_at = '2026-12-26T00:00:00Z' WHERE id = ?1",
+                params![&job_id],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            db.get_storage_item(FileKind::Resume, &resume_id)
+                .unwrap()
+                .unwrap()
+                .parent_label,
+            candidate_id
+        );
+        assert_eq!(
+            db.get_storage_item(FileKind::JobAttachment, &attachment_id)
+                .unwrap()
+                .unwrap()
+                .parent_label,
+            job_id
+        );
+
+        let list = db.list_storage_items(None, None).unwrap();
+        assert_eq!(
+            list.iter().find(|i| i.id == resume_id).unwrap().parent_label,
+            candidate_id
+        );
+        assert_eq!(
+            list.iter()
+                .find(|i| i.id == attachment_id)
+                .unwrap()
+                .parent_label,
+            job_id
+        );
+
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+        let report = db
+            .audit_storage(StorageAuditScope::Local, resume_dir.path(), att_dir.path())
+            .unwrap();
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .find(|e| e.id == resume_id)
+                .unwrap()
+                .parent_label,
+            candidate_id
+        );
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .find(|e| e.id == attachment_id)
+                .unwrap()
+                .parent_label,
+            job_id
+        );
+
+        // Soft-deleted file itself returns None.
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET deleted_at = '2026-12-26T00:00:00Z' WHERE id = ?1",
+                params![&resume_id],
+            )
+            .unwrap();
+        assert!(db
+            .get_storage_item(FileKind::Resume, &resume_id)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn device_local_mutations_use_rfc3339_timestamp() {
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, resume_id, _) = seed_fixture(&db);
+        let hash = compute_bytes_sha256(b"resume");
+
+        let read_updated_at = |db: &Database, id: &str| -> String {
+            db.read_conn()
+                .query_row(
+                    "SELECT updated_at FROM candidate_resumes WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+
+        let assert_rfc3339 = |ts: &str| {
+            assert!(
+                ts.contains('T') && ts.ends_with('Z'),
+                "expected now_sync_timestamp() RFC3339 format, got '{ts}'"
+            );
+        };
+
+        db.mark_file_pending_upload(FileKind::Resume, &resume_id, &hash)
+            .unwrap();
+        assert_rfc3339(&read_updated_at(&db, &resume_id));
+
+        db.mark_file_uploaded(FileKind::Resume, &resume_id, &hash, "2026-12-26T00:00:00Z")
+            .unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET updated_at = '2020-01-01 00:00:00' WHERE id = ?1",
+                params![&resume_id],
+            )
+            .unwrap();
+        db.mark_file_local_removed(FileKind::Resume, &resume_id)
+            .unwrap();
+        assert_rfc3339(&read_updated_at(&db, &resume_id));
+
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET updated_at = '2020-01-01 00:00:00' WHERE id = ?1",
+                params![&resume_id],
+            )
+            .unwrap();
+        db.mark_file_local_present(FileKind::Resume, &resume_id, "/tmp/ada_cv.pdf", 1024, &hash)
+            .unwrap();
+        assert_rfc3339(&read_updated_at(&db, &resume_id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_storage_orphan_scan_handles_symlinks_consistently() {
+        use std::os::unix::fs::symlink;
+
+        let db = Database::open_in_memory().unwrap();
+        let external_dir = tempfile::tempdir().unwrap();
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+
+        let target_file = external_dir.path().join("linked.pdf");
+        fs::write(&target_file, b"symlinked bytes").unwrap();
+        let target_sub = external_dir.path().join("sub");
+        fs::create_dir(&target_sub).unwrap();
+
+        symlink(&target_file, resume_dir.path().join("orphan_link.pdf")).unwrap();
+        symlink(&target_sub, resume_dir.path().join("dir_link")).unwrap();
+        symlink(
+            external_dir.path().join("missing.pdf"),
+            resume_dir.path().join("broken_link.pdf"),
+        )
+        .unwrap();
+
+        let report = db
+            .audit_storage(StorageAuditScope::Local, resume_dir.path(), att_dir.path())
+            .unwrap();
+
+        assert_eq!(report.orphaned_count, 1);
+        assert_eq!(report.orphaned_files[0].file_name, "orphan_link.pdf");
+        assert_eq!(report.orphaned_files[0].file_size, 15);
     }
 }

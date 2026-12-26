@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use uuid::Uuid;
 
 use crate::db::Database;
+use crate::services::storage::{compute_file_sha256, FileKind};
 
 use super::super::extract::run_ocr_fallback_with_audit;
 use super::super::{
@@ -135,6 +136,10 @@ pub fn reparse_candidate_resume(
                 }
             };
             let file_size = std::fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
+            let new_sha256 = compute_file_sha256(&docx_target).map_err(|err| {
+                let _ = std::fs::remove_file(&docx_target);
+                err
+            })?;
             let docx_path_str = docx_target
                 .to_str()
                 .ok_or_else(|| {
@@ -156,6 +161,8 @@ pub fn reparse_candidate_resume(
             if path != docx_target {
                 old_file_to_delete = Some(target_resume.file_path.clone());
             }
+            db.force_mark_file_remote_removed(FileKind::Resume, resume_id)?;
+            db.mark_file_pending_upload(FileKind::Resume, resume_id, &new_sha256)?;
             (text, docx_name)
         } else {
             let (raw_text, parse_method, _) = extract_for_reparse(path, engine)?;

@@ -131,6 +131,17 @@
     return `${item.kind}:${item.id}`;
   }
 
+  function parseUtcTimestamp(raw: string): number {
+    const trimmed = raw.trim();
+    if (!trimmed) return 0;
+    const normalized =
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(trimmed) &&
+      !/(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
+        ? `${trimmed.replace(" ", "T")}Z`
+        : trimmed;
+    return Date.parse(normalized) || 0;
+  }
+
   function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
     if (bytes < 1024) return `${bytes} B`;
@@ -181,8 +192,8 @@
         const diff = LOCATION_ORDER[a.location] - LOCATION_ORDER[b.location];
         return (diff !== 0 ? diff : a.file_name.localeCompare(b.file_name)) * dir;
       }
-      const ta = Date.parse(a.uploaded_at) || 0;
-      const tb = Date.parse(b.uploaded_at) || 0;
+      const ta = parseUtcTimestamp(a.uploaded_at);
+      const tb = parseUtcTimestamp(b.uploaded_at);
       return (ta - tb) * dir;
     });
   });
@@ -443,9 +454,10 @@
       <button
         type="button"
         onclick={() => setLocationFromCard("local")}
+        aria-pressed={locationFilter === "local"}
         class={`flex cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition ${
           locationFilter === "local"
-            ? "border-blue bg-blue/10"
+            ? "border-blue bg-blue/10 ring-2 ring-blue/40"
             : "border-surface-0 bg-mantle hover:border-surface-1"
         }`}
       >
@@ -469,9 +481,10 @@
       <button
         type="button"
         onclick={() => setLocationFromCard("server")}
+        aria-pressed={locationFilter === "server"}
         class={`flex cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition ${
           locationFilter === "server"
-            ? "border-mauve bg-mauve/10"
+            ? "border-mauve bg-mauve/10 ring-2 ring-mauve/40"
             : "border-surface-0 bg-mantle hover:border-surface-1"
         }`}
       >
@@ -511,6 +524,22 @@
             </button>
           {/each}
         </div>
+
+        {#if locationFilter === "local" || locationFilter === "server"}
+          <button
+            type="button"
+            onclick={() => (locationFilter = "all")}
+            aria-label={`Clear ${locationFilter === "local" ? "Local only" : "Server only"} filter`}
+            class={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition ${
+              locationFilter === "local"
+                ? "border-blue/40 bg-blue/10 text-blue hover:bg-blue/20"
+                : "border-mauve/40 bg-mauve/10 text-mauve hover:bg-mauve/20"
+            }`}
+          >
+            <span>{locationFilter === "local" ? "Local only" : "Server only"}</span>
+            <X class="size-3" />
+          </button>
+        {/if}
 
         <Select
           ariaLabel="Filter by file type"

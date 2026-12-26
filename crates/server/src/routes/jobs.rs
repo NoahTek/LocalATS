@@ -237,27 +237,23 @@ pub(crate) async fn upload_job_attachments(
             .map_err(map_db_err)?;
         let verified_at = now_sync_timestamp();
         for att in &out {
-            match compute_file_sha256(Path::new(&att.file_path)) {
-                Ok(sha) => {
-                    if let Err(e) = db.mark_file_server_stored(
-                        FileKind::JobAttachment,
-                        &att.id,
-                        &sha,
-                        &verified_at,
-                    ) {
-                        eprintln!(
-                            "[localats-server] Failed to mark job attachment {} as server-stored: {e}",
-                            att.id
-                        );
-                    }
-                }
-                Err(e) => {
-                    eprintln!(
-                        "[localats-server] Failed to hash job attachment {} at {}: {e}",
-                        att.id, att.file_path
+            let sha = compute_file_sha256(Path::new(&att.file_path)).map_err(|e| {
+                let msg = format!(
+                    "Failed to hash job attachment {} at {}: {e}",
+                    att.id, att.file_path
+                );
+                eprintln!("[localats-server] {msg}");
+                ApiError::internal(msg)
+            })?;
+            db.mark_file_server_stored(FileKind::JobAttachment, &att.id, &sha, &verified_at)
+                .map_err(|e| {
+                    let msg = format!(
+                        "Failed to mark job attachment {} as server-stored: {e}",
+                        att.id
                     );
-                }
-            }
+                    eprintln!("[localats-server] {msg}");
+                    ApiError::internal(msg)
+                })?;
         }
         Ok(out)
     })

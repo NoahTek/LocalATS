@@ -441,6 +441,20 @@ fn prepare_write_columns(
     out
 }
 
+fn is_unique_constraint_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
+                if matches!(
+                    sqlite_err.extended_code,
+                    rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                        | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+                )
+        )
+    })
+}
+
 fn insert_row(conn: &Connection, table: SyncTable, cols: &[(&'static str, SqlValue)]) -> Result<()> {
     let col_names = cols.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ");
     let placeholders = (1..=cols.len())
@@ -780,7 +794,7 @@ impl Database {
     /// - Updates or removes `candidate_search_fts` entries for affected candidates/resumes.
     pub fn apply_sync_push(&self, request: &SyncPushRequest) -> Result<SyncPushResult> {
         let mut conn = self.write_conn();
-        let tx = conn.transaction().context("Failed to start sync push transaction")?;
+        let mut tx = conn.transaction().context("Failed to start sync push transaction")?;
 
         let mut current_seq = read_server_seq_conn(&tx)?;
         let start_seq = current_seq;
@@ -795,33 +809,75 @@ impl Database {
 
             match existing.as_ref() {
                 None => {
-                    current_seq += 1;
+                    let next_seq = current_seq + 1;
                     let cols = prepare_write_columns(
                         change.table,
                         &pk_vals,
                         change,
-                        current_seq,
+                        next_seq,
                         false,
                         None,
                     );
-                    insert_row(&tx, change.table, &cols)?;
-                    record_affected_candidate(&mut affected_candidates, change, None);
-                    accepted += 1;
+                    let mut sp = tx.savepoint()?;
+                    match insert_row(&sp, change.table, &cols) {
+                        Ok(()) => {
+                            sp.commit()?;
+                            current_seq = next_seq;
+                            record_affected_candidate(&mut affected_candidates, change, None);
+                            accepted += 1;
+                        }
+                        Err(err) if is_unique_constraint_error(&err) => {
+                            sp.rollback()?;
+                            conflicts.push(SyncConflict {
+                                table: change.table,
+                                id: change.id.clone(),
+                                incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
+                                existing_updated_at: String::new(),
+                                reason: "unique_constraint_conflict".to_string(),
+                            });
+                            skipped += 1;
+                        }
+                        Err(err) => return Err(err),
+                    }
                 }
                 Some(ex) => match compare_lww(change, ex) {
                     LwwDecision::IncomingWins => {
-                        current_seq += 1;
+                        let next_seq = current_seq + 1;
                         let cols = prepare_write_columns(
                             change.table,
                             &pk_vals,
                             change,
-                            current_seq,
+                            next_seq,
                             false,
                             Some(ex),
                         );
-                        update_row(&tx, change.table, &pk_vals, &cols)?;
-                        record_affected_candidate(&mut affected_candidates, change, Some(ex));
-                        accepted += 1;
+                        let mut sp = tx.savepoint()?;
+                        match update_row(&sp, change.table, &pk_vals, &cols) {
+                            Ok(()) => {
+                                sp.commit()?;
+                                current_seq = next_seq;
+                                record_affected_candidate(
+                                    &mut affected_candidates,
+                                    change,
+                                    Some(ex),
+                                );
+                                accepted += 1;
+                            }
+                            Err(err) if is_unique_constraint_error(&err) => {
+                                sp.rollback()?;
+                                conflicts.push(SyncConflict {
+                                    table: change.table,
+                                    id: change.id.clone(),
+                                    incoming_updated_at: normalize_sync_timestamp(
+                                        &change.updated_at,
+                                    ),
+                                    existing_updated_at: ex.updated_at.clone(),
+                                    reason: "unique_constraint_conflict".to_string(),
+                                });
+                                skipped += 1;
+                            }
+                            Err(err) => return Err(err),
+                        }
                     }
                     LwwDecision::ExistingWins => {
                         let reason = match (
@@ -849,17 +905,37 @@ impl Database {
                         if ex.sync_seq == 0 {
                             // Promote un-sequenced seed rows (e.g. built-in candidate_sources)
                             // into the monotonic pull stream so clients can acknowledge them.
-                            current_seq += 1;
+                            let next_seq = current_seq + 1;
                             let cols = prepare_write_columns(
                                 change.table,
                                 &pk_vals,
                                 change,
-                                current_seq,
+                                next_seq,
                                 false,
                                 Some(ex),
                             );
-                            update_row(&tx, change.table, &pk_vals, &cols)?;
-                            accepted += 1;
+                            let mut sp = tx.savepoint()?;
+                            match update_row(&sp, change.table, &pk_vals, &cols) {
+                                Ok(()) => {
+                                    sp.commit()?;
+                                    current_seq = next_seq;
+                                    accepted += 1;
+                                }
+                                Err(err) if is_unique_constraint_error(&err) => {
+                                    sp.rollback()?;
+                                    conflicts.push(SyncConflict {
+                                        table: change.table,
+                                        id: change.id.clone(),
+                                        incoming_updated_at: normalize_sync_timestamp(
+                                            &change.updated_at,
+                                        ),
+                                        existing_updated_at: ex.updated_at.clone(),
+                                        reason: "unique_constraint_conflict".to_string(),
+                                    });
+                                    skipped += 1;
+                                }
+                                Err(err) => return Err(err),
+                            }
                         } else {
                             skipped += 1;
                         }
@@ -1754,6 +1830,65 @@ mod tests {
         assert_eq!(file_path, "/server/blobs/jd.pdf");
         assert_eq!(has_remote, 1);
         assert_eq!(remote_verified_at.as_deref(), Some(verified_at));
+        Ok(())
+    }
+
+    #[test]
+    fn unique_constraint_collision_records_conflict_and_commits_rest() -> Result<()> {
+        let server = Database::open_in_memory()?;
+        let t1 = "01950000-0000-7000-8000-000000000601";
+        let t2 = "01950000-0000-7000-8000-000000000602";
+        let t3 = "01950000-0000-7000-8000-000000000603";
+
+        // t1 and t2 share the same unique tags.name ("rust"); t3 is distinct ("sqlite").
+        let res = server.apply_sync_push(&SyncPushRequest {
+            device_id: Some("desktop-a".into()),
+            changes: vec![
+                make_change(
+                    SyncTable::Tags,
+                    t1,
+                    obj(json!({"id": t1, "name": "rust"})),
+                    "2030-01-01T10:00:01Z",
+                    None,
+                ),
+                make_change(
+                    SyncTable::Tags,
+                    t2,
+                    obj(json!({"id": t2, "name": "rust"})),
+                    "2030-01-01T10:00:02Z",
+                    None,
+                ),
+                make_change(
+                    SyncTable::Tags,
+                    t3,
+                    obj(json!({"id": t3, "name": "sqlite"})),
+                    "2030-01-01T10:00:03Z",
+                    None,
+                ),
+            ],
+        })?;
+
+        assert_eq!(res.accepted, 2);
+        assert_eq!(res.skipped, 1);
+        assert_eq!(res.server_seq, 2);
+        assert_eq!(res.conflicts.len(), 1);
+        assert_eq!(res.conflicts[0].table, SyncTable::Tags);
+        assert_eq!(res.conflicts[0].id, t2);
+        assert_eq!(res.conflicts[0].reason, "unique_constraint_conflict");
+
+        let count: i64 = server
+            .read_conn()
+            .query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))?;
+        assert_eq!(count, 2);
+
+        let name_t1: String = server
+            .read_conn()
+            .query_row("SELECT name FROM tags WHERE id = ?1", params![t1], |r| r.get(0))?;
+        let name_t3: String = server
+            .read_conn()
+            .query_row("SELECT name FROM tags WHERE id = ?1", params![t3], |r| r.get(0))?;
+        assert_eq!(name_t1, "rust");
+        assert_eq!(name_t3, "sqlite");
         Ok(())
     }
 }

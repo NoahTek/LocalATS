@@ -19,6 +19,7 @@ use super::SyncRuntimeStatus;
 
 /// Tauri event name emitted whenever sync status changes.
 pub const SYNC_STATUS_EVENT: &str = "sync:status";
+const LOCAL_SHA256_HEADER: &str = "X-LocalATS-Local-Sha256";
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -234,13 +235,27 @@ impl SyncClient {
 
     /// Delete a remote file copy via `DELETE /api/storage/files/{kind}/{id}`.
     ///
+    /// When `local_sha256` is provided, sends `X-LocalATS-Local-Sha256` so the server
+    /// can allow deletion even if its stored `has_local` flag is stale.
+    ///
     /// Returns an error containing the server's message if the server rejects the
     /// deletion (for example, `409 Conflict` when no local copy exists).
-    pub async fn delete_remote_file(&self, kind: FileKind, id: &str) -> Result<()> {
+    pub async fn delete_remote_file(
+        &self,
+        kind: FileKind,
+        id: &str,
+        local_sha256: Option<&str>,
+    ) -> Result<()> {
         let valid_id = validate_file_id(id)?;
         let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, valid_id);
-        let resp = self
-            .apply_auth(self.http.delete(&url).timeout(DEFAULT_REQUEST_TIMEOUT))
+        let mut req = self.apply_auth(self.http.delete(&url).timeout(DEFAULT_REQUEST_TIMEOUT));
+        if let Some(sha) = local_sha256
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            req = req.header(LOCAL_SHA256_HEADER, sha);
+        }
+        let resp = req
             .send()
             .await
             .with_context(|| format!("Failed to delete remote {kind} '{valid_id}' at {url}"))?;
@@ -591,14 +606,22 @@ mod tests {
             br#"{"error":"Cannot remove remote copy: no local copy exists"}"#.to_vec(),
         );
         let client = SyncClient::new(&url, None).expect("client");
-        let err = tauri::async_runtime::block_on(
-            client.delete_remote_file(FileKind::JobAttachment, "att-1"),
-        )
+        let err = tauri::async_runtime::block_on(client.delete_remote_file(
+            FileKind::JobAttachment,
+            "att-1",
+            Some("deadbeef"),
+        ))
         .expect_err("409 must error");
         assert!(err.to_string().contains("409"), "{err}");
         assert!(err.to_string().contains("no local copy exists"), "{err}");
         let raw_req = handle.join().expect("server thread");
         assert!(raw_req.starts_with("DELETE /api/storage/files/job_attachment/att-1 HTTP/1.1"));
+        assert!(
+            raw_req
+                .to_ascii_lowercase()
+                .contains("x-localats-local-sha256: deadbeef"),
+            "missing local sha256 header in request: {raw_req}"
+        );
     }
 
     #[test]
@@ -633,7 +656,7 @@ mod tests {
     fn rejects_invalid_file_ids() {
         let client = SyncClient::new("http://127.0.0.1:3131", None).expect("client");
         let err = tauri::async_runtime::block_on(
-            client.delete_remote_file(FileKind::Resume, "../secret"),
+            client.delete_remote_file(FileKind::Resume, "../secret", None),
         )
         .expect_err("traversal id must fail");
         assert!(err.to_string().contains("Invalid file id"), "{err}");

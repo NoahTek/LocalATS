@@ -540,7 +540,36 @@ pub(crate) async fn run_bulk_remove_remote(
             continue;
         }
 
-        if let Err(err) = client.delete_remote_file(file_ref.kind, &file_ref.id).await {
+        let db_sha = db.clone();
+        let kind = file_ref.kind;
+        let id = file_ref.id.clone();
+        let local_sha =
+            tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Option<String>> {
+                let (_, path) = resolve_local_file_record(&db_sha, kind, &id)?;
+                if !path.exists() {
+                    return Ok(None);
+                }
+                Ok(Some(compute_file_sha256(&path)?))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let local_sha = match local_sha {
+            Ok(sha) => sha,
+            Err(err) => {
+                result.failed.push(BulkError {
+                    kind: file_ref.kind,
+                    id: file_ref.id.clone(),
+                    error: err.to_string(),
+                });
+                continue;
+            }
+        };
+
+        if let Err(err) = client
+            .delete_remote_file(file_ref.kind, &file_ref.id, local_sha.as_deref())
+            .await
+        {
             result.failed.push(BulkError {
                 kind: file_ref.kind,
                 id: file_ref.id.clone(),

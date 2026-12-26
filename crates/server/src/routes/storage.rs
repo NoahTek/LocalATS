@@ -189,6 +189,56 @@ pub(crate) async fn get_storage_summary(
     Ok(Json(summary))
 }
 
+fn parse_local_sha256_header(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
+    let Some(value) = headers.get("x-localats-local-sha256") else {
+        return Ok(None);
+    };
+    let raw = value.to_str().map_err(|_| {
+        ApiError::bad_request(
+            "Invalid X-LocalATS-Local-Sha256 header: expected 64 hexadecimal characters",
+        )
+    })?;
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiError::bad_request(
+            "Invalid X-LocalATS-Local-Sha256 header: expected 64 hexadecimal characters",
+        ));
+    }
+    Ok(Some(trimmed.to_ascii_lowercase()))
+}
+
+fn redact_storage_path(
+    path_str: &str,
+    kind: FileKind,
+    resume_dir: &Path,
+    job_attachment_dir: &Path,
+) -> String {
+    let (bucket, base_dir) = match kind {
+        FileKind::Resume => ("resumes", resume_dir),
+        FileKind::JobAttachment => ("job_descriptions", job_attachment_dir),
+    };
+    let path = Path::new(path_str);
+    if let Ok(rel) = path.strip_prefix(base_dir) {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if !rel_str.is_empty() {
+            return format!("{bucket}/{rel_str}");
+        }
+    }
+    if let (Ok(canon_base), Ok(canon_path)) =
+        (std::fs::canonicalize(base_dir), std::fs::canonicalize(path))
+    {
+        if let Ok(rel) = canon_path.strip_prefix(&canon_base) {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if !rel_str.is_empty() {
+                return format!("{bucket}/{rel_str}");
+            }
+        }
+    }
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path_str.to_string())
+}
+
 pub(crate) async fn audit_storage_files(
     State(state): State<ServerState>,
 ) -> Result<Json<StorageAuditReport>, ApiError> {
@@ -197,8 +247,26 @@ pub(crate) async fn audit_storage_files(
             resume::get_resume_storage_dir().map_err(|e| ApiError::internal(e.to_string()))?;
         let job_attachment_dir = job_attachments::get_job_description_storage_dir()
             .map_err(|e| ApiError::internal(e.to_string()))?;
-        db.audit_storage(StorageAuditScope::Server, &resume_dir, &job_attachment_dir)
-            .map_err(map_db_err)
+        let mut report = db
+            .audit_storage(StorageAuditScope::Server, &resume_dir, &job_attachment_dir)
+            .map_err(map_db_err)?;
+        for entry in &mut report.entries {
+            entry.resolved_path = redact_storage_path(
+                &entry.resolved_path,
+                entry.kind,
+                &resume_dir,
+                &job_attachment_dir,
+            );
+        }
+        for orphan in &mut report.orphaned_files {
+            orphan.path = redact_storage_path(
+                &orphan.path,
+                orphan.kind,
+                &resume_dir,
+                &job_attachment_dir,
+            );
+        }
+        Ok(report)
     })
     .await?;
     Ok(Json(report))
@@ -308,24 +376,17 @@ pub(crate) async fn delete_storage_file(
 ) -> Result<Json<StorageDeleteResponse>, ApiError> {
     let kind = parse_file_kind(&kind_raw)?;
     let id = validate_file_id(&id_raw)?.to_string();
+    let local_sha_header = parse_local_sha256_header(&headers)?;
     let record = lookup_record(&state, kind, &id).await?;
 
     let force = query.force.unwrap_or(false);
-    let local_sha_header = headers
-        .get("x-localats-local-sha256")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
 
     let id_for_db = id.clone();
     let record_path_for_db = record.file_path.to_string_lossy().into_owned();
     run_blocking(&state.db, move |db| {
-        let items = db
-            .list_storage_items(Some(kind), None)
-            .map_err(map_db_err)?;
-        let item = items
-            .into_iter()
-            .find(|i| i.id == id_for_db)
+        let item = db
+            .get_storage_item(kind, &id_for_db)
+            .map_err(map_db_err)?
             .ok_or_else(|| ApiError::not_found(format!("{kind} '{id_for_db}' not found")))?;
 
         let sha_matches = match (&local_sha_header, &item.sha256) {

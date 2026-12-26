@@ -267,6 +267,7 @@ impl Database {
             JOIN candidate_profiles p ON f.candidate_profile_id = p.id
             WHERE candidate_search_fts MATCH ?1
               AND p.status = 'active'
+              AND p.deleted_at IS NULL
             ORDER BY rank
             LIMIT ?2
             "#
@@ -319,12 +320,13 @@ impl Database {
                 r#"
                 SELECT {CANDIDATE_PROFILE_P_COLS},
                        snippet(candidate_search_fts, 5, '[[', ']]', '...', 16) AS cv_snippet,
-                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id AND a.deleted_at IS NULL) AS sub_count
                 FROM candidate_search_fts f
                 JOIN candidate_profiles p ON f.candidate_profile_id = p.id
                 WHERE candidate_search_fts MATCH ?1
                   AND (?2 IS NULL OR p.source = ?2)
                   AND p.status = ?3
+                  AND p.deleted_at IS NULL
                 ORDER BY rank
                 LIMIT ?4 OFFSET ?5
                 "#
@@ -347,9 +349,9 @@ impl Database {
             let sql = format!(
                 r#"
                 SELECT {CANDIDATE_PROFILE_P_COLS},
-                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id AND a.deleted_at IS NULL) AS sub_count
                 FROM candidate_profiles p
-                WHERE p.source = ?1 AND p.status = ?2
+                WHERE p.source = ?1 AND p.status = ?2 AND p.deleted_at IS NULL
                 ORDER BY p.created_at DESC, p.id DESC
                 LIMIT ?3 OFFSET ?4
                 "#
@@ -367,9 +369,9 @@ impl Database {
             let sql = format!(
                 r#"
                 SELECT {CANDIDATE_PROFILE_P_COLS},
-                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id) AS sub_count
+                       (SELECT COUNT(*) FROM job_applications a WHERE a.candidate_profile_id = p.id AND a.deleted_at IS NULL) AS sub_count
                 FROM candidate_profiles p
-                WHERE p.status = ?1
+                WHERE p.status = ?1 AND p.deleted_at IS NULL
                 ORDER BY p.created_at DESC, p.id DESC
                 LIMIT ?2 OFFSET ?3
                 "#

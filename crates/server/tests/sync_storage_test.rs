@@ -1302,3 +1302,128 @@ async fn test_sync_push_accepts_payload_larger_than_2mb() {
     assert_eq!(push_res.accepted, 1);
     assert_eq!(push_res.skipped, 0);
 }
+
+#[tokio::test]
+async fn test_storage_delete_local_sha256_header_validation() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let resume_id = find_seeded_resume_id(&db);
+    let raw_bytes = b"sample resume bytes for sha256 header validation".to_vec();
+    let expected_sha = compute_bytes_sha256(&raw_bytes);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(raw_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    db.mark_file_local_removed(FileKind::Resume, &resume_id)
+        .expect("mark_file_local_removed");
+
+    // Malformed header must return 400 Bad Request
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header("X-LocalATS-Local-Sha256", "not-a-sha")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Valid 64-hex matching header deletes cleanly even when server's has_local == 0
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header("X-LocalATS-Local-Sha256", expected_sha)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let del: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(del["ok"], json!(true));
+}
+
+#[tokio::test]
+async fn test_storage_files_audit_redacts_server_paths() {
+    let (app, db, dir, _guard) = setup_test_app(None, true).await;
+    let temp_prefix = dir.path().to_string_lossy().to_string();
+    let candidates = db.list_candidate_profiles(None).expect("list candidates");
+
+    let missing_record = db
+        .add_resume(
+            &candidates[0].id,
+            "redacted_missing.pdf",
+            "/nonexistent/redacted_missing.pdf",
+            Some(64),
+            Some("missing resume text"),
+        )
+        .expect("add missing resume record");
+    let fake_sha = compute_bytes_sha256(b"redacted-missing-bytes");
+    db.mark_file_uploaded(
+        FileKind::Resume,
+        &missing_record.id,
+        &fake_sha,
+        "2026-08-01T00:00:00.000000Z",
+    )
+    .expect("mark missing resume uploaded");
+
+    let resume_dir =
+        localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
+    std::fs::write(resume_dir.join("orphan_redacted.pdf"), b"orphan bytes")
+        .expect("write orphan file");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/storage/files/audit")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let report: Value = serde_json::from_slice(&body).unwrap();
+
+    for key in ["orphaned_files", "missing_files"] {
+        if let Some(entries) = report[key].as_array() {
+            for entry in entries {
+                if let Some(path) = entry["file_path"].as_str() {
+                    assert!(
+                        !path.starts_with('/'),
+                        "{key} path must not start with '/': {path}"
+                    );
+                    assert!(
+                        !path.contains(&temp_prefix),
+                        "{key} path must not leak temp dir prefix '{temp_prefix}': {path}"
+                    );
+                    assert!(
+                        path.starts_with("resumes/") || path.starts_with("job_descriptions/"),
+                        "{key} path must be relative to managed storage root: {path}"
+                    );
+                }
+            }
+        }
+    }
+}

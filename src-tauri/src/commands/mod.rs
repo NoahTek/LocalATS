@@ -73,11 +73,7 @@ pub(crate) fn find_storage_item(
     kind: FileKind,
     id: &str,
 ) -> Result<Option<StorageItem>, String> {
-    Ok(db
-        .list_storage_items(Some(kind), None)
-        .map_err(err_str)?
-        .into_iter()
-        .find(|item| item.id == id))
+    db.get_storage_item(kind, id).map_err(err_str)
 }
 
 /// Ensure a managed file exists locally inside `storage_dir` before opening it externally.

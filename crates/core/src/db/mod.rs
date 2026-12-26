@@ -721,10 +721,13 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let now = now_sync_timestamp();
-        tx.execute(
+        let affected = tx.execute(
             "UPDATE candidate_resumes SET parse_method = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
             params![parse_method, now, resume_id],
         )?;
+        if affected == 0 {
+            anyhow::bail!("Resume {resume_id} not found");
+        }
         tx.commit()?;
         Ok(())
     }
@@ -754,15 +757,30 @@ impl Database {
             .filter(|s| !s.is_empty())
             .unwrap_or("direct")
             .to_string();
-        tx.execute(
-            "INSERT OR IGNORE INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
-            params![new_uuid_v7(), source, source],
-        )?;
-        let source_id: String = tx.query_row(
-            "SELECT id FROM candidate_sources WHERE key = ?1",
-            params![source],
-            |row| row.get(0),
-        )?;
+        let existing_source: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT id, deleted_at FROM candidate_sources WHERE key = ?1",
+                params![&source],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let source_id: String = if let Some((id, deleted_at)) = existing_source {
+            if deleted_at.is_some() {
+                let now = now_sync_timestamp();
+                tx.execute(
+                    "UPDATE candidate_sources SET deleted_at = NULL, updated_at = ?1, sync_seq = 0 WHERE id = ?2",
+                    params![&now, &id],
+                )?;
+            }
+            id
+        } else {
+            let id = new_uuid_v7();
+            tx.execute(
+                "INSERT INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
+                params![&id, &source, &source],
+            )?;
+            id
+        };
         let normalized_email = profile
             .email
             .as_deref()
@@ -820,7 +838,7 @@ impl Database {
         if let Some(jid) = job_id {
             let stage_id: Option<String> = tx
                 .query_row(
-                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC LIMIT 1",
+                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC LIMIT 1",
                     params![jid],
                     |row| row.get(0),
                 )
@@ -1047,7 +1065,7 @@ impl Database {
             SELECT id, name, website, contact_name, contact_email, contact_phone,
                    fee_percentage, notes, default_pipeline_stages, status, created_at, updated_at
             FROM clients
-            WHERE id = ?1
+            WHERE id = ?1 AND deleted_at IS NULL
             "#,
             params![id],
             |row| {
@@ -1084,6 +1102,7 @@ impl Database {
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let existing = Self::query_client_conn(&tx, id).map_err(&map_err)?;
         let merged = merge(existing)?;
+        let now = now_sync_timestamp();
         let affected = tx
             .execute(
                 r#"
@@ -1096,8 +1115,9 @@ impl Database {
                     fee_percentage = ?6,
                     notes = ?7,
                     status = COALESCE(?8, status),
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?9
+                    updated_at = ?9,
+                    sync_seq = 0
+                WHERE id = ?10 AND deleted_at IS NULL
                 "#,
                 params![
                     merged.name.trim(),
@@ -1108,6 +1128,7 @@ impl Database {
                     merged.fee_percentage,
                     merged.notes,
                     merged.status,
+                    now,
                     id,
                 ],
             )
@@ -1164,7 +1185,7 @@ impl Database {
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let existing: Option<(String, Option<String>, String, bool)> = tx
             .query_row(
-                "SELECT candidate_profile_id, job_application_id, content, pinned FROM candidate_notes WHERE id = ?1",
+                "SELECT candidate_profile_id, job_application_id, content, pinned FROM candidate_notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![note_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, i64>(3)? != 0)),
             )
@@ -1179,10 +1200,11 @@ impl Database {
             Some(v) => v,
         };
         let next_pinned = pinned.unwrap_or(cur_pinned);
+        let now = now_sync_timestamp();
 
         tx.execute(
-            "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4",
-            params![next_content, next_app_id, next_pinned as i64, note_id],
+            "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3, updated_at = ?4, sync_seq = 0 WHERE id = ?5 AND deleted_at IS NULL",
+            params![next_content, next_app_id, next_pinned as i64, now, note_id],
         )
         .map_err(|e| map_err(e.into()))?;
 
@@ -1222,7 +1244,7 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let select_existing_sql =
-            format!("SELECT content, pinned FROM {table} WHERE id = ?1");
+            format!("SELECT content, pinned FROM {table} WHERE id = ?1 AND deleted_at IS NULL");
         let existing: Option<(String, bool)> = tx
             .query_row(&select_existing_sql, params![note_id], |r| {
                 Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))
@@ -1234,9 +1256,10 @@ impl Database {
 
         let next_content = content.unwrap_or(&cur_content);
         let next_pinned = pinned.unwrap_or(cur_pinned);
+        let now = now_sync_timestamp();
 
-        let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3");
-        tx.execute(&update_sql, params![next_content, next_pinned as i64, note_id])
+        let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL");
+        tx.execute(&update_sql, params![next_content, next_pinned as i64, now, note_id])
             .map_err(|e| map_err(e.into()))?;
 
         let select_sql =

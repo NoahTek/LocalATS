@@ -361,6 +361,46 @@ async fn execute_sync_phases(
             Ok((seq, follow_up_conflicts)) => {
                 observed_server_seq = seq;
                 conflict_count += follow_up_conflicts;
+
+                // Pull echo so newly pushed upload metadata receives its server `sync_seq`
+                // and `pending_changes` clears right after uploads finish.
+                match client.pull_changes(cursor, PULL_PAGE_LIMIT).await {
+                    Ok(page) => {
+                        observed_server_seq = observed_server_seq.max(page.server_seq);
+                        let changes = page.changes;
+                        let next_seq = page.next_seq;
+                        let db_for_pull = db.clone();
+                        match tauri::async_runtime::spawn_blocking(move || {
+                            db_for_pull.apply_sync_pull(&changes, next_seq)
+                        })
+                        .await
+                        {
+                            Ok(Ok(applied)) => {
+                                conflict_count += applied.conflicts.len();
+                                let new_cursor = applied.cursor_seq.max(next_seq);
+                                if new_cursor > cursor {
+                                    cursor = new_cursor;
+                                    let mut cfg =
+                                        load_sync_config().unwrap_or_else(|_| config.clone());
+                                    cfg.last_sync_seq = cursor;
+                                    cfg.last_synced_at = Some(synced_at.clone());
+                                    let _ = save_sync_config(&cfg);
+                                }
+                            }
+                            Ok(Err(err)) => {
+                                upload_errors
+                                    .push(format!("Post-upload pull echo apply failed: {err}"));
+                            }
+                            Err(err) => {
+                                upload_errors
+                                    .push(format!("Post-upload pull echo task failed: {err}"));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        upload_errors.push(format!("Post-upload pull echo failed: {err}"));
+                    }
+                }
             }
             Err(err) => {
                 upload_errors.push(format!("Post-upload metadata push failed: {err}"));

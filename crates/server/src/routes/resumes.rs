@@ -216,26 +216,25 @@ async fn stage_multipart_uploads(
     Ok((guard.disarm(), staged_paths))
 }
 
-fn mark_resumes_server_stored(db: &localats_core::db::Database, resumes: &[(&str, &str)]) {
+fn mark_resumes_server_stored(
+    db: &localats_core::db::Database,
+    resumes: &[(&str, &str)],
+) -> Result<(), ApiError> {
     let verified_at = now_sync_timestamp();
     for &(id, file_path) in resumes {
-        match compute_file_sha256(Path::new(file_path)) {
-            Ok(sha) => {
-                if let Err(e) =
-                    db.mark_file_server_stored(FileKind::Resume, id, &sha, &verified_at)
-                {
-                    eprintln!(
-                        "[localats-server] Failed to mark resume {id} as server-stored: {e}"
-                    );
-                }
-            }
-            Err(e) => {
-                eprintln!(
-                    "[localats-server] Failed to hash resume {id} at {file_path}: {e}"
-                );
-            }
-        }
+        let sha = compute_file_sha256(Path::new(file_path)).map_err(|e| {
+            let msg = format!("Failed to hash resume {id} at {file_path}: {e}");
+            eprintln!("[localats-server] {msg}");
+            ApiError::internal(msg)
+        })?;
+        db.mark_file_server_stored(FileKind::Resume, id, &sha, &verified_at)
+            .map_err(|e| {
+                let msg = format!("Failed to mark resume {id} as server-stored: {e}");
+                eprintln!("[localats-server] {msg}");
+                ApiError::internal(msg)
+            })?;
     }
+    Ok(())
 }
 
 pub(crate) async fn ingest_resumes_multipart(
@@ -252,8 +251,9 @@ pub(crate) async fn ingest_resumes_multipart(
             .iter()
             .map(|item| (item.resume.id.as_str(), item.resume.file_path.as_str()))
             .collect();
-        mark_resumes_server_stored(&db, &stored);
+        let mark_res = mark_resumes_server_stored(&db, &stored);
         let _ = std::fs::remove_dir_all(&batch_dir);
+        mark_res?;
         Ok::<_, ApiError>(out)
     })
     .await
@@ -312,7 +312,7 @@ pub(crate) async fn commit_ingest_resumes(
             .iter()
             .map(|item| (item.resume.id.as_str(), item.resume.file_path.as_str()))
             .collect();
-        mark_resumes_server_stored(&db, &stored);
+        mark_resumes_server_stored(&db, &stored)?;
         Ok(out)
     })
     .await?;

@@ -1,6 +1,6 @@
 [package]
 name = "localats-core"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Core business logic, database, models, and resume extraction for LocalATS"
 

@@ -28,3 +28,6 @@ Use a **low** thinking level (or lightweight subagent) for routine, deterministi
 - Git operations (`git status`, `git diff`, `git log`, branch/tag checks)
 - Version bumps (`package.json`, `Cargo.toml`, `src-tauri/tauri.conf.json`) and small config/doc updates
 - Searching/reading files, `testdata/` fixtures, or symbol lookups
+
+## Releases
+- Update `CHANGELOG.md` whenever creating a stable version tag (without a `-` prerelease suffix, e.g., `v0.3.2`, not `v0.3.1-alpha.1`).

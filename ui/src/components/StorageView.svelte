@@ -20,6 +20,7 @@
     ShieldCheck,
     Trash2,
     User,
+    Wrench,
     X,
   } from "@lucide/svelte";
   import {
@@ -31,9 +32,11 @@
     type StorageAuditStatus,
     type StorageItem,
     type StorageLocation,
+    type StorageRepairEntry,
   } from "../lib/api";
   import { formatDate } from "../lib/format";
   import { ats, syncStore } from "../lib/state.svelte";
+  import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
 
   type LocationFilter = "all" | "has_local" | "has_remote" | StorageLocation;
@@ -125,6 +128,8 @@
   let selectedKeys = $state<Set<string>>(new Set());
   let activeAction = $state<BulkFileAction | null>(null);
   let showResultBanner = $state(false);
+  let showRepairModal = $state(false);
+  let deleteOrphans = $state(false);
   let selectAllEl = $state<HTMLInputElement | null>(null);
 
   function itemKey(item: Pick<StorageItem, "kind" | "id">): string {
@@ -279,9 +284,71 @@
     )
   );
 
+  const localRepairableCount = $derived(
+    (syncStore.localAudit?.missing_count ?? 0) + (syncStore.localAudit?.mismatch_count ?? 0)
+  );
+  const serverRepairableCount = $derived(
+    (syncStore.serverAudit?.missing_count ?? 0) + (syncStore.serverAudit?.mismatch_count ?? 0)
+  );
+  const orphanedCount = $derived(
+    isTauri
+      ? (syncStore.localAudit?.orphaned_count ?? 0) + (syncStore.serverAudit?.orphaned_count ?? 0)
+      : (syncStore.serverAudit?.orphaned_count ?? 0)
+  );
+
+  const repairReport = $derived(syncStore.lastRepairReport);
+  const repairEntries = $derived.by(() => {
+    if (!repairReport) return [] as StorageRepairEntry[];
+    return [
+      ...repairReport.failed,
+      ...repairReport.unrepairable,
+      ...repairReport.skipped,
+      ...repairReport.repaired,
+    ];
+  });
+
   function clearAuditReports() {
     syncStore.localAudit = null;
     syncStore.serverAudit = null;
+  }
+
+  function openRepairModal() {
+    deleteOrphans = false;
+    showRepairModal = true;
+  }
+
+  function closeRepairModal() {
+    showRepairModal = false;
+  }
+
+  function confirmRepair() {
+    const shouldDeleteOrphans = deleteOrphans;
+    showRepairModal = false;
+    const localHasIssues =
+      syncStore.localAudit != null &&
+      (syncStore.localAudit.missing_count > 0 ||
+        syncStore.localAudit.mismatch_count > 0 ||
+        syncStore.localAudit.orphaned_count > 0);
+    const serverHasIssues =
+      syncStore.serverAudit != null &&
+      (syncStore.serverAudit.missing_count > 0 ||
+        syncStore.serverAudit.mismatch_count > 0 ||
+        syncStore.serverAudit.orphaned_count > 0);
+    let scope: "local" | "server" | "both" = "server";
+    if (isTauri) {
+      if (localHasIssues && serverHasIssues) scope = "both";
+      else if (localHasIssues) scope = "local";
+      else if (serverHasIssues) scope = "server";
+      else scope = "both";
+    }
+    void syncStore.runStorageRepair({
+      scope,
+      deleteOrphans: shouldDeleteOrphans,
+    });
+  }
+
+  function clearRepairReport() {
+    syncStore.lastRepairReport = null;
   }
 
   $effect(() => {
@@ -771,14 +838,31 @@
               <span>Disk verification passed</span>
             {/if}
           </div>
-          <button
-            type="button"
-            aria-label="Dismiss audit results"
-            onclick={clearAuditReports}
-            class="cursor-pointer rounded p-0.5 text-subtext-0 hover:text-text"
-          >
-            <X class="size-3.5" />
-          </button>
+          <div class="flex shrink-0 items-center gap-2">
+            {#if auditHasIssues}
+              <button
+                type="button"
+                disabled={syncStore.repairingStorage || syncStore.auditingStorage || syncStore.syncBusy}
+                onclick={openRepairModal}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-yellow/40 bg-yellow/10 px-2.5 py-1 text-xs font-medium text-yellow transition hover:bg-yellow/20 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {#if syncStore.repairingStorage}
+                  <Loader2 class="size-3.5 animate-spin" />
+                {:else}
+                  <Wrench class="size-3.5" />
+                {/if}
+                <span>Auto-Repair</span>
+              </button>
+            {/if}
+            <button
+              type="button"
+              aria-label="Dismiss audit results"
+              onclick={clearAuditReports}
+              class="cursor-pointer rounded p-0.5 text-subtext-0 hover:text-text"
+            >
+              <X class="size-3.5" />
+            </button>
+          </div>
         </div>
 
         <div class="mt-2.5 space-y-3">
@@ -865,6 +949,71 @@
             </div>
           {/each}
         </div>
+      </div>
+    {/if}
+
+    <!-- Repair Results Summary -->
+    {#if repairReport}
+      {@const repairedCount = repairReport.repaired.length}
+      {@const skippedCount = repairReport.skipped.length}
+      {@const unrepairableCount = repairReport.unrepairable.length}
+      {@const failedCount = repairReport.failed.length}
+      <div
+        class={`rounded-lg border px-4 py-2.5 text-xs ${
+          failedCount > 0
+            ? "border-red/40 bg-red/10 text-red"
+            : unrepairableCount > 0 || skippedCount > 0
+              ? "border-yellow/40 bg-yellow/10 text-yellow"
+              : "border-green/40 bg-green/10 text-green"
+        }`}
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-medium">
+            {#if failedCount > 0 || unrepairableCount > 0}
+              <AlertTriangle class="size-4 shrink-0" />
+            {:else}
+              <CheckCircle2 class="size-4 shrink-0" />
+            {/if}
+            <span>
+              Storage repair: {repairedCount} repaired, {skippedCount} skipped, {unrepairableCount} unrepairable, {failedCount} failed
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss repair summary"
+            onclick={clearRepairReport}
+            class="cursor-pointer rounded p-0.5 opacity-80 hover:opacity-100"
+          >
+            <X class="size-3.5" />
+          </button>
+        </div>
+
+        {#if repairEntries.length > 0}
+          <ul class="mt-2 max-h-48 space-y-1 overflow-y-auto border-t border-current/15 pt-2 text-[0.6875rem] text-subtext-1">
+            {#each repairEntries as entry, i (`${entry.outcome}:${entry.scope}:${entry.kind}:${entry.id ?? entry.file_name}:${i}`)}
+              <li class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                <span
+                  class={`inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[0.625rem] font-semibold tracking-wide uppercase ${
+                    entry.outcome === "repaired"
+                      ? "bg-green/15 text-green border border-green/30"
+                      : entry.outcome === "failed"
+                        ? "bg-red/15 text-red border border-red/30"
+                        : "bg-yellow/15 text-yellow border border-yellow/30"
+                  }`}
+                >
+                  {entry.outcome}
+                </span>
+                <span class="font-medium text-text">{entry.file_name}</span>
+                <span class="text-overlay-0">({entry.scope} · {entry.action})</span>
+                {#if entry.error}
+                  <span class="text-red">— {entry.error}</span>
+                {:else if entry.reason}
+                  <span class="text-subtext-0">— {entry.reason}</span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
     {/if}
 
@@ -1001,3 +1150,77 @@
     </div>
   </div>
 </div>
+
+{#if showRepairModal}
+  <Modal onClose={closeRepairModal} ariaLabel={isTauri ? "Confirm Auto-Repair" : "Confirm Orphan Cleanup"} class="max-w-md">
+    <div class="flex items-center justify-between border-b border-surface-0 px-5 py-3.5">
+      <div class="flex items-center gap-2">
+        <Wrench class="size-4 text-yellow" />
+        <h2 class="text-sm font-semibold text-text">
+          {isTauri ? "Auto-Repair Storage" : "Clean Up Server Orphans"}
+        </h2>
+      </div>
+      <button
+        type="button"
+        aria-label="Close repair dialog"
+        onclick={closeRepairModal}
+        class="cursor-pointer rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-text"
+      >
+        <X class="size-4" />
+      </button>
+    </div>
+
+    <div class="space-y-3 px-5 py-4 text-xs text-subtext-1">
+      {#if isTauri}
+        <p>LocalATS will attempt to repair disk mismatches across both locations:</p>
+        <ul class="space-y-1.5 rounded-md border border-surface-0 bg-base px-3 py-2.5">
+          <li class="flex items-center justify-between gap-2">
+            <span>Restore local missing/mismatched files from server</span>
+            <span class="font-semibold text-text">{localRepairableCount}</span>
+          </li>
+          <li class="flex items-center justify-between gap-2">
+            <span>Upload server missing/mismatched files from local</span>
+            <span class="font-semibold text-text">{serverRepairableCount}</span>
+          </li>
+        </ul>
+        <p class="text-[0.6875rem] text-overlay-0">
+          Files missing or corrupted on both sides cannot be recovered and will be marked unrepairable.
+        </p>
+      {:else}
+        <p class="rounded-md border border-yellow/30 bg-yellow/10 px-3 py-2 text-yellow">
+          Cross-side blob repair is only available in the desktop app. Only server orphan cleanup is available here.
+        </p>
+      {/if}
+
+      {#if orphanedCount > 0}
+        <label class="flex cursor-pointer items-center gap-2 rounded-md border border-surface-0 bg-base px-3 py-2 text-text hover:border-surface-1">
+          <input
+            type="checkbox"
+            bind:checked={deleteOrphans}
+            class="h-3.5 w-3.5 cursor-pointer accent-yellow"
+          />
+          <span>Delete orphaned files ({orphanedCount})</span>
+        </label>
+      {/if}
+    </div>
+
+    <div class="flex items-center justify-end gap-2 border-t border-surface-0 px-5 py-3">
+      <button
+        type="button"
+        onclick={closeRepairModal}
+        class="cursor-pointer rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface-0"
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        disabled={!isTauri && !deleteOrphans}
+        onclick={confirmRepair}
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-yellow/40 bg-yellow/15 px-3 py-1.5 text-xs font-medium text-yellow transition hover:bg-yellow/25 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Wrench class="size-3.5" />
+        <span>{isTauri ? "Start Repair" : "Clean Up Orphans"}</span>
+      </button>
+    </div>
+  </Modal>
+{/if}

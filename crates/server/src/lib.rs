@@ -116,6 +116,10 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/storage/summary", get(storage::get_storage_summary))
         .route("/storage/files/audit", get(storage::audit_storage_files))
         .route(
+            "/storage/files/orphans/cleanup",
+            post(storage::cleanup_storage_orphans),
+        )
+        .route(
             "/storage/files/{kind}/{id}",
             put(storage::upload_storage_file)
                 .layer(DefaultBodyLimit::max(resumes::MAX_UPLOAD_BODY_BYTES))

@@ -11,7 +11,8 @@ use localats_core::services::job_attachments;
 use localats_core::services::resume;
 use localats_core::services::storage::{
     compute_bytes_sha256, resolve_stored_blob_path, safe_name_for_kind, storage_blob_path,
-    FileKind, StorageAuditReport, StorageAuditScope, StorageItem, StorageLocation, StorageSummary,
+    FileKind, StorageAuditReport, StorageAuditScope, StorageItem, StorageLocation,
+    StorageOrphanCleanupReport, StorageOrphanCleanupRequest, StorageSummary,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -267,6 +268,28 @@ pub(crate) async fn audit_storage_files(
             );
         }
         Ok(report)
+    })
+    .await?;
+    Ok(Json(report))
+}
+
+pub(crate) async fn cleanup_storage_orphans(
+    State(state): State<ServerState>,
+    Json(payload): Json<StorageOrphanCleanupRequest>,
+) -> Result<Json<StorageOrphanCleanupReport>, ApiError> {
+    let report = run_blocking(&state.db, move |db| {
+        let resume_dir =
+            resume::get_resume_storage_dir().map_err(|e| ApiError::internal(e.to_string()))?;
+        let job_attachment_dir = job_attachments::get_job_description_storage_dir()
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        db.delete_orphaned_storage_files(
+            StorageAuditScope::Server,
+            &resume_dir,
+            &job_attachment_dir,
+            &payload.orphans,
+            payload.dry_run.unwrap_or(false),
+        )
+        .map_err(map_db_err)
     })
     .await?;
     Ok(Json(report))

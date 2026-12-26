@@ -99,6 +99,7 @@ pub fn run() {
             commands::get_storage_summary,
             commands::audit_local_storage,
             commands::audit_server_storage,
+            commands::repair_storage,
             commands::bulk_backup_files,
             commands::bulk_download_files,
             commands::bulk_remove_local_files,

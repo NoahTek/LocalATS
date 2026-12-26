@@ -1427,3 +1427,165 @@ async fn test_storage_files_audit_redacts_server_paths() {
         }
     }
 }
+
+#[tokio::test]
+async fn test_storage_orphans_cleanup_dry_run_delete_skip_and_reject() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let resume_id = find_seeded_resume_id(&db);
+    let resume_dir =
+        localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
+
+    // 1. Upload a real resume so it is referenced by an active DB record.
+    let active_bytes = b"active referenced resume bytes".to_vec();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(active_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Find the stored filename for the active resume.
+    let active_file_name = std::fs::read_dir(&resume_dir)
+        .expect("read resume dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .find(|name| name.contains(&resume_id))
+        .expect("active resume file on disk");
+    let active_path = resume_dir.join(&active_file_name);
+
+    // 2. Write an unreferenced orphan file to disk.
+    let orphan_name = "unreferenced_orphan.pdf";
+    let orphan_path = resume_dir.join(orphan_name);
+    std::fs::write(&orphan_path, b"orphan bytes").expect("write orphan file");
+
+    // 3. dry_run: true reports the orphan without deleting it from disk.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/storage/files/orphans/cleanup")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "orphans": [{ "kind": "resume", "file_name": orphan_name }],
+                        "dry_run": true
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(report["deleted_count"], json!(0));
+    assert_eq!(report["skipped_count"], json!(1));
+    assert_eq!(report["failed_count"], json!(0));
+    assert_eq!(
+        report["entries"][0]["reason"],
+        json!("Dry run: orphan file would be deleted")
+    );
+    assert!(orphan_path.exists(), "dry_run must not delete orphan file");
+
+    // 4. dry_run: false deletes the unreferenced orphan file and returns deleted_count: 1.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/storage/files/orphans/cleanup")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "orphans": [{ "kind": "resume", "file_name": orphan_name }],
+                        "dry_run": false
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(report["deleted_count"], json!(1));
+    assert_eq!(report["skipped_count"], json!(0));
+    assert_eq!(report["failed_count"], json!(0));
+    assert!(
+        !orphan_path.exists(),
+        "orphan file should be deleted when dry_run is false"
+    );
+
+    // 5. Refuses to delete a file referenced by an active DB record.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/storage/files/orphans/cleanup")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "orphans": [{ "kind": "resume", "file_name": active_file_name }],
+                        "dry_run": false
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(report["deleted_count"], json!(0));
+    assert_eq!(report["skipped_count"], json!(1));
+    assert_eq!(report["failed_count"], json!(0));
+    assert!(
+        active_path.exists(),
+        "active referenced file must remain on disk"
+    );
+
+    // 6. Rejects path traversal (../secret) and dotfiles (.hidden).
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/storage/files/orphans/cleanup")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "orphans": [
+                            { "kind": "resume", "file_name": "../secret" },
+                            { "kind": "resume", "file_name": ".hidden" }
+                        ],
+                        "dry_run": false
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(report["deleted_count"], json!(0));
+    assert_eq!(report["skipped_count"], json!(0));
+    assert_eq!(report["failed_count"], json!(2));
+}

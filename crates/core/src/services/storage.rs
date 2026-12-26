@@ -195,6 +195,116 @@ pub struct StorageAuditReport {
     pub orphaned_files: Vec<OrphanedFileEntry>,
 }
 
+/// Outcome classification for an attempted storage repair or orphan cleanup entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageRepairOutcome {
+    Repaired,
+    Skipped,
+    Unrepairable,
+    Failed,
+}
+
+/// Entry produced by storage repair or orphan cleanup operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageRepairEntry {
+    pub kind: FileKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub file_name: String,
+    pub scope: StorageAuditScope,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub outcome: StorageRepairOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Target specification for deleting a single orphaned file from managed storage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrphanFileTarget {
+    pub kind: FileKind,
+    pub file_name: String,
+}
+
+/// Request payload for cleaning up orphaned files on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageOrphanCleanupRequest {
+    pub orphans: Vec<OrphanFileTarget>,
+    #[serde(default)]
+    pub dry_run: Option<bool>,
+}
+
+/// Summary and per-file entries returned by `Database::delete_orphaned_storage_files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageOrphanCleanupReport {
+    pub scope: StorageAuditScope,
+    pub deleted_count: usize,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub entries: Vec<StorageRepairEntry>,
+}
+
+/// Grouped report for storage repair operations across desktop and server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageRepairReport {
+    pub repaired: Vec<StorageRepairEntry>,
+    pub skipped: Vec<StorageRepairEntry>,
+    pub unrepairable: Vec<StorageRepairEntry>,
+    pub failed: Vec<StorageRepairEntry>,
+}
+
+struct StorageAuditRow {
+    id: String,
+    kind: FileKind,
+    file_name: String,
+    file_path: String,
+    file_size: i64,
+    sha256: Option<String>,
+    parent_id: String,
+    parent_label: String,
+}
+
+fn record_known_path(known_paths: &mut HashSet<PathBuf>, resolved: &Path) {
+    known_paths.insert(resolved.to_path_buf());
+    if let Ok(canonical) = fs::canonicalize(resolved) {
+        known_paths.insert(canonical);
+    }
+}
+
+fn collect_known_paths(
+    rows: &[StorageAuditRow],
+    resume_dir: &Path,
+    job_attachment_dir: &Path,
+) -> HashSet<PathBuf> {
+    let mut known_paths = HashSet::new();
+    for row in rows {
+        let dir = match row.kind {
+            FileKind::Resume => resume_dir,
+            FileKind::JobAttachment => job_attachment_dir,
+        };
+        let resolved = resolve_stored_blob_path(
+            dir,
+            row.kind,
+            &row.id,
+            &row.file_name,
+            Path::new(&row.file_path),
+        );
+        record_known_path(&mut known_paths, &resolved);
+    }
+    known_paths
+}
+
+fn is_safe_orphan_file_name(file_name: &str) -> bool {
+    !file_name.is_empty()
+        && !file_name.starts_with('.')
+        && !file_name.contains('/')
+        && !file_name.contains('\\')
+        && !file_name.contains('\0')
+        && !file_name.contains("..")
+}
+
 /// Sanitize a file name according to its managed [`FileKind`].
 pub fn safe_name_for_kind(kind: FileKind, file_name: &str) -> String {
     match kind {
@@ -677,6 +787,107 @@ impl Database {
         Ok(())
     }
 
+    fn load_storage_rows(
+        &self,
+        scope_filter: Option<StorageAuditScope>,
+    ) -> Result<Vec<StorageAuditRow>> {
+        let resume_extra = match scope_filter {
+            Some(StorageAuditScope::Local) => " AND cr.has_local = 1",
+            Some(StorageAuditScope::Server) => " AND cr.has_remote = 1",
+            None => "",
+        };
+        let attachment_extra = match scope_filter {
+            Some(StorageAuditScope::Local) => " AND ja.has_local = 1",
+            Some(StorageAuditScope::Server) => " AND ja.has_remote = 1",
+            None => "",
+        };
+
+        let mut rows = Vec::new();
+        let conn = self.read_conn();
+
+        let resume_sql = format!(
+            r#"
+            SELECT
+                cr.id,
+                cr.file_name,
+                cr.file_path,
+                COALESCE(cr.file_size, 0),
+                cr.sha256,
+                cr.candidate_profile_id,
+                TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, ''))
+            FROM candidate_resumes cr
+            LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id AND cp.deleted_at IS NULL
+            WHERE cr.deleted_at IS NULL{resume_extra}
+            ORDER BY cr.uploaded_at DESC, cr.id DESC
+            "#
+        );
+        let mut stmt = conn.prepare(&resume_sql)?;
+        let mapped = stmt.query_map([], |row| {
+            let parent_id: String = row.get(5)?;
+            let raw_label: String = row.get(6)?;
+            let parent_label = if raw_label.is_empty() {
+                parent_id.clone()
+            } else {
+                raw_label
+            };
+            Ok(StorageAuditRow {
+                id: row.get(0)?,
+                kind: FileKind::Resume,
+                file_name: row.get(1)?,
+                file_path: row.get(2)?,
+                file_size: row.get::<_, i64>(3)?.max(0),
+                sha256: row.get(4)?,
+                parent_id,
+                parent_label,
+            })
+        })?;
+        for r in mapped {
+            rows.push(r?);
+        }
+
+        let attachment_sql = format!(
+            r#"
+            SELECT
+                ja.id,
+                ja.file_name,
+                ja.file_path,
+                COALESCE(ja.file_size, 0),
+                ja.sha256,
+                ja.job_id,
+                COALESCE(j.title, '')
+            FROM job_attachments ja
+            LEFT JOIN jobs j ON ja.job_id = j.id AND j.deleted_at IS NULL
+            WHERE ja.deleted_at IS NULL{attachment_extra}
+            ORDER BY ja.uploaded_at DESC, ja.id DESC
+            "#
+        );
+        let mut stmt = conn.prepare(&attachment_sql)?;
+        let mapped = stmt.query_map([], |row| {
+            let parent_id: String = row.get(5)?;
+            let raw_label: String = row.get(6)?;
+            let parent_label = if raw_label.is_empty() {
+                parent_id.clone()
+            } else {
+                raw_label
+            };
+            Ok(StorageAuditRow {
+                id: row.get(0)?,
+                kind: FileKind::JobAttachment,
+                file_name: row.get(1)?,
+                file_path: row.get(2)?,
+                file_size: row.get::<_, i64>(3)?.max(0),
+                sha256: row.get(4)?,
+                parent_id,
+                parent_label,
+            })
+        })?;
+        for r in mapped {
+            rows.push(r?);
+        }
+
+        Ok(rows)
+    }
+
     /// Audit on-disk blobs for the given storage scope against database metadata.
     ///
     /// Status priority: missing -> size mismatch -> sha256 mismatch -> present.
@@ -689,106 +900,7 @@ impl Database {
         resume_dir: &Path,
         job_attachment_dir: &Path,
     ) -> Result<StorageAuditReport> {
-        struct AuditRow {
-            id: String,
-            kind: FileKind,
-            file_name: String,
-            file_path: String,
-            file_size: i64,
-            sha256: Option<String>,
-            parent_id: String,
-            parent_label: String,
-        }
-
-        let flag_col = match scope {
-            StorageAuditScope::Local => "has_local",
-            StorageAuditScope::Server => "has_remote",
-        };
-
-        let mut rows_to_audit = Vec::new();
-        {
-            let conn = self.read_conn();
-
-            let resume_sql = format!(
-                r#"
-                SELECT
-                    cr.id,
-                    cr.file_name,
-                    cr.file_path,
-                    COALESCE(cr.file_size, 0),
-                    cr.sha256,
-                    cr.candidate_profile_id,
-                    TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, ''))
-                FROM candidate_resumes cr
-                LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id AND cp.deleted_at IS NULL
-                WHERE cr.deleted_at IS NULL AND cr.{flag_col} = 1
-                ORDER BY cr.uploaded_at DESC, cr.id DESC
-                "#
-            );
-            let mut stmt = conn.prepare(&resume_sql)?;
-            let mapped = stmt.query_map([], |row| {
-                let parent_id: String = row.get(5)?;
-                let raw_label: String = row.get(6)?;
-                let parent_label = if raw_label.is_empty() {
-                    parent_id.clone()
-                } else {
-                    raw_label
-                };
-                Ok(AuditRow {
-                    id: row.get(0)?,
-                    kind: FileKind::Resume,
-                    file_name: row.get(1)?,
-                    file_path: row.get(2)?,
-                    file_size: row.get::<_, i64>(3)?.max(0),
-                    sha256: row.get(4)?,
-                    parent_id,
-                    parent_label,
-                })
-            })?;
-            for r in mapped {
-                rows_to_audit.push(r?);
-            }
-
-            let attachment_sql = format!(
-                r#"
-                SELECT
-                    ja.id,
-                    ja.file_name,
-                    ja.file_path,
-                    COALESCE(ja.file_size, 0),
-                    ja.sha256,
-                    ja.job_id,
-                    COALESCE(j.title, '')
-                FROM job_attachments ja
-                LEFT JOIN jobs j ON ja.job_id = j.id AND j.deleted_at IS NULL
-                WHERE ja.deleted_at IS NULL AND ja.{flag_col} = 1
-                ORDER BY ja.uploaded_at DESC, ja.id DESC
-                "#
-            );
-            let mut stmt = conn.prepare(&attachment_sql)?;
-            let mapped = stmt.query_map([], |row| {
-                let parent_id: String = row.get(5)?;
-                let raw_label: String = row.get(6)?;
-                let parent_label = if raw_label.is_empty() {
-                    parent_id.clone()
-                } else {
-                    raw_label
-                };
-                Ok(AuditRow {
-                    id: row.get(0)?,
-                    kind: FileKind::JobAttachment,
-                    file_name: row.get(1)?,
-                    file_path: row.get(2)?,
-                    file_size: row.get::<_, i64>(3)?.max(0),
-                    sha256: row.get(4)?,
-                    parent_id,
-                    parent_label,
-                })
-            })?;
-            for r in mapped {
-                rows_to_audit.push(r?);
-            }
-        }
+        let rows_to_audit = self.load_storage_rows(Some(scope))?;
 
         let mut known_paths: HashSet<PathBuf> = HashSet::new();
         let mut present_count = 0usize;
@@ -808,10 +920,7 @@ impl Database {
                 &row.file_name,
                 Path::new(&row.file_path),
             );
-            known_paths.insert(resolved.clone());
-            if let Ok(canonical) = fs::canonicalize(&resolved) {
-                known_paths.insert(canonical);
-            }
+            record_known_path(&mut known_paths, &resolved);
             let resolved_str = resolved.to_string_lossy().into_owned();
 
             let meta = match fs::metadata(&resolved) {
@@ -932,6 +1041,224 @@ impl Database {
             orphaned_count: orphaned_files.len(),
             entries,
             orphaned_files,
+        })
+    }
+
+    /// Safely delete orphaned files from managed storage directories.
+    ///
+    /// Re-computes known paths across all active (non-deleted) `candidate_resumes` and
+    /// `job_attachments` records regardless of `has_local`/`has_remote`, validates each target
+    /// is a safe non-hidden single basename whose canonical path is a direct regular-file child
+    /// of the canonical storage directory, and refuses to delete any referenced file.
+    pub fn delete_orphaned_storage_files(
+        &self,
+        scope: StorageAuditScope,
+        resume_dir: &Path,
+        job_attachment_dir: &Path,
+        targets: &[OrphanFileTarget],
+        dry_run: bool,
+    ) -> Result<StorageOrphanCleanupReport> {
+        let active_rows = self.load_storage_rows(None)?;
+        let known_paths = collect_known_paths(&active_rows, resume_dir, job_attachment_dir);
+
+        let mut deleted_count = 0usize;
+        let mut skipped_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut entries = Vec::with_capacity(targets.len());
+
+        for target in targets {
+            let push_entry = |entries: &mut Vec<StorageRepairEntry>,
+                              outcome: StorageRepairOutcome,
+                              reason: Option<String>,
+                              error: Option<String>| {
+                entries.push(StorageRepairEntry {
+                    kind: target.kind,
+                    id: None,
+                    file_name: target.file_name.clone(),
+                    scope,
+                    action: "delete_orphan".to_string(),
+                    reason,
+                    outcome,
+                    error,
+                });
+            };
+
+            if !is_safe_orphan_file_name(&target.file_name) {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Invalid orphan file name".to_string()),
+                    Some(
+                        "File name must be a non-empty, non-hidden basename without path separators, null bytes, or '..'"
+                            .to_string(),
+                    ),
+                );
+                continue;
+            }
+
+            let dir = match target.kind {
+                FileKind::Resume => resume_dir,
+                FileKind::JobAttachment => job_attachment_dir,
+            };
+
+            if !dir.is_dir() {
+                skipped_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Skipped,
+                    Some("Storage directory does not exist".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            let canonical_dir = match fs::canonicalize(dir) {
+                Ok(p) => p,
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to canonicalize storage directory".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            };
+
+            let candidate = dir.join(&target.file_name);
+            let symlink_meta = match fs::symlink_metadata(&candidate) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    skipped_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Skipped,
+                        Some("File does not exist on disk".to_string()),
+                        None,
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to inspect target file metadata".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            };
+
+            if symlink_meta.is_dir()
+                || (!symlink_meta.file_type().is_file() && !symlink_meta.file_type().is_symlink())
+            {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Target is not a regular file".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            let canonical_path = match fs::canonicalize(&candidate) {
+                Ok(p) => p,
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to canonicalize target path".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            };
+
+            if canonical_path.parent() != Some(canonical_dir.as_path()) {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Target path escapes storage directory".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            match fs::metadata(&canonical_path) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Target is not a regular file".to_string()),
+                        None,
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to inspect resolved target metadata".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            }
+
+            if known_paths.contains(&candidate) || known_paths.contains(&canonical_path) {
+                skipped_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Skipped,
+                    Some("File is referenced by an active database record".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            if dry_run {
+                skipped_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Skipped,
+                    Some("Dry run: orphan file would be deleted".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            match fs::remove_file(&candidate) {
+                Ok(()) => {
+                    deleted_count += 1;
+                    push_entry(&mut entries, StorageRepairOutcome::Repaired, None, None);
+                }
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to delete orphan file".to_string()),
+                        Some(e.to_string()),
+                    );
+                }
+            }
+        }
+
+        Ok(StorageOrphanCleanupReport {
+            scope,
+            deleted_count,
+            skipped_count,
+            failed_count,
+            entries,
         })
     }
 }
@@ -1598,5 +1925,294 @@ mod tests {
         assert_eq!(report.orphaned_count, 1);
         assert_eq!(report.orphaned_files[0].file_name, "orphan_link.pdf");
         assert_eq!(report.orphaned_files[0].file_size, 15);
+    }
+
+    #[test]
+    fn delete_orphaned_storage_files_respects_dry_run_and_removes_unreferenced() {
+        let db = Database::open_in_memory().unwrap();
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+
+        let orphan_resume = resume_dir.path().join("orphan_cv.pdf");
+        let orphan_att = att_dir.path().join("orphan_jd.docx");
+        fs::write(&orphan_resume, b"orphan resume").unwrap();
+        fs::write(&orphan_att, b"orphan jd").unwrap();
+
+        let targets = vec![
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "orphan_cv.pdf".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::JobAttachment,
+                file_name: "orphan_jd.docx".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "already_gone.pdf".to_string(),
+            },
+        ];
+
+        let dry_report = db
+            .delete_orphaned_storage_files(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                &targets,
+                true,
+            )
+            .unwrap();
+        assert_eq!(dry_report.scope, StorageAuditScope::Local);
+        assert_eq!(dry_report.deleted_count, 0);
+        assert_eq!(dry_report.skipped_count, 3);
+        assert_eq!(dry_report.failed_count, 0);
+        assert!(orphan_resume.exists());
+        assert!(orphan_att.exists());
+        assert!(dry_report
+            .entries
+            .iter()
+            .all(|e| e.outcome == StorageRepairOutcome::Skipped));
+        assert!(dry_report.entries[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("Dry run"));
+
+        let real_report = db
+            .delete_orphaned_storage_files(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                &targets,
+                false,
+            )
+            .unwrap();
+        assert_eq!(real_report.deleted_count, 2);
+        assert_eq!(real_report.skipped_count, 1);
+        assert_eq!(real_report.failed_count, 0);
+        assert!(!orphan_resume.exists());
+        assert!(!orphan_att.exists());
+        assert_eq!(real_report.entries[0].outcome, StorageRepairOutcome::Repaired);
+        assert_eq!(real_report.entries[1].outcome, StorageRepairOutcome::Repaired);
+        assert_eq!(real_report.entries[2].outcome, StorageRepairOutcome::Skipped);
+    }
+
+    #[test]
+    fn delete_orphaned_storage_files_refuses_active_db_references() {
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, resume_id, att_id) = seed_fixture(&db);
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+
+        let resume_bytes = b"active resume";
+        let resume_sha = compute_bytes_sha256(resume_bytes);
+        let resume_path = storage_blob_path(
+            resume_dir.path(),
+            FileKind::Resume,
+            &resume_id,
+            "ada_cv.pdf",
+        );
+        fs::write(&resume_path, resume_bytes).unwrap();
+        db.mark_file_local_present(
+            FileKind::Resume,
+            &resume_id,
+            &resume_path.to_string_lossy(),
+            resume_bytes.len() as i64,
+            &resume_sha,
+        )
+        .unwrap();
+
+        // Also verify an active record whose has_local/has_remote flag is 0 for the audited scope
+        // is still protected from deletion.
+        let att_bytes = b"active jd with has_local=0";
+        let att_path = storage_blob_path(
+            att_dir.path(),
+            FileKind::JobAttachment,
+            &att_id,
+            "jd.docx",
+        );
+        fs::write(&att_path, att_bytes).unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE job_attachments SET file_path = ?1, has_local = 0, has_remote = 1 WHERE id = ?2",
+                params![att_path.to_string_lossy().as_ref(), &att_id],
+            )
+            .unwrap();
+
+        let targets = vec![
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: resume_path.file_name().unwrap().to_string_lossy().into_owned(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::JobAttachment,
+                file_name: att_path.file_name().unwrap().to_string_lossy().into_owned(),
+            },
+        ];
+
+        let report = db
+            .delete_orphaned_storage_files(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                &targets,
+                false,
+            )
+            .unwrap();
+
+        assert_eq!(report.deleted_count, 0);
+        assert_eq!(report.skipped_count, 2);
+        assert_eq!(report.failed_count, 0);
+        assert!(resume_path.exists());
+        assert!(att_path.exists());
+        assert!(report
+            .entries
+            .iter()
+            .all(|e| e.reason.as_deref().unwrap().contains("referenced")));
+    }
+
+    #[test]
+    fn delete_orphaned_storage_files_rejects_dotfiles_traversal_and_subdirs() {
+        let db = Database::open_in_memory().unwrap();
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+
+        fs::write(resume_dir.path().join(".hidden.tmp"), b"hidden").unwrap();
+        fs::create_dir(resume_dir.path().join("subdir")).unwrap();
+        fs::write(resume_dir.path().join("subdir").join("nested.pdf"), b"nested").unwrap();
+        fs::write(outside_dir.path().join("secret.pdf"), b"secret").unwrap();
+
+        let targets = vec![
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: ".hidden.tmp".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "../secret.pdf".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "subdir/nested.pdf".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "subdir\\nested.pdf".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "bad\0name.pdf".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "foo..bar.pdf".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "subdir".to_string(),
+            },
+        ];
+
+        let report = db
+            .delete_orphaned_storage_files(
+                StorageAuditScope::Server,
+                resume_dir.path(),
+                att_dir.path(),
+                &targets,
+                false,
+            )
+            .unwrap();
+
+        assert_eq!(report.deleted_count, 0);
+        assert_eq!(report.skipped_count, 0);
+        assert_eq!(report.failed_count, targets.len());
+        assert!(report
+            .entries
+            .iter()
+            .all(|e| e.outcome == StorageRepairOutcome::Failed));
+        assert!(resume_dir.path().join(".hidden.tmp").exists());
+        assert!(resume_dir.path().join("subdir").join("nested.pdf").exists());
+        assert!(outside_dir.path().join("secret.pdf").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_orphaned_storage_files_rejects_escaping_and_active_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, resume_id, _) = seed_fixture(&db);
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+        let external_dir = tempfile::tempdir().unwrap();
+
+        let external_file = external_dir.path().join("external.pdf");
+        fs::write(&external_file, b"external").unwrap();
+        symlink(&external_file, resume_dir.path().join("escape_link.pdf")).unwrap();
+
+        let active_bytes = b"active";
+        let active_sha = compute_bytes_sha256(active_bytes);
+        let active_path = storage_blob_path(
+            resume_dir.path(),
+            FileKind::Resume,
+            &resume_id,
+            "ada_cv.pdf",
+        );
+        fs::write(&active_path, active_bytes).unwrap();
+        db.mark_file_local_present(
+            FileKind::Resume,
+            &resume_id,
+            &active_path.to_string_lossy(),
+            active_bytes.len() as i64,
+            &active_sha,
+        )
+        .unwrap();
+        symlink(&active_path, resume_dir.path().join("active_alias.pdf")).unwrap();
+
+        let targets = vec![
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "escape_link.pdf".to_string(),
+            },
+            OrphanFileTarget {
+                kind: FileKind::Resume,
+                file_name: "active_alias.pdf".to_string(),
+            },
+        ];
+
+        let report = db
+            .delete_orphaned_storage_files(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                &targets,
+                false,
+            )
+            .unwrap();
+
+        assert_eq!(report.deleted_count, 0);
+        assert_eq!(report.failed_count, 1);
+        assert_eq!(report.skipped_count, 1);
+        assert_eq!(report.entries[0].outcome, StorageRepairOutcome::Failed);
+        assert!(report.entries[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("escapes"));
+        assert_eq!(report.entries[1].outcome, StorageRepairOutcome::Skipped);
+        assert!(report.entries[1]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("referenced"));
+        assert!(external_file.exists());
+        assert!(resume_dir.path().join("escape_link.pdf").symlink_metadata().is_ok());
+        assert!(active_path.exists());
+        assert!(resume_dir.path().join("active_alias.pdf").symlink_metadata().is_ok());
     }
 }

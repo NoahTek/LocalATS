@@ -8,6 +8,7 @@ import {
   type StorageAuditReport,
   type StorageItem,
   type StorageLocation,
+  type StorageRepairReport,
   type StorageSummary,
   type SyncConfig,
   type SyncRuntimeStatus,
@@ -27,6 +28,8 @@ export interface SyncStoreContext {
   localAudit?: StorageAuditReport | null;
   serverAudit?: StorageAuditReport | null;
   auditingStorage?: boolean;
+  repairingStorage?: boolean;
+  lastRepairReport?: StorageRepairReport | null;
   showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number): void;
 }
 
@@ -295,5 +298,65 @@ export async function runStorageAudit(
     ctx.showNotice(hasError || hasIssues ? "error" : "success", summary);
   } finally {
     ctx.auditingStorage = false;
+  }
+}
+
+export async function runStorageRepair(
+  ctx: SyncStoreContext,
+  options: { scope?: "local" | "server" | "both"; deleteOrphans?: boolean } = {}
+): Promise<StorageRepairReport | null> {
+  const effectiveScope: "local" | "server" | "both" =
+    options.scope ?? (isTauri ? "both" : "server");
+
+  ctx.repairingStorage = true;
+  try {
+    let report: StorageRepairReport;
+    if (isTauri) {
+      report = await api.repairStorage({
+        scope: effectiveScope,
+        deleteOrphans: options.deleteOrphans ?? false,
+      });
+    } else if (options.deleteOrphans && ctx.serverAudit?.orphaned_files.length) {
+      const cleanup = await api.cleanupServerOrphans(
+        ctx.serverAudit.orphaned_files.map((o) => ({ kind: o.kind, file_name: o.file_name })),
+        false
+      );
+      report = { repaired: [], skipped: [], unrepairable: [], failed: [] };
+      for (const entry of cleanup.entries) {
+        if (entry.outcome === "repaired") report.repaired.push(entry);
+        else if (entry.outcome === "skipped") report.skipped.push(entry);
+        else if (entry.outcome === "unrepairable") report.unrepairable.push(entry);
+        else report.failed.push(entry);
+      }
+    } else {
+      report = { repaired: [], skipped: [], unrepairable: [], failed: [] };
+      ctx.lastRepairReport = report;
+      ctx.showNotice("info", "Cross-side blob repair is only available in the desktop app.");
+      return report;
+    }
+
+    ctx.lastRepairReport = report;
+
+    const lastFilter = lastFilterByContext.get(ctx);
+    await Promise.all([
+      loadStorage(ctx, lastFilter?.kind, lastFilter?.location),
+      runStorageAudit(ctx, effectiveScope),
+    ]);
+
+    const parts: string[] = [
+      `${report.repaired.length} repaired`,
+      `${report.skipped.length} skipped`,
+      `${report.unrepairable.length} unrepairable`,
+      `${report.failed.length} failed`,
+    ];
+    const hasError = report.failed.length > 0;
+    ctx.showNotice(hasError ? "error" : "success", `Storage repair — ${parts.join(", ")}.`);
+
+    return report;
+  } catch (e) {
+    ctx.showNotice("error", `Storage repair failed: ${formatError(e)}`);
+    return null;
+  } finally {
+    ctx.repairingStorage = false;
   }
 }

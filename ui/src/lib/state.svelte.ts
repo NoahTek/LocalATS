@@ -24,6 +24,7 @@ import {
   type StorageAuditReport,
   type StorageItem,
   type StorageLocation,
+  type StorageRepairReport,
   type StorageSummary,
   type SyncConfig,
   type SyncRuntimeStatus,
@@ -377,6 +378,8 @@ class SyncStoreState implements syncActions.SyncStoreContext {
   localAudit = $state<StorageAuditReport | null>(null);
   serverAudit = $state<StorageAuditReport | null>(null);
   auditingStorage = $state(false);
+  repairingStorage = $state(false);
+  lastRepairReport = $state<StorageRepairReport | null>(null);
 
   showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number) {
     ats.showNotice(kind, message, autoHideMs);
@@ -421,6 +424,12 @@ export function createSyncStore() {
     },
     runStorageAudit(target?: "local" | "server" | "both"): Promise<void> {
       return syncActions.runStorageAudit(state, target);
+    },
+    runStorageRepair(options?: {
+      scope?: "local" | "server" | "both";
+      deleteOrphans?: boolean;
+    }): Promise<StorageRepairReport | null> {
+      return syncActions.runStorageRepair(state, options);
     },
   });
 }

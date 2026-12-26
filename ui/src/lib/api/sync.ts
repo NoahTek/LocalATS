@@ -122,6 +122,39 @@ export interface StorageAuditReport {
   orphaned_files: OrphanedFileEntry[];
 }
 
+export type StorageRepairOutcome = "repaired" | "skipped" | "unrepairable" | "failed";
+
+export interface StorageRepairEntry {
+  kind: FileKind;
+  id?: string;
+  file_name: string;
+  scope: StorageAuditScope;
+  action: string;
+  reason?: string;
+  outcome: StorageRepairOutcome;
+  error?: string;
+}
+
+export interface OrphanFileTarget {
+  kind: FileKind;
+  file_name: string;
+}
+
+export interface StorageOrphanCleanupReport {
+  scope: StorageAuditScope;
+  deleted_count: number;
+  skipped_count: number;
+  failed_count: number;
+  entries: StorageRepairEntry[];
+}
+
+export interface StorageRepairReport {
+  repaired: StorageRepairEntry[];
+  skipped: StorageRepairEntry[];
+  unrepairable: StorageRepairEntry[];
+  failed: StorageRepairEntry[];
+}
+
 export const DEFAULT_SYNC_RUNTIME_STATUS: SyncRuntimeStatus = {
   state: "offline",
   last_synced_at: null,
@@ -262,5 +295,28 @@ export const syncApi = {
       return tauriInvoke<StorageAuditReport>("audit_server_storage");
     }
     return apiFetch<StorageAuditReport>("/api/storage/files/audit");
+  },
+
+  repairStorage: async (options?: {
+    scope?: "local" | "server" | "both";
+    deleteOrphans?: boolean;
+  }): Promise<StorageRepairReport> => {
+    if (!isTauri) {
+      throw new Error("Storage repair is only available in the desktop app.");
+    }
+    return tauriInvoke<StorageRepairReport>("repair_storage", {
+      scope: options?.scope ?? "both",
+      deleteOrphans: options?.deleteOrphans ?? false,
+    });
+  },
+
+  cleanupServerOrphans: async (
+    orphans: OrphanFileTarget[],
+    dryRun = false
+  ): Promise<StorageOrphanCleanupReport> => {
+    return apiFetch<StorageOrphanCleanupReport>("/api/storage/files/orphans/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ orphans, dry_run: dryRun }),
+    });
   },
 };

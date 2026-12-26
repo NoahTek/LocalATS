@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use localats_core::db::Database;
 use localats_core::services::job_attachments::get_job_description_storage_dir;
 use localats_core::services::resume::get_resume_storage_dir;
 use localats_core::services::storage::{
-    compute_file_sha256, FileKind, StorageAuditReport, StorageAuditScope, StorageItem,
-    StorageLocation, StorageSummary,
+    compute_file_sha256, resolve_stored_blob_path, storage_blob_path, FileKind, OrphanFileTarget,
+    StorageAuditReport, StorageAuditScope, StorageAuditStatus, StorageItem, StorageLocation,
+    StorageRepairEntry, StorageRepairOutcome, StorageRepairReport, StorageSummary,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -611,6 +613,496 @@ pub async fn bulk_remove_remote_files(
     run_bulk_remove_remote(db.inner(), &client, &items).await
 }
 
+fn push_repair_entry(report: &mut StorageRepairReport, entry: StorageRepairEntry) {
+    match entry.outcome {
+        StorageRepairOutcome::Repaired => report.repaired.push(entry),
+        StorageRepairOutcome::Skipped => report.skipped.push(entry),
+        StorageRepairOutcome::Unrepairable => report.unrepairable.push(entry),
+        StorageRepairOutcome::Failed => report.failed.push(entry),
+    }
+}
+
+fn repair_temp_path(dir: &Path, id: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    dir.join(format!(".repair_{id}_{}_{nanos}.tmp", std::process::id()))
+}
+
+fn normalize_expected_sha(sha: Option<&str>) -> Option<String> {
+    sha.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// Core implementation for `repair_storage`, testable with any `SyncClient` and directories.
+pub(crate) async fn run_storage_repair(
+    db: &Database,
+    client: &SyncClient,
+    resume_dir: &Path,
+    att_dir: &Path,
+    scope: &str,
+    delete_orphans: bool,
+) -> Result<StorageRepairReport, String> {
+    let normalized_scope = scope.trim().to_ascii_lowercase();
+    let (do_local, do_server) = match normalized_scope.as_str() {
+        "local" => (true, false),
+        "server" => (false, true),
+        "both" => (true, true),
+        other => {
+            return Err(format!(
+                "Invalid repair scope '{other}': expected 'local', 'server', or 'both'"
+            ));
+        }
+    };
+
+    let mut report = StorageRepairReport::default();
+
+    if do_local {
+        let db_audit = db.clone();
+        let rdir = resume_dir.to_path_buf();
+        let adir = att_dir.to_path_buf();
+        let local_audit = tauri::async_runtime::spawn_blocking(move || {
+            db_audit
+                .audit_storage(StorageAuditScope::Local, &rdir, &adir)
+                .map_err(err_str)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        for entry in local_audit.entries {
+            if entry.status == StorageAuditStatus::Present {
+                continue;
+            }
+            let target_dir = match entry.kind {
+                FileKind::Resume => resume_dir,
+                FileKind::JobAttachment => att_dir,
+            };
+            let target_path = storage_blob_path(target_dir, entry.kind, &entry.id, &entry.file_name);
+            let tmp_path = repair_temp_path(target_dir, &entry.id);
+
+            let dl_size = match client.download_file(entry.kind, &entry.id, &tmp_path).await {
+                Ok(n) => n as i64,
+                Err(err) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    report.unrepairable.push(StorageRepairEntry {
+                        kind: entry.kind,
+                        id: Some(entry.id),
+                        file_name: entry.file_name,
+                        scope: StorageAuditScope::Local,
+                        action: "download_from_server".to_string(),
+                        reason: Some(format!("Failed to download from server: {err}")),
+                        outcome: StorageRepairOutcome::Unrepairable,
+                        error: None,
+                    });
+                    continue;
+                }
+            };
+
+            let expected_size = entry.expected_size;
+            let expected_sha = normalize_expected_sha(entry.expected_sha256.as_deref());
+            let db_mark = db.clone();
+            let kind = entry.kind;
+            let id = entry.id.clone();
+            let file_name = entry.file_name.clone();
+            let tmp_for_verify = tmp_path.clone();
+            let target_for_rename = target_path.clone();
+
+            let verify_and_install = tauri::async_runtime::spawn_blocking(
+                move || -> Result<(), (StorageRepairOutcome, String)> {
+                    if expected_size > 0 && dl_size != expected_size {
+                        let _ = fs::remove_file(&tmp_for_verify);
+                        return Err((
+                            StorageRepairOutcome::Unrepairable,
+                            format!(
+                                "Downloaded file size mismatch: expected {expected_size} bytes, got {dl_size} bytes"
+                            ),
+                        ));
+                    }
+                    let actual_sha = match compute_file_sha256(&tmp_for_verify) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let _ = fs::remove_file(&tmp_for_verify);
+                            return Err((
+                                StorageRepairOutcome::Failed,
+                                format!("Failed to hash downloaded file: {e}"),
+                            ));
+                        }
+                    };
+                    if let Some(ref exp) = expected_sha {
+                        if &actual_sha != exp {
+                            let _ = fs::remove_file(&tmp_for_verify);
+                            return Err((
+                                StorageRepairOutcome::Unrepairable,
+                                format!(
+                                    "Downloaded file SHA-256 mismatch: expected {exp}, got {actual_sha}"
+                                ),
+                            ));
+                        }
+                    }
+
+                    if let Some(parent) = target_for_rename.parent() {
+                        if let Err(e) = fs::create_dir_all(parent) {
+                            let _ = fs::remove_file(&tmp_for_verify);
+                            return Err((
+                                StorageRepairOutcome::Failed,
+                                format!("Failed to create target directory {:?}: {e}", parent),
+                            ));
+                        }
+                    }
+                    if let Err(e) = fs::rename(&tmp_for_verify, &target_for_rename) {
+                        let _ = fs::remove_file(&tmp_for_verify);
+                        return Err((
+                            StorageRepairOutcome::Failed,
+                            format!(
+                                "Failed to move repaired file into {:?}: {e}",
+                                target_for_rename
+                            ),
+                        ));
+                    }
+
+                    let path_str = target_for_rename.to_string_lossy().into_owned();
+                    db_mark
+                        .mark_file_local_present(kind, &id, &path_str, dl_size, &actual_sha)
+                        .map_err(|e| {
+                            (
+                                StorageRepairOutcome::Failed,
+                                format!("Failed to update database record: {e}"),
+                            )
+                        })?;
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+            match verify_and_install {
+                Ok(()) => report.repaired.push(StorageRepairEntry {
+                    kind,
+                    id: Some(entry.id),
+                    file_name,
+                    scope: StorageAuditScope::Local,
+                    action: "download_from_server".to_string(),
+                    reason: None,
+                    outcome: StorageRepairOutcome::Repaired,
+                    error: None,
+                }),
+                Err((outcome, msg)) => {
+                    let (reason, error) = match outcome {
+                        StorageRepairOutcome::Unrepairable => (Some(msg), None),
+                        _ => (None, Some(msg)),
+                    };
+                    push_repair_entry(
+                        &mut report,
+                        StorageRepairEntry {
+                            kind,
+                            id: Some(entry.id),
+                            file_name,
+                            scope: StorageAuditScope::Local,
+                            action: "download_from_server".to_string(),
+                            reason,
+                            outcome,
+                            error,
+                        },
+                    );
+                }
+            }
+        }
+
+        if !local_audit.orphaned_files.is_empty() {
+            if delete_orphans {
+                let targets: Vec<OrphanFileTarget> = local_audit
+                    .orphaned_files
+                    .into_iter()
+                    .map(|o| OrphanFileTarget {
+                        kind: o.kind,
+                        file_name: o.file_name,
+                    })
+                    .collect();
+                let db_clean = db.clone();
+                let rdir = resume_dir.to_path_buf();
+                let adir = att_dir.to_path_buf();
+                let cleanup = tauri::async_runtime::spawn_blocking(move || {
+                    db_clean
+                        .delete_orphaned_storage_files(
+                            StorageAuditScope::Local,
+                            &rdir,
+                            &adir,
+                            &targets,
+                            false,
+                        )
+                        .map_err(err_str)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                for entry in cleanup.entries {
+                    push_repair_entry(&mut report, entry);
+                }
+            } else {
+                for orphan in local_audit.orphaned_files {
+                    report.skipped.push(StorageRepairEntry {
+                        kind: orphan.kind,
+                        id: None,
+                        file_name: orphan.file_name,
+                        scope: StorageAuditScope::Local,
+                        action: "delete_orphan".to_string(),
+                        reason: Some("Orphan deletion not selected".to_string()),
+                        outcome: StorageRepairOutcome::Skipped,
+                        error: None,
+                    });
+                }
+            }
+        }
+    }
+
+    if do_server {
+        let server_audit = match client.audit_remote_storage().await {
+            Ok(audit) => Some(audit),
+            Err(e) if do_local => {
+                report.failed.push(StorageRepairEntry {
+                    kind: FileKind::Resume,
+                    id: None,
+                    file_name: "(server audit)".to_string(),
+                    scope: StorageAuditScope::Server,
+                    action: "audit_server".to_string(),
+                    reason: Some(
+                        "Remote server audit failed (ensure localats-server is rebuilt/restarted)"
+                            .to_string(),
+                    ),
+                    outcome: StorageRepairOutcome::Failed,
+                    error: Some(err_str(e)),
+                });
+                None
+            }
+            Err(e) => return Err(err_str(e)),
+        };
+
+        if let Some(server_audit) = server_audit {
+        for entry in server_audit.entries {
+            if entry.status == StorageAuditStatus::Present {
+                continue;
+            }
+            let target_dir = match entry.kind {
+                FileKind::Resume => resume_dir.to_path_buf(),
+                FileKind::JobAttachment => att_dir.to_path_buf(),
+            };
+            let db_chk = db.clone();
+            let kind = entry.kind;
+            let id = entry.id.clone();
+            let file_name = entry.file_name.clone();
+            let expected_size = entry.expected_size;
+            let expected_sha = normalize_expected_sha(entry.expected_sha256.as_deref());
+
+            let local_check = tauri::async_runtime::spawn_blocking(
+                move || -> Result<(PathBuf, String), (StorageRepairOutcome, String)> {
+                    let record_path = match resolve_local_file_record(&db_chk, kind, &id) {
+                        Ok((_, p)) => p,
+                        Err(e) => {
+                            return Err((
+                                StorageRepairOutcome::Unrepairable,
+                                format!("Local file record not found: {e}"),
+                            ));
+                        }
+                    };
+                    let local_path =
+                        resolve_stored_blob_path(&target_dir, kind, &id, &file_name, &record_path);
+                    if !local_path.is_file() {
+                        return Err((
+                            StorageRepairOutcome::Unrepairable,
+                            format!("Local copy not found at {:?}", local_path),
+                        ));
+                    }
+                    let meta = fs::metadata(&local_path).map_err(|e| {
+                        (
+                            StorageRepairOutcome::Unrepairable,
+                            format!("Failed to stat local copy {:?}: {e}", local_path),
+                        )
+                    })?;
+                    let actual_size = meta.len() as i64;
+                    if expected_size > 0 && actual_size != expected_size {
+                        return Err((
+                            StorageRepairOutcome::Unrepairable,
+                            format!(
+                                "Local copy size mismatch: expected {expected_size} bytes, got {actual_size} bytes"
+                            ),
+                        ));
+                    }
+                    let actual_sha = compute_file_sha256(&local_path).map_err(|e| {
+                        (
+                            StorageRepairOutcome::Unrepairable,
+                            format!("Failed to hash local copy {:?}: {e}", local_path),
+                        )
+                    })?;
+                    if let Some(ref exp) = expected_sha {
+                        if &actual_sha != exp {
+                            return Err((
+                                StorageRepairOutcome::Unrepairable,
+                                format!(
+                                    "Local copy SHA-256 mismatch: expected {exp}, got {actual_sha}"
+                                ),
+                            ));
+                        }
+                    }
+                    Ok((local_path, actual_sha))
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+            let (local_path, local_sha) = match local_check {
+                Ok(pair) => pair,
+                Err((outcome, msg)) => {
+                    push_repair_entry(
+                        &mut report,
+                        StorageRepairEntry {
+                            kind: entry.kind,
+                            id: Some(entry.id),
+                            file_name: entry.file_name,
+                            scope: StorageAuditScope::Server,
+                            action: "upload_from_local".to_string(),
+                            reason: Some(msg),
+                            outcome,
+                            error: None,
+                        },
+                    );
+                    continue;
+                }
+            };
+
+            let uploaded = match client
+                .upload_file(entry.kind, &entry.id, &local_path, &local_sha)
+                .await
+            {
+                Ok(resp) => resp,
+                Err(err) => {
+                    report.failed.push(StorageRepairEntry {
+                        kind: entry.kind,
+                        id: Some(entry.id),
+                        file_name: entry.file_name,
+                        scope: StorageAuditScope::Server,
+                        action: "upload_from_local".to_string(),
+                        reason: None,
+                        outcome: StorageRepairOutcome::Failed,
+                        error: Some(err.to_string()),
+                    });
+                    continue;
+                }
+            };
+
+            let db_mark = db.clone();
+            let id_mark = entry.id.clone();
+            let sha_mark = uploaded.sha256;
+            let verified_at = uploaded.verified_at;
+            let mark_res = tauri::async_runtime::spawn_blocking(move || {
+                db_mark.mark_file_uploaded(kind, &id_mark, &sha_mark, &verified_at)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+            match mark_res {
+                Ok(()) => report.repaired.push(StorageRepairEntry {
+                    kind: entry.kind,
+                    id: Some(entry.id),
+                    file_name: entry.file_name,
+                    scope: StorageAuditScope::Server,
+                    action: "upload_from_local".to_string(),
+                    reason: None,
+                    outcome: StorageRepairOutcome::Repaired,
+                    error: None,
+                }),
+                Err(err) => report.failed.push(StorageRepairEntry {
+                    kind: entry.kind,
+                    id: Some(entry.id),
+                    file_name: entry.file_name,
+                    scope: StorageAuditScope::Server,
+                    action: "upload_from_local".to_string(),
+                    reason: None,
+                    outcome: StorageRepairOutcome::Failed,
+                    error: Some(err.to_string()),
+                }),
+            }
+        }
+
+        if !server_audit.orphaned_files.is_empty() {
+            if delete_orphans {
+                let targets: Vec<OrphanFileTarget> = server_audit
+                    .orphaned_files
+                    .into_iter()
+                    .map(|o| OrphanFileTarget {
+                        kind: o.kind,
+                        file_name: o.file_name,
+                    })
+                    .collect();
+                match client.cleanup_remote_orphans(&targets, false).await {
+                    Ok(cleanup) => {
+                        for entry in cleanup.entries {
+                            push_repair_entry(&mut report, entry);
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        for target in targets {
+                            report.failed.push(StorageRepairEntry {
+                                kind: target.kind,
+                                id: None,
+                                file_name: target.file_name,
+                                scope: StorageAuditScope::Server,
+                                action: "delete_orphan".to_string(),
+                                reason: None,
+                                outcome: StorageRepairOutcome::Failed,
+                                error: Some(msg.clone()),
+                            });
+                        }
+                    }
+                }
+            } else {
+                for orphan in server_audit.orphaned_files {
+                    report.skipped.push(StorageRepairEntry {
+                        kind: orphan.kind,
+                        id: None,
+                        file_name: orphan.file_name,
+                        scope: StorageAuditScope::Server,
+                        action: "delete_orphan".to_string(),
+                        reason: Some("Orphan deletion not selected".to_string()),
+                        outcome: StorageRepairOutcome::Skipped,
+                        error: None,
+                    });
+                }
+            }
+        }
+        }
+    }
+
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn repair_storage(
+    db: State<'_, Database>,
+    scope: Option<String>,
+    delete_orphans: Option<bool>,
+) -> Result<StorageRepairReport, String> {
+    let scope = scope.unwrap_or_else(|| "both".to_string());
+    let delete_orphans = delete_orphans.unwrap_or(false);
+    let client = build_sync_client_from_config()?;
+    let (resume_dir, att_dir) = tauri::async_runtime::spawn_blocking(|| {
+        let resume_dir = get_resume_storage_dir().map_err(err_str)?;
+        let att_dir = get_job_description_storage_dir().map_err(err_str)?;
+        Ok::<_, String>((resume_dir, att_dir))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    run_storage_repair(
+        db.inner(),
+        &client,
+        &resume_dir,
+        &att_dir,
+        &scope,
+        delete_orphans,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,5 +1418,286 @@ mod tests {
         assert_eq!(dl_res.succeeded, vec![att_id]);
         assert!(dl_res.failed.is_empty());
         assert_eq!(fs::read(&restored_path).unwrap(), payload);
+    }
+
+    fn spawn_mock_server_sequence(
+        responses: Vec<(&str, &str, Vec<u8>)>,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let owned: Vec<(String, String, Vec<u8>)> = responses
+            .into_iter()
+            .map(|(s, c, b)| (s.to_string(), c.to_string(), b))
+            .collect();
+
+        let handle = thread::spawn(move || {
+            for (status_line, content_type, body) in owned {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut chunk).expect("read");
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if buf.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn repair_downloads_missing_local_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let resume_dir = dir.path().join("resumes");
+        let att_dir = dir.path().join("attachments");
+        fs::create_dir_all(&resume_dir).unwrap();
+        fs::create_dir_all(&att_dir).unwrap();
+
+        let (db, resume_id, resume_path, att_id, att_path) = seed_with_files(dir.path());
+        // Keep attachment present at expected blob path so only resume is missing.
+        let att_blob = storage_blob_path(&att_dir, FileKind::JobAttachment, &att_id, "jd.txt");
+        fs::copy(&att_path, &att_blob).unwrap();
+
+        // Remove local resume file so local audit flags it as missing.
+        let resume_bytes = b"grace resume bytes".to_vec();
+        let resume_sha = compute_bytes_sha256(&resume_bytes);
+        db.mark_file_uploaded(
+            FileKind::Resume,
+            &resume_id,
+            &resume_sha,
+            "2026-12-24T10:00:00Z",
+        )
+        .unwrap();
+        fs::remove_file(&resume_path).unwrap();
+
+        let (url, handle) =
+            spawn_mock_server("200 OK", "application/octet-stream", resume_bytes.clone());
+        let client = SyncClient::new(&url, None).unwrap();
+
+        let report = tauri::async_runtime::block_on(run_storage_repair(
+            &db,
+            &client,
+            &resume_dir,
+            &att_dir,
+            "local",
+            false,
+        ))
+        .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(report.repaired.len(), 1);
+        assert_eq!(report.repaired[0].action, "download_from_server");
+        assert_eq!(report.repaired[0].id.as_deref(), Some(resume_id.as_str()));
+        assert!(report.unrepairable.is_empty());
+        assert!(report.failed.is_empty());
+
+        let expected_path = storage_blob_path(&resume_dir, FileKind::Resume, &resume_id, "grace.pdf");
+        assert!(expected_path.exists());
+        assert_eq!(fs::read(&expected_path).unwrap(), resume_bytes);
+    }
+
+    #[test]
+    fn repair_uploads_missing_server_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let resume_dir = dir.path().join("resumes");
+        let att_dir = dir.path().join("attachments");
+        fs::create_dir_all(&resume_dir).unwrap();
+        fs::create_dir_all(&att_dir).unwrap();
+
+        let (db, resume_id, resume_path, _att_id, _att_path) = seed_with_files(dir.path());
+        let resume_bytes = b"grace resume bytes".to_vec();
+        let resume_sha = compute_bytes_sha256(&resume_bytes);
+
+        let resume_blob = storage_blob_path(&resume_dir, FileKind::Resume, &resume_id, "grace.pdf");
+        fs::copy(&resume_path, &resume_blob).unwrap();
+
+        let server_audit_body = serde_json::json!({
+            "scope": "server",
+            "present_count": 0,
+            "missing_count": 1,
+            "mismatch_count": 0,
+            "orphaned_count": 0,
+            "entries": [{
+                "id": resume_id,
+                "kind": "resume",
+                "file_name": "grace.pdf",
+                "parent_id": "cand-1",
+                "parent_label": "Grace Hopper",
+                "status": "missing",
+                "expected_size": resume_bytes.len(),
+                "actual_size": null,
+                "expected_sha256": resume_sha,
+                "actual_sha256": null,
+                "resolved_path": format!("/server/resumes/{resume_id}_grace.pdf")
+            }],
+            "orphaned_files": []
+        })
+        .to_string();
+
+        let upload_body = serde_json::json!({
+            "id": resume_id,
+            "kind": "resume",
+            "sha256": resume_sha,
+            "file_size": resume_bytes.len(),
+            "verified_at": "2026-12-24T12:05:00Z"
+        })
+        .to_string();
+
+        let (url, handle) = spawn_mock_server_sequence(vec![
+            ("200 OK", "application/json", server_audit_body.into_bytes()),
+            ("200 OK", "application/json", upload_body.into_bytes()),
+        ]);
+        let client = SyncClient::new(&url, None).unwrap();
+
+        let report = tauri::async_runtime::block_on(run_storage_repair(
+            &db,
+            &client,
+            &resume_dir,
+            &att_dir,
+            "server",
+            false,
+        ))
+        .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(report.repaired.len(), 1);
+        assert_eq!(report.repaired[0].action, "upload_from_local");
+        assert_eq!(report.repaired[0].id.as_deref(), Some(resume_id.as_str()));
+        assert!(report.unrepairable.is_empty());
+        assert!(report.failed.is_empty());
+    }
+
+    #[test]
+    fn repair_marks_double_missing_file_unrepairable() {
+        let dir = tempfile::tempdir().unwrap();
+        let resume_dir = dir.path().join("resumes");
+        let att_dir = dir.path().join("attachments");
+        fs::create_dir_all(&resume_dir).unwrap();
+        fs::create_dir_all(&att_dir).unwrap();
+
+        let (db, resume_id, resume_path, att_id, att_path) = seed_with_files(dir.path());
+        let att_blob = storage_blob_path(&att_dir, FileKind::JobAttachment, &att_id, "jd.txt");
+        fs::copy(&att_path, &att_blob).unwrap();
+
+        // Delete resume locally and return 404 from server.
+        fs::remove_file(&resume_path).unwrap();
+
+        let (url, handle) = spawn_mock_server(
+            "404 Not Found",
+            "application/json",
+            br#"{"error":"not found"}"#.to_vec(),
+        );
+        let client = SyncClient::new(&url, None).unwrap();
+
+        let report = tauri::async_runtime::block_on(run_storage_repair(
+            &db,
+            &client,
+            &resume_dir,
+            &att_dir,
+            "local",
+            false,
+        ))
+        .unwrap();
+        handle.join().unwrap();
+
+        assert!(report.repaired.is_empty());
+        assert_eq!(report.unrepairable.len(), 1);
+        assert_eq!(
+            report.unrepairable[0].id.as_deref(),
+            Some(resume_id.as_str())
+        );
+        assert_eq!(report.unrepairable[0].action, "download_from_server");
+        assert!(report.failed.is_empty());
+        // Record remains intact in DB.
+        assert!(db
+            .list_storage_items(None, None)
+            .unwrap()
+            .iter()
+            .any(|i| i.id == resume_id));
+    }
+
+    #[test]
+    fn repair_handles_local_orphans_based_on_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let resume_dir = dir.path().join("resumes");
+        let att_dir = dir.path().join("attachments");
+        fs::create_dir_all(&resume_dir).unwrap();
+        fs::create_dir_all(&att_dir).unwrap();
+
+        let (db, resume_id, resume_path, att_id, att_path) = seed_with_files(dir.path());
+        fs::copy(
+            &resume_path,
+            storage_blob_path(&resume_dir, FileKind::Resume, &resume_id, "grace.pdf"),
+        )
+        .unwrap();
+        fs::copy(
+            &att_path,
+            storage_blob_path(&att_dir, FileKind::JobAttachment, &att_id, "jd.txt"),
+        )
+        .unwrap();
+
+        let orphan_path = resume_dir.join("stray_orphan.pdf");
+        fs::write(&orphan_path, b"orphan data").unwrap();
+
+        let client = SyncClient::new("http://127.0.0.1:9", None).unwrap();
+
+        // delete_orphans == false: orphan is skipped and left on disk.
+        let report_skip = tauri::async_runtime::block_on(run_storage_repair(
+            &db,
+            &client,
+            &resume_dir,
+            &att_dir,
+            "local",
+            false,
+        ))
+        .unwrap();
+        assert!(report_skip.repaired.is_empty());
+        assert_eq!(report_skip.skipped.len(), 1);
+        assert_eq!(report_skip.skipped[0].file_name, "stray_orphan.pdf");
+        assert!(orphan_path.exists());
+
+        // delete_orphans == true: orphan is deleted and placed in repaired.
+        let report_del = tauri::async_runtime::block_on(run_storage_repair(
+            &db,
+            &client,
+            &resume_dir,
+            &att_dir,
+            "local",
+            true,
+        ))
+        .unwrap();
+        assert_eq!(report_del.repaired.len(), 1);
+        assert_eq!(report_del.repaired[0].file_name, "stray_orphan.pdf");
+        assert!(report_del.skipped.is_empty());
+        assert!(!orphan_path.exists());
     }
 }

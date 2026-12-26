@@ -8,7 +8,10 @@ use localats_core::db::new_uuid_v7;
 use localats_core::models::sync::{
     SyncPullResponse, SyncPushRequest, SyncPushResult, SyncStatusInfo,
 };
-use localats_core::services::storage::{FileKind, StorageAuditReport};
+use localats_core::services::storage::{
+    FileKind, OrphanFileTarget, StorageAuditReport, StorageOrphanCleanupReport,
+    StorageOrphanCleanupRequest,
+};
 use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -276,6 +279,33 @@ impl SyncClient {
         resp.json::<StorageAuditReport>()
             .await
             .context("Failed to decode StorageAuditReport response")
+    }
+
+    /// Clean up orphaned files on remote storage via `POST /api/storage/files/orphans/cleanup`.
+    pub async fn cleanup_remote_orphans(
+        &self,
+        orphans: &[OrphanFileTarget],
+        dry_run: bool,
+    ) -> Result<StorageOrphanCleanupReport> {
+        let url = format!("{}/api/storage/files/orphans/cleanup", self.base_url);
+        let body = StorageOrphanCleanupRequest {
+            orphans: orphans.to_vec(),
+            dry_run: Some(dry_run),
+        };
+        let resp = self
+            .apply_auth(
+                self.http
+                    .post(&url)
+                    .timeout(DEFAULT_FILE_TRANSFER_TIMEOUT)
+                    .json(&body),
+            )
+            .send()
+            .await
+            .with_context(|| format!("Failed to clean up remote orphans at {url}"))?;
+        let resp = ensure_success(resp, "Clean up remote orphans").await?;
+        resp.json::<StorageOrphanCleanupReport>()
+            .await
+            .context("Failed to decode StorageOrphanCleanupReport response")
     }
 
     fn apply_auth(&self, req: RequestBuilder) -> RequestBuilder {
@@ -650,6 +680,42 @@ mod tests {
         assert!(raw_req
             .to_ascii_lowercase()
             .contains("authorization: bearer tok-audit"));
+    }
+
+    #[test]
+    fn cleanup_remote_orphans_posts_request_and_decodes_report() {
+        let report_json = r#"{
+            "scope": "server",
+            "deleted_count": 1,
+            "skipped_count": 0,
+            "failed_count": 0,
+            "entries": []
+        }"#;
+        let (url, handle) = spawn_single_response_server(
+            "200 OK",
+            "application/json",
+            report_json.as_bytes().to_vec(),
+        );
+        let client = SyncClient::new(&url, Some("tok-clean".to_string())).expect("client");
+        let orphans = vec![OrphanFileTarget {
+            kind: FileKind::Resume,
+            file_name: "orphan.pdf".to_string(),
+        }];
+        let report = tauri::async_runtime::block_on(client.cleanup_remote_orphans(&orphans, true))
+            .expect("cleanup report");
+        assert_eq!(report.deleted_count, 1);
+        assert_eq!(report.skipped_count, 0);
+        assert_eq!(report.failed_count, 0);
+        let raw_req = handle.join().expect("server thread");
+        assert!(raw_req.starts_with("POST /api/storage/files/orphans/cleanup HTTP/1.1"));
+        assert!(raw_req
+            .to_ascii_lowercase()
+            .contains("authorization: bearer tok-clean"));
+        assert!(raw_req.contains(r#""dry_run":true"#), "request: {raw_req}");
+        assert!(
+            raw_req.contains(r#""file_name":"orphan.pdf""#),
+            "request: {raw_req}"
+        );
     }
 
     #[test]

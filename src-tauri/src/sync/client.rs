@@ -85,6 +85,7 @@ impl SyncClient {
     }
 
     /// Return the normalized server base URL (without trailing slash).
+    #[cfg(test)]
     pub fn base_url(&self) -> &str {
         &self.base_url
     }

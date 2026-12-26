@@ -606,6 +606,23 @@ impl Database {
         Ok(())
     }
 
+    /// Forcefully mark a file's remote copy as removed without checking `has_local`.
+    ///
+    /// Intended only for explicit user-confirmed forced deletions (e.g. `?force=true`).
+    pub fn force_mark_file_remote_removed(&self, kind: FileKind, id: &str) -> Result<()> {
+        let now = now_sync_timestamp();
+        let sql = format!(
+            "UPDATE {} SET has_remote = 0, remote_verified_at = NULL, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            kind.table_name()
+        );
+        let conn = self.write_conn();
+        let affected = conn.execute(&sql, params![now, id])?;
+        if affected == 0 {
+            anyhow::bail!("{} '{}' not found", kind, id);
+        }
+        Ok(())
+    }
+
     /// Record that a local copy of the file is present on disk with the given path, size, and hash.
     pub fn mark_file_local_present(
         &self,

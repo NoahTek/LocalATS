@@ -350,9 +350,10 @@ pub(crate) async fn delete_storage_file(
         }
 
         if !item.has_local && force {
-            // Forced deletion skips the stale has_local == 0 conflict guard.
-            // Note: crates/core does not yet expose mark_file_remote_removed_force,
-            // so we avoid falsely setting has_local = 1 here and only proceed to remove the blob.
+            // Explicit forced deletion bypasses the stale has_local == 0 conflict guard
+            // and clears remote state without falsely setting has_local = 1.
+            db.force_mark_file_remote_removed(kind, &id_for_db)
+                .map_err(map_db_err)?;
             return Ok(());
         }
 

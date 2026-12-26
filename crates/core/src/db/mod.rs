@@ -675,13 +675,14 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let candidate_profile_id: String = tx.query_row(
-            "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1",
+            "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL",
             params![resume_id],
             |row| row.get(0),
         )?;
+        let now = now_sync_timestamp();
         tx.execute(
-            "UPDATE candidate_resumes SET raw_text = ?1, parse_method = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
-            params![raw_text, parse_method, resume_id],
+            "UPDATE candidate_resumes SET raw_text = ?1, parse_method = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
+            params![raw_text, parse_method, now, resume_id],
         )?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
@@ -701,13 +702,14 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let candidate_profile_id: String = tx.query_row(
-            "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1",
+            "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL",
             params![resume_id],
             |row| row.get(0),
         )?;
+        let now = now_sync_timestamp();
         tx.execute(
-            "UPDATE candidate_resumes SET file_name = ?1, file_path = ?2, file_size = ?3, raw_text = ?4, parse_method = ?5, updated_at = CURRENT_TIMESTAMP WHERE id = ?6",
-            params![file_name, file_path, file_size, raw_text, parse_method, resume_id],
+            "UPDATE candidate_resumes SET file_name = ?1, file_path = ?2, file_size = ?3, raw_text = ?4, parse_method = ?5, updated_at = ?6, sync_seq = 0 WHERE id = ?7 AND deleted_at IS NULL",
+            params![file_name, file_path, file_size, raw_text, parse_method, now, resume_id],
         )?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
@@ -718,9 +720,10 @@ impl Database {
     pub fn update_resume_parse_method(&self, resume_id: &str, parse_method: &str) -> Result<()> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
+        let now = now_sync_timestamp();
         tx.execute(
-            "UPDATE candidate_resumes SET parse_method = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-            params![parse_method, resume_id],
+            "UPDATE candidate_resumes SET parse_method = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+            params![parse_method, now, resume_id],
         )?;
         tx.commit()?;
         Ok(())
@@ -873,14 +876,18 @@ impl Database {
         if sf.is_empty() || canonical.is_empty() {
             anyhow::bail!("surface_form and canonical_name must not be empty");
         }
+        let now = now_sync_timestamp();
         let conn = self.write_conn();
         conn.execute(
-            "INSERT INTO skill_aliases (surface_form, canonical_name, category)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO skill_aliases (surface_form, canonical_name, category, updated_at, deleted_at, sync_seq)
+             VALUES (?1, ?2, ?3, ?4, NULL, 0)
              ON CONFLICT(surface_form) DO UPDATE SET
                  canonical_name = excluded.canonical_name,
-                 category = excluded.category",
-            params![sf, canonical, category.as_str()],
+                 category = excluded.category,
+                 updated_at = excluded.updated_at,
+                 deleted_at = NULL,
+                 sync_seq = 0",
+            params![sf, canonical, category.as_str(), now],
         )?;
         Ok(())
     }
@@ -891,6 +898,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT surface_form, canonical_name, category
              FROM skill_aliases
+             WHERE deleted_at IS NULL
              ORDER BY surface_form ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -904,13 +912,14 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Delete a custom skill alias by its surface form.
+    /// Soft-delete a custom skill alias by its surface form.
     pub fn delete_skill_alias(&self, surface_form: &str) -> Result<bool> {
         let sf = surface_form.trim().to_lowercase();
+        let now = now_sync_timestamp();
         let conn = self.write_conn();
         let affected = conn.execute(
-            "DELETE FROM skill_aliases WHERE surface_form = ?1",
-            params![sf],
+            "UPDATE skill_aliases SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE surface_form = ?2 AND deleted_at IS NULL",
+            params![now, sf],
         )?;
         Ok(affected > 0)
     }
@@ -930,10 +939,12 @@ impl Database {
                 SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (
                     SELECT cr.raw_text FROM candidate_resumes cr
                     WHERE cr.candidate_profile_id = cp.id
+                      AND cr.deleted_at IS NULL
                     ORDER BY cr.uploaded_at DESC, cr.id DESC
                     LIMIT 1
                 ) AS latest_text
                 FROM candidate_profiles cp
+                WHERE cp.deleted_at IS NULL
                 "#,
             )?;
             let mapped = stmt.query_map([], |r| {
@@ -1007,15 +1018,16 @@ impl Database {
         }
 
         let updated = diffs.len();
+        let now = now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
         for (cid, new_tags, new_title, new_company) in diffs {
             tx.execute(
                 "UPDATE candidate_profiles
-                 SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = CURRENT_TIMESTAMP
-                 WHERE id = ?4",
-                params![new_tags, new_title, new_company, &cid],
+                 SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = ?4, sync_seq = 0
+                 WHERE id = ?5 AND deleted_at IS NULL",
+                params![new_tags, new_title, new_company, &now, &cid],
             )?;
             Self::sync_candidate_tags_from_profile_conn(&tx, &cid)?;
             Self::sync_candidate_fts_conn(&tx, &cid)?;

@@ -42,6 +42,47 @@ pnpm server:build
 | `LOCALATS_SEED` | Seed demo data on an empty database (`1`, `true`, `yes` to enable; any other value disables) | `true` |
 | `LOCALATS_OCR_ENGINE` | Default OCR engine for resume extraction when not overridden in app settings (e.g. `indra-ocr`, `off`) | `ocria-nano` |
 
+### Docker / Homelab Deployment (Prod + Test)
+
+LocalATS includes a multi-stage [`Dockerfile`](Dockerfile), [`.dockerignore`](.dockerignore), [`docker-compose.yml`](docker-compose.yml), and [`.env.example`](.env.example).
+
+> **Why `0.0.0.0:3000` inside the container?** When bound to a loopback address (`127.0.0.1`), `localats-server` enforces loopback-only `Host`/`Origin` headers and rejects reverse-proxied hostnames like `ats.homeserver`. Running with `LOCALATS_BIND=0.0.0.0:3000` plus a required `LOCALATS_TOKEN` works cleanly behind Caddy while publishing only on `127.0.0.1:<port>` on the host.
+
+1. **Build the image** (tag separately for test vs. stable):
+   ```bash
+   docker build -t localats-server:test .
+   # After verifying, promote the tested image to stable:
+   docker tag localats-server:test localats-server:stable
+   ```
+
+2. **Create two isolated folders** with the exact same `docker-compose.yml` and separate `.env` / `./data`:
+   ```bash
+   mkdir -p ~/localats/data ~/localats-test/data
+   cp docker-compose.yml ~/localats/
+   cp docker-compose.yml ~/localats-test/
+   ```
+   - `~/localats/.env`: `CONTAINER_NAME=localats`, `LOCALATS_IMAGE=localats-server:stable`, `LOCALATS_PORT=3002`, `LOCALATS_SEED=false`, `LOCALATS_TOKEN=<prod-token>`
+   - `~/localats-test/.env`: `CONTAINER_NAME=localats-test`, `LOCALATS_IMAGE=localats-server:test`, `LOCALATS_PORT=3003`, `LOCALATS_SEED=true`, `LOCALATS_TOKEN=<test-token>`
+
+3. **Start each stack:**
+   ```bash
+   cd ~/localats-test && docker compose up -d
+   cd ~/localats && docker compose up -d
+   ```
+
+4. **Reverse-proxy via Caddy:**
+   ```caddyfile
+   http://ats.homeserver {
+       reverse_proxy 127.0.0.1:3002
+   }
+
+   http://ats-test.homeserver {
+       reverse_proxy 127.0.0.1:3003
+   }
+   ```
+
+5. **Backups & upgrades:** Always upgrade and test `~/localats-test/` first, then promote the image tag to `stable` and run `docker compose up -d` in `~/localats/`. For consistent SQLite backups, stop the container briefly (or use SQLite's online backup API) before copying `~/localats/data/`.
+
 ## Tech Stack
 
 - **Core & Server**: Rust, `rusqlite` (bundled SQLite with FTS5), `axum`, `tokio`

@@ -1,0 +1,16 @@
+services:
+  localats:
+    image: ${LOCALATS_IMAGE:-localats-server:latest}
+    container_name: ${CONTAINER_NAME:-localats}
+    restart: unless-stopped
+    user: "${LOCALATS_UID:-1000}:${LOCALATS_GID:-1000}"
+    ports:
+      - "127.0.0.1:${LOCALATS_PORT:-3002}:3000"
+    environment:
+      LOCALATS_BIND: "0.0.0.0:3000"
+      LOCALATS_DATA_DIR: "/data"
+      LOCALATS_TOKEN: "${LOCALATS_TOKEN:?Set LOCALATS_TOKEN in .env}"
+      LOCALATS_SEED: "${LOCALATS_SEED:-false}"
+      LOCALATS_OCR_ENGINE: "${LOCALATS_OCR_ENGINE:-off}"
+    volumes:
+      - ./data:/data

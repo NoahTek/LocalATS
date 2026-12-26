@@ -11,7 +11,9 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::db::sync::clear_sync_conflict_for_row;
 use crate::db::{now_sync_timestamp, Database};
+use crate::models::SyncTable;
 use crate::services::files::sanitize_filename;
 use crate::services::job_attachments::{mime_type_for_extension, sanitize_job_filename};
 
@@ -38,6 +40,13 @@ impl FileKind {
         match self {
             FileKind::Resume => "candidate_resumes",
             FileKind::JobAttachment => "job_attachments",
+        }
+    }
+
+    fn sync_table(&self) -> SyncTable {
+        match self {
+            FileKind::Resume => SyncTable::CandidateResumes,
+            FileKind::JobAttachment => SyncTable::JobAttachments,
         }
     }
 }
@@ -638,11 +647,14 @@ impl Database {
             "UPDATE {} SET sha256 = ?1, has_remote = 1, pending_upload = 0, remote_verified_at = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
             kind.table_name()
         );
-        let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![sha, verified, now, id])?;
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let affected = tx.execute(&sql, params![sha, verified, now, id])?;
         if affected == 0 {
             anyhow::bail!("{} '{}' not found", kind, id);
         }
+        clear_sync_conflict_for_row(&tx, kind.sync_table(), id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -665,11 +677,14 @@ impl Database {
             "UPDATE {} SET file_size = ?1, sha256 = ?2, has_remote = 1, pending_upload = 0, remote_verified_at = ?3, updated_at = ?4, sync_seq = 0 WHERE id = ?5 AND deleted_at IS NULL",
             kind.table_name()
         );
-        let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![file_size.max(0), sha, verified, now, id])?;
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let affected = tx.execute(&sql, params![file_size.max(0), sha, verified, now, id])?;
         if affected == 0 {
             anyhow::bail!("{} '{}' not found", kind, id);
         }
+        clear_sync_conflict_for_row(&tx, kind.sync_table(), id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -721,11 +736,14 @@ impl Database {
             "UPDATE {} SET has_remote = 1, has_local = 0, pending_upload = 0, sha256 = ?1, remote_verified_at = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
             kind.table_name()
         );
-        let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![sha, verified, now, id])?;
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let affected = tx.execute(&sql, params![sha, verified, now, id])?;
         if affected == 0 {
             anyhow::bail!("{} '{}' not found", kind, id);
         }
+        clear_sync_conflict_for_row(&tx, kind.sync_table(), id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -824,6 +842,7 @@ impl Database {
         }
 
         tx.execute(&update_sql, params![now, id])?;
+        clear_sync_conflict_for_row(&tx, kind.sync_table(), id)?;
         tx.commit()?;
         Ok(())
     }
@@ -837,11 +856,14 @@ impl Database {
             "UPDATE {} SET has_remote = 0, remote_verified_at = NULL, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             kind.table_name()
         );
-        let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![now, id])?;
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let affected = tx.execute(&sql, params![now, id])?;
         if affected == 0 {
             anyhow::bail!("{} '{}' not found", kind, id);
         }
+        clear_sync_conflict_for_row(&tx, kind.sync_table(), id)?;
+        tx.commit()?;
         Ok(())
     }
 

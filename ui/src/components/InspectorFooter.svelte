@@ -103,8 +103,8 @@
           role="menu"
           class="absolute right-0 bottom-full z-40 mb-1.5 w-48 rounded-md border border-surface-1 bg-mantle p-1 shadow-xl"
         >
-          {#each overflowItems as item, idx (`${item.id ?? item.label}:${idx}`)}
-            {@const itemKey = item.id ?? item.label}
+          {#each overflowItems as item, idx (item.id ?? `${item.label}:${idx}`)}
+            {@const itemKey = item.id ?? `${item.label}:${idx}`}
             {@const isConfirming = Boolean(item.danger && confirmingItem === itemKey)}
             {#if item.dividerBefore && idx > 0}
               <div class="my-1 h-px bg-surface-0"></div>

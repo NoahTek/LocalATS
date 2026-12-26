@@ -22,6 +22,21 @@
   let { agendaGroups, showNotes = false, onContextMenu }: Props = $props();
 
   let expandedNoteIds = $state<Record<string, boolean>>({});
+  let notesFailedIds = $state<Record<string, boolean>>({});
+
+  async function loadNotesForEvent(id: string) {
+    if (notesFailedIds[id]) {
+      notesFailedIds = { ...notesFailedIds, [id]: false };
+    }
+    try {
+      await ats.loadEventNotes(id);
+      if (!(id in ats.eventNotesCache)) {
+        notesFailedIds = { ...notesFailedIds, [id]: true };
+      }
+    } catch {
+      notesFailedIds = { ...notesFailedIds, [id]: true };
+    }
+  }
 
   $effect(() => {
     if (!showNotes) return;
@@ -39,7 +54,7 @@
     const next = !expandedNoteIds[ev.id];
     expandedNoteIds = { ...expandedNoteIds, [ev.id]: next };
     if (next && !(ev.id in ats.eventNotesCache)) {
-      void ats.loadEventNotes(ev.id);
+      void loadNotesForEvent(ev.id);
     }
   }
 </script>
@@ -158,7 +173,18 @@
                   onclick={(e) => e.stopPropagation()}
                   ondblclick={(e) => e.stopPropagation()}
                 >
-                  {#if cachedNotes === undefined}
+                  {#if notesFailedIds[ev.id]}
+                    <div class="flex items-center justify-between gap-1 text-[0.6875rem] text-red">
+                      <span>Failed to load notes.</span>
+                      <button
+                        type="button"
+                        onclick={() => void loadNotesForEvent(ev.id)}
+                        class="shrink-0 cursor-pointer font-semibold text-blue hover:underline"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  {:else if cachedNotes === undefined}
                     <div class="text-[0.6875rem] text-subtext-0">Loading notes...</div>
                   {:else if preview && (preview.pinned.length > 0 || preview.latest)}
                     {#each preview.pinned as note (note.id)}

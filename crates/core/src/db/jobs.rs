@@ -72,10 +72,13 @@ impl Database {
         )?;
 
         if job.save_fee_as_client_default == Some(true) {
-            tx.execute(
+            let affected_client = tx.execute(
                 "UPDATE clients SET fee_percentage = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
                 params![effective_fee, &now, job.client_id],
             )?;
+            if affected_client > 0 {
+                super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, &job.client_id)?;
+            }
         }
 
         // Determine middle stages: custom -> company default -> system default
@@ -135,10 +138,13 @@ impl Database {
 
         if job.save_as_client_default == Some(true) {
             let json = serde_json::to_string(&middle_stages)?;
-            tx.execute(
+            let affected_client = tx.execute(
                 "UPDATE clients SET default_pipeline_stages = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
                 params![json, &now, job.client_id],
             )?;
+            if affected_client > 0 {
+                super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, &job.client_id)?;
+            }
         }
 
         let created = Self::get_job_conn(&tx, &job_id)?
@@ -241,6 +247,19 @@ impl Database {
     }
 
     pub(super) fn update_job_conn(tx: &Connection, id: &str, patch: &UpdateJob) -> Result<Job> {
+        if let Some(ref client_id) = patch.client_id {
+            let client_exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM clients WHERE id = ?1 AND deleted_at IS NULL",
+                    params![client_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if client_exists.is_none() {
+                anyhow::bail!("Client {client_id} not found");
+            }
+        }
+
         let now = super::now_sync_timestamp();
         let emp_type = patch.employment_type.as_ref().map(|e| e.to_string());
         let status = patch.status.as_ref().map(|s| s.to_string());
@@ -283,6 +302,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Job {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(tx, crate::models::SyncTable::Jobs, id)?;
 
         if patch.save_fee_as_client_default == Some(true) {
             let cid: String = tx.query_row(
@@ -290,10 +310,13 @@ impl Database {
                 params![id],
                 |row| row.get(0),
             )?;
-            tx.execute(
+            let affected_client = tx.execute(
                 "UPDATE clients SET fee_percentage = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
                 params![patch.fee_percentage, &now, cid],
             )?;
+            if affected_client > 0 {
+                super::sync::clear_sync_conflict_for_row(tx, crate::models::SyncTable::Clients, &cid)?;
+            }
         }
 
         Self::get_job_conn(tx, id)?.context("Updated job not found")
@@ -326,6 +349,33 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Job {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Jobs, id)?;
+
+        // Clear quarantined conflicts for cascaded child records before soft-deleting them
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM event_notes WHERE calendar_event_id IN (SELECT id FROM calendar_events WHERE job_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::EventNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM calendar_events WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CalendarEvents.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_attachments WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobAttachments.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_notes WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_applications WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobApplications.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM pipeline_stages WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::PipelineStages.as_str(), id],
+        )?;
 
         // Soft-delete cascade for child records belonging to this job
         tx.execute(
@@ -448,6 +498,7 @@ impl Database {
             "UPDATE job_attachments SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, attachment_id],
         )?;
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobAttachments, attachment_id)?;
         tx.commit()?;
         Ok(file_path)
     }
@@ -616,6 +667,10 @@ impl Database {
                 .unwrap_or(applied_id.as_str());
             let target_stage_type = existing_types.get(target_id).copied().unwrap_or("applied");
 
+            tx.execute(
+                "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_applications WHERE current_stage_id = ?2 AND job_id = ?3 AND deleted_at IS NULL)",
+                params![crate::models::SyncTable::JobApplications.as_str(), stage_id, job_id],
+            )?;
             if matches!(target_stage_type, "hired" | "rejected") {
                 tx.execute(
                     r#"
@@ -645,6 +700,7 @@ impl Database {
                 "UPDATE pipeline_stages SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND job_id = ?3 AND deleted_at IS NULL",
                 params![&now, stage_id, job_id],
             )?;
+            super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, stage_id)?;
         }
 
         // Park remaining active stages at distinct negative positions without touching updated_at/sync_seq
@@ -676,6 +732,7 @@ impl Database {
             "UPDATE pipeline_stages SET position = 0, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, applied_id],
         )?;
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, &applied_id)?;
 
         for (idx, stage) in middle_inputs.iter().enumerate() {
             let pos = (idx + 1) as i32;
@@ -693,6 +750,7 @@ impl Database {
                 if affected != 1 {
                     anyhow::bail!("Pipeline stage {} not found for job {}", id, job_id);
                 }
+                super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, id)?;
             } else {
                 tx.execute(
                     "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
@@ -706,10 +764,12 @@ impl Database {
             "UPDATE pipeline_stages SET position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
             params![end_pos, &now, hired_id],
         )?;
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, &hired_id)?;
         tx.execute(
             "UPDATE pipeline_stages SET position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
             params![end_pos + 1, &now, rejected_id],
         )?;
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::PipelineStages, &rejected_id)?;
 
         if req.save_as_client_default {
             let templates: Vec<PipelineStageTemplate> = middle_inputs
@@ -720,10 +780,13 @@ impl Database {
                 })
                 .collect();
             let json = serde_json::to_string(&templates)?;
-            tx.execute(
+            let affected_client = tx.execute(
                 "UPDATE clients SET default_pipeline_stages = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
                 params![json, &now, client_id],
             )?;
+            if affected_client > 0 {
+                super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, &client_id)?;
+            }
         }
 
         tx.commit()?;

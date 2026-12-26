@@ -179,6 +179,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Candidate profile {} not found", id);
         }
+        crate::db::sync::clear_sync_conflict_for_row(tx, crate::models::SyncTable::CandidateProfiles, id)?;
 
         Self::sync_candidate_tags_from_profile_conn(tx, id)?;
         Self::sync_candidate_fts_conn(tx, id)?;
@@ -218,6 +219,33 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Candidate profile {} not found", id);
         }
+        crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateProfiles, id)?;
+
+        // Clear quarantined conflicts for cascaded child records before soft-deleting them
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM candidate_resumes WHERE candidate_profile_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CandidateResumes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM candidate_notes WHERE candidate_profile_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CandidateNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT candidate_profile_id || ':' || tag_id FROM candidate_tags WHERE candidate_profile_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CandidateTags.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_applications WHERE candidate_profile_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobApplications.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM event_notes WHERE calendar_event_id IN (SELECT id FROM calendar_events WHERE candidate_profile_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::EventNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM calendar_events WHERE candidate_profile_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CalendarEvents.as_str(), id],
+        )?;
 
         // Soft-delete cascade for child records belonging to this candidate
         tx.execute(

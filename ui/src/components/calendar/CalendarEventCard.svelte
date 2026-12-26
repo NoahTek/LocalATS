@@ -45,6 +45,7 @@
   const noteCount = $derived(getEventNoteCount(ev, ats.eventNotesCache));
   const cachedNotes = $derived(ats.eventNotesCache[ev.id]);
   let notesLoadFailed = $state(false);
+  let retryCount = $state(0);
   const isLoadingNotes = $derived(
     inlineNotes && notesExpanded && cachedNotes === undefined && !notesLoadFailed
   );
@@ -52,6 +53,7 @@
 
   $effect(() => {
     const id = ev.id;
+    void retryCount;
     if (!inlineNotes || !notesExpanded || cachedNotes !== undefined) {
       notesLoadFailed = false;
       return;
@@ -106,8 +108,7 @@
     <div
       role="button"
       tabindex="0"
-      onclick={(e) => e.stopPropagation()}
-      ondblclick={(e) => {
+      onclick={(e) => {
         e.stopPropagation();
         ats.openEventTab(ev, { focus: true });
       }}
@@ -199,7 +200,20 @@
       ondblclick={(e) => e.stopPropagation()}
     >
       {#if notesLoadFailed}
-        <div class="text-[0.625rem] text-red">Failed to load notes.</div>
+        <div class="flex items-center justify-between gap-1 text-[0.625rem] text-red">
+          <span>Failed to load notes.</span>
+          <button
+            type="button"
+            onclick={(e) => {
+              e.stopPropagation();
+              notesLoadFailed = false;
+              retryCount += 1;
+            }}
+            class="shrink-0 cursor-pointer font-semibold text-blue hover:underline"
+          >
+            Retry
+          </button>
+        </div>
       {:else if isLoadingNotes}
         <div class="text-[0.625rem] text-subtext-0">Loading notes...</div>
       {:else if preview && (preview.pinned.length > 0 || preview.latest)}

@@ -39,6 +39,10 @@ impl Database {
         if let Some(label) = submission_label {
             let prefix = format!("[Deleted submission: {}]\n", label);
             tx.execute(
+                "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM candidate_notes WHERE job_application_id = ?2 AND deleted_at IS NULL)",
+                params![crate::models::SyncTable::CandidateNotes.as_str(), id],
+            )?;
+            tx.execute(
                 "UPDATE candidate_notes SET content = ?1 || content, updated_at = ?2, sync_seq = 0 WHERE job_application_id = ?3 AND deleted_at IS NULL",
                 params![prefix, &now, id],
             )?;
@@ -51,6 +55,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Job application {} not found", id);
         }
+        crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobApplications, id)?;
         tx.commit()?;
         Ok(())
     }
@@ -290,6 +295,7 @@ impl Database {
                     params![target_stage_id, idx as i32, &now, id],
                 )?;
             }
+            crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobApplications, id)?;
         }
 
         if let Some(prev_stage_id) = old_stage_id.as_deref().filter(|&sid| sid != target_stage_id) {
@@ -313,6 +319,7 @@ impl Database {
                     "UPDATE job_applications SET stage_position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
                     params![idx as i32, &now, id],
                 )?;
+                crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobApplications, id)?;
             }
         }
 
@@ -337,6 +344,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Job application {} not found", application_id);
         }
+        crate::db::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::JobApplications, application_id)?;
         Ok(())
     }
 
@@ -415,6 +423,7 @@ impl Database {
                 params![status, &now, application_id],
             )?;
         }
+        crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::JobApplications, application_id)?;
 
         tx.commit()?;
         Ok(())

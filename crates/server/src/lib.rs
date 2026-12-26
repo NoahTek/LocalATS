@@ -122,7 +122,9 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/storage/files/{kind}/{id}",
             put(storage::upload_storage_file)
-                .layer(DefaultBodyLimit::max(resumes::MAX_UPLOAD_BODY_BYTES))
+                .layer(DefaultBodyLimit::max(
+                    storage::MAX_STORAGE_UPLOAD_BYTES + 1024 * 1024,
+                ))
                 .get(storage::download_storage_file)
                 .delete(storage::delete_storage_file),
         )

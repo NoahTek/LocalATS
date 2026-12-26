@@ -43,9 +43,12 @@
   let loadingCandidates = $state(false);
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
+  let dialogEl = $state<HTMLDivElement | null>(null);
+  const listboxId = "command-palette-listbox";
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let requestSeq = 0;
   let jobsRequestSeq = 0;
+  let previouslyFocused: HTMLElement | null = null;
 
   async function refreshQuickJumpJobs() {
     const seq = ++jobsRequestSeq;
@@ -72,12 +75,21 @@
   }
 
   function close() {
+    const target = previouslyFocused;
+    previouslyFocused = null;
     open = false;
     resetState();
+    if (target) {
+      void tick().then(() => {
+        if (target.isConnected) target.focus();
+      });
+    }
   }
 
   $effect(() => {
     if (open) {
+      previouslyFocused =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       activeIndex = 0;
       void refreshQuickJumpJobs();
       void tick().then(() => {
@@ -182,6 +194,23 @@
     return items;
   });
 
+  $effect(() => {
+    if (flatItems.length === 0) {
+      activeIndex = 0;
+    } else if (activeIndex >= flatItems.length) {
+      activeIndex = flatItems.length - 1;
+    }
+  });
+
+  function optionId(item: CommandItem): string {
+    if (item.kind === "nav") return `command-palette-option-nav-${item.tab}`;
+    return `command-palette-option-${item.kind}-${item.id}`;
+  }
+
+  const activeOptionId = $derived(
+    flatItems[activeIndex] ? optionId(flatItems[activeIndex]) : undefined
+  );
+
   function selectItem(item: CommandItem) {
     close();
     if (item.kind === "candidate") {
@@ -208,6 +237,31 @@
     if (e.key === "Escape") {
       e.preventDefault();
       close();
+      return;
+    }
+    if (e.key === "Tab") {
+      if (!dialogEl) return;
+      const focusables = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const current = document.activeElement;
+      if (e.shiftKey) {
+        if (!current || current === first || !dialogEl.contains(current)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!current || current === last || !dialogEl.contains(current)) {
+        e.preventDefault();
+        first.focus();
+      }
       return;
     }
     if (e.target !== inputEl && e.target !== e.currentTarget) return;
@@ -258,6 +312,7 @@
     }}
   >
     <div
+      bind:this={dialogEl}
       role="dialog"
       aria-modal="true"
       aria-label="Quick jump search"
@@ -271,6 +326,11 @@
         <input
           bind:this={inputEl}
           type="text"
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls={listboxId}
+          aria-activedescendant={activeOptionId}
           value={quickQuery}
           placeholder="Search candidates, jobs, clients, or jump to a view..."
           aria-label="Quick jump search"
@@ -301,7 +361,13 @@
       </div>
 
       <!-- Results List -->
-      <div bind:this={listEl} class="max-h-[55vh] overflow-y-auto p-2">
+      <div
+        bind:this={listEl}
+        id={listboxId}
+        role="listbox"
+        aria-label="Quick jump results"
+        class="max-h-[55vh] overflow-y-auto p-2"
+      >
         {#if flatItems.length === 0}
           <div class="px-3 py-8 text-center text-xs text-overlay-0">
             {loadingCandidates ? "Searching..." : "No matching candidates, jobs, clients, or views."}
@@ -313,7 +379,7 @@
           {@const navOffset = candidateResults.length + matchedJobs.length + matchedClients.length}
 
           {#if candidateResults.length > 0}
-            <div class="px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
+            <div role="presentation" class="px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
               Candidates
             </div>
             {#each candidateResults as c, idx (c.id)}
@@ -322,6 +388,10 @@
               {@const active = activeIndex === globalIdx}
               <button
                 type="button"
+                id={optionId(item)}
+                role="option"
+                aria-selected={active}
+                tabindex="-1"
                 data-command-index={globalIdx}
                 onclick={() => selectItem(item)}
                 onmouseenter={() => (activeIndex = globalIdx)}
@@ -344,7 +414,7 @@
           {/if}
 
           {#if matchedJobs.length > 0}
-            <div class="mt-1.5 px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
+            <div role="presentation" class="mt-1.5 px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
               Jobs
             </div>
             {#each matchedJobs as j, idx (j.id)}
@@ -353,6 +423,10 @@
               {@const active = activeIndex === globalIdx}
               <button
                 type="button"
+                id={optionId(item)}
+                role="option"
+                aria-selected={active}
+                tabindex="-1"
                 data-command-index={globalIdx}
                 onclick={() => selectItem(item)}
                 onmouseenter={() => (activeIndex = globalIdx)}
@@ -375,7 +449,7 @@
           {/if}
 
           {#if matchedClients.length > 0}
-            <div class="mt-1.5 px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
+            <div role="presentation" class="mt-1.5 px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
               Clients
             </div>
             {#each matchedClients as cl, idx (cl.id)}
@@ -384,6 +458,10 @@
               {@const active = activeIndex === globalIdx}
               <button
                 type="button"
+                id={optionId(item)}
+                role="option"
+                aria-selected={active}
+                tabindex="-1"
                 data-command-index={globalIdx}
                 onclick={() => selectItem(item)}
                 onmouseenter={() => (activeIndex = globalIdx)}
@@ -406,7 +484,7 @@
           {/if}
 
           {#if matchedNav.length > 0}
-            <div class={`${candidateResults.length > 0 || matchedJobs.length > 0 || matchedClients.length > 0 ? "mt-1.5 " : ""}px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase`}>
+            <div role="presentation" class={`${candidateResults.length > 0 || matchedJobs.length > 0 || matchedClients.length > 0 ? "mt-1.5 " : ""}px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase`}>
               Navigation
             </div>
             {#each matchedNav as n, idx (n.tab)}
@@ -415,6 +493,10 @@
               {@const active = activeIndex === globalIdx}
               <button
                 type="button"
+                id={optionId(item)}
+                role="option"
+                aria-selected={active}
+                tabindex="-1"
                 data-command-index={globalIdx}
                 onclick={() => selectItem(item)}
                 onmouseenter={() => (activeIndex = globalIdx)}

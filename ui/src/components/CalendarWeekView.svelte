@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { CalendarEventItem } from "../lib/api";
   import { dateKey, isSameDay } from "../lib/calendar-utils";
-  import { ats } from "../lib/state.svelte";
   import CalendarEventCard from "./calendar/CalendarEventCard.svelte";
 
   const HOURS = Array.from({ length: 12 }, (_, i) => i + 8); // 08:00 - 19:00
@@ -39,9 +38,6 @@
   function toggleInlineNotes(ev: CalendarEventItem) {
     const next = !expandedNoteIds[ev.id];
     expandedNoteIds = { ...expandedNoteIds, [ev.id]: next };
-    if (next && !(ev.id in ats.eventNotesCache)) {
-      void ats.loadEventNotes(ev.id);
-    }
   }
 </script>
 

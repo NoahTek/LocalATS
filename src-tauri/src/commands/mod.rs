@@ -24,9 +24,7 @@ use tauri::State;
 
 use crate::sync::client::SyncClient;
 use crate::sync::config::{DefaultStorageMode, SyncConfig};
-use crate::sync::worker::{
-    managed_download_path, remove_local_file_if_exists, resolve_local_file_record,
-};
+use crate::sync::worker::{managed_download_path, resolve_local_file_record};
 
 pub(crate) fn err_str(err: anyhow::Error) -> String {
     err.to_string()
@@ -190,25 +188,16 @@ pub(crate) async fn ensure_local_file_for_open(
     Ok(canonical_dest)
 }
 
-/// Delete a resume or job attachment, cancelling any queued `pending_upload` state and
-/// removing the local file on disk if it still exists.
+/// Soft-delete a resume or job attachment DB record (cancelling any queued `pending_upload`
+/// state) and leave the local blob on disk for 30-day tombstone GC.
 pub(crate) fn delete_managed_file_and_cancel_upload(
     db: &Database,
     kind: FileKind,
     id: &str,
 ) -> Result<(), String> {
-    let local_path = resolve_local_file_record(db, kind, id)
-        .ok()
-        .map(|(_, path)| path);
-
     match kind {
         FileKind::Resume => ats::delete_candidate_resume(db, id).map_err(String::from)?,
         FileKind::JobAttachment => ats::delete_job_attachment(db, id).map_err(String::from)?,
-    }
-
-    // Best-effort cleanup if the local file still exists on disk (ignoring NotFound for server_only).
-    if let Some(path) = local_path {
-        let _ = remove_local_file_if_exists(&path);
     }
 
     Ok(())
@@ -780,11 +769,11 @@ mod tests {
             Some(compute_bytes_sha256(att_bytes).as_str())
         );
 
-        // Deleting pending_upload files cancels the queued upload and removes local files.
+        // Deleting pending_upload files cancels the queued upload and retains local files for 30-day GC.
         delete_managed_file_and_cancel_upload(&db, FileKind::Resume, &resume.id).unwrap();
         delete_managed_file_and_cancel_upload(&db, FileKind::JobAttachment, &att.id).unwrap();
-        assert!(!resume_path.exists());
-        assert!(!att_path.exists());
+        assert!(resume_path.exists());
+        assert!(att_path.exists());
         assert!(db
             .list_storage_items(None, Some(StorageLocation::Pending))
             .unwrap()

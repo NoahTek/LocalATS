@@ -22,7 +22,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use super::client::{emit_sync_status, SyncClient};
 use super::config::{
-    load_sync_config, save_sync_config, DefaultStorageMode, SyncConfig, MAX_SYNC_INTERVAL_SECS,
+    load_sync_config, update_sync_config, DefaultStorageMode, SyncConfig, MAX_SYNC_INTERVAL_SECS,
 };
 use super::{SyncConnectionState, SyncRuntimeStatus};
 
@@ -34,7 +34,9 @@ const MIN_SYNC_INTERVAL_SECS: u64 = 5;
 const AUTH_BACKOFF_MIN_SECS: u64 = 300;
 const MAX_BACKOFF_SECS: u64 = 3600;
 const TOMBSTONE_GC_INTERVAL_SECS: i64 = 24 * 3600;
+const TOMBSTONE_GC_FAILURE_COOLDOWN_SECS: i64 = 3600;
 const LAST_TOMBSTONE_GC_SETTING_KEY: &str = "last_tombstone_gc_at";
+const LAST_SERVER_URL_SETTING_KEY: &str = "last_server_url";
 
 /// Shared runtime state for the desktop background sync worker.
 #[derive(Clone, Default)]
@@ -340,6 +342,10 @@ fn remove_local_file_verified(path: &Path, expected: LocalFileFingerprint) -> Re
     remove_local_file_if_exists(path)
 }
 
+fn should_persist_tombstone_gc_timestamp(failed_count: usize) -> bool {
+    failed_count == 0
+}
+
 fn should_run_tombstone_gc(last_run_rfc3339: Option<&str>, now_unix_secs: i64) -> bool {
     let Some(raw) = last_run_rfc3339.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
@@ -350,7 +356,25 @@ fn should_run_tombstone_gc(last_run_rfc3339: Option<&str>, now_unix_secs: i64) -
     now_unix_secs.saturating_sub(last.timestamp()) >= TOMBSTONE_GC_INTERVAL_SECS
 }
 
-async fn maybe_run_local_tombstone_gc(db: &Database) {
+fn is_in_tombstone_gc_failure_cooldown(
+    last_failure_unix_secs: Option<i64>,
+    now_unix_secs: i64,
+) -> bool {
+    match last_failure_unix_secs {
+        Some(failed_at) => now_unix_secs.saturating_sub(failed_at) < TOMBSTONE_GC_FAILURE_COOLDOWN_SECS,
+        None => false,
+    }
+}
+
+async fn maybe_run_local_tombstone_gc(db: &Database, last_failure_unix_secs: &mut Option<i64>) {
+    let now_unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if is_in_tombstone_gc_failure_cooldown(*last_failure_unix_secs, now_unix_secs) {
+        return;
+    }
+
     let db_for_check = db.clone();
     let last_run = match tauri::async_runtime::spawn_blocking(move || {
         db_for_check.get_setting(LAST_TOMBSTONE_GC_SETTING_KEY)
@@ -359,19 +383,17 @@ async fn maybe_run_local_tombstone_gc(db: &Database) {
     {
         Ok(Ok(val)) => val,
         Ok(Err(err)) => {
+            *last_failure_unix_secs = Some(now_unix_secs);
             eprintln!("[localats-sync] Failed to read tombstone GC timestamp: {err}");
             return;
         }
         Err(err) => {
+            *last_failure_unix_secs = Some(now_unix_secs);
             eprintln!("[localats-sync] Tombstone GC check task failed: {err}");
             return;
         }
     };
 
-    let now_unix_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
     if !should_run_tombstone_gc(last_run.as_deref(), now_unix_secs) {
         return;
     }
@@ -387,13 +409,20 @@ async fn maybe_run_local_tombstone_gc(db: &Database) {
             TOMBSTONE_BLOB_RETENTION_DAYS,
             false,
         )?;
-        db_for_gc.set_setting(LAST_TOMBSTONE_GC_SETTING_KEY, &now_sync_timestamp())?;
+        if should_persist_tombstone_gc_timestamp(report.failed_count) {
+            db_for_gc.set_setting(LAST_TOMBSTONE_GC_SETTING_KEY, &now_sync_timestamp())?;
+        }
         Ok(report)
     })
     .await;
 
     match result {
         Ok(Ok(report)) => {
+            if report.failed_count > 0 {
+                *last_failure_unix_secs = Some(now_unix_secs);
+            } else {
+                *last_failure_unix_secs = None;
+            }
             if report.deleted_count > 0 || report.failed_count > 0 {
                 eprintln!(
                     "[localats-sync] Tombstone blob GC finished: deleted={}, failed={}, bytes_freed={}",
@@ -402,11 +431,38 @@ async fn maybe_run_local_tombstone_gc(db: &Database) {
             }
         }
         Ok(Err(err)) => {
+            *last_failure_unix_secs = Some(now_unix_secs);
             eprintln!("[localats-sync] Tombstone blob GC failed: {err}");
         }
         Err(err) => {
+            *last_failure_unix_secs = Some(now_unix_secs);
             eprintln!("[localats-sync] Tombstone blob GC task failed: {err}");
         }
+    }
+}
+
+fn detect_and_reset_cursor_on_server_url_change(
+    db: &Database,
+    normalized_url: &str,
+) -> Result<bool> {
+    if normalized_url.is_empty() {
+        return Ok(false);
+    }
+    let prev = db
+        .get_setting(LAST_SERVER_URL_SETTING_KEY)?
+        .map(|s| normalize_server_url(&s))
+        .filter(|s| !s.is_empty());
+    match prev {
+        Some(prev_url) if prev_url != normalized_url => {
+            db.set_last_pull_seq(0)?;
+            db.set_setting(LAST_SERVER_URL_SETTING_KEY, normalized_url)?;
+            Ok(true)
+        }
+        None => {
+            db.set_setting(LAST_SERVER_URL_SETTING_KEY, normalized_url)?;
+            Ok(false)
+        }
+        Some(_) => Ok(false),
     }
 }
 
@@ -426,14 +482,49 @@ pub async fn run_sync_cycle(
     let mut active_config = load_sync_config().unwrap_or_else(|_| config.clone());
     let normalized_url = normalize_server_url(&active_config.server_url);
 
-    let url_changed =
+    let db_url_changed = if !normalized_url.is_empty() {
+        let db_for_url = db.clone();
+        let url_owned = normalized_url.clone();
+        match tauri::async_runtime::spawn_blocking(move || {
+            detect_and_reset_cursor_on_server_url_change(&db_for_url, &url_owned)
+        })
+        .await
+        {
+            Ok(Ok(changed)) => changed,
+            Ok(Err(err)) => {
+                eprintln!("[localats-sync] Failed to check/reset server URL cursor: {err}");
+                false
+            }
+            Err(err) => {
+                eprintln!("[localats-sync] Server URL cursor check task failed: {err}");
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let mem_url_changed =
         !normalized_url.is_empty() && manager.record_server_url_changed(&normalized_url);
+    let url_changed = db_url_changed || mem_url_changed;
+
     let mut initial_seq = if url_changed {
-        eprintln!(
-            "[localats-sync] Server URL changed; resetting last_sync_seq cursor to 0"
-        );
+        eprintln!("[localats-sync] Server URL changed; resetting pull cursor to 0");
+        if mem_url_changed && !db_url_changed {
+            let db_for_reset = db.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || db_for_reset.set_last_pull_seq(0))
+                .await;
+        }
         active_config.last_sync_seq = 0;
-        let _ = save_sync_config(&active_config);
+        active_config.last_synced_at = None;
+        let expected_url = normalized_url.clone();
+        let _ = update_sync_config(|cfg| {
+            if normalize_server_url(&cfg.server_url) != expected_url {
+                return false;
+            }
+            cfg.last_sync_seq = 0;
+            cfg.last_synced_at = None;
+            true
+        });
         0
     } else {
         db.get_last_pull_seq()
@@ -485,7 +576,6 @@ pub async fn run_sync_cycle(
 
     match execute_sync_phases(db, &active_config, &client, initial_seq).await {
         Ok((new_seq, synced_at, conflict_count, upload_errors)) => {
-            maybe_run_local_tombstone_gc(db).await;
             if conflict_count > 0 {
                 eprintln!("[localats-sync] Sync cycle resolved {conflict_count} conflict(s)");
             }
@@ -585,15 +675,15 @@ async fn push_dirty_changes_batched(
 }
 
 fn persist_cursor_if_same_server(expected_config: &SyncConfig, cursor: i64, synced_at: &str) {
-    let mut updated_cfg = load_sync_config().unwrap_or_else(|_| expected_config.clone());
-    if normalize_server_url(&updated_cfg.server_url)
-        != normalize_server_url(&expected_config.server_url)
-    {
-        return;
-    }
-    updated_cfg.last_sync_seq = cursor;
-    updated_cfg.last_synced_at = Some(synced_at.to_string());
-    let _ = save_sync_config(&updated_cfg);
+    let expected_url = normalize_server_url(&expected_config.server_url);
+    let _ = update_sync_config(|cfg| {
+        if normalize_server_url(&cfg.server_url) != expected_url {
+            return false;
+        }
+        cfg.last_sync_seq = cursor;
+        cfg.last_synced_at = Some(synced_at.to_string());
+        true
+    });
 }
 
 async fn execute_sync_phases(
@@ -824,6 +914,7 @@ async fn upload_single_pending_item(
 pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut consecutive_failures: u32 = 0;
+        let mut last_tombstone_gc_failure: Option<i64> = None;
 
         loop {
             let manager = app_handle.state::<SyncManager>().inner().clone();
@@ -831,6 +922,12 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                 break;
             }
             let db = app_handle.state::<Database>().inner().clone();
+
+            // Run local tombstone blob GC on startup and every 24h even when offline or unconfigured.
+            maybe_run_local_tombstone_gc(&db, &mut last_tombstone_gc_failure).await;
+            if manager.is_shutting_down() {
+                break;
+            }
 
             let cfg = match load_sync_config() {
                 Ok(cfg) => cfg,
@@ -1036,5 +1133,90 @@ mod tests {
             Some(base_rfc3339),
             base_secs + TOMBSTONE_GC_INTERVAL_SECS + 3600
         ));
+    }
+
+    #[test]
+    fn tombstone_gc_failure_cooldown_waits_one_hour() {
+        let failed_at = 1_700_000_000i64;
+        assert!(!is_in_tombstone_gc_failure_cooldown(None, failed_at));
+        assert!(is_in_tombstone_gc_failure_cooldown(
+            Some(failed_at),
+            failed_at + 5
+        ));
+        assert!(is_in_tombstone_gc_failure_cooldown(
+            Some(failed_at),
+            failed_at + TOMBSTONE_GC_FAILURE_COOLDOWN_SECS - 1
+        ));
+        assert!(!is_in_tombstone_gc_failure_cooldown(
+            Some(failed_at),
+            failed_at + TOMBSTONE_GC_FAILURE_COOLDOWN_SECS
+        ));
+    }
+
+    #[test]
+    fn detect_and_reset_cursor_persists_server_url_and_resets_pull_seq() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("test.db")).expect("open db");
+
+        // First observation records URL and preserves any existing cursor.
+        db.set_last_pull_seq(42).expect("set initial seq");
+        assert!(!detect_and_reset_cursor_on_server_url_change(&db, "https://a.example.com")
+            .expect("first url"));
+        assert_eq!(db.get_last_pull_seq().expect("seq"), 42);
+        assert_eq!(
+            db.get_setting(LAST_SERVER_URL_SETTING_KEY).expect("setting"),
+            Some("https://a.example.com".to_string())
+        );
+
+        // Same URL keeps cursor intact.
+        assert!(!detect_and_reset_cursor_on_server_url_change(&db, "https://a.example.com")
+            .expect("same url"));
+        assert_eq!(db.get_last_pull_seq().expect("seq"), 42);
+
+        // Changed URL immediately resets SQLite pull cursor to 0 and persists new URL.
+        assert!(detect_and_reset_cursor_on_server_url_change(&db, "https://b.example.com")
+            .expect("changed url"));
+        assert_eq!(db.get_last_pull_seq().expect("seq reset"), 0);
+        assert_eq!(
+            db.get_setting(LAST_SERVER_URL_SETTING_KEY).expect("setting updated"),
+            Some("https://b.example.com".to_string())
+        );
+
+        // Simulated restart with new URL sees no change and stays at 0.
+        assert!(!detect_and_reset_cursor_on_server_url_change(&db, "https://b.example.com")
+            .expect("after restart"));
+        assert_eq!(db.get_last_pull_seq().expect("seq stays 0"), 0);
+    }
+
+    #[test]
+    fn maybe_run_local_tombstone_gc_only_persists_timestamp_when_no_failures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("gc.db")).expect("open db");
+        let resume_dir = dir.path().join("resumes");
+        let att_dir = dir.path().join("attachments");
+        fs::create_dir_all(&resume_dir).expect("resume dir");
+        fs::create_dir_all(&att_dir).expect("att dir");
+
+        let report = db
+            .gc_expired_tombstone_blobs(
+                StorageAuditScope::Local,
+                &resume_dir,
+                &att_dir,
+                TOMBSTONE_BLOB_RETENTION_DAYS,
+                false,
+            )
+            .expect("gc report");
+        assert!(should_persist_tombstone_gc_timestamp(0));
+        assert!(!should_persist_tombstone_gc_timestamp(1));
+        assert!(!should_persist_tombstone_gc_timestamp(5));
+        assert_eq!(report.failed_count, 0);
+        if should_persist_tombstone_gc_timestamp(report.failed_count) {
+            db.set_setting(LAST_TOMBSTONE_GC_SETTING_KEY, &now_sync_timestamp())
+                .expect("set timestamp");
+        }
+        assert!(db
+            .get_setting(LAST_TOMBSTONE_GC_SETTING_KEY)
+            .expect("get timestamp")
+            .is_some());
     }
 }

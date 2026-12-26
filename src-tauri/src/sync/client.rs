@@ -26,6 +26,7 @@ use super::SyncRuntimeStatus;
 pub const SYNC_STATUS_EVENT: &str = "sync:status";
 const LOCAL_SHA256_HEADER: &str = "X-LocalATS-Local-Sha256";
 const MAX_ERROR_BODY_BYTES: usize = 4096;
+pub(crate) const MAX_STORAGE_UPLOAD_BYTES: u64 = 25 * 1024 * 1024;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -287,18 +288,7 @@ impl SyncClient {
             .with_context(|| format!("Failed to download {kind} '{valid_id}' from {url}"))?;
 
         let resp = ensure_success(resp, "Download storage file").await?;
-        let bytes = resp
-            .bytes()
-            .await
-            .with_context(|| format!("Failed to read response body for {kind} '{valid_id}'"))?;
-        let len = bytes.len() as u64;
-        let dest = dest_path.to_path_buf();
-
-        tauri::async_runtime::spawn_blocking(move || write_bytes_atomic(&dest, &bytes))
-            .await
-            .context("Download file write task failed")??;
-
-        Ok(len)
+        download_response_bounded(resp, dest_path, MAX_STORAGE_UPLOAD_BYTES, kind, valid_id).await
     }
 
     /// Delete a remote file copy via `DELETE /api/storage/files/{kind}/{id}`.
@@ -306,17 +296,28 @@ impl SyncClient {
     /// When `local_sha256` is provided, sends `X-LocalATS-Local-Sha256` so the server
     /// can allow deletion even if its stored `has_local` flag is stale.
     ///
+    /// When `force` is `true`, appends `?force=true`, which is required by the server
+    /// contract when no local copy exists (`!item.has_local`).
+    ///
     /// Returns an error containing the server's message if the server rejects the
-    /// deletion (for example, `409 Conflict` when no local copy exists).
+    /// deletion (for example, `409 Conflict` when no local copy exists without `force`).
     pub async fn delete_remote_file(
         &self,
         kind: FileKind,
         id: &str,
         local_sha256: Option<&str>,
+        force: bool,
     ) -> Result<()> {
         let valid_id = validate_file_id(id)?;
         let encoded_id = encode_path_segment(valid_id);
-        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, encoded_id);
+        let url = if force {
+            format!(
+                "{}/api/storage/files/{}/{}?force=true",
+                self.base_url, kind, encoded_id
+            )
+        } else {
+            format!("{}/api/storage/files/{}/{}", self.base_url, kind, encoded_id)
+        };
         let mut req = self.apply_auth(self.http.delete(&url).timeout(DEFAULT_REQUEST_TIMEOUT));
         if let Some(sha) = local_sha256
             .map(|s| s.trim().to_ascii_lowercase())
@@ -415,6 +416,50 @@ fn encode_path_segment(segment: &str) -> String {
         }
     }
     out
+}
+
+async fn download_response_bounded(
+    mut resp: Response,
+    dest_path: &Path,
+    max_bytes: u64,
+    kind: FileKind,
+    valid_id: &str,
+) -> Result<u64> {
+    if let Some(content_len) = resp.content_length() {
+        if content_len > max_bytes {
+            bail!(
+                "Downloaded {kind} '{valid_id}' exceeds maximum allowed size ({content_len} > {max_bytes} bytes)"
+            );
+        }
+    }
+
+    let initial_cap = resp
+        .content_length()
+        .map(|n| n.min(max_bytes).min(64 * 1024) as usize)
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .with_context(|| format!("Failed to read response body for {kind} '{valid_id}'"))?
+    {
+        let next_len = (bytes.len() as u64).saturating_add(chunk.len() as u64);
+        if next_len > max_bytes {
+            bail!(
+                "Downloaded {kind} '{valid_id}' exceeds maximum allowed size (>{max_bytes} bytes)"
+            );
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    let len = bytes.len() as u64;
+    let dest = dest_path.to_path_buf();
+
+    tauri::async_runtime::spawn_blocking(move || write_bytes_atomic(&dest, &bytes))
+        .await
+        .context("Download file write task failed")??;
+
+    Ok(len)
 }
 
 async fn read_bounded_body(mut resp: Response, limit: usize) -> String {
@@ -750,6 +795,7 @@ mod tests {
             FileKind::JobAttachment,
             "att-1",
             Some("deadbeef"),
+            false,
         ))
         .expect_err("409 must error");
         assert!(err.to_string().contains("409"), "{err}");
@@ -829,10 +875,41 @@ mod tests {
     }
 
     #[test]
+    fn delete_remote_file_with_force_sends_query_and_local_sha_header() {
+        let (url, handle) = spawn_single_response_server(
+            "200 OK",
+            "application/json",
+            br#"{"deleted":true}"#.to_vec(),
+        );
+        let client = SyncClient::new(&url, Some("tok-del".to_string())).expect("client");
+        tauri::async_runtime::block_on(client.delete_remote_file(
+            FileKind::Resume,
+            "res-1",
+            Some("ABCDEF12"),
+            true,
+        ))
+        .expect("force delete");
+        let raw_req = handle.join().expect("server thread");
+        assert!(
+            raw_req.starts_with("DELETE /api/storage/files/resume/res-1?force=true HTTP/1.1"),
+            "unexpected request line: {raw_req}"
+        );
+        let lower = raw_req.to_ascii_lowercase();
+        assert!(
+            lower.contains("x-localats-local-sha256: abcdef12"),
+            "missing normalized local sha256 header in request: {raw_req}"
+        );
+        assert!(
+            lower.contains("authorization: bearer tok-del"),
+            "missing bearer header in request: {raw_req}"
+        );
+    }
+
+    #[test]
     fn rejects_invalid_file_ids() {
         let client = SyncClient::new("http://127.0.0.1:3131", None).expect("client");
         let err = tauri::async_runtime::block_on(
-            client.delete_remote_file(FileKind::Resume, "../secret", None),
+            client.delete_remote_file(FileKind::Resume, "../secret", None, false),
         )
         .expect_err("traversal id must fail");
         assert!(err.to_string().contains("Invalid file id"), "{err}");
@@ -890,5 +967,59 @@ mod tests {
         write_bytes_atomic(&dest, b"payload").expect("write_bytes_atomic");
         let mode = fs::metadata(&dest).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn download_file_rejects_oversized_content_length_and_stream() {
+        // 1. Oversized Content-Length header rejected before reading body.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("local_addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let declared = MAX_STORAGE_UPLOAD_BYTES + 1;
+            let resp_headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp_headers.as_bytes());
+            let _ = stream.flush();
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("too_big.bin");
+        let client = SyncClient::new(&format!("http://{addr}"), None).expect("client");
+        let err = tauri::async_runtime::block_on(client.download_file(
+            FileKind::Resume,
+            "res-big",
+            &dest,
+        ))
+        .expect_err("oversized content-length must fail");
+        assert!(err.to_string().contains("exceeds maximum allowed size"), "{err}");
+        assert!(!dest.exists());
+        let _ = handle.join();
+
+        // 2. Chunked response without Content-Length exceeding bound is rejected.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("local_addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n20\r\n0123456789abcdef0123456789abcdef\r\n21\r\n0123456789abcdef0123456789abcdef!\r\n0\r\n\r\n",
+            );
+            let _ = stream.flush();
+        });
+        let dest_chunked = dir.path().join("chunked_big.bin");
+        let url = format!("http://{addr}/chunked");
+        let err = tauri::async_runtime::block_on(async {
+            let resp = Client::new().get(&url).send().await.expect("get chunked");
+            download_response_bounded(resp, &dest_chunked, 64, FileKind::Resume, "res-chunked")
+                .await
+        })
+        .expect_err("oversized chunked stream must fail");
+        assert!(err.to_string().contains("exceeds maximum allowed size"), "{err}");
+        assert!(!dest_chunked.exists());
+        let _ = handle.join();
     }
 }

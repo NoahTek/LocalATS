@@ -49,18 +49,41 @@ async fn main() -> anyhow::Result<()> {
     let db = Database::open_default()?;
     run_startup_maintenance(&db)?;
 
-    let startup_gc_db = db.clone();
-    if let Err(err) = tokio::task::spawn_blocking(move || {
-        run_server_tombstone_gc(&startup_gc_db);
-    })
-    .await
-    {
-        eprintln!("Startup tombstone GC task failed: {err}");
-    }
-
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let gc_db = db.clone();
+
+    let state = ServerState {
+        db,
+        auth_token,
+        loopback_only,
+    };
+    let app = build_router(state);
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("LocalATS web server listening on http://{addr}");
+
     let cleanup_handle = tokio::spawn(async move {
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let startup_gc_db = gc_db.clone();
+        let mut startup_gc_task = tokio::task::spawn_blocking(move || {
+            run_server_tombstone_gc(&startup_gc_db);
+        });
+        tokio::select! {
+            res = &mut startup_gc_task => {
+                if let Err(err) = res {
+                    eprintln!("Startup tombstone GC task failed: {err}");
+                }
+            }
+            _ = shutdown_rx.changed() => {
+                if let Err(err) = startup_gc_task.await {
+                    eprintln!("Startup tombstone GC task failed during shutdown: {err}");
+                }
+                return;
+            }
+        }
+
         let mut interval = tokio::time::interval(STAGING_CLEANUP_INTERVAL);
         // First tick fires immediately; skip it because startup maintenance just ran cleanup.
         interval.tick().await;
@@ -96,16 +119,6 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
-
-    let state = ServerState {
-        db,
-        auth_token,
-        loopback_only,
-    };
-    let app = build_router(state);
-
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("LocalATS web server listening on http://{addr}");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {

@@ -1344,12 +1344,45 @@ async fn test_storage_delete_local_sha256_header_validation() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 
-    // Valid 64-hex matching header deletes cleanly even when server's has_local == 0
+    // Valid 64-hex mismatched header must return 409 Conflict
+    let mismatched_sha = "0".repeat(64);
     let res = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method(Method::DELETE)
                 .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header("X-LocalATS-Local-Sha256", mismatched_sha)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // Valid 64-hex matching header alone MUST NOT bypass the !has_local last-copy guard
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header("X-LocalATS-Local-Sha256", &expected_sha)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+
+    // Explicit ?force=true with matching header deletes cleanly even when server's has_local == 0
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/storage/files/resume/{resume_id}?force=true"))
                 .header(header::HOST, "127.0.0.1:3000")
                 .header("X-LocalATS-Local-Sha256", expected_sha)
                 .body(Body::empty())
@@ -1362,7 +1395,7 @@ async fn test_storage_delete_local_sha256_header_validation() {
     let del: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(del["ok"], json!(true));
 
-    // X-LocalATS-Local-Sha256 override must NOT flip has_local = 1 on the server DB.
+    // ?force=true with X-LocalATS-Local-Sha256 must NOT flip has_local = 1 on the server DB.
     let item_after = db
         .get_storage_item(FileKind::Resume, &resume_id)
         .expect("get_storage_item")

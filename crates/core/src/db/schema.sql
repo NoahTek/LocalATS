@@ -294,6 +294,14 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
     PRIMARY KEY (table_name, record_id)
 );
 
+-- 15. Persisted origin device metadata for synced rows
+CREATE TABLE IF NOT EXISTS sync_row_origins (
+    table_name TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    origin_device_id TEXT NOT NULL,
+    PRIMARY KEY (table_name, row_id)
+);
+
 -- [INDEXES]
 -- Split out by db::Database::init_schema and applied via ensure_schema_indexes after column migrations.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_candidate_profiles_email_lower

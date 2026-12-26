@@ -21,12 +21,14 @@ import {
   type JobBoardData,
   type JobNote,
   type PipelineStage,
+  type SaveSyncConfigRequest,
   type StorageAuditReport,
   type StorageItem,
   type StorageLocation,
   type StorageRepairReport,
   type StorageSummary,
   type SyncConfig,
+  type SyncConflictRecord,
   type SyncRuntimeStatus,
   type SyncStatusInfo,
   type TagRecord,
@@ -370,6 +372,7 @@ void _missingFromContext;
 class SyncStoreState implements syncActions.SyncStoreContext {
   syncConfig = $state<SyncConfig | null>(null);
   syncStatus = $state<SyncRuntimeStatus>({ ...DEFAULT_SYNC_RUNTIME_STATUS });
+  syncConflicts = $state<SyncConflictRecord[]>([]);
   storageItems = $state<StorageItem[]>([]);
   storageSummary = $state<StorageSummary | null>(null);
   loadingStorage = $state(false);
@@ -398,7 +401,13 @@ export function createSyncStore() {
     loadSyncConfig(): Promise<SyncConfig | null> {
       return syncActions.loadSyncConfig(state);
     },
-    saveSyncConfig(config: SyncConfig): Promise<SyncConfig | null> {
+    loadSyncConflicts(): Promise<SyncConflictRecord[]> {
+      return syncActions.loadSyncConflicts(state);
+    },
+    retrySyncConflict(table: string, recordId: string): Promise<boolean> {
+      return syncActions.retrySyncConflict(state, table, recordId);
+    },
+    saveSyncConfig(config: SaveSyncConfigRequest): Promise<SyncConfig | null> {
       return syncActions.saveSyncConfig(state, config);
     },
     testServerConnection(

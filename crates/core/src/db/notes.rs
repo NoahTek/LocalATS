@@ -28,6 +28,18 @@ impl Database {
         if parent_exists.is_none() {
             anyhow::bail!("Candidate profile {} not found", candidate_profile_id);
         }
+        if let Some(app_id) = job_application_id {
+            let app_exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
+                    params![app_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if app_exists.is_none() {
+                anyhow::bail!("Job application {} not found", app_id);
+            }
+        }
         conn.execute(
             r#"
             INSERT INTO candidate_notes (id, candidate_profile_id, job_application_id, content, pinned, created_at, updated_at)
@@ -66,6 +78,18 @@ impl Database {
     ) -> Result<CandidateNote> {
         let now = super::now_sync_timestamp();
         let conn = self.write_conn();
+        if let Some(app_id) = job_application_id {
+            let app_exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
+                    params![app_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if app_exists.is_none() {
+                anyhow::bail!("Job application {} not found", app_id);
+            }
+        }
         let affected = conn.execute(
             "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3, updated_at = ?4, sync_seq = 0 WHERE id = ?5 AND deleted_at IS NULL",
             params![content, job_application_id, pinned as i64, &now, note_id],
@@ -73,6 +97,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
         }
+        super::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::CandidateNotes, note_id)?;
 
         let mut stmt = conn.prepare(
             r#"
@@ -103,6 +128,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
         }
+        super::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::CandidateNotes, note_id)?;
         Ok(())
     }
 
@@ -177,6 +203,9 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
         }
+        if let Some(sync_table) = crate::models::SyncTable::from_str_name(table) {
+            super::sync::clear_sync_conflict_for_row(&conn, sync_table, note_id)?;
+        }
         let select_sql = format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&select_sql)?;
         let row = stmt.query_row(params![note_id], |r| {
@@ -192,6 +221,9 @@ impl Database {
         let affected = conn.execute(&delete_sql, params![&now, note_id])?;
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
+        }
+        if let Some(sync_table) = crate::models::SyncTable::from_str_name(table) {
+            super::sync::clear_sync_conflict_for_row(&conn, sync_table, note_id)?;
         }
         Ok(())
     }

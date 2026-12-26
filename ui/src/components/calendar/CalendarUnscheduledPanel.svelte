@@ -47,7 +47,7 @@
         </div>
         {#if !collapsed}
           <p class="mt-0.5 text-[0.625rem] leading-tight text-subtext-0">
-            Drag onto the calendar or double-click to set a time
+            Drag onto the calendar or click to set a time
           </p>
         {/if}
       </div>
@@ -82,7 +82,6 @@
             }}
             ondragend={() => onDragEnd()}
             onclick={() => ats.openEventTab(ev, { focus: true })}
-            ondblclick={() => ats.openEventTab(ev, { focus: true })}
             onkeydown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();

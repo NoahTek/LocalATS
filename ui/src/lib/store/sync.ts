@@ -5,12 +5,14 @@ import {
   type BulkFileRef,
   type BulkFileResult,
   type FileKind,
+  type SaveSyncConfigRequest,
   type StorageAuditReport,
   type StorageItem,
   type StorageLocation,
   type StorageRepairReport,
   type StorageSummary,
   type SyncConfig,
+  type SyncConflictRecord,
   type SyncRuntimeStatus,
   type SyncStatusInfo,
 } from "../api";
@@ -20,6 +22,7 @@ import type { NoticeState } from "../store-types";
 export interface SyncStoreContext {
   syncConfig: SyncConfig | null;
   syncStatus: SyncRuntimeStatus;
+  syncConflicts: SyncConflictRecord[];
   storageItems: StorageItem[];
   storageSummary: StorageSummary | null;
   loadingStorage: boolean;
@@ -52,6 +55,7 @@ export async function initSyncStore(ctx: SyncStoreContext): Promise<void> {
         const { listen } = await import("@tauri-apps/api/event");
         const unlisten = await listen<SyncRuntimeStatus>("sync:status", (event) => {
           ctx.syncStatus = event.payload;
+          void loadSyncConflicts(ctx);
         });
         unlistenByContext.set(ctx, unlisten);
       } catch (e) {
@@ -71,6 +75,7 @@ export async function initSyncStore(ctx: SyncStoreContext): Promise<void> {
         .catch(() => {
           // Non-fatal during initial bootstrap (e.g. before server auth prompt).
         }),
+      isTauri ? loadSyncConflicts(ctx) : Promise.resolve([]),
     ]);
 
     initialized = config !== null && statusOk;
@@ -108,9 +113,46 @@ export async function loadSyncConfig(ctx: SyncStoreContext): Promise<SyncConfig 
   }
 }
 
+export async function loadSyncConflicts(
+  ctx: SyncStoreContext
+): Promise<SyncConflictRecord[]> {
+  if (!isTauri) {
+    ctx.syncConflicts = [];
+    return [];
+  }
+  try {
+    const conflicts = await api.listSyncConflicts();
+    ctx.syncConflicts = conflicts;
+    return conflicts;
+  } catch {
+    return ctx.syncConflicts;
+  }
+}
+
+export async function retrySyncConflict(
+  ctx: SyncStoreContext,
+  table: string,
+  recordId: string
+): Promise<boolean> {
+  if (!isTauri) return false;
+  try {
+    const retried = await api.retrySyncConflict(table, recordId);
+    await loadSyncConflicts(ctx);
+    if (retried) {
+      ctx.showNotice("success", "Sync conflict queued for retry.");
+    } else {
+      ctx.showNotice("info", "Sync conflict was already cleared or retried.");
+    }
+    return retried;
+  } catch (e) {
+    ctx.showNotice("error", `Failed to retry sync conflict: ${formatError(e)}`);
+    return false;
+  }
+}
+
 export async function saveSyncConfig(
   ctx: SyncStoreContext,
-  config: SyncConfig
+  config: SaveSyncConfigRequest
 ): Promise<SyncConfig | null> {
   ctx.syncBusy = true;
   try {
@@ -139,7 +181,9 @@ export async function testServerConnection(
     if (result) {
       ctx.showNotice(
         "success",
-        `Connected to server (seq ${result.server_seq}, ${result.pending_local_changes} pending).`
+        result.pending_local_changes > 0
+          ? `Connected to server (${result.pending_local_changes} pending).`
+          : "Connected to server."
       );
     }
     return result;
@@ -157,6 +201,9 @@ export async function triggerSyncNow(ctx: SyncStoreContext): Promise<SyncRuntime
     const status = await api.triggerSyncNow();
     if (status) {
       ctx.syncStatus = status;
+      if (isTauri) {
+        void loadSyncConflicts(ctx);
+      }
       if (status.state === "error" && status.last_error) {
         ctx.showNotice("error", `Sync failed: ${status.last_error}`);
       } else {
@@ -368,10 +415,15 @@ export async function runStorageRepair(
       `${report.unrepairable.length} unrepairable`,
       `${report.failed.length} failed`,
     ];
-    const hasError = report.failed.length > 0 || auditResult.hasError;
-    const message = auditResult.hasError
-      ? `Storage repair — ${parts.join(", ")}. ${auditResult.summary}`
-      : `Storage repair — ${parts.join(", ")}.`;
+    const hasError =
+      report.failed.length > 0 ||
+      report.unrepairable.length > 0 ||
+      auditResult.hasError ||
+      auditResult.hasIssues;
+    const message =
+      auditResult.hasError || auditResult.hasIssues
+        ? `Storage repair — ${parts.join(", ")}. ${auditResult.summary}`
+        : `Storage repair — ${parts.join(", ")}.`;
     ctx.showNotice(hasError ? "error" : "success", message);
 
     return report;

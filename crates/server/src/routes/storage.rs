@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use axum::body::to_bytes;
+use axum::body::HttpBody;
 use axum::extract::{FromRequest, Multipart, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::common::{map_db_err, run_blocking, serve_managed_file, ApiError, ServerState};
 
 /// Maximum allowed size for a single managed storage file upload (25 MiB).
-const MAX_STORAGE_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
+pub(crate) const MAX_STORAGE_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Deserialize)]
 pub(crate) struct ListStorageItemsQuery {
@@ -181,23 +181,27 @@ async fn stream_upload_to_temp_file(req: Request, tmp_path: &Path) -> Result<i64
         }
         Ok(written as i64)
     } else {
-        let bytes = to_bytes(req.into_body(), MAX_STORAGE_UPLOAD_BYTES)
-            .await
-            .map_err(|e| {
-                let msg = e.to_string();
-                if msg.to_ascii_lowercase().contains("length limit") {
-                    ApiError {
+        let mut body = req.into_body();
+        let mut written: usize = 0;
+        while let Some(frame_res) =
+            std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await
+        {
+            let frame = frame_res
+                .map_err(|e| ApiError::bad_request(format!("Failed to read upload body: {e}")))?;
+            if let Ok(chunk) = frame.into_data() {
+                written = written.saturating_add(chunk.len());
+                if written > MAX_STORAGE_UPLOAD_BYTES {
+                    return Err(ApiError {
                         status: StatusCode::PAYLOAD_TOO_LARGE,
                         message: "Uploaded file exceeds the 25 MiB per-file limit".to_string(),
-                    }
-                } else {
-                    ApiError::bad_request(format!("Failed to read upload body: {msg}"))
+                    });
                 }
-            })?;
-        file.write_all(&bytes)
-            .await
-            .map_err(|e| ApiError::internal(format!("Failed to write upload file: {e}")))?;
-        Ok(bytes.len() as i64)
+                file.write_all(&chunk).await.map_err(|e| {
+                    ApiError::internal(format!("Failed to write upload file: {e}"))
+                })?;
+            }
+        }
+        Ok(written as i64)
     };
 
     let file_size = match write_res {
@@ -528,14 +532,21 @@ pub(crate) async fn delete_storage_file(
             .map_err(map_db_err)?
             .ok_or_else(|| ApiError::not_found(format!("{kind} '{id_for_db}' not found")))?;
 
-        let sha_matches = match (&local_sha_header, &item.sha256) {
-            (Some(provided), Some(stored)) => provided == &stored.trim().to_ascii_lowercase(),
-            _ => false,
-        };
+        if let Some(provided) = &local_sha_header {
+            let matches = item
+                .sha256
+                .as_deref()
+                .is_some_and(|stored| provided == &stored.trim().to_ascii_lowercase());
+            if !matches {
+                return Err(ApiError::conflict(
+                    "X-LocalATS-Local-Sha256 does not match the stored file digest",
+                ));
+            }
+        }
 
-        if !item.has_local && (force || sha_matches) {
-            // Treat either ?force=true or a matching X-LocalATS-Local-Sha256 as an explicit
-            // override without mutating has_local = 1 on the server database.
+        if !item.has_local && force {
+            // Require explicit ?force=true when server has_local == 0 without mutating
+            // has_local = 1 on the server database.
             db.force_mark_file_remote_removed(kind, &id_for_db)
                 .map_err(map_db_err)?;
             return Ok(());

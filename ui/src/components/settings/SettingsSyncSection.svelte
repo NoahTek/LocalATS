@@ -4,19 +4,24 @@
     AlertCircle,
     CheckCircle2,
     Cloud,
+    Lock,
     Plug,
     RefreshCw,
+    RotateCcw,
     Save,
+    Trash2,
   } from "@lucide/svelte";
   import {
     api,
     type DefaultStorageMode,
+    type SaveSyncConfigRequest,
     type SyncConfig,
+    type SyncConflictRecord,
     type SyncConnectionState,
     type SyncStatusInfo,
   } from "../../lib/api";
   import { isTauri } from "../../lib/api/client";
-  import { formatError } from "../../lib/format";
+  import { formatBytes, formatError } from "../../lib/format";
   import { syncStore } from "../../lib/state.svelte";
   import Select from "../Select.svelte";
 
@@ -57,15 +62,29 @@
   let enabled = $state(false);
   let serverUrl = $state("");
   let authToken = $state("");
+  let clearAuthToken = $state(false);
+  let retryingConflictKey = $state<string | null>(null);
   let syncIntervalSecs = $state(60);
   let defaultStorageMode = $state<DefaultStorageMode>("both");
 
   function hydrateForm(config: SyncConfig) {
     enabled = config.enabled;
     serverUrl = config.server_url;
-    authToken = config.auth_token ?? "";
-    syncIntervalSecs = config.sync_interval_secs;
+    authToken = "";
+    clearAuthToken = false;
+    syncIntervalSecs =
+      Number.isFinite(config.sync_interval_secs) && config.sync_interval_secs > 0
+        ? config.sync_interval_secs
+        : 60;
     defaultStorageMode = config.default_storage_mode;
+  }
+
+  function sanitizeInterval(value: number): number {
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 60;
+  }
+
+  function conflictKey(c: SyncConflictRecord): string {
+    return `${c.table}:${c.record_id}`;
   }
 
   onMount(async () => {
@@ -88,17 +107,17 @@
   });
 
   async function handleSave() {
-    if (!isTauri || syncStore.syncBusy) return;
+    if (!isTauri || syncStore.syncBusy || testing) return;
     const base = syncStore.syncConfig;
-    const config: SyncConfig = {
+    const trimmedToken = authToken.trim();
+    const config: SaveSyncConfigRequest = {
       enabled,
       server_url: serverUrl.trim(),
-      auth_token: authToken.trim() || null,
-      device_id: base?.device_id ?? "",
-      sync_interval_secs: syncIntervalSecs,
+      auth_token: clearAuthToken ? null : trimmedToken || null,
+      clear_auth_token: clearAuthToken ? true : null,
+      device_id: base?.device_id ?? null,
+      sync_interval_secs: sanitizeInterval(syncIntervalSecs),
       default_storage_mode: defaultStorageMode,
-      last_sync_seq: base?.last_sync_seq ?? 0,
-      last_synced_at: base?.last_synced_at ?? null,
     };
     const saved = await syncStore.saveSyncConfig(config);
     if (saved) {
@@ -107,7 +126,7 @@
   }
 
   async function handleTestConnection() {
-    if (!isTauri || testing) return;
+    if (!isTauri || testing || clearAuthTokenPending) return;
     const url = serverUrl.trim();
     if (!url) {
       testResult = { ok: false, error: "Enter a server URL to test." };
@@ -130,21 +149,19 @@
   }
 
   async function handleSyncNow() {
-    if (!isTauri || syncStore.syncBusy) return;
+    if (!isTauri || syncStore.syncBusy || testing) return;
     await syncStore.triggerSyncNow();
   }
 
-  function formatBytes(bytes: number): string {
-    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-    if (bytes < 1024) return `${bytes} B`;
-    const units = ["KB", "MB", "GB", "TB"];
-    let value = bytes / 1024;
-    let unitIdx = 0;
-    while (value >= 1024 && unitIdx < units.length - 1) {
-      value /= 1024;
-      unitIdx += 1;
+  async function handleRetryConflict(conflict: SyncConflictRecord) {
+    if (!isTauri || retryingConflictKey) return;
+    const key = conflictKey(conflict);
+    retryingConflictKey = key;
+    try {
+      await syncStore.retrySyncConflict(conflict.table, conflict.record_id);
+    } finally {
+      retryingConflictKey = null;
     }
-    return `${value >= 10 ? value.toFixed(1).replace(/\.0$/, "") : value.toFixed(2).replace(/\.?0+$/, "")} ${units[unitIdx]}`;
   }
 
   function formatTimestamp(iso: string | null): string {
@@ -211,6 +228,8 @@
   const lastSyncedAt = $derived(
     syncStore.syncStatus.last_synced_at ?? syncStore.syncConfig?.last_synced_at ?? null
   );
+  const hasSavedToken = $derived(Boolean(syncStore.syncConfig?.has_auth_token));
+  const clearAuthTokenPending = $derived(clearAuthToken && !authToken.trim());
 </script>
 
 <section class="rounded-lg border border-surface-0 bg-mantle p-4">
@@ -280,18 +299,60 @@
               />
             </label>
 
-            <label class="flex flex-col gap-1">
-              <span class="text-xs font-semibold text-text">Access Token</span>
+            <div class="flex flex-col gap-1">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-text">Access Token</span>
+                {#if hasSavedToken && !clearAuthToken}
+                  <div class="flex items-center gap-2">
+                    <span class="inline-flex items-center gap-1 rounded bg-green/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-green">
+                      <Lock class="size-2.5" />
+                      Saved (stored securely)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={loading || testing || syncStore.syncBusy}
+                      onclick={() => {
+                        clearAuthToken = true;
+                        authToken = "";
+                        testResult = null;
+                      }}
+                      class="inline-flex cursor-pointer items-center gap-1 rounded border border-red/30 bg-red/10 px-1.5 py-0.5 text-[0.625rem] font-medium text-red transition hover:bg-red/20 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <Trash2 class="size-2.5" />
+                      Clear token
+                    </button>
+                  </div>
+                {:else if clearAuthToken}
+                  <div class="flex items-center gap-2">
+                    <span class="text-[0.625rem] font-medium text-yellow">
+                      Will be cleared on Save
+                    </span>
+                    <button
+                      type="button"
+                      onclick={() => (clearAuthToken = false)}
+                      class="cursor-pointer text-[0.625rem] font-medium text-blue hover:underline"
+                    >
+                      Undo
+                    </button>
+                  </div>
+                {/if}
+              </div>
               <input
                 type="password"
+                aria-label="Access Token"
                 bind:value={authToken}
-                oninput={() => (testResult = null)}
+                oninput={() => {
+                  testResult = null;
+                  if (authToken.trim()) clearAuthToken = false;
+                }}
                 disabled={loading}
                 autocomplete="off"
-                placeholder="Matches LOCALATS_TOKEN"
+                placeholder={hasSavedToken && !clearAuthToken
+                  ? "Enter a new token to replace the saved one"
+                  : "Matches LOCALATS_TOKEN"}
                 class="w-full rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none disabled:opacity-60"
               />
-            </label>
+            </div>
 
             <div class="grid gap-3 sm:grid-cols-2">
               <div class="flex flex-col gap-1">
@@ -301,7 +362,10 @@
                   disabled={loading}
                   value={String(syncIntervalSecs)}
                   options={intervalSelectOptions}
-                  onchange={(v) => (syncIntervalSecs = Number(v))}
+                  onchange={(v) => {
+                    const parsed = Number(v);
+                    syncIntervalSecs = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 60;
+                  }}
                 />
               </div>
 
@@ -319,7 +383,7 @@
             <div class="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                disabled={loading || syncStore.syncBusy}
+                disabled={loading || testing || syncStore.syncBusy}
                 onclick={() => void handleSave()}
                 class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -329,7 +393,7 @@
 
               <button
                 type="button"
-                disabled={loading || testing || syncStore.syncBusy}
+                disabled={loading || testing || syncStore.syncBusy || clearAuthTokenPending}
                 onclick={() => void handleTestConnection()}
                 class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -343,7 +407,7 @@
 
               <button
                 type="button"
-                disabled={loading || syncStore.syncBusy}
+                disabled={loading || testing || syncStore.syncBusy}
                 onclick={() => void handleSyncNow()}
                 class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -357,6 +421,12 @@
                 Sync now
               </button>
             </div>
+
+            {#if clearAuthTokenPending}
+              <p class="text-[0.6875rem] text-yellow">
+                Save to clear token first, or enter a new token to test.
+              </p>
+            {/if}
 
             {#if testResult}
               {#if testResult.ok}
@@ -393,10 +463,15 @@
 
             {#if (syncStore.syncStatus.last_conflict_count ?? 0) > 0}
               {@const conflictCount = syncStore.syncStatus.last_conflict_count ?? 0}
+              {@const quarantinedCount = syncStore.syncConflicts.length}
               <div class="mt-2.5 flex items-center gap-1.5 rounded-md border border-yellow/30 bg-yellow/10 px-2.5 py-1.5 text-xs text-yellow">
                 <AlertCircle class="size-3.5 shrink-0" />
                 <span>
-                  {conflictCount} sync {conflictCount === 1 ? "conflict" : "conflicts"} resolved automatically (most recent change kept) on last sync.
+                  {#if quarantinedCount > 0}
+                    {conflictCount} sync {conflictCount === 1 ? "conflict" : "conflicts"} recorded on last sync ({quarantinedCount} quarantined for review below).
+                  {:else}
+                    {conflictCount} sync {conflictCount === 1 ? "conflict" : "conflicts"} resolved automatically (most recent change kept) on last sync.
+                  {/if}
                 </span>
               </div>
             {/if}
@@ -408,6 +483,57 @@
               </div>
             {/if}
           </div>
+
+          {#if syncStore.syncConflicts.length > 0}
+            <div class="rounded-md border border-yellow/30 bg-base px-3.5 py-3">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 text-xs font-semibold text-yellow">
+                  <AlertCircle class="size-3.5 shrink-0" />
+                  <span>
+                    Quarantined Sync Conflicts ({syncStore.syncConflicts.length})
+                  </span>
+                </div>
+              </div>
+              <p class="mt-0.5 text-[0.6875rem] text-subtext-0">
+                These incoming updates could not be applied automatically. Retry to queue them again.
+              </p>
+
+              <ul class="mt-2.5 divide-y divide-surface-0 rounded-md border border-surface-0 bg-mantle">
+                {#each syncStore.syncConflicts as conflict (conflictKey(conflict))}
+                  {@const key = conflictKey(conflict)}
+                  {@const isRetrying = retryingConflictKey === key}
+                  <li class="flex flex-wrap items-start justify-between gap-2 px-3 py-2 text-xs">
+                    <div class="min-w-0 flex-1">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="rounded bg-yellow/15 px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase text-yellow">
+                          {conflict.table}
+                        </span>
+                        <span class="truncate font-mono text-[0.6875rem] text-text" title={conflict.record_id}>
+                          {conflict.record_id}
+                        </span>
+                      </div>
+                      <div class="mt-1 break-words text-[0.6875rem] text-subtext-1">
+                        {conflict.reason}
+                      </div>
+                      <div class="mt-0.5 text-[0.625rem] text-overlay-0">
+                        Quarantined {formatTimestamp(conflict.quarantined_at)} · Incoming {formatTimestamp(conflict.incoming_updated_at)} · Existing {formatTimestamp(conflict.existing_updated_at)}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={Boolean(retryingConflictKey) || syncStore.syncBusy}
+                      onclick={() => void handleRetryConflict(conflict)}
+                      class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-yellow/40 bg-yellow/10 px-2.5 py-1 text-[0.6875rem] font-medium text-yellow transition hover:bg-yellow/20 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <RotateCcw class={`size-3 ${isRetrying ? "animate-spin" : ""}`} />
+                      <span>Retry</span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
         </div>
       {:else}
         <div class="mt-3 flex flex-col gap-2">

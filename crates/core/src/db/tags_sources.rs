@@ -99,7 +99,12 @@ impl Database {
             "UPDATE candidate_sources SET key = ?1, label = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
             params![new_key, trimmed, &now, id],
         )?;
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateSources, id)?;
         if old_key != new_key {
+            tx.execute(
+                "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM candidate_profiles WHERE (source_id = ?2 OR source = ?3) AND deleted_at IS NULL)",
+                params![crate::models::SyncTable::CandidateProfiles.as_str(), id, old_key],
+            )?;
             tx.execute(
                 "UPDATE candidate_profiles SET source = ?1, updated_at = ?2, sync_seq = 0 WHERE (source_id = ?3 OR source = ?4) AND deleted_at IS NULL",
                 params![new_key, &now, id, old_key],
@@ -144,6 +149,10 @@ impl Database {
             )
             .ok();
         tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM candidate_profiles WHERE (source_id = ?2 OR source = ?3) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CandidateProfiles.as_str(), id, key],
+        )?;
+        tx.execute(
             "UPDATE candidate_profiles SET source_id = ?1, source = 'direct', updated_at = ?2, sync_seq = 0 WHERE (source_id = ?3 OR source = ?4) AND deleted_at IS NULL",
             params![direct_id, &now, id, key],
         )?;
@@ -151,6 +160,7 @@ impl Database {
             "UPDATE candidate_sources SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, id],
         )?;
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateSources, id)?;
         tx.commit()?;
         Ok(())
     }
@@ -211,6 +221,11 @@ impl Database {
                     "UPDATE candidate_tags SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE candidate_profile_id = ?2 AND tag_id = ?3 AND deleted_at IS NULL",
                     params![&now, candidate_id, &tag_id],
                 )?;
+                super::sync::clear_sync_conflict_for_row(
+                    conn,
+                    crate::models::SyncTable::CandidateTags,
+                    &format!("{candidate_id}:{tag_id}"),
+                )?;
             }
             existing_map.insert(tag_id, deleted_at);
         }
@@ -221,6 +236,11 @@ impl Database {
                     conn.execute(
                         "UPDATE candidate_tags SET deleted_at = NULL, updated_at = ?1, sync_seq = 0 WHERE candidate_profile_id = ?2 AND tag_id = ?3",
                         params![&now, candidate_id, &tag_id],
+                    )?;
+                    super::sync::clear_sync_conflict_for_row(
+                        conn,
+                        crate::models::SyncTable::CandidateTags,
+                        &format!("{candidate_id}:{tag_id}"),
                     )?;
                 }
                 Some(None) => {}
@@ -273,6 +293,7 @@ impl Database {
             "UPDATE candidate_profiles SET tags = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
             params![csv, &now, candidate_id],
         )?;
+        super::sync::clear_sync_conflict_for_row(conn, crate::models::SyncTable::CandidateProfiles, candidate_id)?;
         Self::sync_candidate_fts_conn(conn, candidate_id)?;
         Ok(())
     }
@@ -343,6 +364,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Tag {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Tags, id)?;
 
         let candidate_ids: Vec<String> = {
             let mut stmt = tx.prepare(
@@ -396,6 +418,11 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Tag {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Tags, id)?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT candidate_profile_id || ':' || tag_id FROM candidate_tags WHERE tag_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CandidateTags.as_str(), id],
+        )?;
         tx.execute(
             "UPDATE candidate_tags SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE tag_id = ?2 AND deleted_at IS NULL",
             params![&now, id],

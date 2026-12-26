@@ -453,3 +453,337 @@ fn test_tags_and_sources_crud_and_ats_delete_candidate_cleanup() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_v4_database_upgrades_to_v6_with_rfc3339_timestamps() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db_path = tmp.path().join("v4_legacy.db");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path)?;
+        conn.execute_batch(
+            r#"
+            CREATE TABLE candidate_sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 09:30:00'
+            );
+            CREATE TABLE clients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                website TEXT,
+                contact_name TEXT,
+                contact_email TEXT,
+                contact_phone TEXT,
+                fee_percentage REAL,
+                notes TEXT,
+                default_pipeline_stages TEXT,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 09:30:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-02 10:45:00'
+            );
+            CREATE TABLE jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                department TEXT,
+                location TEXT,
+                employment_type TEXT NOT NULL DEFAULT 'FullTime',
+                salary_min REAL,
+                salary_max REAL,
+                currency TEXT NOT NULL DEFAULT 'INR',
+                fee_percentage REAL,
+                status TEXT NOT NULL DEFAULT 'Open',
+                description TEXT,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-02 11:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-03 12:15:00'
+            );
+            CREATE TABLE pipeline_stages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                stage_type TEXT NOT NULL DEFAULT 'standard',
+                created_at DATETIME NOT NULL DEFAULT '2026-01-02 11:00:00'
+            );
+            CREATE TABLE candidate_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                first_name TEXT NOT NULL,
+                last_name TEXT NOT NULL,
+                email TEXT,
+                phone TEXT,
+                linkedin_url TEXT,
+                current_company TEXT,
+                current_title TEXT,
+                source TEXT,
+                source_id INTEGER REFERENCES candidate_sources(id) ON DELETE SET NULL,
+                tags TEXT,
+                notes TEXT,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-03 08:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-04 14:20:00'
+            );
+            CREATE TABLE job_applications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                current_stage_id INTEGER REFERENCES pipeline_stages(id) ON DELETE SET NULL,
+                stage_position INTEGER NOT NULL DEFAULT 0,
+                rating INTEGER,
+                status TEXT NOT NULL DEFAULT 'active',
+                applied_at DATETIME NOT NULL DEFAULT '2026-01-04 09:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-04 15:00:00'
+            );
+            CREATE TABLE candidate_resumes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER,
+                raw_text TEXT,
+                uploaded_at DATETIME NOT NULL DEFAULT '2026-01-04 09:05:00'
+            );
+            CREATE TABLE job_attachments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER,
+                mime_type TEXT,
+                uploaded_at DATETIME NOT NULL DEFAULT '2026-01-04 09:10:00'
+            );
+            CREATE TABLE candidate_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-04 10:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-04 10:00:00'
+            );
+            CREATE TABLE client_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-04 10:00:00'
+            );
+            CREATE TABLE job_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-04 10:00:00'
+            );
+            CREATE TABLE tags (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 09:30:00'
+            );
+            CREATE TABLE candidate_tags (
+                candidate_profile_id INTEGER NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                PRIMARY KEY (candidate_profile_id, tag_id)
+            );
+            CREATE TABLE calendar_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                event_type TEXT NOT NULL DEFAULT 'interview',
+                status TEXT NOT NULL DEFAULT 'scheduled',
+                starts_at DATETIME,
+                ends_at DATETIME,
+                all_day INTEGER NOT NULL DEFAULT 0,
+                description TEXT,
+                candidate_profile_id INTEGER REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+                job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
+                client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-05 00:00:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-06 00:00:00'
+            );
+            CREATE TABLE event_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                calendar_event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-05 00:00:00'
+            );
+            CREATE TABLE skill_aliases (
+                surface_form TEXT PRIMARY KEY,
+                canonical_name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'hard_skill',
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00'
+            );
+            CREATE TABLE app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            INSERT INTO candidate_sources (id, key, label, is_default) VALUES (1, 'direct', 'Direct', 1);
+            INSERT INTO clients (id, name) VALUES (1, 'Legacy Corp');
+            INSERT INTO jobs (id, client_id, title) VALUES (1, 1, 'Systems Engineer');
+            INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (1, 1, 'Applied', 0, 'applied');
+            INSERT INTO candidate_profiles (id, first_name, last_name, email, source, source_id)
+                VALUES (1, 'Grace', 'Hopper', 'grace@example.com', 'direct', 1);
+            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id)
+                VALUES (1, 1, 1, 1);
+            INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, raw_text)
+                VALUES (1, 1, 'grace.pdf', '/tmp/grace.pdf', 'Compiler pioneer');
+            INSERT INTO job_attachments (id, job_id, file_name, file_path)
+                VALUES (1, 1, 'spec.pdf', '/tmp/spec.pdf');
+            INSERT INTO candidate_notes (id, candidate_profile_id, job_application_id, content)
+                VALUES (1, 1, 1, 'Strong compiler background');
+            INSERT INTO client_notes (id, client_id, content) VALUES (1, 1, 'Enterprise');
+            INSERT INTO job_notes (id, job_id, content) VALUES (1, 1, 'Priority');
+            INSERT INTO tags (id, name) VALUES (1, 'Compilers');
+            INSERT INTO candidate_tags (candidate_profile_id, tag_id) VALUES (1, 1);
+            INSERT INTO calendar_events (id, title, candidate_profile_id, job_id, job_application_id, client_id)
+                VALUES (1, 'Tech Screen', 1, 1, 1, 1);
+            INSERT INTO event_notes (id, calendar_event_id, content) VALUES (1, 1, 'Prepare questions');
+            INSERT INTO skill_aliases (surface_form, canonical_name) VALUES ('cobol', 'COBOL');
+            INSERT INTO app_settings (key, value) VALUES ('ocr_engine', 'off');
+            PRAGMA user_version = 4;
+            "#,
+        )?;
+    }
+
+    let db = Database::open(&db_path)?;
+    let clients = db.list_clients()?;
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0].name, "Legacy Corp");
+
+    let conn = rusqlite::Connection::open(&db_path)?;
+    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    assert_eq!(user_version, 6);
+
+    let fk_violations: i64 =
+        conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+    assert_eq!(fk_violations, 0);
+
+    let timestamp_checks = [
+        ("clients", "created_at"),
+        ("clients", "updated_at"),
+        ("jobs", "created_at"),
+        ("jobs", "updated_at"),
+        ("candidate_profiles", "created_at"),
+        ("candidate_profiles", "updated_at"),
+        ("candidate_resumes", "uploaded_at"),
+        ("job_attachments", "uploaded_at"),
+        ("calendar_events", "created_at"),
+        ("calendar_events", "updated_at"),
+        ("event_notes", "created_at"),
+    ];
+    for (table, col) in timestamp_checks {
+        let ts: String = conn.query_row(&format!("SELECT {col} FROM {table} LIMIT 1"), [], |r| r.get(0))?;
+        assert!(!ts.contains(' '), "{table}.{col} should not contain space separator: {ts}");
+        assert!(ts.contains('T') && ts.ends_with('Z'), "{table}.{col} should be RFC 3339 UTC: {ts}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn test_intermediate_text_keyed_db_missing_v5_columns_migrates_cleanly() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db_path = tmp.path().join("intermediate_text.db");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path)?;
+        conn.execute_batch(
+            r#"
+            CREATE TABLE clients (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                website TEXT,
+                contact_name TEXT,
+                contact_email TEXT,
+                contact_phone TEXT,
+                fee_percentage REAL,
+                notes TEXT,
+                default_pipeline_stages TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z'
+            );
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                department TEXT,
+                location TEXT,
+                employment_type TEXT NOT NULL DEFAULT 'FullTime',
+                salary_min REAL,
+                salary_max REAL,
+                currency TEXT NOT NULL DEFAULT 'INR',
+                fee_percentage REAL,
+                status TEXT NOT NULL DEFAULT 'Open',
+                description TEXT,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z'
+            );
+            CREATE TABLE candidate_profiles (
+                id TEXT PRIMARY KEY,
+                first_name TEXT NOT NULL,
+                last_name TEXT NOT NULL,
+                email TEXT,
+                phone TEXT,
+                linkedin_url TEXT,
+                current_company TEXT,
+                current_title TEXT,
+                source TEXT,
+                source_id TEXT,
+                tags TEXT,
+                notes TEXT,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z'
+            );
+            CREATE TABLE candidate_resumes (
+                id TEXT PRIMARY KEY,
+                candidate_profile_id TEXT NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER,
+                raw_text TEXT,
+                uploaded_at DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z'
+            );
+            CREATE TABLE job_attachments (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                file_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER,
+                mime_type TEXT,
+                uploaded_at DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z'
+            );
+            INSERT INTO clients (id, name) VALUES ('00000000-0000-7000-8000-000000000101', 'Mid Corp');
+            INSERT INTO jobs (id, client_id, title) VALUES ('00000000-0000-7000-8000-000000000102', '00000000-0000-7000-8000-000000000101', 'Platform Engineer');
+            INSERT INTO candidate_profiles (id, first_name, last_name, email, source) VALUES ('00000000-0000-7000-8000-000000000103', 'Linus', 'Torvalds', 'linus@example.com', 'direct');
+            PRAGMA user_version = 5;
+            "#,
+        )?;
+    }
+
+    let db = Database::open(&db_path)?;
+    assert_eq!(db.list_clients()?.len(), 1);
+    assert_eq!(db.list_candidate_profiles(None)?.len(), 1);
+
+    let conn = rusqlite::Connection::open(&db_path)?;
+    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    assert_eq!(user_version, 6);
+
+    let has_deleted_at: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('candidate_profiles') WHERE name = 'deleted_at')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(has_deleted_at, "expected deleted_at column to be added by COLUMN_MIGRATIONS");
+
+    let has_resume_blob_sha256: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('candidate_resumes') WHERE name = 'sha256')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(has_resume_blob_sha256, "expected sha256 column on candidate_resumes");
+
+    Ok(())
+}

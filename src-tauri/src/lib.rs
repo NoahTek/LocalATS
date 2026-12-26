@@ -95,6 +95,8 @@ pub fn run() {
             commands::test_server_connection,
             commands::trigger_sync_now,
             commands::get_sync_status,
+            commands::list_sync_conflicts,
+            commands::retry_sync_conflict,
             commands::list_storage_items,
             commands::get_storage_summary,
             commands::audit_local_storage,
@@ -108,10 +110,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building LocalATS Tauri application")
         .run(|app_handle, event| {
-            if matches!(
-                event,
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-            ) {
+            if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(manager) = app_handle.try_state::<sync::worker::SyncManager>() {
                     manager.shutdown();
                 }

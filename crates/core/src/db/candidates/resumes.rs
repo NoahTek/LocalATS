@@ -26,6 +26,7 @@ impl Database {
             "UPDATE candidate_resumes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, id],
         )?;
+        crate::db::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateResumes, id)?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(file_path)

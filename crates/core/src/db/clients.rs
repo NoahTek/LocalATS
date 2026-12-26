@@ -122,6 +122,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Client {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::Clients, id)?;
 
         drop(conn);
         self.get_client(id)?
@@ -148,6 +149,41 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Client {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, id)?;
+
+        // Clear quarantined conflicts for cascaded child records before soft-deleting them
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM client_notes WHERE client_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::ClientNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM event_notes WHERE calendar_event_id IN (SELECT id FROM calendar_events WHERE client_id = ?2 OR job_id IN (SELECT id FROM jobs WHERE client_id = ?2)) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::EventNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM calendar_events WHERE (client_id = ?2 OR job_id IN (SELECT id FROM jobs WHERE client_id = ?2)) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CalendarEvents.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_attachments WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobAttachments.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_notes WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_applications WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobApplications.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM pipeline_stages WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::PipelineStages.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM jobs WHERE client_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::Jobs.as_str(), id],
+        )?;
 
         // Soft-delete cascade for child records belonging to this client and its jobs
         tx.execute(

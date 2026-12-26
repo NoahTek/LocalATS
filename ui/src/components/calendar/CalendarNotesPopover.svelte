@@ -14,6 +14,8 @@
 
   let popoverEl: HTMLDivElement | undefined = $state();
   let pos = $state<{ left: number; top: number } | null>(null);
+  let loadFailed = $state(false);
+  let retryCount = $state(0);
 
   const cachedNotes = $derived(ats.eventNotesCache[event.id]);
   const noteCount = $derived(getEventNoteCount(event, ats.eventNotesCache));
@@ -21,9 +23,26 @@
 
   $effect(() => {
     const id = event.id;
-    if (!(id in ats.eventNotesCache)) {
-      void ats.loadEventNotes(id);
+    void retryCount;
+    if (cachedNotes !== undefined) {
+      loadFailed = false;
+      return;
     }
+    let cancelled = false;
+    loadFailed = false;
+    void (async () => {
+      try {
+        await ats.loadEventNotes(id);
+        if (!cancelled && !(id in ats.eventNotesCache)) {
+          loadFailed = true;
+        }
+      } catch {
+        if (!cancelled) loadFailed = true;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   });
 
   $effect(() => {
@@ -129,7 +148,21 @@
     </button>
   </div>
 
-  {#if cachedNotes === undefined}
+  {#if loadFailed}
+    <div class="py-3 text-center text-xs text-red">
+      <div>Failed to load notes.</div>
+      <button
+        type="button"
+        onclick={() => {
+          loadFailed = false;
+          retryCount += 1;
+        }}
+        class="mt-1 cursor-pointer font-semibold text-blue hover:underline"
+      >
+        Retry
+      </button>
+    </div>
+  {:else if cachedNotes === undefined}
     <div class="py-3 text-center text-xs text-subtext-0">Loading notes...</div>
   {:else if preview && (preview.pinned.length > 0 || preview.latest)}
     <div class="max-h-64 space-y-1.5 overflow-y-auto pr-0.5">

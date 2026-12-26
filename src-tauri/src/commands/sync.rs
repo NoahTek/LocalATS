@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use localats_core::db::Database;
+use localats_core::models::sync::{SyncConflictRecord, SyncTable};
 use localats_core::services::job_attachments::get_job_description_storage_dir;
 use localats_core::services::resume::get_resume_storage_dir;
 use localats_core::services::storage::{
@@ -15,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::sync::client::SyncClient;
-use crate::sync::config::{load_sync_config, save_sync_config as persist_sync_config, SyncConfig};
+use crate::sync::config::{
+    load_auth_token, load_sync_config, update_sync_config_and_token, DefaultStorageMode,
+    SyncConfig, TokenUpdate,
+};
 use crate::sync::worker::{
     managed_download_path, remove_local_file_if_exists, resolve_local_file_record, run_sync_cycle,
     SyncManager,
@@ -78,22 +82,110 @@ fn build_sync_client_from_config() -> Result<SyncClient, String> {
     SyncClient::from_config(&cfg).map_err(err_str)
 }
 
+/// Input payload accepted by `save_sync_config`.
+///
+/// Leaves `last_sync_seq` and `last_synced_at` untouched so saving settings cannot
+/// clobber concurrent background worker cursor updates.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SaveSyncConfigRequest {
+    pub enabled: bool,
+    pub server_url: String,
+    /// When `Some(non_empty)`, stores/replaces the bearer token.
+    /// When `None` or empty/whitespace (and `clear_auth_token` is not `true`),
+    /// preserves the currently stored token.
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    /// When `Some(true)`, deletes the stored bearer token from the keychain/fallback file.
+    #[serde(default)]
+    pub clear_auth_token: Option<bool>,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    pub sync_interval_secs: u64,
+    pub default_storage_mode: DefaultStorageMode,
+}
+
+/// Redacted sync configuration view returned to the WebView.
+///
+/// Never exposes the raw bearer `auth_token`; reports `has_auth_token` instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncConfigView {
+    pub enabled: bool,
+    pub server_url: String,
+    pub has_auth_token: bool,
+    pub device_id: String,
+    pub sync_interval_secs: u64,
+    pub default_storage_mode: DefaultStorageMode,
+    pub last_sync_seq: i64,
+    pub last_synced_at: Option<String>,
+}
+
+impl SyncConfigView {
+    fn from_config(cfg: SyncConfig, has_token: bool) -> Self {
+        Self {
+            enabled: cfg.enabled,
+            server_url: cfg.server_url,
+            has_auth_token: has_token,
+            device_id: cfg.device_id,
+            sync_interval_secs: cfg.sync_interval_secs,
+            default_storage_mode: cfg.default_storage_mode,
+            last_sync_seq: cfg.last_sync_seq,
+            last_synced_at: cfg.last_synced_at,
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn get_sync_config() -> Result<SyncConfig, String> {
-    tauri::async_runtime::spawn_blocking(|| load_sync_config().map_err(err_str))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn get_sync_config() -> Result<SyncConfigView, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let cfg = load_sync_config().map_err(err_str)?;
+        let has_token = cfg
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        Ok(SyncConfigView::from_config(cfg, has_token))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn save_sync_config(
     manager: State<'_, SyncManager>,
-    config: SyncConfig,
-) -> Result<SyncConfig, String> {
-    let to_save = config.clone();
-    let saved = tauri::async_runtime::spawn_blocking(move || {
-        persist_sync_config(&to_save).map_err(err_str)?;
-        load_sync_config().map_err(err_str)
+    config: SaveSyncConfigRequest,
+) -> Result<SyncConfigView, String> {
+    let saved = tauri::async_runtime::spawn_blocking(move || -> Result<SyncConfigView, String> {
+        let token_update = if config.clear_auth_token == Some(true) {
+            TokenUpdate::Clear
+        } else if let Some(tok) = config
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            TokenUpdate::Set(tok)
+        } else {
+            TokenUpdate::Keep
+        };
+
+        let (updated, has_token) = update_sync_config_and_token(token_update, |cfg| {
+            cfg.enabled = config.enabled;
+            cfg.server_url = config.server_url;
+            if let Some(ref device_id) = config.device_id {
+                let trimmed = device_id.trim();
+                if !trimmed.is_empty() {
+                    cfg.device_id = trimmed.to_string();
+                }
+            }
+            cfg.sync_interval_secs = config.sync_interval_secs;
+            cfg.default_storage_mode = config.default_storage_mode;
+            // Intentionally preserve cfg.last_sync_seq and cfg.last_synced_at so
+            // saving settings never clobbers worker.rs cursor updates.
+            true
+        })
+        .map_err(err_str)?;
+
+        Ok(SyncConfigView::from_config(updated, has_token))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -107,13 +199,46 @@ pub async fn test_server_connection(
     server_url: String,
     auth_token: Option<String>,
 ) -> Result<ServerConnectionTestResult, String> {
-    let client = SyncClient::new(&server_url, auth_token).map_err(err_str)?;
+    let resolved_token = match auth_token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+    {
+        Some(token) => Some(token),
+        None => tauri::async_runtime::spawn_blocking(|| load_auth_token().map_err(err_str))
+            .await
+            .map_err(|e| e.to_string())??,
+    };
+    let client = SyncClient::new(&server_url, resolved_token).map_err(err_str)?;
     client.health_check().await.map_err(err_str)?;
     let status = client.get_status().await.map_err(err_str)?;
     Ok(ServerConnectionTestResult {
         server_seq: status.server_seq,
         pending_local_changes: status.pending_local_changes,
     })
+}
+
+#[tauri::command]
+pub async fn list_sync_conflicts(
+    db: State<'_, Database>,
+) -> Result<Vec<SyncConflictRecord>, String> {
+    run_db(db, |db| db.list_sync_conflicts().map_err(err_str)).await
+}
+
+#[tauri::command]
+pub async fn retry_sync_conflict(
+    db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
+    table: SyncTable,
+    record_id: String,
+) -> Result<bool, String> {
+    let retried = run_db(db, move |db| {
+        db.retry_sync_conflict(table, &record_id).map_err(err_str)
+    })
+    .await?;
+    if retried {
+        manager.trigger();
+    }
+    Ok(retried)
 }
 
 #[tauri::command]
@@ -569,7 +694,7 @@ pub(crate) async fn run_bulk_remove_remote(
         };
 
         if let Err(err) = client
-            .delete_remote_file(file_ref.kind, &file_ref.id, local_sha.as_deref())
+            .delete_remote_file(file_ref.kind, &file_ref.id, local_sha.as_deref(), true)
             .await
         {
             result.failed.push(BulkError {
@@ -1115,11 +1240,11 @@ mod tests {
     use localats_core::models::{NewCandidateProfile, NewClient, NewJob};
     use localats_core::services::storage::compute_bytes_sha256;
 
-    fn spawn_mock_server(
+    fn spawn_capturing_mock_server(
         status_line: &str,
         content_type: &str,
         body: Vec<u8>,
-    ) -> (String, thread::JoinHandle<()>) {
+    ) -> (String, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         let status_line = status_line.to_string();
@@ -1155,6 +1280,9 @@ mod tests {
                     }
                 }
             }
+            let captured_headers = header_end
+                .map(|end| String::from_utf8_lossy(&buf[..end]).into_owned())
+                .unwrap_or_else(|| String::from_utf8_lossy(&buf).into_owned());
             let resp = format!(
                 "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -1162,9 +1290,22 @@ mod tests {
             let _ = stream.write_all(resp.as_bytes());
             let _ = stream.write_all(&body);
             let _ = stream.flush();
+            captured_headers
         });
 
         (format!("http://{addr}"), handle)
+    }
+
+    fn spawn_mock_server(
+        status_line: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> (String, thread::JoinHandle<()>) {
+        let (url, handle) = spawn_capturing_mock_server(status_line, content_type, body);
+        let unit_handle = thread::spawn(move || {
+            let _ = handle.join().expect("mock server thread");
+        });
+        (url, unit_handle)
     }
 
     fn seed_with_files(dir: &std::path::Path) -> (Database, String, PathBuf, String, PathBuf) {
@@ -1354,8 +1495,11 @@ mod tests {
         db.mark_file_local_removed(FileKind::JobAttachment, &att_id)
             .unwrap();
 
-        let (del_url, del_handle) =
-            spawn_mock_server("200 OK", "application/json", br#"{"deleted":true}"#.to_vec());
+        let (del_url, del_handle) = spawn_capturing_mock_server(
+            "200 OK",
+            "application/json",
+            br#"{"deleted":true}"#.to_vec(),
+        );
         let del_client = SyncClient::new(&del_url, None).unwrap();
         let rm_res = tauri::async_runtime::block_on(run_bulk_remove_remote(
             &db,
@@ -1372,7 +1516,18 @@ mod tests {
             ],
         ))
         .unwrap();
-        del_handle.join().unwrap();
+        let del_req = del_handle.join().unwrap();
+        let first_line = del_req.lines().next().unwrap_or_default();
+        assert_eq!(
+            first_line,
+            format!("DELETE /api/storage/files/resume/{resume_id}?force=true HTTP/1.1")
+        );
+        let sha_header = del_req.lines().find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("X-LocalATS-Local-Sha256")
+                .then(|| v.trim().to_ascii_lowercase())
+        });
+        assert_eq!(sha_header.as_deref(), Some(resume_sha.as_str()));
 
         assert_eq!(rm_res.succeeded, vec![resume_id]);
         assert_eq!(rm_res.failed.len(), 1);

@@ -5,7 +5,7 @@ mod jobs;
 mod migrate_v5;
 mod migrate_v6;
 mod notes;
-mod sync;
+pub(crate) mod sync;
 mod tags_sources;
 
 pub use sync::{
@@ -42,7 +42,7 @@ pub fn new_uuid_v7() -> String {
 // Schema v5 Design & v4 -> v5 Migration Contract
 // ============================================================================
 //
-// `CURRENT_SCHEMA_VERSION` is 5. The target v5 UUIDv7 schema lives in
+// `CURRENT_SCHEMA_VERSION` is 6. The target v5 UUIDv7 schema lives in
 // `schema.sql`, `new_uuid_v7()` generates entity IDs, and the transactional
 // v4 -> v5 migration is implemented in `migrate_v5.rs`.
 //
@@ -223,6 +223,66 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("client_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("job_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("event_notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+    // Sync metadata columns for all 16 synced tables (constant defaults for SQLite ALTER TABLE)
+    ("clients", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("clients", "deleted_at", "DATETIME"),
+    ("clients", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("jobs", "deleted_at", "DATETIME"),
+    ("jobs", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("pipeline_stages", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("pipeline_stages", "deleted_at", "DATETIME"),
+    ("pipeline_stages", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidate_profiles", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("candidate_profiles", "deleted_at", "DATETIME"),
+    ("candidate_profiles", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("job_applications", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("job_applications", "deleted_at", "DATETIME"),
+    ("job_applications", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidate_resumes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("candidate_resumes", "deleted_at", "DATETIME"),
+    ("candidate_resumes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidate_notes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("candidate_notes", "deleted_at", "DATETIME"),
+    ("candidate_notes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("client_notes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("client_notes", "deleted_at", "DATETIME"),
+    ("client_notes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("job_notes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("job_notes", "deleted_at", "DATETIME"),
+    ("job_notes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("job_attachments", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("job_attachments", "deleted_at", "DATETIME"),
+    ("job_attachments", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("skill_aliases", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("skill_aliases", "deleted_at", "DATETIME"),
+    ("skill_aliases", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidate_sources", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("candidate_sources", "deleted_at", "DATETIME"),
+    ("candidate_sources", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("tags", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("tags", "deleted_at", "DATETIME"),
+    ("tags", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidate_tags", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("candidate_tags", "deleted_at", "DATETIME"),
+    ("candidate_tags", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("calendar_events", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("calendar_events", "deleted_at", "DATETIME"),
+    ("calendar_events", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("event_notes", "updated_at", "DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z'"),
+    ("event_notes", "deleted_at", "DATETIME"),
+    ("event_notes", "sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    // File storage metadata columns for file-backed tables
+    ("candidate_resumes", "sha256", "TEXT"),
+    ("candidate_resumes", "has_local", "INTEGER NOT NULL DEFAULT 1"),
+    ("candidate_resumes", "has_remote", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidate_resumes", "pending_upload", "INTEGER NOT NULL DEFAULT 0"),
+    ("candidate_resumes", "remote_verified_at", "DATETIME"),
+    ("job_attachments", "sha256", "TEXT"),
+    ("job_attachments", "has_local", "INTEGER NOT NULL DEFAULT 1"),
+    ("job_attachments", "has_remote", "INTEGER NOT NULL DEFAULT 0"),
+    ("job_attachments", "pending_upload", "INTEGER NOT NULL DEFAULT 0"),
+    ("job_attachments", "remote_verified_at", "DATETIME"),
 ];
 
 #[derive(Clone)]
@@ -249,8 +309,10 @@ impl Database {
         writer.busy_timeout(Duration::from_secs(5))?;
 
         let user_version: i64 = writer.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if user_version < CURRENT_SCHEMA_VERSION && migrate_v5::needs_v5_migration(&writer)? {
+        if user_version < 5 && migrate_v5::needs_v5_migration(&writer)? {
             migrate_v5::backup_db_before_v5(&writer, path)?;
+        } else if user_version == 5 {
+            migrate_v6::backup_db_before_v6(&writer, path)?;
         }
 
         let writer = Arc::new(Mutex::new(writer));
@@ -711,6 +773,7 @@ impl Database {
             "UPDATE candidate_resumes SET raw_text = ?1, parse_method = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
             params![raw_text, parse_method, now, resume_id],
         )?;
+        sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateResumes, resume_id)?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(())
@@ -738,6 +801,7 @@ impl Database {
             "UPDATE candidate_resumes SET file_name = ?1, file_path = ?2, file_size = ?3, raw_text = ?4, parse_method = ?5, updated_at = ?6, sync_seq = 0 WHERE id = ?7 AND deleted_at IS NULL",
             params![file_name, file_path, file_size, raw_text, parse_method, now, resume_id],
         )?;
+        sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateResumes, resume_id)?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(())
@@ -755,6 +819,7 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Resume {resume_id} not found");
         }
+        sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateResumes, resume_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -784,27 +849,21 @@ impl Database {
             .filter(|s| !s.is_empty())
             .unwrap_or("direct")
             .to_string();
-        let existing_source: Option<(String, Option<String>)> = tx
+        let existing_source: Option<String> = tx
             .query_row(
-                "SELECT id, deleted_at FROM candidate_sources WHERE key = ?1",
+                "SELECT id FROM candidate_sources WHERE key = ?1 AND deleted_at IS NULL",
                 params![&source],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()?;
-        let source_id: String = if let Some((id, deleted_at)) = existing_source {
-            if deleted_at.is_some() {
-                let now = now_sync_timestamp();
-                tx.execute(
-                    "UPDATE candidate_sources SET deleted_at = NULL, updated_at = ?1, sync_seq = 0 WHERE id = ?2",
-                    params![&now, &id],
-                )?;
-            }
+        let source_id: String = if let Some(id) = existing_source {
             id
         } else {
             let id = new_uuid_v7();
+            let now = now_sync_timestamp();
             tx.execute(
-                "INSERT INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
-                params![&id, &source, &source],
+                "INSERT INTO candidate_sources (id, key, label, is_default, created_at, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?4)",
+                params![&id, &source, &source, &now],
             )?;
             id
         };
@@ -863,6 +922,16 @@ impl Database {
 
         let mut submitted = false;
         if let Some(jid) = job_id {
+            let job_exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
+                    params![jid],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if job_exists.is_none() {
+                anyhow::bail!("Job {jid} not found");
+            }
             let stage_id: Option<String> = tx
                 .query_row(
                     "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC LIMIT 1",
@@ -934,6 +1003,7 @@ impl Database {
                  sync_seq = 0",
             params![sf, canonical, category.as_str(), now],
         )?;
+        sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::SkillAliases, &sf)?;
         Ok(())
     }
 
@@ -966,6 +1036,9 @@ impl Database {
             "UPDATE skill_aliases SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE surface_form = ?2 AND deleted_at IS NULL",
             params![now, sf],
         )?;
+        if affected > 0 {
+            sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::SkillAliases, &sf)?;
+        }
         Ok(affected > 0)
     }
 
@@ -1074,6 +1147,7 @@ impl Database {
                  WHERE id = ?5 AND deleted_at IS NULL",
                 params![new_tags, new_title, new_company, &now, &cid],
             )?;
+            sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateProfiles, &cid)?;
             Self::sync_candidate_tags_from_profile_conn(&tx, &cid)?;
             Self::sync_candidate_fts_conn(&tx, &cid)?;
         }
@@ -1163,6 +1237,8 @@ impl Database {
         if affected == 0 {
             return Err(map_err(anyhow::anyhow!("Client {id} not found")));
         }
+        sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, id)
+            .map_err(&map_err)?;
         let updated = Self::query_client_conn(&tx, id)
             .map_err(&map_err)?
             .ok_or_else(|| map_err(anyhow::anyhow!("Updated client {id} not found")))?;
@@ -1234,6 +1310,8 @@ impl Database {
             params![next_content, next_app_id, next_pinned as i64, now, note_id],
         )
         .map_err(|e| map_err(e.into()))?;
+        sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::CandidateNotes, note_id)
+            .map_err(&map_err)?;
 
         let updated = tx
             .query_row(
@@ -1288,6 +1366,9 @@ impl Database {
         let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL");
         tx.execute(&update_sql, params![next_content, next_pinned as i64, now, note_id])
             .map_err(|e| map_err(e.into()))?;
+        if let Some(sync_table) = crate::models::SyncTable::from_str_name(table) {
+            sync::clear_sync_conflict_for_row(&tx, sync_table, note_id).map_err(&map_err)?;
+        }
 
         let select_sql =
             format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1");

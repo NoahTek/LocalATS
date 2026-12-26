@@ -196,31 +196,33 @@ pub fn reparse_candidate_resume(
     {
         anyhow::bail!("Target DOCX path escapes managed resume storage directory");
     }
+    let staged_docx = target_parent.join(format!(".reparse-{}.docx.tmp", Uuid::new_v4()));
 
     let mut old_file_to_delete: Option<String> = None;
     let (raw_text, effective_file_name) =
-        if super::super::extract::normalize_doc_to_docx_path(path, &docx_target) {
-            let text = match super::super::extract::extract_text_from_docx(&docx_target) {
+        if super::super::extract::normalize_doc_to_docx_path(path, &staged_docx) {
+            let text = match super::super::extract::extract_text_from_docx(&staged_docx) {
                 Ok(t) => t,
                 Err(err) => {
-                    let _ = std::fs::remove_file(&docx_target);
+                    let _ = std::fs::remove_file(&staged_docx);
                     return Err(err);
                 }
             };
-            let file_size = std::fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
-            let new_sha256 = compute_file_sha256(&docx_target).map_err(|err| {
-                let _ = std::fs::remove_file(&docx_target);
+            let file_size = std::fs::metadata(&staged_docx).map(|m| m.len() as i64).ok();
+            let new_sha256 = compute_file_sha256(&staged_docx).map_err(|err| {
+                let _ = std::fs::remove_file(&staged_docx);
                 err
             })?;
             let docx_path_str = docx_target
                 .to_str()
                 .ok_or_else(|| {
-                    let _ = std::fs::remove_file(&docx_target);
+                    let _ = std::fs::remove_file(&staged_docx);
                     anyhow::anyhow!("Target DOCX path is not valid UTF-8: {:?}", docx_target)
                 })?
                 .to_string();
             let now = now_sync_timestamp();
             let sha_norm = new_sha256.trim().to_ascii_lowercase();
+            let mut renamed = false;
             let tx_res: Result<()> = (|| {
                 let mut conn = db.write_conn();
                 let tx = conn.transaction()?;
@@ -257,12 +259,28 @@ pub fn reparse_candidate_resume(
                 if affected == 0 {
                     anyhow::bail!("Resume '{}' not found", resume_id);
                 }
+                crate::db::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::CandidateResumes,
+                    resume_id,
+                )?;
                 sync_candidate_fts_in_tx(&tx, &candidate_profile_id)?;
+                std::fs::rename(&staged_docx, &docx_target).with_context(|| {
+                    format!(
+                        "Failed to atomically move staged DOCX {:?} to {:?}",
+                        staged_docx, docx_target
+                    )
+                })?;
+                renamed = true;
                 tx.commit()?;
                 Ok(())
             })();
             if let Err(err) = tx_res {
-                let _ = std::fs::remove_file(&docx_target);
+                if renamed {
+                    let _ = std::fs::remove_file(&docx_target);
+                } else {
+                    let _ = std::fs::remove_file(&staged_docx);
+                }
                 return Err(err);
             }
             if path != docx_target {

@@ -6,12 +6,31 @@ export type DefaultStorageMode = "local_only" | "both" | "server_only";
 export interface SyncConfig {
   enabled: boolean;
   server_url: string;
-  auth_token: string | null;
+  has_auth_token: boolean;
   device_id: string;
   sync_interval_secs: number;
   default_storage_mode: DefaultStorageMode;
   last_sync_seq: number;
   last_synced_at: string | null;
+}
+
+export interface SaveSyncConfigRequest {
+  enabled: boolean;
+  server_url: string;
+  auth_token?: string | null;
+  clear_auth_token?: boolean | null;
+  device_id?: string | null;
+  sync_interval_secs: number;
+  default_storage_mode: DefaultStorageMode;
+}
+
+export interface SyncConflictRecord {
+  table: string;
+  record_id: string;
+  reason: string;
+  incoming_updated_at: string;
+  existing_updated_at: string;
+  quarantined_at: string;
 }
 
 export type SyncConnectionState = "offline" | "connected_syncing" | "synced" | "error";
@@ -183,9 +202,19 @@ export const syncApi = {
     return tauriInvoke<SyncConfig>("get_sync_config");
   },
 
-  saveSyncConfig: async (config: SyncConfig): Promise<SyncConfig | null> => {
+  saveSyncConfig: async (config: SaveSyncConfigRequest): Promise<SyncConfig | null> => {
     if (!isTauri) return null;
     return tauriInvoke<SyncConfig>("save_sync_config", { config });
+  },
+
+  listSyncConflicts: async (): Promise<SyncConflictRecord[]> => {
+    if (!isTauri) return [];
+    return tauriInvoke<SyncConflictRecord[]>("list_sync_conflicts");
+  },
+
+  retrySyncConflict: async (table: string, recordId: string): Promise<boolean> => {
+    if (!isTauri) return false;
+    return tauriInvoke<boolean>("retry_sync_conflict", { table, recordId });
   },
 
   testServerConnection: async (

@@ -105,6 +105,16 @@ pub fn run() {
             commands::bulk_remove_local_files,
             commands::bulk_remove_remote_files,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LocalATS Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building LocalATS Tauri application")
+        .run(|app_handle, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                if let Some(manager) = app_handle.try_state::<sync::worker::SyncManager>() {
+                    manager.shutdown();
+                }
+            }
+        });
 }

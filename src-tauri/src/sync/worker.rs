@@ -6,14 +6,17 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use localats_core::db::{now_sync_timestamp, Database};
+use localats_core::db::{now_sync_timestamp, parse_sync_timestamp, Database};
 use localats_core::models::sync::{SyncChange, SyncConflict, SyncPushRequest};
 use localats_core::services::files;
 use localats_core::services::job_attachments::{
     get_job_description_storage_dir, sanitize_job_filename,
 };
 use localats_core::services::resume::get_resume_storage_dir;
-use localats_core::services::storage::{compute_file_sha256, FileKind, StorageLocation};
+use localats_core::services::storage::{
+    compute_file_sha256, FileKind, StorageAuditScope, StorageLocation,
+    TOMBSTONE_BLOB_RETENTION_DAYS,
+};
 use tauri::Manager;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
@@ -30,6 +33,8 @@ const MAX_PULL_PAGES: usize = 1000;
 const MIN_SYNC_INTERVAL_SECS: u64 = 5;
 const AUTH_BACKOFF_MIN_SECS: u64 = 300;
 const MAX_BACKOFF_SECS: u64 = 3600;
+const TOMBSTONE_GC_INTERVAL_SECS: i64 = 24 * 3600;
+const LAST_TOMBSTONE_GC_SETTING_KEY: &str = "last_tombstone_gc_at";
 
 /// Shared runtime state for the desktop background sync worker.
 #[derive(Clone, Default)]
@@ -335,6 +340,76 @@ fn remove_local_file_verified(path: &Path, expected: LocalFileFingerprint) -> Re
     remove_local_file_if_exists(path)
 }
 
+fn should_run_tombstone_gc(last_run_rfc3339: Option<&str>, now_unix_secs: i64) -> bool {
+    let Some(raw) = last_run_rfc3339.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let Some(last) = parse_sync_timestamp(raw) else {
+        return true;
+    };
+    now_unix_secs.saturating_sub(last.timestamp()) >= TOMBSTONE_GC_INTERVAL_SECS
+}
+
+async fn maybe_run_local_tombstone_gc(db: &Database) {
+    let db_for_check = db.clone();
+    let last_run = match tauri::async_runtime::spawn_blocking(move || {
+        db_for_check.get_setting(LAST_TOMBSTONE_GC_SETTING_KEY)
+    })
+    .await
+    {
+        Ok(Ok(val)) => val,
+        Ok(Err(err)) => {
+            eprintln!("[localats-sync] Failed to read tombstone GC timestamp: {err}");
+            return;
+        }
+        Err(err) => {
+            eprintln!("[localats-sync] Tombstone GC check task failed: {err}");
+            return;
+        }
+    };
+
+    let now_unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if !should_run_tombstone_gc(last_run.as_deref(), now_unix_secs) {
+        return;
+    }
+
+    let db_for_gc = db.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+        let resume_dir = get_resume_storage_dir()?;
+        let att_dir = get_job_description_storage_dir()?;
+        let report = db_for_gc.gc_expired_tombstone_blobs(
+            StorageAuditScope::Local,
+            &resume_dir,
+            &att_dir,
+            TOMBSTONE_BLOB_RETENTION_DAYS,
+            false,
+        )?;
+        db_for_gc.set_setting(LAST_TOMBSTONE_GC_SETTING_KEY, &now_sync_timestamp())?;
+        Ok(report)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(report)) => {
+            if report.deleted_count > 0 || report.failed_count > 0 {
+                eprintln!(
+                    "[localats-sync] Tombstone blob GC finished: deleted={}, failed={}, bytes_freed={}",
+                    report.deleted_count, report.failed_count, report.bytes_freed
+                );
+            }
+        }
+        Ok(Err(err)) => {
+            eprintln!("[localats-sync] Tombstone blob GC failed: {err}");
+        }
+        Err(err) => {
+            eprintln!("[localats-sync] Tombstone blob GC task failed: {err}");
+        }
+    }
+}
+
 /// Run a single full desktop-to-server sync cycle (push, paginated pull, upload queue drain).
 ///
 /// Serialized through `SyncManager::cycle_lock()` so manual triggers and the background
@@ -410,6 +485,7 @@ pub async fn run_sync_cycle(
 
     match execute_sync_phases(db, &active_config, &client, initial_seq).await {
         Ok((new_seq, synced_at, conflict_count, upload_errors)) => {
+            maybe_run_local_tombstone_gc(db).await;
             if conflict_count > 0 {
                 eprintln!("[localats-sync] Sync cycle resolved {conflict_count} conflict(s)");
             }
@@ -932,5 +1008,33 @@ mod tests {
         assert!(!manager.record_server_url_changed("https://a.example.com"));
         assert!(!manager.record_server_url_changed("https://a.example.com"));
         assert!(manager.record_server_url_changed("https://b.example.com"));
+    }
+
+    #[test]
+    fn should_run_tombstone_gc_respects_24h_window() {
+        let base_rfc3339 = "2026-12-26T12:00:00Z";
+        let base_secs = parse_sync_timestamp(base_rfc3339)
+            .expect("valid timestamp")
+            .timestamp();
+
+        assert!(should_run_tombstone_gc(None, base_secs));
+        assert!(should_run_tombstone_gc(Some(""), base_secs));
+        assert!(should_run_tombstone_gc(Some("not-a-timestamp"), base_secs));
+
+        // Less than 24h ago.
+        assert!(!should_run_tombstone_gc(
+            Some(base_rfc3339),
+            base_secs + TOMBSTONE_GC_INTERVAL_SECS - 1
+        ));
+
+        // Exactly 24h ago and later.
+        assert!(should_run_tombstone_gc(
+            Some(base_rfc3339),
+            base_secs + TOMBSTONE_GC_INTERVAL_SECS
+        ));
+        assert!(should_run_tombstone_gc(
+            Some(base_rfc3339),
+            base_secs + TOMBSTONE_GC_INTERVAL_SECS + 3600
+        ));
     }
 }

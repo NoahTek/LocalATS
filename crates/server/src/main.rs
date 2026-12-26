@@ -4,9 +4,11 @@ use std::time::Duration;
 use localats_core::db::Database;
 use localats_core::run_startup_maintenance;
 use localats_core::services::resume::cleanup_stale_staging_dirs;
+use localats_core::services::storage::{StorageAuditScope, TOMBSTONE_BLOB_RETENTION_DAYS};
 use localats_server::{build_router, ServerState};
 
 const STAGING_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
+const TOMBSTONE_GC_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
@@ -47,22 +49,46 @@ async fn main() -> anyhow::Result<()> {
     let db = Database::open_default()?;
     run_startup_maintenance(&db)?;
 
+    let startup_gc_db = db.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || {
+        run_server_tombstone_gc(&startup_gc_db);
+    })
+    .await
+    {
+        eprintln!("Startup tombstone GC task failed: {err}");
+    }
+
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let gc_db = db.clone();
     let cleanup_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(STAGING_CLEANUP_INTERVAL);
         // First tick fires immediately; skip it because startup maintenance just ran cleanup.
         interval.tick().await;
+        let mut last_tombstone_gc = tokio::time::Instant::now();
         loop {
             tokio::select! {
                 _ = interval.tick() => {
-                    let _ = tokio::task::spawn_blocking(|| {
+                    let should_run_tombstone_gc =
+                        last_tombstone_gc.elapsed() >= TOMBSTONE_GC_INTERVAL;
+                    let gc_db_for_task = if should_run_tombstone_gc {
+                        Some(gc_db.clone())
+                    } else {
+                        None
+                    };
+                    let _ = tokio::task::spawn_blocking(move || {
                         cleanup_stale_staging_dirs(STAGING_CLEANUP_INTERVAL);
                         localats_core::services::files::cleanup_stale_dirs(
                             &localats_core::get_app_data_dir().join("tmp"),
                             STAGING_CLEANUP_INTERVAL,
                         );
+                        if let Some(db) = gc_db_for_task {
+                            run_server_tombstone_gc(&db);
+                        }
                     })
                     .await;
+                    if should_run_tombstone_gc {
+                        last_tombstone_gc = tokio::time::Instant::now();
+                    }
                 }
                 _ = shutdown_rx.changed() => {
                     break;
@@ -91,6 +117,56 @@ async fn main() -> anyhow::Result<()> {
     let _ = cleanup_handle.await;
 
     Ok(())
+}
+
+fn run_server_tombstone_gc(db: &Database) {
+    let resume_dir = match localats_core::services::resume::get_resume_storage_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("Tombstone GC skipped: failed to resolve resume storage dir: {err}");
+            return;
+        }
+    };
+    let att_dir = match localats_core::services::job_attachments::get_job_description_storage_dir()
+    {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!(
+                "Tombstone GC skipped: failed to resolve job attachment storage dir: {err}"
+            );
+            return;
+        }
+    };
+    match db.gc_expired_tombstone_blobs(
+        StorageAuditScope::Server,
+        &resume_dir,
+        &att_dir,
+        TOMBSTONE_BLOB_RETENTION_DAYS,
+        false,
+    ) {
+        Ok(report) => {
+            if report.failed_count > 0 {
+                eprintln!(
+                    "Tombstone GC completed with errors: deleted={}, failed={}, skipped={}, bytes_freed={}",
+                    report.deleted_count,
+                    report.failed_count,
+                    report.skipped_count,
+                    report.bytes_freed
+                );
+            } else if report.deleted_count > 0 {
+                println!(
+                    "Tombstone GC complete: deleted={}, failed={}, skipped={}, bytes_freed={}",
+                    report.deleted_count,
+                    report.failed_count,
+                    report.skipped_count,
+                    report.bytes_freed
+                );
+            }
+        }
+        Err(err) => {
+            eprintln!("Tombstone GC failed: {err}");
+        }
+    }
 }
 
 async fn shutdown_signal() {

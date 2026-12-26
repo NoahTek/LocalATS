@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-slim AS ui-builder
+FROM node:22-bookworm-slim AS ui-builder
 WORKDIR /app
 
 RUN npm install -g pnpm@10
@@ -13,7 +13,7 @@ RUN pnpm install --frozen-lockfile --filter localats-ui...
 COPY ui ./ui
 RUN pnpm ui:build
 
-FROM rust:1-bookworm AS rust-builder
+FROM rust:1.99-bookworm AS rust-builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
@@ -22,12 +22,14 @@ COPY crates/server/Cargo.toml ./crates/server/Cargo.toml
 COPY crates/mcp/Cargo.toml ./crates/mcp/Cargo.toml
 COPY src-tauri/Cargo.toml ./src-tauri/Cargo.toml
 
-# Minimal stubs so Cargo resolves workspace members without compiling desktop/MCP crates.
-RUN mkdir -p crates/mcp/src src-tauri/src \
-    && touch crates/mcp/src/lib.rs src-tauri/src/lib.rs \
+# Minimal stubs so Cargo resolves workspace members and caches dependency downloads.
+RUN mkdir -p crates/core/src crates/server/src crates/mcp/src src-tauri/src \
+    && touch crates/core/src/lib.rs crates/server/src/lib.rs crates/mcp/src/lib.rs src-tauri/src/lib.rs \
+    && printf 'fn main() {}\n' > crates/server/src/main.rs \
     && printf 'fn main() {}\n' > crates/mcp/src/main.rs \
     && printf 'fn main() {}\n' > src-tauri/src/main.rs \
-    && printf 'fn main() {}\n' > src-tauri/build.rs
+    && printf 'fn main() {}\n' > src-tauri/build.rs \
+    && cargo fetch --locked
 
 COPY crates/core ./crates/core
 COPY crates/server ./crates/server

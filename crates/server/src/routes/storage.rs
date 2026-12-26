@@ -1,16 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use axum::body::Bytes;
+use axum::body::to_bytes;
 use axum::extract::{FromRequest, Multipart, Path as AxumPath, Query, Request, State};
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use localats_core::db::now_sync_timestamp;
 use localats_core::services::job_attachments;
 use localats_core::services::resume;
 use localats_core::services::storage::{
-    compute_bytes_sha256, resolve_stored_blob_path, safe_name_for_kind, storage_blob_path,
+    compute_file_sha256, resolve_stored_blob_path, safe_name_for_kind, storage_blob_path,
     FileKind, StorageAuditReport, StorageAuditScope, StorageItem, StorageLocation,
     StorageOrphanCleanupReport, StorageOrphanCleanupRequest, StorageSummary,
 };
@@ -19,6 +19,9 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::common::{map_db_err, run_blocking, serve_managed_file, ApiError, ServerState};
+
+/// Maximum allowed size for a single managed storage file upload (25 MiB).
+const MAX_STORAGE_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Deserialize)]
 pub(crate) struct ListStorageItemsQuery {
@@ -136,29 +139,107 @@ fn is_multipart(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-async fn read_upload_bytes(req: Request) -> Result<Bytes, ApiError> {
-    if is_multipart(req.headers()) {
+async fn stream_upload_to_temp_file(req: Request, tmp_path: &Path) -> Result<i64, ApiError> {
+    let mut file = tokio::fs::File::create(tmp_path)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to create temp upload file: {e}")))?;
+
+    let write_res: Result<i64, ApiError> = if is_multipart(req.headers()) {
         let mut multipart = Multipart::from_request(req, &())
             .await
             .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?;
-        while let Some(field) = multipart
+        let mut found = false;
+        let mut written: usize = 0;
+        while let Some(mut field) = multipart
             .next_field()
             .await
             .map_err(|e| ApiError::bad_request(format!("Invalid multipart field: {e}")))?
         {
             if field.file_name().is_some() || field.name() == Some("file") {
-                let data = field
-                    .bytes()
+                found = true;
+                while let Some(chunk) = field
+                    .chunk()
                     .await
-                    .map_err(|e| ApiError::bad_request(format!("Upload stream error: {e}")))?;
-                return Ok(data);
+                    .map_err(|e| ApiError::bad_request(format!("Upload stream error: {e}")))?
+                {
+                    written = written.saturating_add(chunk.len());
+                    if written > MAX_STORAGE_UPLOAD_BYTES {
+                        return Err(ApiError {
+                            status: StatusCode::PAYLOAD_TOO_LARGE,
+                            message: "Uploaded file exceeds the 25 MiB per-file limit".to_string(),
+                        });
+                    }
+                    file.write_all(&chunk).await.map_err(|e| {
+                        ApiError::internal(format!("Failed to write upload file: {e}"))
+                    })?;
+                }
+                break;
             }
         }
-        Err(ApiError::bad_request("No file provided in multipart upload"))
+        if !found {
+            return Err(ApiError::bad_request("No file provided in multipart upload"));
+        }
+        Ok(written as i64)
     } else {
-        Bytes::from_request(req, &())
+        let bytes = to_bytes(req.into_body(), MAX_STORAGE_UPLOAD_BYTES)
             .await
-            .map_err(|e| ApiError::bad_request(format!("Failed to read upload body: {e}")))
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.to_ascii_lowercase().contains("length limit") {
+                    ApiError {
+                        status: StatusCode::PAYLOAD_TOO_LARGE,
+                        message: "Uploaded file exceeds the 25 MiB per-file limit".to_string(),
+                    }
+                } else {
+                    ApiError::bad_request(format!("Failed to read upload body: {msg}"))
+                }
+            })?;
+        file.write_all(&bytes)
+            .await
+            .map_err(|e| ApiError::internal(format!("Failed to write upload file: {e}")))?;
+        Ok(bytes.len() as i64)
+    };
+
+    let file_size = match write_res {
+        Ok(n) => n,
+        Err(err) => {
+            drop(file);
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            return Err(err);
+        }
+    };
+
+    if file_size == 0 {
+        drop(file);
+        let _ = tokio::fs::remove_file(tmp_path).await;
+        return Err(ApiError::bad_request("Uploaded file body is empty"));
+    }
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(tmp_path).await;
+        return Err(ApiError::internal(format!("Failed to flush upload file: {e}")));
+    }
+    if let Err(e) = file.sync_all().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(tmp_path).await;
+        return Err(ApiError::internal(format!("Failed to sync upload file: {e}")));
+    }
+    drop(file);
+    Ok(file_size)
+}
+
+fn redact_orphan_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("os error")
+        || lower.contains("permission denied")
+        || lower.contains("no such file or directory")
+        || lower.contains('/')
+        || lower.contains('\\')
+    {
+        eprintln!("[localats-server] Storage orphan cleanup error: {raw}");
+        "Filesystem operation failed".to_string()
+    } else {
+        raw.to_string()
     }
 }
 
@@ -282,14 +363,21 @@ pub(crate) async fn cleanup_storage_orphans(
             resume::get_resume_storage_dir().map_err(|e| ApiError::internal(e.to_string()))?;
         let job_attachment_dir = job_attachments::get_job_description_storage_dir()
             .map_err(|e| ApiError::internal(e.to_string()))?;
-        db.delete_orphaned_storage_files(
-            StorageAuditScope::Server,
-            &resume_dir,
-            &job_attachment_dir,
-            &payload.orphans,
-            payload.dry_run.unwrap_or(false),
-        )
-        .map_err(map_db_err)
+        let mut report = db
+            .delete_orphaned_storage_files(
+                StorageAuditScope::Server,
+                &resume_dir,
+                &job_attachment_dir,
+                &payload.orphans,
+                payload.dry_run.unwrap_or(false),
+            )
+            .map_err(map_db_err)?;
+        for entry in &mut report.entries {
+            if let Some(err) = entry.error.as_deref() {
+                entry.error = Some(redact_orphan_error(err));
+            }
+        }
+        Ok(report)
     })
     .await?;
     Ok(Json(report))
@@ -304,15 +392,6 @@ pub(crate) async fn upload_storage_file(
     let id = validate_file_id(&id_raw)?.to_string();
     let record = lookup_record(&state, kind, &id).await?;
 
-    let bytes = read_upload_bytes(req).await?;
-    if bytes.is_empty() {
-        return Err(ApiError::bad_request("Uploaded file body is empty"));
-    }
-
-    let file_size = bytes.len() as i64;
-    let sha256 = compute_bytes_sha256(&bytes);
-    let verified_at = now_sync_timestamp();
-
     let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
     let canonical_storage = tokio::fs::canonicalize(&storage_dir)
         .await
@@ -323,21 +402,41 @@ pub(crate) async fn upload_storage_file(
     }
 
     let tmp_path = canonical_storage.join(format!(".upload-{}.tmp", Uuid::new_v4()));
-    let mut file = tokio::fs::File::create(&tmp_path)
+    let file_size = stream_upload_to_temp_file(req, &tmp_path).await?;
+
+    let tmp_for_hash = tmp_path.clone();
+    let sha256 = tokio::task::spawn_blocking(move || compute_file_sha256(&tmp_for_hash))
         .await
-        .map_err(|e| ApiError::internal(format!("Failed to create temp upload file: {e}")))?;
-    if let Err(e) = file.write_all(&bytes).await {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(ApiError::internal(format!("Failed to write upload file: {e}")));
-    }
-    if let Err(e) = file.flush().await {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(ApiError::internal(format!("Failed to flush upload file: {e}")));
-    }
-    drop(file);
+        .map_err(|e| ApiError::internal(format!("Hash worker failed: {e}")))?
+        .map_err(|e| ApiError::internal(format!("Failed to hash uploaded file: {e}")));
+    let sha256 = match sha256 {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(err);
+        }
+    };
+    let verified_at = now_sync_timestamp();
+
+    // Preserve any existing blob on overwrite until the DB update commits.
+    let backup_path = if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+        let bp = canonical_storage.join(format!(".backup-{}.tmp", Uuid::new_v4()));
+        if let Err(e) = tokio::fs::rename(&dest, &bp).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(ApiError::internal(format!(
+                "Failed to back up existing file before overwrite: {e}"
+            )));
+        }
+        Some(bp)
+    } else {
+        None
+    };
 
     if let Err(e) = tokio::fs::rename(&tmp_path, &dest).await {
         let _ = tokio::fs::remove_file(&tmp_path).await;
+        if let Some(bp) = backup_path {
+            let _ = tokio::fs::rename(&bp, &dest).await;
+        }
         return Err(ApiError::internal(format!("Failed to finalize upload file: {e}")));
     }
 
@@ -345,14 +444,32 @@ pub(crate) async fn upload_storage_file(
     let sha_for_db = sha256.clone();
     let verified_for_db = verified_at.clone();
     let db_res = run_blocking(&state.db, move |db| {
-        db.mark_file_uploaded(kind, &id_for_db, &sha_for_db, &verified_for_db)
-            .map_err(map_db_err)
+        db.mark_file_uploaded_with_size(
+            kind,
+            &id_for_db,
+            &sha_for_db,
+            &verified_for_db,
+            file_size,
+        )
+        .map_err(map_db_err)
     })
     .await;
 
     if let Err(err) = db_res {
-        let _ = tokio::fs::remove_file(&dest).await;
+        if let Some(bp) = backup_path {
+            if let Err(restore_err) = tokio::fs::rename(&bp, &dest).await {
+                eprintln!(
+                    "[localats-server] Failed to restore previous blob after DB error: {restore_err}"
+                );
+            }
+        } else {
+            let _ = tokio::fs::remove_file(&dest).await;
+        }
         return Err(err);
+    }
+
+    if let Some(bp) = backup_path {
+        let _ = tokio::fs::remove_file(&bp).await;
     }
 
     Ok(Json(StorageUploadResponse {
@@ -405,7 +522,6 @@ pub(crate) async fn delete_storage_file(
     let force = query.force.unwrap_or(false);
 
     let id_for_db = id.clone();
-    let record_path_for_db = record.file_path.to_string_lossy().into_owned();
     run_blocking(&state.db, move |db| {
         let item = db
             .get_storage_item(kind, &id_for_db)
@@ -417,25 +533,9 @@ pub(crate) async fn delete_storage_file(
             _ => false,
         };
 
-        if !item.has_local && sha_matches {
-            if let Some(ref stored_sha) = item.sha256 {
-                db.mark_file_local_present(
-                    kind,
-                    &id_for_db,
-                    &record_path_for_db,
-                    item.file_size,
-                    stored_sha,
-                )
-                .map_err(map_db_err)?;
-            }
-            db.mark_file_remote_removed(kind, &id_for_db)
-                .map_err(map_db_err)?;
-            return Ok(());
-        }
-
-        if !item.has_local && force {
-            // Explicit forced deletion bypasses the stale has_local == 0 conflict guard
-            // and clears remote state without falsely setting has_local = 1.
+        if !item.has_local && (force || sha_matches) {
+            // Treat either ?force=true or a matching X-LocalATS-Local-Sha256 as an explicit
+            // override without mutating has_local = 1 on the server database.
             db.force_mark_file_remote_removed(kind, &id_for_db)
                 .map_err(map_db_err)?;
             return Ok(());
@@ -455,18 +555,47 @@ pub(crate) async fn delete_storage_file(
     })
     .await?;
 
-    if let Ok(storage_dir) = storage_dir_for_kind(kind) {
-        if let Ok(canonical_storage) = tokio::fs::canonicalize(&storage_dir).await {
-            let managed_path = storage_blob_path(&canonical_storage, kind, &id, &record.file_name);
-            if managed_path.starts_with(&canonical_storage) {
-                let _ = tokio::fs::remove_file(&managed_path).await;
-            }
-            if let Ok(canonical_record) = tokio::fs::canonicalize(&record.file_path).await {
-                if canonical_record.starts_with(&canonical_storage)
-                    && canonical_record != managed_path
-                {
-                    let _ = tokio::fs::remove_file(&canonical_record).await;
+    let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
+    let canonical_storage = tokio::fs::canonicalize(&storage_dir)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to resolve storage directory: {e}")))?;
+    let managed_path = storage_blob_path(&canonical_storage, kind, &id, &record.file_name);
+    if managed_path.parent() != Some(canonical_storage.as_path()) {
+        return Err(ApiError::forbidden("Target path is outside managed storage"));
+    }
+
+    let managed_for_check = managed_path.clone();
+    let storage_for_check = canonical_storage.clone();
+    let id_for_check = id.clone();
+    let still_referenced = run_blocking(&state.db, move |db| {
+        db.is_storage_path_referenced(kind, &managed_for_check, &storage_for_check, &id_for_check)
+            .map_err(map_db_err)
+    })
+    .await?;
+
+    if !still_referenced {
+        match tokio::fs::symlink_metadata(&managed_path).await {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                match tokio::fs::remove_file(&managed_path).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(ApiError::internal(format!(
+                            "Failed to delete stored file from disk: {e}"
+                        )));
+                    }
                 }
+            }
+            Ok(_) => {
+                return Err(ApiError::forbidden(
+                    "Refusing to delete non-regular file from managed storage",
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(ApiError::internal(format!(
+                    "Failed to inspect stored file before deletion: {e}"
+                )));
             }
         }
     }

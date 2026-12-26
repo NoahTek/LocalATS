@@ -1079,11 +1079,13 @@ pub(crate) async fn run_storage_repair(
 #[tauri::command]
 pub async fn repair_storage(
     db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
     scope: Option<String>,
     delete_orphans: Option<bool>,
 ) -> Result<StorageRepairReport, String> {
     let scope = scope.unwrap_or_else(|| "both".to_string());
     let delete_orphans = delete_orphans.unwrap_or(false);
+    let _guard = manager.cycle_lock().lock().await;
     let client = build_sync_client_from_config()?;
     let (resume_dir, att_dir) = tauri::async_runtime::spawn_blocking(|| {
         let resume_dir = get_resume_storage_dir().map_err(err_str)?;

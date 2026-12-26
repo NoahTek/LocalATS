@@ -3,7 +3,12 @@ services:
     image: ${LOCALATS_IMAGE:-localats-server:latest}
     container_name: ${CONTAINER_NAME:-localats}
     restart: unless-stopped
+    stop_grace_period: 30s
     user: "${LOCALATS_UID:-1000}:${LOCALATS_GID:-1000}"
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - "ALL"
     ports:
       - "127.0.0.1:${LOCALATS_PORT:-3002}:3000"
     environment:

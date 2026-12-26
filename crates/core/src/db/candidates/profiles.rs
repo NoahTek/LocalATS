@@ -17,27 +17,21 @@ impl Database {
     fn resolve_or_create_source_id_conn(conn: &Connection, source: &str) -> Result<String> {
         let trimmed = source.trim();
         let key = if trimmed.is_empty() { "direct" } else { trimmed };
-        let existing: Option<(String, Option<String>)> = conn
+        let existing: Option<String> = conn
             .query_row(
-                "SELECT id, deleted_at FROM candidate_sources WHERE key = ?1",
+                "SELECT id FROM candidate_sources WHERE key = ?1 AND deleted_at IS NULL",
                 params![key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()?;
-        if let Some((id, deleted_at)) = existing {
-            if deleted_at.is_some() {
-                let now = crate::db::now_sync_timestamp();
-                conn.execute(
-                    "UPDATE candidate_sources SET deleted_at = NULL, updated_at = ?1, sync_seq = 0 WHERE id = ?2",
-                    params![&now, &id],
-                )?;
-            }
+        if let Some(id) = existing {
             return Ok(id);
         }
         let id = crate::db::new_uuid_v7();
+        let now = crate::db::now_sync_timestamp();
         conn.execute(
-            "INSERT INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
-            params![&id, key, key],
+            "INSERT INTO candidate_sources (id, key, label, is_default, created_at, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?4)",
+            params![&id, key, key, &now],
         )?;
         Ok(id)
     }
@@ -66,10 +60,11 @@ impl Database {
         let normalized_email = normalize_optional_email(p.email.as_deref());
 
         let id = crate::db::new_uuid_v7();
+        let now = crate::db::now_sync_timestamp();
         tx.execute(
             r#"
-            INSERT INTO candidate_profiles (id, first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, source_id, tags, notes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+            INSERT INTO candidate_profiles (id, first_name, last_name, email, phone, linkedin_url, current_company, current_title, location, highest_education, educations_json, total_experience_years, experiences_json, additional_links_json, certifications_json, languages_json, source, source_id, tags, notes, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21)
             "#,
             params![
                 &id,
@@ -92,6 +87,7 @@ impl Database {
                 source_id,
                 p.tags,
                 p.notes,
+                &now,
             ],
         )?;
 

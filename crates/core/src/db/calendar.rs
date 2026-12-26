@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use rusqlite::{params, types::Value, Connection, Row};
+use rusqlite::{params, types::Value, Connection, OptionalExtension, Row};
 
 use crate::models::{
     CalendarEventFilter, CalendarEventItem, CalendarEventStatus, CalendarEventType, EventNote,
@@ -189,15 +189,17 @@ impl Database {
         let description = clean_opt_text(input.description.clone());
 
         let id = super::new_uuid_v7();
+        let now = super::now_sync_timestamp();
         {
             let conn = self.write_conn();
             conn.execute(
                 r#"
                 INSERT INTO calendar_events (
                     id, title, event_type, status, starts_at, ends_at, all_day,
-                    location, description, candidate_profile_id, job_id, job_application_id, client_id
+                    location, description, candidate_profile_id, job_id, job_application_id, client_id,
+                    created_at, updated_at
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)
                 "#,
                 params![
                     &id,
@@ -213,6 +215,7 @@ impl Database {
                     input.job_id,
                     input.job_application_id,
                     input.client_id,
+                    &now,
                 ],
             )?;
         }
@@ -394,10 +397,21 @@ impl Database {
             anyhow::bail!("Note content cannot be empty");
         }
         let id = super::new_uuid_v7();
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
+        let parent_exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM calendar_events WHERE id = ?1 AND deleted_at IS NULL",
+                params![calendar_event_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if parent_exists.is_none() {
+            anyhow::bail!("Calendar event {} not found", calendar_event_id);
+        }
         conn.execute(
-            "INSERT INTO event_notes (id, calendar_event_id, content, pinned) VALUES (?1, ?2, ?3, ?4)",
-            params![&id, calendar_event_id, trimmed, pinned as i64],
+            "INSERT INTO event_notes (id, calendar_event_id, content, pinned, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![&id, calendar_event_id, trimmed, pinned as i64, &now],
         )?;
         let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1 AND deleted_at IS NULL");
         let note = conn.query_row(&sql, params![&id], map_event_note_row)?;

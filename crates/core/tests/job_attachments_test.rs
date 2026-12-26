@@ -231,11 +231,11 @@ fn test_cascade_cleanup_on_delete_attachment_job_and_client() -> Result<()> {
 
     ats::delete_job_attachment(&db, &att_a.id).map_err(|e| anyhow::anyhow!(e))?;
     assert!(
-        !Path::new(&att_a.file_path).exists(),
-        "ats::delete_job_attachment should delete stored file"
+        Path::new(&att_a.file_path).exists(),
+        "ats::delete_job_attachment should retain stored file during tombstone window"
     );
 
-    // 2. ats::delete_job removes stored JD file on disk
+    // 2. ats::delete_job retains stored JD file on disk during tombstone window
     let src_b = tmp_dir.path().join("b.txt");
     fs::write(&src_b, "attachment b")?;
     let att_b = attach_job_file_from_path(&db, &job_id, &src_b, None)?;
@@ -244,8 +244,8 @@ fn test_cascade_cleanup_on_delete_attachment_job_and_client() -> Result<()> {
 
     ats::delete_job(&db, &job_id).map_err(|e| anyhow::anyhow!(e))?;
     assert!(
-        !Path::new(&att_b.file_path).exists(),
-        "ats::delete_job should delete stored JD file"
+        Path::new(&att_b.file_path).exists(),
+        "ats::delete_job should retain stored JD file during tombstone window"
     );
 
     // 3. ats::delete_client removes stored JD files for its jobs on disk
@@ -273,8 +273,8 @@ fn test_cascade_cleanup_on_delete_attachment_job_and_client() -> Result<()> {
 
     ats::delete_client(&db, &client_id).map_err(|e| anyhow::anyhow!(e))?;
     assert!(
-        !Path::new(&att_c.file_path).exists(),
-        "ats::delete_client should delete stored JD files for its jobs"
+        Path::new(&att_c.file_path).exists(),
+        "ats::delete_client should retain stored JD files during tombstone window"
     );
 
     Ok(())

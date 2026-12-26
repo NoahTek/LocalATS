@@ -19,6 +19,7 @@
     | "delete";
 
   export interface InspectorOverflowItem {
+    id?: string;
     label: string;
     icon?: InspectorMenuIcon;
     danger?: boolean;
@@ -43,13 +44,13 @@
   }: Props = $props();
 
   let menuOpen = $state(false);
-  let confirmingIndex = $state<number | null>(null);
+  let confirmingItem = $state<string | null>(null);
   let menuWrapEl: HTMLDivElement | undefined = $state();
 
   $effect(() => {
     void entityKey;
     menuOpen = false;
-    confirmingIndex = null;
+    confirmingItem = null;
   });
 
   $effect(() => {
@@ -57,14 +58,14 @@
     function handleWindowClick(e: MouseEvent) {
       if (menuWrapEl && e.target instanceof Node && menuWrapEl.contains(e.target)) return;
       menuOpen = false;
-      confirmingIndex = null;
+      confirmingItem = null;
     }
     function handleKeydown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         menuOpen = false;
-        confirmingIndex = null;
+        confirmingItem = null;
       }
     }
     window.addEventListener("click", handleWindowClick);
@@ -86,7 +87,7 @@
         onclick={(e) => {
           e.stopPropagation();
           menuOpen = !menuOpen;
-          if (!menuOpen) confirmingIndex = null;
+          if (!menuOpen) confirmingItem = null;
         }}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
@@ -102,8 +103,9 @@
           role="menu"
           class="absolute right-0 bottom-full z-40 mb-1.5 w-48 rounded-md border border-surface-1 bg-mantle p-1 shadow-xl"
         >
-          {#each overflowItems as item, idx (item.label)}
-            {@const isConfirming = Boolean(item.danger && confirmingIndex === idx)}
+          {#each overflowItems as item, idx (`${item.id ?? item.label}:${idx}`)}
+            {@const itemKey = item.id ?? item.label}
+            {@const isConfirming = Boolean(item.danger && confirmingItem === itemKey)}
             {#if item.dividerBefore && idx > 0}
               <div class="my-1 h-px bg-surface-0"></div>
             {/if}
@@ -111,12 +113,12 @@
               type="button"
               role="menuitem"
               onclick={() => {
-                if (item.danger && confirmingIndex !== idx) {
-                  confirmingIndex = idx;
+                if (item.danger && confirmingItem !== itemKey) {
+                  confirmingItem = itemKey;
                   return;
                 }
                 menuOpen = false;
-                confirmingIndex = null;
+                confirmingItem = null;
                 item.onClick();
               }}
               class={`flex w-full cursor-pointer items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs transition ${

@@ -3,6 +3,7 @@ mod candidates;
 mod clients;
 mod jobs;
 mod migrate_v5;
+mod migrate_v6;
 mod notes;
 mod sync;
 mod tags_sources;
@@ -30,7 +31,7 @@ use crate::services::skills::{
 };
 
 pub const DEFAULT_SCHEMA: &str = include_str!("schema.sql");
-const CURRENT_SCHEMA_VERSION: i64 = 5;
+const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 /// Generate a time-ordered UUIDv7 string for synced entity primary keys.
 pub fn new_uuid_v7() -> String {
@@ -38,13 +39,12 @@ pub fn new_uuid_v7() -> String {
 }
 
 // ============================================================================
-// Schema v5 Design & v4 -> v5 Migration Contract (for Sub-Phase 1B)
+// Schema v5 Design & v4 -> v5 Migration Contract
 // ============================================================================
 //
-// NOTE: Sub-phase 1A defines the target v5 schema in `schema.sql` and provides
-// `new_uuid_v7()`. `CURRENT_SCHEMA_VERSION` remains 4 until sub-phase 1B
-// migrates all Rust models/queries from `i64` IDs to UUIDv7 `String` IDs and
-// wires up the v4 -> v5 migration below.
+// `CURRENT_SCHEMA_VERSION` is 5. The target v5 UUIDv7 schema lives in
+// `schema.sql`, `new_uuid_v7()` generates entity IDs, and the transactional
+// v4 -> v5 migration is implemented in `migrate_v5.rs`.
 //
 // 1. Primary Keys & Foreign Keys
 //    - All synced entity tables use `TEXT PRIMARY KEY` (UUIDv7 strings).
@@ -247,6 +247,12 @@ impl Database {
         let writer = Connection::open(path)
             .with_context(|| format!("Failed to open SQLite database at {:?}", path))?;
         writer.busy_timeout(Duration::from_secs(5))?;
+
+        let user_version: i64 = writer.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if user_version < CURRENT_SCHEMA_VERSION && migrate_v5::needs_v5_migration(&writer)? {
+            migrate_v5::backup_db_before_v5(&writer, path)?;
+        }
+
         let writer = Arc::new(Mutex::new(writer));
         let init_db = Self {
             reader: Arc::clone(&writer),
@@ -294,7 +300,7 @@ impl Database {
             .expect("Database reader mutex poisoned: a previous thread panicked while holding the read lock")
     }
 
-    fn get_table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
+    pub(super) fn get_table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
         let sql = format!("PRAGMA table_info(\"{table}\")");
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -333,16 +339,37 @@ impl Database {
     }
 
     fn backfill_sources_and_emails(tx: &Connection) -> Result<()> {
-        tx.execute(
-            r#"
-            INSERT OR IGNORE INTO candidate_sources (key, label, is_default)
-            SELECT DISTINCT source, source, 0
-            FROM candidate_profiles
-            WHERE source IS NOT NULL AND TRIM(source) != ''
-            "#,
-            [],
-        )
-        .context("Failed to backfill candidate_sources from candidate_profiles")?;
+        let missing_sources: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    r#"
+                    SELECT DISTINCT cp.source
+                    FROM candidate_profiles cp
+                    WHERE cp.source IS NOT NULL
+                      AND TRIM(cp.source) != ''
+                      AND NOT EXISTS (
+                          SELECT 1 FROM candidate_sources cs WHERE cs.key = cp.source
+                      )
+                    "#,
+                )
+                .context("Failed to query missing candidate_sources from candidate_profiles")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("Failed to collect missing candidate_sources from candidate_profiles")?
+        };
+        if !missing_sources.is_empty() {
+            let mut insert_stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
+                )
+                .context("Failed to prepare candidate_sources backfill insert")?;
+            for source in missing_sources {
+                let id = new_uuid_v7();
+                insert_stmt
+                    .execute(params![id, &source, &source])
+                    .context("Failed to backfill candidate_sources from candidate_profiles")?;
+            }
+        }
 
         tx.execute(
             "UPDATE candidate_profiles SET email = NULL WHERE email IS NOT NULL AND trim(email) = ''",
@@ -378,7 +405,7 @@ impl Database {
         Ok(())
     }
 
-    fn ensure_schema_indexes(tx: &Connection) -> Result<()> {
+    pub(super) fn ensure_schema_indexes(tx: &Connection) -> Result<()> {
         if let Some((_tables_sql, indexes_sql)) = DEFAULT_SCHEMA.split_once("-- [INDEXES]") {
             tx.execute_batch(indexes_sql)
                 .context("Failed to execute schema indexes")?;
@@ -506,10 +533,10 @@ impl Database {
         conn.execute("PRAGMA foreign_keys = ON", [])?;
         conn.execute("PRAGMA synchronous = NORMAL", [])?;
 
-        let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if user_version < CURRENT_SCHEMA_VERSION && migrate_v5::needs_v5_migration(&conn)? {
+        let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if user_version < 5 && migrate_v5::needs_v5_migration(&conn)? {
             migrate_v5::migrate_to_v5(&mut conn)?;
-            return Ok(());
+            user_version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         }
 
         let (tables_sql, _indexes_sql) = DEFAULT_SCHEMA
@@ -519,36 +546,36 @@ impl Database {
             .context("Failed to execute initial database schema")?;
 
         if user_version < CURRENT_SCHEMA_VERSION {
-            let tx = conn
-                .transaction()
-                .context("Failed to begin schema migration transaction")?;
+            {
+                let tx = conn
+                    .transaction()
+                    .context("Failed to begin schema migration transaction")?;
 
-            Self::ensure_schema_columns(&tx)?;
+                Self::ensure_schema_columns(&tx)?;
 
-            // Drop legacy FTS insert/update triggers that wrote un-normalized tokens
-            // (Rust sync_candidate_fts_conn handles normalized FTS5 indexing directly).
-            tx.execute_batch(
-                r#"
-                DROP TRIGGER IF EXISTS trg_candidate_profiles_insert;
-                DROP TRIGGER IF EXISTS trg_candidate_profiles_update;
-                DROP TRIGGER IF EXISTS trg_candidate_resumes_insert;
-                DROP TRIGGER IF EXISTS trg_candidate_resumes_update;
-                "#,
-            )
-            .context("Failed to drop legacy FTS triggers")?;
+                // Drop legacy FTS insert/update triggers that wrote un-normalized tokens
+                // (Rust sync_candidate_fts_conn handles normalized FTS5 indexing directly).
+                tx.execute_batch(
+                    r#"
+                    DROP TRIGGER IF EXISTS trg_candidate_profiles_insert;
+                    DROP TRIGGER IF EXISTS trg_candidate_profiles_update;
+                    DROP TRIGGER IF EXISTS trg_candidate_resumes_insert;
+                    DROP TRIGGER IF EXISTS trg_candidate_resumes_update;
+                    "#,
+                )
+                .context("Failed to drop legacy FTS triggers")?;
 
-            Self::backfill_sources_and_emails(&tx)?;
+                Self::backfill_sources_and_emails(&tx)?;
 
-            if user_version < 1 {
-                Self::backfill_candidate_fts_and_tags(&tx)?;
+                if user_version < 1 {
+                    Self::backfill_candidate_fts_and_tags(&tx)?;
+                }
+
+                tx.commit()
+                    .context("Failed to commit pre-v6 schema migration transaction")?;
             }
 
-            Self::ensure_schema_indexes(&tx)?;
-
-            tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))
-                .context("Failed to update PRAGMA user_version")?;
-            tx.commit()
-                .context("Failed to commit schema migration transaction")?;
+            migrate_v6::migrate_to_v6(&mut conn)?;
         } else {
             Self::ensure_schema_indexes(&conn)?;
         }
@@ -1741,7 +1768,7 @@ mod tests {
         let c = db.read_conn();
 
         let user_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        assert_eq!(user_version, 5);
+        assert_eq!(user_version, 6);
 
         let fk_violations: i64 =
             c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
@@ -2247,6 +2274,145 @@ mod tests {
         assert_eq!(src2, "another_board");
         assert!(src_id2.is_some());
         assert_ne!(src_id, src_id2);
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_v5_database_to_v6() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            r#"
+            CREATE TABLE clients (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                employment_type TEXT NOT NULL DEFAULT 'full_time',
+                currency TEXT NOT NULL DEFAULT 'INR',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE pipeline_stages (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                stage_type TEXT NOT NULL DEFAULT 'screening',
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(job_id, position)
+            );
+            CREATE TABLE candidate_sources (
+                id TEXT PRIMARY KEY,
+                key TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE tags (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE candidate_profiles (
+                id TEXT PRIMARY KEY,
+                first_name TEXT NOT NULL,
+                last_name TEXT NOT NULL,
+                email TEXT,
+                source TEXT NOT NULL DEFAULT 'direct',
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE job_applications (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                candidate_profile_id TEXT NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                current_stage_id TEXT REFERENCES pipeline_stages(id) ON DELETE SET NULL,
+                stage_position INTEGER NOT NULL DEFAULT 0,
+                rating INTEGER,
+                status TEXT NOT NULL DEFAULT 'active',
+                applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(job_id, candidate_profile_id)
+            );
+            INSERT INTO clients (id, name, created_at, updated_at, sync_seq)
+                VALUES ('c-1', 'Acme', '2025-02-01 10:20:30', '2025-02-01 10:20:30', 42);
+            INSERT INTO jobs (id, client_id, title, created_at, updated_at, sync_seq)
+                VALUES ('j-1', 'c-1', 'Backend Eng', '2025-02-01 10:20:30', '2025-02-01 10:20:30', 43);
+            INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at, sync_seq)
+                VALUES ('s-1', 'j-1', 'Applied', 0, 'applied', '2025-02-01 10:20:30', '2025-02-01 10:20:30', 44);
+            INSERT INTO tags (id, name, created_at, updated_at, deleted_at, sync_seq)
+                VALUES ('t-1', 'Rust', '2025-02-01 10:20:30', '2025-02-01 10:20:30', '2025-02-02 00:00:00', 45);
+            PRAGMA user_version = 5;
+            "#,
+        )?;
+
+        let db = Database::new(conn)?;
+        let c = db.read_conn();
+
+        let user_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(user_version, 6);
+
+        // sync_conflicts table exists
+        let sc_exists: i64 = c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sync_conflicts'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(sc_exists, 1);
+
+        // Legacy CURRENT_TIMESTAMP normalized without altering sync_seq
+        let (created_at, updated_at, sync_seq): (String, String, i64) = c.query_row(
+            "SELECT created_at, updated_at, sync_seq FROM clients WHERE id = 'c-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(created_at, "2025-02-01T10:20:30.000000Z");
+        assert_eq!(updated_at, "2025-02-01T10:20:30.000000Z");
+        assert_eq!(sync_seq, 42);
+
+        // Inline UNIQUE constraints removed (no origin='u' autoindex)
+        for table in ["pipeline_stages", "job_applications", "candidate_sources", "tags"] {
+            let mut stmt = c.prepare(&format!("PRAGMA index_list(\"{table}\")"))?;
+            let origins: Vec<String> = stmt
+                .query_map([], |r| r.get(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert!(
+                !origins.iter().any(|o| o == "u"),
+                "table {table} still has inline UNIQUE autoindex: {origins:?}"
+            );
+        }
+
+        // Tombstoned tag name can be reused thanks to partial unique index
+        c.execute(
+            "INSERT INTO tags (id, name, created_at, updated_at) VALUES ('t-2', 'rust', '2025-03-01T00:00:00.000000Z', '2025-03-01T00:00:00.000000Z')",
+            [],
+        )?;
+
         Ok(())
     }
 }

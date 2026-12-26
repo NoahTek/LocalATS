@@ -4,7 +4,6 @@ use super::{map_db_err, merge_opt_copy, merge_opt_text, AtsError};
 use crate::db::Database;
 use crate::models::calendar::deserialize_double_option;
 use crate::models::{Client, NewClient, UpdateClient};
-use crate::services::job_attachments;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PatchClient {
@@ -50,10 +49,10 @@ pub fn update_client(
     db.update_client(client_id, &client).map_err(map_db_err)
 }
 
-/// Delete a client account, cascade-delete its jobs and applications, and clean up managed job description files.
+/// Soft-delete a client account and cascade-tombstone its jobs, applications, and attachments.
+/// On-disk blobs are retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
 pub fn delete_client(db: &Database, client_id: &str) -> Result<(), AtsError> {
-    let paths = db.delete_client(client_id).map_err(map_db_err)?;
-    job_attachments::delete_stored_job_files(&paths);
+    let _paths = db.delete_client(client_id).map_err(map_db_err)?;
     Ok(())
 }
 

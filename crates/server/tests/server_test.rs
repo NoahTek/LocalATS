@@ -908,7 +908,8 @@ async fn test_job_attachment_full_lifecycle() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert!(!stored_path.exists());
+    // Blobs are retained for the 30-day tombstone window so LWW resurrection stays intact.
+    assert!(stored_path.exists());
 
     let res = app
         .oneshot(
@@ -1020,7 +1021,8 @@ async fn test_job_delete_cascades_attachment_file_cleanup() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert!(!stored_path.exists());
+    // Blobs are retained for the 30-day tombstone window so LWW resurrection stays intact.
+    assert!(stored_path.exists());
 }
 
 #[tokio::test]

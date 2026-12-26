@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::models::{CandidateNote, ClientNote, JobNote};
 
@@ -16,13 +16,24 @@ impl Database {
         pinned: bool,
     ) -> Result<CandidateNote> {
         let id = super::new_uuid_v7();
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
+        let parent_exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM candidate_profiles WHERE id = ?1 AND deleted_at IS NULL",
+                params![candidate_profile_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if parent_exists.is_none() {
+            anyhow::bail!("Candidate profile {} not found", candidate_profile_id);
+        }
         conn.execute(
             r#"
-            INSERT INTO candidate_notes (id, candidate_profile_id, job_application_id, content, pinned)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO candidate_notes (id, candidate_profile_id, job_application_id, content, pinned, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
             "#,
-            params![&id, candidate_profile_id, job_application_id, content, pinned as i64],
+            params![&id, candidate_profile_id, job_application_id, content, pinned as i64, &now],
         )?;
 
         let mut stmt = conn.prepare(
@@ -123,15 +134,26 @@ impl Database {
     fn insert_entity_note(
         &self,
         table: &str,
+        parent_table: &str,
         fk_col: &str,
         entity_id: &str,
         content: &str,
         pinned: bool,
     ) -> Result<EntityNoteRow> {
         let id = super::new_uuid_v7();
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
-        let insert_sql = format!("INSERT INTO {table} (id, {fk_col}, content, pinned) VALUES (?1, ?2, ?3, ?4)");
-        conn.execute(&insert_sql, params![&id, entity_id, content, pinned as i64])?;
+        let check_sql = format!("SELECT 1 FROM {parent_table} WHERE id = ?1 AND deleted_at IS NULL");
+        let parent_exists: Option<i64> = conn
+            .query_row(&check_sql, params![entity_id], |r| r.get(0))
+            .optional()?;
+        if parent_exists.is_none() {
+            anyhow::bail!("{} {} not found", parent_table, entity_id);
+        }
+        let insert_sql = format!(
+            "INSERT INTO {table} (id, {fk_col}, content, pinned, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)"
+        );
+        conn.execute(&insert_sql, params![&id, entity_id, content, pinned as i64, &now])?;
         let select_sql = format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&select_sql)?;
         let row = stmt.query_row(params![&id], |r| {
@@ -195,7 +217,7 @@ impl Database {
 
     pub fn add_client_note(&self, client_id: &str, content: &str, pinned: bool) -> Result<ClientNote> {
         let (id, client_id, content, pinned, created_at) =
-            self.insert_entity_note("client_notes", "client_id", client_id, content, pinned)?;
+            self.insert_entity_note("client_notes", "clients", "client_id", client_id, content, pinned)?;
         Ok(ClientNote { id, client_id, content, pinned, created_at })
     }
 
@@ -225,7 +247,7 @@ impl Database {
 
     pub fn add_job_note(&self, job_id: &str, content: &str, pinned: bool) -> Result<JobNote> {
         let (id, job_id, content, pinned, created_at) =
-            self.insert_entity_note("job_notes", "job_id", job_id, content, pinned)?;
+            self.insert_entity_note("job_notes", "jobs", "job_id", job_id, content, pinned)?;
         Ok(JobNote { id, job_id, content, pinned, created_at })
     }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     AlertTriangle,
     ArrowDown,
@@ -34,7 +34,6 @@
     type StorageLocation,
     type StorageRepairEntry,
   } from "../lib/api";
-  import { formatDate } from "../lib/format";
   import { ats, syncStore } from "../lib/state.svelte";
   import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
@@ -127,6 +126,7 @@
   let sortDir = $state<"asc" | "desc">("desc");
   let selectedKeys = $state<Set<string>>(new Set());
   let activeAction = $state<BulkFileAction | null>(null);
+  let pendingBulkAction = $state<"remove_local" | "remove_remote" | null>(null);
   let showResultBanner = $state(false);
   let showRepairModal = $state(false);
   let deleteOrphans = $state(false);
@@ -145,6 +145,20 @@
         ? `${trimmed.replace(" ", "T")}Z`
         : trimmed;
     return Date.parse(normalized) || 0;
+  }
+
+  function formatUploadedDate(raw: string): string {
+    const ts = parseUtcTimestamp(raw);
+    if (!ts) return raw.trim() || "—";
+    try {
+      return new Date(ts).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+    } catch {
+      return raw.trim() || "—";
+    }
   }
 
   function formatBytes(bytes: number): string {
@@ -210,7 +224,6 @@
   );
 
   const selectedCount = $derived(selectedItems.length);
-  const selectionActive = $derived(selectedCount > 0);
   const allFilteredSelected = $derived(
     filteredItems.length > 0 && selectedCount === filteredItems.length
   );
@@ -360,9 +373,10 @@
   // Drop stale selections whenever items reload.
   $effect(() => {
     const validKeys = new Set(syncStore.storageItems.map(itemKey));
+    const current = untrack(() => selectedKeys);
     let changed = false;
     const next = new Set<string>();
-    for (const key of selectedKeys) {
+    for (const key of current) {
       if (validKeys.has(key)) next.add(key);
       else changed = true;
     }
@@ -401,6 +415,21 @@
     locationFilter = locationFilter === loc ? "all" : loc;
   }
 
+  function requestBulkAction(action: "remove_local" | "remove_remote") {
+    if (selectedItems.length === 0 || syncStore.syncBusy) return;
+    pendingBulkAction = action;
+  }
+
+  function closeBulkConfirmModal() {
+    pendingBulkAction = null;
+  }
+
+  function confirmBulkAction() {
+    const action = pendingBulkAction;
+    pendingBulkAction = null;
+    if (action) void runBulk(action);
+  }
+
   async function runBulk(action: BulkFileAction) {
     if (selectedItems.length === 0 || syncStore.syncBusy) return;
     const refs: BulkFileRef[] = selectedItems.map((i) => ({ kind: i.kind, id: i.id }));
@@ -409,7 +438,10 @@
       const res = await syncStore.runBulkFileAction(action, refs);
       if (res) {
         showResultBanner = true;
-        selectedKeys = new Set();
+        const keepKeys = new Set<string>();
+        for (const f of res.failed) keepKeys.add(`${f.kind}:${f.id}`);
+        for (const s of res.skipped) keepKeys.add(`${s.kind}:${s.id}`);
+        selectedKeys = keepKeys;
       }
     } finally {
       activeAction = null;
@@ -535,9 +567,10 @@
       <button
         type="button"
         onclick={() => setLocationFromCard("both")}
+        aria-pressed={locationFilter === "both"}
         class={`flex cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition ${
           locationFilter === "both"
-            ? "border-green bg-green/10"
+            ? "border-green bg-green/10 ring-2 ring-green/40"
             : "border-surface-0 bg-mantle hover:border-surface-1"
         }`}
       >
@@ -562,9 +595,10 @@
       <button
         type="button"
         onclick={() => setLocationFromCard("pending")}
+        aria-pressed={locationFilter === "pending"}
         class={`flex cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition ${
           locationFilter === "pending"
-            ? "border-yellow bg-yellow/10"
+            ? "border-yellow bg-yellow/10 ring-2 ring-yellow/40"
             : "border-surface-0 bg-mantle hover:border-surface-1"
         }`}
       >
@@ -722,7 +756,7 @@
               disabled={!isTauri || syncStore.syncBusy}
               title={desktopOnlyTooltip ??
                 "Remove local copies that are safely stored on the server"}
-              onclick={() => void runBulk("remove_local")}
+              onclick={() => requestBulkAction("remove_local")}
               class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-yellow hover:text-yellow disabled:cursor-not-allowed disabled:opacity-50"
             >
               {#if activeAction === "remove_local"}
@@ -737,7 +771,7 @@
               type="button"
               disabled={syncStore.syncBusy}
               title="Remove server copies that still exist locally (last-copy files are protected)"
-              onclick={() => void runBulk("remove_remote")}
+              onclick={() => requestBulkAction("remove_remote")}
               class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-red/40 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {#if activeAction === "remove_remote"}
@@ -842,7 +876,13 @@
             {#if auditHasIssues}
               <button
                 type="button"
-                disabled={syncStore.repairingStorage || syncStore.auditingStorage || syncStore.syncBusy}
+                disabled={syncStore.repairingStorage ||
+                  syncStore.auditingStorage ||
+                  syncStore.syncBusy ||
+                  (!isTauri && orphanedCount === 0)}
+                title={!isTauri && orphanedCount === 0
+                  ? "No server orphans to clean up; cross-side repair requires the desktop app"
+                  : undefined}
                 onclick={openRepairModal}
                 class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-yellow/40 bg-yellow/10 px-2.5 py-1 text-xs font-medium text-yellow transition hover:bg-yellow/20 disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -1048,11 +1088,7 @@
                     aria-label="Select all filtered files"
                     checked={allFilteredSelected}
                     onchange={toggleSelectAll}
-                    class={`h-3.5 w-3.5 cursor-pointer accent-blue transition-opacity ${
-                      selectionActive
-                        ? "opacity-100"
-                        : "opacity-0 hover:opacity-100 focus:opacity-100"
-                    }`}
+                    class="h-3.5 w-3.5 cursor-pointer accent-blue"
                   />
                 </th>
                 <th class="px-3 py-2.5">File</th>
@@ -1078,11 +1114,7 @@
                       aria-label={`Select ${item.file_name}`}
                       checked={isSelected}
                       onchange={() => toggleRow(item)}
-                      class={`h-3.5 w-3.5 cursor-pointer accent-blue transition-opacity ${
-                        selectionActive
-                          ? "opacity-100"
-                          : "opacity-0 group-hover:opacity-100 focus:opacity-100"
-                      }`}
+                      class="h-3.5 w-3.5 cursor-pointer accent-blue"
                     />
                   </td>
 
@@ -1139,7 +1171,7 @@
                   </td>
 
                   <td class="whitespace-nowrap px-3 py-2.5 text-right text-[0.6875rem] text-overlay-0">
-                    {formatDate(item.uploaded_at)}
+                    {formatUploadedDate(item.uploaded_at)}
                   </td>
                 </tr>
               {/each}
@@ -1220,6 +1252,80 @@
       >
         <Wrench class="size-3.5" />
         <span>{isTauri ? "Start Repair" : "Clean Up Orphans"}</span>
+      </button>
+    </div>
+  </Modal>
+{/if}
+
+{#if pendingBulkAction}
+  {@const isRemote = pendingBulkAction === "remove_remote"}
+  {@const protectedCount = isRemote ? serverOnlySelectedCount : localOnlySelectedCount}
+  <Modal
+    onClose={closeBulkConfirmModal}
+    ariaLabel={isRemote ? "Confirm Remove from Server" : "Confirm Remove Local Copies"}
+    class="max-w-md"
+  >
+    <div class="flex items-center justify-between border-b border-surface-0 px-5 py-3.5">
+      <div class="flex items-center gap-2">
+        {#if isRemote}
+          <Cloud class="size-4 text-red" />
+        {:else}
+          <Trash2 class="size-4 text-yellow" />
+        {/if}
+        <h2 class="text-sm font-semibold text-text">
+          {isRemote ? "Remove from server?" : "Remove local copies?"}
+        </h2>
+      </div>
+      <button
+        type="button"
+        aria-label="Close confirmation dialog"
+        onclick={closeBulkConfirmModal}
+        class="cursor-pointer rounded p-1 text-subtext-0 hover:bg-surface-0 hover:text-text"
+      >
+        <X class="size-4" />
+      </button>
+    </div>
+
+    <div class="space-y-3 px-5 py-4 text-xs text-subtext-1">
+      <p>
+        You are about to remove the {isRemote ? "server" : "local"} copy of
+        <strong class="text-text">{selectedCount}</strong>
+        selected {selectedCount === 1 ? "file" : "files"}.
+      </p>
+      {#if protectedCount > 0}
+        <div class="flex items-start gap-2 rounded-md border border-yellow/30 bg-yellow/10 px-3 py-2 text-yellow">
+          <AlertTriangle class="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            {protectedCount} {isRemote ? "server-only" : "local-only"} {protectedCount === 1 ? "file" : "files"} will be skipped automatically to protect your last copy.
+          </span>
+        </div>
+      {/if}
+    </div>
+
+    <div class="flex items-center justify-end gap-2 border-t border-surface-0 px-5 py-3">
+      <button
+        type="button"
+        onclick={closeBulkConfirmModal}
+        class="cursor-pointer rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface-0"
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        onclick={confirmBulkAction}
+        class={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${
+          isRemote
+            ? "border-red/40 bg-red/15 text-red hover:bg-red/25"
+            : "border-yellow/40 bg-yellow/15 text-yellow hover:bg-yellow/25"
+        }`}
+      >
+        {#if isRemote}
+          <Cloud class="size-3.5" />
+          <span>Remove from server</span>
+        {:else}
+          <Trash2 class="size-3.5" />
+          <span>Remove local copies</span>
+        {/if}
       </button>
     </div>
   </Modal>

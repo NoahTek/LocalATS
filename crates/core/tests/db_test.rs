@@ -442,8 +442,14 @@ fn test_tags_and_sources_crud_and_ats_delete_candidate_cleanup() -> Result<()> {
     localats_core::services::ats::delete_candidate(&db, &candidate.id)
         .map_err(|e| anyhow::anyhow!(e))?;
 
-    assert!(!temp_resume.exists(), "resume file should be deleted from disk");
+    // Blobs are retained for the 30-day tombstone window so LWW resurrection stays intact.
+    assert!(
+        temp_resume.exists(),
+        "resume file should be retained during the tombstone retention window"
+    );
     assert!(db.get_candidate_profile(&candidate.id)?.is_none());
+
+    let _ = std::fs::remove_file(&temp_resume);
 
     Ok(())
 }

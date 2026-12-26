@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
+use chrono::{Duration, SecondsFormat, Utc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,6 +14,9 @@ use sha2::{Digest, Sha256};
 use crate::db::{now_sync_timestamp, Database};
 use crate::services::files::sanitize_filename;
 use crate::services::job_attachments::{mime_type_for_extension, sanitize_job_filename};
+
+/// Number of days to retain on-disk blobs for soft-deleted rows before GC may unlink them.
+pub const TOMBSTONE_BLOB_RETENTION_DAYS: u32 = 30;
 
 /// Managed file category tracked by LocalATS storage state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -253,6 +257,26 @@ pub struct StorageRepairReport {
     pub skipped: Vec<StorageRepairEntry>,
     pub unrepairable: Vec<StorageRepairEntry>,
     pub failed: Vec<StorageRepairEntry>,
+}
+
+/// Summary and per-file entries returned by `Database::gc_expired_tombstone_blobs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TombstoneGcReport {
+    pub scope: StorageAuditScope,
+    pub retention_days: u32,
+    pub cutoff: String,
+    pub dry_run: bool,
+    pub deleted_count: usize,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub bytes_freed: u64,
+    pub entries: Vec<StorageRepairEntry>,
+}
+
+/// Compute the UTC RFC3339 cutoff timestamp `retention_days` ago.
+pub fn tombstone_retention_cutoff(retention_days: u32) -> String {
+    (Utc::now() - Duration::days(retention_days as i64))
+        .to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
 struct StorageAuditRow {
@@ -622,6 +646,63 @@ impl Database {
         Ok(())
     }
 
+    /// Mark a file as uploaded and verified on the remote server, updating `file_size` alongside `sha256`.
+    pub fn mark_file_uploaded_with_size(
+        &self,
+        kind: FileKind,
+        id: &str,
+        sha256: &str,
+        verified_at: &str,
+        file_size: i64,
+    ) -> Result<()> {
+        let sha = normalize_sha256(sha256)?;
+        let verified = verified_at.trim();
+        if verified.is_empty() {
+            anyhow::bail!("remote verification timestamp must not be empty");
+        }
+        let now = now_sync_timestamp();
+        let sql = format!(
+            "UPDATE {} SET file_size = ?1, sha256 = ?2, has_remote = 1, pending_upload = 0, remote_verified_at = ?3, updated_at = ?4, sync_seq = 0 WHERE id = ?5 AND deleted_at IS NULL",
+            kind.table_name()
+        );
+        let conn = self.write_conn();
+        let affected = conn.execute(&sql, params![file_size.max(0), sha, verified, now, id])?;
+        if affected == 0 {
+            anyhow::bail!("{} '{}' not found", kind, id);
+        }
+        Ok(())
+    }
+
+    /// Check whether any other active row or retained tombstone references `target_path`.
+    pub fn is_storage_path_referenced(
+        &self,
+        kind: FileKind,
+        target_path: &Path,
+        storage_dir: &Path,
+        exclude_id: &str,
+    ) -> Result<bool> {
+        let cutoff = tombstone_retention_cutoff(TOMBSTONE_BLOB_RETENTION_DAYS);
+        let protected = self.load_protected_storage_rows(&cutoff)?;
+        let target_canon = fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf());
+        for row in protected {
+            if row.kind != kind || row.id == exclude_id {
+                continue;
+            }
+            let resolved = resolve_stored_blob_path(
+                storage_dir,
+                row.kind,
+                &row.id,
+                &row.file_name,
+                Path::new(&row.file_path),
+            );
+            let resolved_canon = fs::canonicalize(&resolved).unwrap_or(resolved);
+            if resolved_canon == target_canon {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Mark a file as stored directly on the server (e.g. server web-UI upload).
     pub fn mark_file_server_stored(
         &self,
@@ -888,12 +969,205 @@ impl Database {
         Ok(rows)
     }
 
+    /// Load all active rows AND retained tombstones (`deleted_at IS NULL OR deleted_at >= cutoff`)
+    /// regardless of `has_local`/`has_remote` flags, used to protect blobs from orphan detection/GC.
+    fn load_protected_storage_rows(&self, cutoff: &str) -> Result<Vec<StorageAuditRow>> {
+        let mut rows = Vec::new();
+        let conn = self.read_conn();
+
+        let resume_sql = r#"
+            SELECT
+                cr.id,
+                cr.file_name,
+                cr.file_path,
+                COALESCE(cr.file_size, 0),
+                cr.sha256,
+                cr.candidate_profile_id,
+                TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, ''))
+            FROM candidate_resumes cr
+            LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id AND cp.deleted_at IS NULL
+            WHERE cr.deleted_at IS NULL OR cr.deleted_at >= ?1
+            ORDER BY cr.uploaded_at DESC, cr.id DESC
+            "#;
+        let mut stmt = conn.prepare(resume_sql)?;
+        let mapped = stmt.query_map(params![cutoff], |row| {
+            let parent_id: String = row.get(5)?;
+            let raw_label: String = row.get(6)?;
+            let parent_label = if raw_label.is_empty() {
+                parent_id.clone()
+            } else {
+                raw_label
+            };
+            Ok(StorageAuditRow {
+                id: row.get(0)?,
+                kind: FileKind::Resume,
+                file_name: row.get(1)?,
+                file_path: row.get(2)?,
+                file_size: row.get::<_, i64>(3)?.max(0),
+                sha256: row.get(4)?,
+                parent_id,
+                parent_label,
+            })
+        })?;
+        for r in mapped {
+            rows.push(r?);
+        }
+
+        let attachment_sql = r#"
+            SELECT
+                ja.id,
+                ja.file_name,
+                ja.file_path,
+                COALESCE(ja.file_size, 0),
+                ja.sha256,
+                ja.job_id,
+                COALESCE(j.title, '')
+            FROM job_attachments ja
+            LEFT JOIN jobs j ON ja.job_id = j.id AND j.deleted_at IS NULL
+            WHERE ja.deleted_at IS NULL OR ja.deleted_at >= ?1
+            ORDER BY ja.uploaded_at DESC, ja.id DESC
+            "#;
+        let mut stmt = conn.prepare(attachment_sql)?;
+        let mapped = stmt.query_map(params![cutoff], |row| {
+            let parent_id: String = row.get(5)?;
+            let raw_label: String = row.get(6)?;
+            let parent_label = if raw_label.is_empty() {
+                parent_id.clone()
+            } else {
+                raw_label
+            };
+            Ok(StorageAuditRow {
+                id: row.get(0)?,
+                kind: FileKind::JobAttachment,
+                file_name: row.get(1)?,
+                file_path: row.get(2)?,
+                file_size: row.get::<_, i64>(3)?.max(0),
+                sha256: row.get(4)?,
+                parent_id,
+                parent_label,
+            })
+        })?;
+        for r in mapped {
+            rows.push(r?);
+        }
+
+        Ok(rows)
+    }
+
+    fn load_expired_tombstone_rows(
+        &self,
+        scope: StorageAuditScope,
+        cutoff: &str,
+    ) -> Result<Vec<StorageAuditRow>> {
+        let resume_extra = match scope {
+            StorageAuditScope::Local => " AND cr.has_local = 1",
+            StorageAuditScope::Server => " AND cr.has_remote = 1",
+        };
+        let attachment_extra = match scope {
+            StorageAuditScope::Local => " AND ja.has_local = 1",
+            StorageAuditScope::Server => " AND ja.has_remote = 1",
+        };
+
+        let mut rows = Vec::new();
+        let conn = self.read_conn();
+
+        let resume_sql = format!(
+            r#"
+            SELECT
+                cr.id,
+                cr.file_name,
+                cr.file_path,
+                COALESCE(cr.file_size, 0),
+                cr.sha256,
+                cr.candidate_profile_id,
+                ''
+            FROM candidate_resumes cr
+            WHERE cr.deleted_at IS NOT NULL AND cr.deleted_at < ?1{resume_extra}
+            ORDER BY cr.deleted_at ASC, cr.id ASC
+            "#
+        );
+        let mut stmt = conn.prepare(&resume_sql)?;
+        let mapped = stmt.query_map(params![cutoff], |row| {
+            let parent_id: String = row.get(5)?;
+            Ok(StorageAuditRow {
+                id: row.get(0)?,
+                kind: FileKind::Resume,
+                file_name: row.get(1)?,
+                file_path: row.get(2)?,
+                file_size: row.get::<_, i64>(3)?.max(0),
+                sha256: row.get(4)?,
+                parent_id: parent_id.clone(),
+                parent_label: parent_id,
+            })
+        })?;
+        for r in mapped {
+            rows.push(r?);
+        }
+
+        let attachment_sql = format!(
+            r#"
+            SELECT
+                ja.id,
+                ja.file_name,
+                ja.file_path,
+                COALESCE(ja.file_size, 0),
+                ja.sha256,
+                ja.job_id,
+                ''
+            FROM job_attachments ja
+            WHERE ja.deleted_at IS NOT NULL AND ja.deleted_at < ?1{attachment_extra}
+            ORDER BY ja.deleted_at ASC, ja.id ASC
+            "#
+        );
+        let mut stmt = conn.prepare(&attachment_sql)?;
+        let mapped = stmt.query_map(params![cutoff], |row| {
+            let parent_id: String = row.get(5)?;
+            Ok(StorageAuditRow {
+                id: row.get(0)?,
+                kind: FileKind::JobAttachment,
+                file_name: row.get(1)?,
+                file_path: row.get(2)?,
+                file_size: row.get::<_, i64>(3)?.max(0),
+                sha256: row.get(4)?,
+                parent_id: parent_id.clone(),
+                parent_label: parent_id,
+            })
+        })?;
+        for r in mapped {
+            rows.push(r?);
+        }
+
+        Ok(rows)
+    }
+
+    fn clear_tombstone_storage_flags_local(
+        &self,
+        scope: StorageAuditScope,
+        kind: FileKind,
+        id: &str,
+    ) -> Result<()> {
+        // Deliberately do NOT touch updated_at or sync_seq: blob GC is purely local housekeeping.
+        let sql = match scope {
+            StorageAuditScope::Local => format!(
+                "UPDATE {} SET has_local = 0, pending_upload = 0 WHERE id = ?1 AND deleted_at IS NOT NULL",
+                kind.table_name()
+            ),
+            StorageAuditScope::Server => format!(
+                "UPDATE {} SET has_remote = 0, remote_verified_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+                kind.table_name()
+            ),
+        };
+        let conn = self.write_conn();
+        conn.execute(&sql, params![id])?;
+        Ok(())
+    }
+
     /// Audit on-disk blobs for the given storage scope against database metadata.
     ///
     /// Status priority: missing -> size mismatch -> sha256 mismatch -> present.
     /// Present files are counted in `present_count` and omitted from `entries`.
     /// Orphaned files are top-level regular files in `resume_dir` and `job_attachment_dir`
-    /// not referenced by any audited record (dotfiles and subdirectories are ignored).
+    /// not referenced by any active record or retained tombstone (dotfiles and subdirectories are ignored).
     pub fn audit_storage(
         &self,
         scope: StorageAuditScope,
@@ -901,8 +1175,10 @@ impl Database {
         job_attachment_dir: &Path,
     ) -> Result<StorageAuditReport> {
         let rows_to_audit = self.load_storage_rows(Some(scope))?;
+        let cutoff = tombstone_retention_cutoff(TOMBSTONE_BLOB_RETENTION_DAYS);
+        let protected_rows = self.load_protected_storage_rows(&cutoff)?;
+        let mut known_paths = collect_known_paths(&protected_rows, resume_dir, job_attachment_dir);
 
-        let mut known_paths: HashSet<PathBuf> = HashSet::new();
         let mut present_count = 0usize;
         let mut missing_count = 0usize;
         let mut mismatch_count = 0usize;
@@ -1046,10 +1322,10 @@ impl Database {
 
     /// Safely delete orphaned files from managed storage directories.
     ///
-    /// Re-computes known paths across all active (non-deleted) `candidate_resumes` and
-    /// `job_attachments` records regardless of `has_local`/`has_remote`, validates each target
-    /// is a safe non-hidden single basename whose canonical path is a direct regular-file child
-    /// of the canonical storage directory, and refuses to delete any referenced file.
+    /// Re-computes known paths across all active (non-deleted) records AND retained tombstones
+    /// (`deleted_at >= now - TOMBSTONE_BLOB_RETENTION_DAYS`) regardless of `has_local`/`has_remote`,
+    /// validates each target is a safe non-hidden single basename whose canonical path is a direct
+    /// regular-file child of the canonical storage directory, and refuses to delete any referenced file.
     pub fn delete_orphaned_storage_files(
         &self,
         scope: StorageAuditScope,
@@ -1058,8 +1334,9 @@ impl Database {
         targets: &[OrphanFileTarget],
         dry_run: bool,
     ) -> Result<StorageOrphanCleanupReport> {
-        let active_rows = self.load_storage_rows(None)?;
-        let known_paths = collect_known_paths(&active_rows, resume_dir, job_attachment_dir);
+        let cutoff = tombstone_retention_cutoff(TOMBSTONE_BLOB_RETENTION_DAYS);
+        let protected_rows = self.load_protected_storage_rows(&cutoff)?;
+        let known_paths = collect_known_paths(&protected_rows, resume_dir, job_attachment_dir);
 
         let mut deleted_count = 0usize;
         let mut skipped_count = 0usize;
@@ -1258,6 +1535,271 @@ impl Database {
             deleted_count,
             skipped_count,
             failed_count,
+            entries,
+        })
+    }
+
+    /// Garbage-collect on-disk blobs belonging to tombstones older than `retention_days`.
+    ///
+    /// Only canonical direct regular-file children of `resume_dir` / `job_attachment_dir` that
+    /// are NOT referenced by any active row or retained tombstone are unlinked. `NotFound` is
+    /// treated as already cleaned. DB flags (`has_local`/`pending_upload` or
+    /// `has_remote`/`remote_verified_at`) are cleared locally without touching `updated_at`
+    /// or `sync_seq`.
+    pub fn gc_expired_tombstone_blobs(
+        &self,
+        scope: StorageAuditScope,
+        resume_dir: &Path,
+        job_attachment_dir: &Path,
+        retention_days: u32,
+        dry_run: bool,
+    ) -> Result<TombstoneGcReport> {
+        let cutoff = tombstone_retention_cutoff(retention_days);
+        let protected_rows = self.load_protected_storage_rows(&cutoff)?;
+        let protected_paths = collect_known_paths(&protected_rows, resume_dir, job_attachment_dir);
+        let expired_rows = self.load_expired_tombstone_rows(scope, &cutoff)?;
+
+        let mut deleted_count = 0usize;
+        let mut skipped_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut bytes_freed = 0u64;
+        let mut entries = Vec::with_capacity(expired_rows.len());
+
+        for row in expired_rows {
+            let push_entry = |entries: &mut Vec<StorageRepairEntry>,
+                              outcome: StorageRepairOutcome,
+                              reason: Option<String>,
+                              error: Option<String>| {
+                entries.push(StorageRepairEntry {
+                    kind: row.kind,
+                    id: Some(row.id.clone()),
+                    file_name: row.file_name.clone(),
+                    scope,
+                    action: "gc_tombstone_blob".to_string(),
+                    reason,
+                    outcome,
+                    error,
+                });
+            };
+
+            let dir = match row.kind {
+                FileKind::Resume => resume_dir,
+                FileKind::JobAttachment => job_attachment_dir,
+            };
+
+            if !dir.is_dir() {
+                if !dry_run {
+                    if let Err(e) =
+                        self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
+                    {
+                        failed_count += 1;
+                        push_entry(
+                            &mut entries,
+                            StorageRepairOutcome::Failed,
+                            Some("Failed to update tombstone storage flags".to_string()),
+                            Some(e.to_string()),
+                        );
+                        continue;
+                    }
+                }
+                skipped_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Skipped,
+                    Some("Storage directory does not exist; flags marked clean".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            let canonical_dir = match fs::canonicalize(dir) {
+                Ok(p) => p,
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to canonicalize storage directory".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            };
+
+            let managed_path = storage_blob_path(&canonical_dir, row.kind, &row.id, &row.file_name);
+            if managed_path.parent() != Some(canonical_dir.as_path()) {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Managed path escapes storage directory".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            let symlink_meta = match fs::symlink_metadata(&managed_path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if !dry_run {
+                        if let Err(db_err) =
+                            self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
+                        {
+                            failed_count += 1;
+                            push_entry(
+                                &mut entries,
+                                StorageRepairOutcome::Failed,
+                                Some("Failed to update tombstone storage flags".to_string()),
+                                Some(db_err.to_string()),
+                            );
+                            continue;
+                        }
+                    }
+                    skipped_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Skipped,
+                        Some("Blob already absent on disk; flags marked clean".to_string()),
+                        None,
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to inspect tombstone blob metadata".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            };
+
+            if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Target is not a regular file".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            let canonical_path = match fs::canonicalize(&managed_path) {
+                Ok(p) => p,
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to canonicalize tombstone blob path".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            };
+
+            if canonical_path.parent() != Some(canonical_dir.as_path()) {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Target path escapes storage directory".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            if protected_paths.contains(&managed_path) || protected_paths.contains(&canonical_path) {
+                if !dry_run {
+                    if let Err(db_err) =
+                        self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
+                    {
+                        failed_count += 1;
+                        push_entry(
+                            &mut entries,
+                            StorageRepairOutcome::Failed,
+                            Some("Failed to update tombstone storage flags".to_string()),
+                            Some(db_err.to_string()),
+                        );
+                        continue;
+                    }
+                }
+                skipped_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Skipped,
+                    Some("Blob is referenced by an active or retained record".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            if dry_run {
+                skipped_count += 1;
+                bytes_freed = bytes_freed.saturating_add(symlink_meta.len());
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Skipped,
+                    Some("Dry run: expired tombstone blob would be deleted".to_string()),
+                    None,
+                );
+                continue;
+            }
+
+            let size = symlink_meta.len();
+            let already_gone = match fs::remove_file(&canonical_path) {
+                Ok(()) => false,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to delete expired tombstone blob".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            };
+
+            if let Err(db_err) = self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id) {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Failed to update tombstone storage flags".to_string()),
+                    Some(db_err.to_string()),
+                );
+                continue;
+            }
+
+            if already_gone {
+                skipped_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Skipped,
+                    Some("Blob already absent on disk; flags marked clean".to_string()),
+                    None,
+                );
+            } else {
+                deleted_count += 1;
+                bytes_freed = bytes_freed.saturating_add(size);
+                push_entry(&mut entries, StorageRepairOutcome::Repaired, None, None);
+            }
+        }
+
+        Ok(TombstoneGcReport {
+            scope,
+            retention_days,
+            cutoff,
+            dry_run,
+            deleted_count,
+            skipped_count,
+            failed_count,
+            bytes_freed,
             entries,
         })
     }
@@ -2214,5 +2756,188 @@ mod tests {
         assert!(resume_dir.path().join("escape_link.pdf").symlink_metadata().is_ok());
         assert!(active_path.exists());
         assert!(resume_dir.path().join("active_alias.pdf").symlink_metadata().is_ok());
+    }
+
+    #[test]
+    fn audit_storage_protects_other_scope_active_and_retained_tombstones() {
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, resume_id, att_id) = seed_fixture(&db);
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+
+        // Active resume with has_remote = 0 (only local) must NOT show as orphan on Server audit.
+        let resume_path = storage_blob_path(
+            resume_dir.path(),
+            FileKind::Resume,
+            &resume_id,
+            "ada_cv.pdf",
+        );
+        fs::write(&resume_path, b"local only resume").unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET file_path = ?1, has_local = 1, has_remote = 0 WHERE id = ?2",
+                params![resume_path.to_string_lossy().as_ref(), &resume_id],
+            )
+            .unwrap();
+
+        // Recently soft-deleted attachment (within 30-day retention) must NOT show as orphan.
+        let att_path = storage_blob_path(
+            att_dir.path(),
+            FileKind::JobAttachment,
+            &att_id,
+            "jd.docx",
+        );
+        fs::write(&att_path, b"retained tombstone").unwrap();
+        let recent_ts = tombstone_retention_cutoff(5);
+        db.write_conn()
+            .execute(
+                "UPDATE job_attachments SET file_path = ?1, deleted_at = ?2, has_local = 1, has_remote = 1 WHERE id = ?3",
+                params![att_path.to_string_lossy().as_ref(), &recent_ts, &att_id],
+            )
+            .unwrap();
+
+        let report = db
+            .audit_storage(StorageAuditScope::Server, resume_dir.path(), att_dir.path())
+            .unwrap();
+        assert_eq!(report.orphaned_count, 0, "{:?}", report.orphaned_files);
+    }
+
+    #[test]
+    fn gc_expired_tombstone_blobs_respects_retention_dry_run_and_sync_metadata() {
+        let db = Database::open_in_memory().unwrap();
+        let (candidate_id, job_id, expired_resume_id, retained_att_id) = seed_fixture(&db);
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+
+        let expired_ts = tombstone_retention_cutoff(35);
+        let retained_ts = tombstone_retention_cutoff(10);
+        let fixed_updated_at = "2025-01-02T03:04:05.000000Z";
+
+        // 1. Expired resume with blob on disk (should be GC'd).
+        let expired_path = storage_blob_path(
+            resume_dir.path(),
+            FileKind::Resume,
+            &expired_resume_id,
+            "ada_cv.pdf",
+        );
+        fs::write(&expired_path, b"expired resume bytes").unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET file_path = ?1, deleted_at = ?2, has_local = 1, has_remote = 1, pending_upload = 1, updated_at = ?3, sync_seq = 77 WHERE id = ?4",
+                params![expired_path.to_string_lossy().as_ref(), &expired_ts, fixed_updated_at, &expired_resume_id],
+            )
+            .unwrap();
+
+        // 2. Expired resume whose blob is already missing (NotFound -> treated as cleaned).
+        let missing_resume = db
+            .add_resume(&candidate_id, "gone.pdf", "/tmp/gone.pdf", Some(12), None)
+            .unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET deleted_at = ?1, has_local = 1, has_remote = 0, updated_at = ?2, sync_seq = 88 WHERE id = ?3",
+                params![&expired_ts, fixed_updated_at, &missing_resume.id],
+            )
+            .unwrap();
+
+        // 3. Retained attachment (only 10 days old) must NOT be deleted.
+        let retained_path = storage_blob_path(
+            att_dir.path(),
+            FileKind::JobAttachment,
+            &retained_att_id,
+            "jd.docx",
+        );
+        fs::write(&retained_path, b"retained jd").unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE job_attachments SET file_path = ?1, deleted_at = ?2, has_local = 1, has_remote = 1 WHERE id = ?3",
+                params![retained_path.to_string_lossy().as_ref(), &retained_ts, &retained_att_id],
+            )
+            .unwrap();
+
+        // 4. Active attachment sharing same job (sanity).
+        let _active_att = db
+            .add_job_attachment(&job_id, "active.pdf", "/tmp/active.pdf", Some(10), None)
+            .unwrap();
+
+        // Dry run deletes nothing and leaves DB flags untouched.
+        let dry = db
+            .gc_expired_tombstone_blobs(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                TOMBSTONE_BLOB_RETENTION_DAYS,
+                true,
+            )
+            .unwrap();
+        assert_eq!(dry.deleted_count, 0);
+        assert_eq!(dry.skipped_count, 2);
+        assert_eq!(dry.failed_count, 0);
+        assert_eq!(dry.bytes_freed, 20);
+        assert!(expired_path.exists());
+        assert!(retained_path.exists());
+
+        // Real GC deletes expired blob, marks NotFound clean, skips retained, does NOT touch updated_at/sync_seq.
+        let real = db
+            .gc_expired_tombstone_blobs(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                TOMBSTONE_BLOB_RETENTION_DAYS,
+                false,
+            )
+            .unwrap();
+        assert_eq!(real.deleted_count, 1);
+        assert_eq!(real.skipped_count, 1);
+        assert_eq!(real.failed_count, 0);
+        assert_eq!(real.bytes_freed, 20);
+        assert!(!expired_path.exists());
+        assert!(retained_path.exists());
+
+        let (has_local, pending_upload, updated_at, sync_seq): (i64, i64, String, i64) = db
+            .read_conn()
+            .query_row(
+                "SELECT has_local, pending_upload, updated_at, sync_seq FROM candidate_resumes WHERE id = ?1",
+                params![&expired_resume_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(has_local, 0);
+        assert_eq!(pending_upload, 0);
+        assert_eq!(updated_at, fixed_updated_at);
+        assert_eq!(sync_seq, 77);
+
+        let (gone_has_local, gone_updated_at, gone_sync_seq): (i64, String, i64) = db
+            .read_conn()
+            .query_row(
+                "SELECT has_local, updated_at, sync_seq FROM candidate_resumes WHERE id = ?1",
+                params![&missing_resume.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(gone_has_local, 0);
+        assert_eq!(gone_updated_at, fixed_updated_at);
+        assert_eq!(gone_sync_seq, 88);
+    }
+
+    #[test]
+    fn mark_file_uploaded_with_size_updates_file_size() {
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, resume_id, _) = seed_fixture(&db);
+        let hash = compute_bytes_sha256(b"new-content");
+        db.mark_file_uploaded_with_size(
+            FileKind::Resume,
+            &resume_id,
+            &hash,
+            "2026-12-26T00:00:00Z",
+            4321,
+        )
+        .unwrap();
+        let item = db
+            .get_storage_item(FileKind::Resume, &resume_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.file_size, 4321);
+        assert_eq!(item.sha256.as_deref(), Some(hash.as_str()));
+        assert!(item.has_remote);
     }
 }

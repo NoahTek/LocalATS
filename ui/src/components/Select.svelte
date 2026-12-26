@@ -12,6 +12,7 @@
     options: SelectOption[];
     placeholder?: string;
     searchable?: boolean;
+    disabled?: boolean;
     ariaLabel?: string;
     class?: string;
     onchange?: (value: string) => void;
@@ -23,6 +24,7 @@
     options,
     placeholder = "Select...",
     searchable = false,
+    disabled = false,
     ariaLabel,
     class: extraClass = "",
     onchange,
@@ -44,6 +46,7 @@
   });
 
   function toggleOpen() {
+    if (disabled) return;
     open = !open;
     if (open) {
       searchQuery = "";
@@ -53,11 +56,18 @@
   }
 
   function pickOption(opt: SelectOption) {
+    if (disabled) return;
     value = opt.value;
     open = false;
     searchQuery = "";
     onchange?.(opt.value);
   }
+
+  $effect(() => {
+    if (disabled && open) {
+      open = false;
+    }
+  });
 
   $effect(() => {
     void searchQuery;
@@ -127,12 +137,17 @@
   <button
     {id}
     type="button"
+    {disabled}
     onclick={toggleOpen}
     aria-label={ariaLabel}
     aria-haspopup="listbox"
     aria-expanded={open}
-    class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition outline-none ${
-      open ? "border-blue" : "border-surface-1 hover:border-surface-2"
+    class={`flex w-full items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition outline-none disabled:cursor-not-allowed disabled:opacity-60 ${
+      disabled
+        ? "border-surface-1"
+        : open
+          ? "cursor-pointer border-blue"
+          : "cursor-pointer border-surface-1 hover:border-surface-2"
     }`}
   >
     <span class={`truncate ${selectedOption ? "text-text" : "text-overlay-0"}`}>

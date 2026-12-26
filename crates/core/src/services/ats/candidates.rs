@@ -7,7 +7,6 @@ use crate::models::{
     CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume, JobApplication,
     NewCandidateProfile, NewJobApplication, SubmissionDetail, UpdateCandidateProfile,
 };
-use crate::services::resume;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PatchCandidateProfile {
@@ -134,12 +133,12 @@ pub fn update_candidate(
         .map_err(map_db_err)
 }
 
-/// Delete a candidate profile and clean up any managed resume files on disk.
+/// Soft-delete a candidate profile and tombstone its resumes.
+/// On-disk blobs are retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
 pub fn delete_candidate(db: &Database, candidate_id: &str) -> Result<(), AtsError> {
-    let paths = db
+    let _paths = db
         .delete_candidate_profile(candidate_id)
         .map_err(map_db_err)?;
-    resume::delete_stored_resume_files(&paths);
     Ok(())
 }
 

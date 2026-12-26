@@ -9,7 +9,6 @@ use crate::models::{
     CandidateBoardCard, EmploymentType, Job, JobStatus, NewJob, PipelineStage, UpdateJob,
     UpdateJobPipeline,
 };
-use crate::services::job_attachments;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PatchJob {
@@ -96,19 +95,19 @@ pub fn update_job(db: &Database, job_id: &str, mut job: UpdateJob) -> Result<Job
     db.update_job(job_id, &job).map_err(map_db_err)
 }
 
-/// Delete a job requisition, cascade-delete its stages and applications, and clean up managed job description files.
+/// Soft-delete a job requisition and cascade-tombstone its stages, applications, and attachments.
+/// On-disk blobs are retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
 pub fn delete_job(db: &Database, job_id: &str) -> Result<(), AtsError> {
-    let paths = db.delete_job(job_id).map_err(map_db_err)?;
-    job_attachments::delete_stored_job_files(&paths);
+    let _paths = db.delete_job(job_id).map_err(map_db_err)?;
     Ok(())
 }
 
-/// Delete a single job attachment and clean up its managed file on disk.
+/// Soft-delete a single job attachment.
+/// Its on-disk blob is retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
 pub fn delete_job_attachment(db: &Database, attachment_id: &str) -> Result<(), AtsError> {
-    let path = db
+    let _path = db
         .delete_job_attachment(attachment_id)
         .map_err(map_db_err)?;
-    job_attachments::delete_stored_job_files(&[path]);
     Ok(())
 }
 

@@ -185,17 +185,19 @@ fn attach_job_file_from_path_inner(
     let storage_dir = get_job_description_storage_dir()?;
     let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_name);
     let target_path = storage_dir.join(&unique_filename);
+    // Stage to a dot-prefixed temp file so storage audit/orphan cleanup never races an in-flight upload.
+    let tmp_path = storage_dir.join(format!(".upload-{}.tmp", Uuid::new_v4()));
 
     let mut out_file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&target_path)
-        .with_context(|| format!("Failed to create job attachment at {:?}", target_path))?;
+        .open(&tmp_path)
+        .with_context(|| format!("Failed to create staged job attachment at {:?}", tmp_path))?;
     let copied = match std::io::copy(&mut src_file.by_ref().take(max_bytes + 1), &mut out_file) {
         Ok(n) if n <= max_bytes => n,
         Ok(_) => {
             drop(out_file);
-            let _ = fs::remove_file(&target_path);
+            let _ = fs::remove_file(&tmp_path);
             anyhow::bail!(
                 "File size exceeds maximum allowed size ({} bytes)",
                 MAX_JOB_ATTACHMENT_BYTES
@@ -203,15 +205,22 @@ fn attach_job_file_from_path_inner(
         }
         Err(err) => {
             drop(out_file);
-            let _ = fs::remove_file(&target_path);
+            let _ = fs::remove_file(&tmp_path);
             return Err(err).with_context(|| {
                 format!(
                     "Failed to copy job attachment from {:?} to {:?}",
-                    src_path, target_path
+                    src_path, tmp_path
                 )
             });
         }
     };
+    if let Err(err) = out_file.sync_all() {
+        drop(out_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!("Failed to sync staged job attachment at {:?}", tmp_path)
+        });
+    }
     drop(out_file);
 
     let insert_result = (|| -> Result<JobAttachment> {
@@ -232,11 +241,26 @@ fn attach_job_file_from_path_inner(
         )
     })();
 
-    if insert_result.is_err() {
-        let _ = fs::remove_file(&target_path);
+    let attachment = match insert_result {
+        Ok(att) => att,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
+
+    if let Err(err) = fs::rename(&tmp_path, &target_path) {
+        let _ = fs::remove_file(&tmp_path);
+        let _ = db.delete_job_attachment(&attachment.id);
+        return Err(err).with_context(|| {
+            format!(
+                "Failed to finalize job attachment rename from {:?} to {:?}",
+                tmp_path, target_path
+            )
+        });
     }
 
-    insert_result
+    Ok(attachment)
 }
 
 /// Delete job description files that live inside LocalATS's managed storage directory.

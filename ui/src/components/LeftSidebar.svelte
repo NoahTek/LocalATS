@@ -86,6 +86,21 @@
     return parts.join(" · ");
   });
 
+  const syncAriaLabel = $derived.by(() => {
+    if (!isTauri) return "Server direct";
+    switch (syncStatus.state) {
+      case "connected_syncing":
+        return "Syncing";
+      case "synced":
+        return "Synced";
+      case "error":
+        return "Sync error";
+      case "offline":
+      default:
+        return syncConfigured ? "Sync offline" : "Configure sync";
+    }
+  });
+
   const syncButtonClass = $derived.by(() => {
     if (!isTauri) return "text-overlay-0";
     switch (syncStatus.state) {
@@ -156,6 +171,7 @@
           }`}
           title={tab.label}
           aria-label={tab.label}
+          aria-current={active ? "page" : undefined}
         >
           {#if tab.id === "overview"}
             <LayoutDashboard class="size-4" />
@@ -206,9 +222,10 @@
         <button
           type="button"
           onclick={handleSyncClick}
-          class={`cursor-pointer rounded p-1.5 transition ${syncButtonClass}`}
+          disabled={syncStore.syncBusy}
+          class={`cursor-pointer rounded p-1.5 transition disabled:cursor-not-allowed disabled:opacity-60 ${syncButtonClass}`}
           title={syncTooltip}
-          aria-label={syncTooltip}
+          aria-label={syncAriaLabel}
         >
           {#if syncStatus.state === "connected_syncing"}
             <RefreshCw class="size-4 animate-spin" />
@@ -225,7 +242,7 @@
           class="flex items-center justify-center rounded p-1.5 text-overlay-0"
           role="status"
           title={syncTooltip}
-          aria-label={syncTooltip}
+          aria-label={syncAriaLabel}
         >
           <Cloud class="size-4" />
         </div>
@@ -240,6 +257,7 @@
         }`}
         title="Settings"
         aria-label="Settings"
+        aria-current={ats.currentTab === "settings" ? "page" : undefined}
       >
         <Settings class="size-4" />
       </button>
@@ -307,6 +325,7 @@
           <button
             type="button"
             onclick={() => ats.selectTab(tab.id)}
+            aria-current={active ? "page" : undefined}
             class={`inline-flex w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition ${
               active
                 ? "border-blue bg-surface-1 font-semibold text-rosewater"
@@ -389,6 +408,7 @@
       <button
         type="button"
         onclick={() => ats.selectTab("settings")}
+        aria-current={ats.currentTab === "settings" ? "page" : undefined}
         class={`inline-flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition ${
           ats.currentTab === "settings"
             ? "border-blue bg-surface-1 font-semibold text-rosewater"
@@ -402,9 +422,10 @@
         <button
           type="button"
           onclick={handleSyncClick}
-          class={`shrink-0 cursor-pointer rounded-md p-1.5 transition ${syncButtonClass}`}
+          disabled={syncStore.syncBusy}
+          class={`shrink-0 cursor-pointer rounded-md p-1.5 transition disabled:cursor-not-allowed disabled:opacity-60 ${syncButtonClass}`}
           title={syncTooltip}
-          aria-label={syncTooltip}
+          aria-label={syncAriaLabel}
         >
           {#if syncStatus.state === "connected_syncing"}
             <RefreshCw class="size-4 animate-spin" />
@@ -421,7 +442,7 @@
           class="flex shrink-0 items-center justify-center rounded-md p-1.5 text-overlay-0"
           role="status"
           title={syncTooltip}
-          aria-label={syncTooltip}
+          aria-label={syncAriaLabel}
         >
           <Cloud class="size-4" />
         </div>

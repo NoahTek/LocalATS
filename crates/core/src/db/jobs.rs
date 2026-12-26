@@ -33,23 +33,26 @@ impl Database {
         let status = job.status.clone().unwrap_or_default().to_string();
         let currency = job.currency.clone().unwrap_or_else(|| "INR".to_string());
 
-        let effective_fee: Option<f64> = if job.fee_percentage.is_some() {
-            job.fee_percentage
-        } else {
-            tx.query_row(
+        let client_fee: Option<f64> = tx
+            .query_row(
                 "SELECT fee_percentage FROM clients WHERE id = ?1 AND deleted_at IS NULL",
                 params![job.client_id],
                 |row| row.get(0),
             )
             .optional()?
-            .flatten()
+            .context("Client not found")?;
+
+        let effective_fee: Option<f64> = if job.fee_percentage.is_some() {
+            job.fee_percentage
+        } else {
+            client_fee
         };
 
         let job_id = super::new_uuid_v7();
         tx.execute(
             r#"
-            INSERT INTO jobs (id, client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            INSERT INTO jobs (id, client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
             "#,
             params![
                 &job_id,
@@ -64,6 +67,7 @@ impl Database {
                 effective_fee,
                 status,
                 job.description,
+                &now,
             ],
         )?;
 
@@ -101,31 +105,32 @@ impl Database {
 
         // Insert Applied (0), middle stages (1..=N), Hired (N+1), Rejected (N+2)
         tx.execute(
-            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![super::new_uuid_v7(), &job_id, "Applied", 0i32, "applied"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![super::new_uuid_v7(), &job_id, "Applied", 0i32, "applied", &now],
         )?;
 
         for (idx, stage) in middle_stages.iter().enumerate() {
             tx.execute(
-                "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                 params![
                     super::new_uuid_v7(),
                     &job_id,
                     stage.name,
                     (idx + 1) as i32,
-                    stage.stage_type.to_string()
+                    stage.stage_type.to_string(),
+                    &now,
                 ],
             )?;
         }
 
         let end_pos = (middle_stages.len() + 1) as i32;
         tx.execute(
-            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![super::new_uuid_v7(), &job_id, "Hired", end_pos, "hired"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![super::new_uuid_v7(), &job_id, "Hired", end_pos, "hired", &now],
         )?;
         tx.execute(
-            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![super::new_uuid_v7(), &job_id, "Rejected", end_pos + 1, "rejected"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![super::new_uuid_v7(), &job_id, "Rejected", end_pos + 1, "rejected", &now],
         )?;
 
         if job.save_as_client_default == Some(true) {
@@ -376,14 +381,27 @@ impl Database {
         file_size: Option<i64>,
         mime_type: Option<&str>,
     ) -> Result<JobAttachment> {
+        let now = super::now_sync_timestamp();
         let id = super::new_uuid_v7();
         let conn = self.write_conn();
+        let job_exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
+                params![job_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !job_exists {
+            anyhow::bail!("Job {} not found", job_id);
+        }
+
         conn.execute(
             r#"
-            INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, mime_type)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, mime_type, uploaded_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
             "#,
-            params![&id, job_id, file_name, file_path, file_size, mime_type],
+            params![&id, job_id, file_name, file_path, file_size, mime_type, &now],
         )?;
 
         let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1 AND deleted_at IS NULL");
@@ -587,18 +605,8 @@ impl Database {
             }
         }
 
-        // Determine lowest existing position (including tombstoned stages) so shifted
-        // temporary/tombstone positions never collide with UNIQUE(job_id, position).
-        let min_pos: i32 = tx
-            .query_row(
-                "SELECT COALESCE(MIN(position), 0) FROM pipeline_stages WHERE job_id = ?1",
-                params![job_id],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        let mut next_tombstone_pos = min_pos.min(0) - 10000;
-
-        // Soft-delete removed middle stages, migrating any candidates first
+        // Soft-delete removed middle stages, migrating any candidates first.
+        // The partial unique index on (job_id, position) WHERE deleted_at IS NULL frees the position immediately.
         for stage_id in &deleted_ids {
             let target_id = req
                 .delete_stage_migrations
@@ -634,18 +642,34 @@ impl Database {
             }
 
             tx.execute(
-                "UPDATE pipeline_stages SET position = ?1, deleted_at = ?2, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND job_id = ?4 AND deleted_at IS NULL",
-                params![next_tombstone_pos, &now, stage_id, job_id],
+                "UPDATE pipeline_stages SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND job_id = ?3 AND deleted_at IS NULL",
+                params![&now, stage_id, job_id],
             )?;
-            next_tombstone_pos -= 1;
         }
 
-        // Shift remaining active stages to negative temporary offsets to avoid UNIQUE(job_id, position) collisions
-        let active_offset = next_tombstone_pos.min(0) - 10000;
-        tx.execute(
-            "UPDATE pipeline_stages SET position = -ABS(position) + ?1 WHERE job_id = ?2 AND deleted_at IS NULL",
-            params![active_offset, job_id],
-        )?;
+        // Park remaining active stages at distinct negative positions without touching updated_at/sync_seq
+        let active_stages: Vec<(String, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, position FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC, id ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![job_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let min_active_pos: i64 = active_stages
+            .iter()
+            .map(|(_, pos)| *pos)
+            .min()
+            .unwrap_or(0);
+        let temp_base: i64 = min_active_pos.min(0) - 1;
+        for (idx, (stage_id, _)) in active_stages.iter().enumerate() {
+            let temp_pos: i64 = temp_base - idx as i64;
+            tx.execute(
+                "UPDATE pipeline_stages SET position = ?1 WHERE id = ?2 AND job_id = ?3 AND deleted_at IS NULL",
+                params![temp_pos, stage_id, job_id],
+            )?;
+        }
 
         // Update or insert middle stages
         tx.execute(
@@ -671,8 +695,8 @@ impl Database {
                 }
             } else {
                 tx.execute(
-                    "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![super::new_uuid_v7(), job_id, name, pos, stage.stage_type.to_string()],
+                    "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                    params![super::new_uuid_v7(), job_id, name, pos, stage.stage_type.to_string(), &now],
                 )?;
             }
         }

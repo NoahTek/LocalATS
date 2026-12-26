@@ -1,4 +1,5 @@
-import { apiFetch, isTauri, tauriInvoke } from "./client.ts";
+import { apiFetch, apiJson, isTauri, tauriInvoke } from "./client.ts";
+import { formatError } from "../format.ts";
 
 export type DefaultStorageMode = "local_only" | "both" | "server_only";
 
@@ -276,7 +277,7 @@ export const syncApi = {
         result.failed.push({
           kind: item.kind,
           id: item.id,
-          error: e instanceof Error ? e.message : String(e),
+          error: formatError(e),
         });
       }
     }
@@ -314,9 +315,9 @@ export const syncApi = {
     orphans: OrphanFileTarget[],
     dryRun = false
   ): Promise<StorageOrphanCleanupReport> => {
-    return apiFetch<StorageOrphanCleanupReport>("/api/storage/files/orphans/cleanup", {
-      method: "POST",
-      body: JSON.stringify({ orphans, dry_run: dryRun }),
+    return apiJson<StorageOrphanCleanupReport>("/api/storage/files/orphans/cleanup", "POST", {
+      orphans,
+      dry_run: dryRun,
     });
   },
 };

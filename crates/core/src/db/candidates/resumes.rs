@@ -40,14 +40,25 @@ impl Database {
         raw_text: Option<&str>,
     ) -> Result<CandidateResume> {
         let id = crate::db::new_uuid_v7();
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
+        let parent_exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM candidate_profiles WHERE id = ?1 AND deleted_at IS NULL",
+                params![candidate_profile_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if parent_exists.is_none() {
+            anyhow::bail!("Candidate profile {} not found", candidate_profile_id);
+        }
         tx.execute(
             r#"
-            INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, file_size, raw_text)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
             "#,
-            params![&id, candidate_profile_id, file_name, file_path, file_size, raw_text],
+            params![&id, candidate_profile_id, file_name, file_path, file_size, raw_text, &now],
         )?;
 
         Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;

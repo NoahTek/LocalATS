@@ -16,7 +16,7 @@
     type SyncStatusInfo,
   } from "../../lib/api";
   import { isTauri } from "../../lib/api/client";
-  import { formatError, formatSize } from "../../lib/format";
+  import { formatError } from "../../lib/format";
   import { syncStore } from "../../lib/state.svelte";
   import Select from "../Select.svelte";
 
@@ -71,6 +71,9 @@
   onMount(async () => {
     if (!isTauri) {
       void syncStore.initSyncStore();
+      if (!syncStore.storageSummary) {
+        void syncStore.loadStorage();
+      }
       return;
     }
 
@@ -131,10 +134,25 @@
     await syncStore.triggerSyncNow();
   }
 
+  function formatBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = bytes / 1024;
+    let unitIdx = 0;
+    while (value >= 1024 && unitIdx < units.length - 1) {
+      value /= 1024;
+      unitIdx += 1;
+    }
+    return `${value >= 10 ? value.toFixed(1).replace(/\.0$/, "") : value.toFixed(2).replace(/\.?0+$/, "")} ${units[unitIdx]}`;
+  }
+
   function formatTimestamp(iso: string | null): string {
     if (!iso) return "Never";
     try {
-      return new Date(iso).toLocaleString(undefined, {
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return iso;
+      return date.toLocaleString(undefined, {
         month: "short",
         day: "numeric",
         hour: "2-digit",
@@ -255,6 +273,7 @@
               <input
                 type="url"
                 bind:value={serverUrl}
+                oninput={() => (testResult = null)}
                 disabled={loading}
                 placeholder="https://ats.example.com or http://100.x.y.z:3000"
                 class="w-full rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none disabled:opacity-60"
@@ -266,6 +285,7 @@
               <input
                 type="password"
                 bind:value={authToken}
+                oninput={() => (testResult = null)}
                 disabled={loading}
                 autocomplete="off"
                 placeholder="Matches LOCALATS_TOKEN"
@@ -276,25 +296,23 @@
             <div class="grid gap-3 sm:grid-cols-2">
               <div class="flex flex-col gap-1">
                 <span class="text-xs font-semibold text-text">Sync Interval</span>
-                <div class={loading ? "pointer-events-none opacity-60" : ""}>
-                  <Select
-                    ariaLabel="Sync Interval"
-                    value={String(syncIntervalSecs)}
-                    options={intervalSelectOptions}
-                    onchange={(v) => (syncIntervalSecs = Number(v))}
-                  />
-                </div>
+                <Select
+                  ariaLabel="Sync Interval"
+                  disabled={loading}
+                  value={String(syncIntervalSecs)}
+                  options={intervalSelectOptions}
+                  onchange={(v) => (syncIntervalSecs = Number(v))}
+                />
               </div>
 
               <div class="flex flex-col gap-1">
                 <span class="text-xs font-semibold text-text">Default File Storage Mode</span>
-                <div class={loading ? "pointer-events-none opacity-60" : ""}>
-                  <Select
-                    ariaLabel="Default File Storage Mode"
-                    bind:value={defaultStorageMode}
-                    options={storageModeOptions}
-                  />
-                </div>
+                <Select
+                  ariaLabel="Default File Storage Mode"
+                  disabled={loading}
+                  bind:value={defaultStorageMode}
+                  options={storageModeOptions}
+                />
               </div>
             </div>
 
@@ -311,7 +329,7 @@
 
               <button
                 type="button"
-                disabled={loading || testing}
+                disabled={loading || testing || syncStore.syncBusy}
                 onclick={() => void handleTestConnection()}
                 class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -345,7 +363,7 @@
                 <div class="flex items-start gap-2 rounded-md border border-green/30 bg-green/10 px-2.5 py-2 text-xs text-green">
                   <CheckCircle2 class="mt-0.5 size-3.5 shrink-0" />
                   <span>
-                    Connected (server_seq: <strong>{testResult.info.server_seq}</strong>, pending local changes: <strong>{testResult.info.pending_local_changes}</strong>).
+                    Connected (server revision <strong>{testResult.info.server_seq}</strong>, pending local changes: <strong>{testResult.info.pending_local_changes}</strong>).
                   </span>
                 </div>
               {:else}
@@ -378,7 +396,7 @@
               <div class="mt-2.5 flex items-center gap-1.5 rounded-md border border-yellow/30 bg-yellow/10 px-2.5 py-1.5 text-xs text-yellow">
                 <AlertCircle class="size-3.5 shrink-0" />
                 <span>
-                  {conflictCount} sync {conflictCount === 1 ? "conflict" : "conflicts"} resolved by LWW on last sync.
+                  {conflictCount} sync {conflictCount === 1 ? "conflict" : "conflicts"} resolved automatically (most recent change kept) on last sync.
                 </span>
               </div>
             {/if}
@@ -414,7 +432,7 @@
               </div>
               <div>
                 <div class="text-[0.6875rem] text-subtext-0">Server size</div>
-                <div class="mt-0.5 font-medium text-text">{formatSize(summary.server_bytes) || "0 B"}</div>
+                <div class="mt-0.5 font-medium text-text">{formatBytes(summary.server_bytes)}</div>
               </div>
             </div>
           {/if}

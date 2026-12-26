@@ -4,6 +4,9 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// Maximum number of row changes accepted in a single `apply_sync_push` request.
+pub const MAX_PUSH_CHANGES: usize = 5000;
+
 /// All synced LocalATS tables ordered topologically by foreign-key dependency
 /// so parent rows are always applied before child rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -425,9 +428,22 @@ pub struct SyncApplyPullResult {
     pub conflicts: Vec<SyncConflict>,
 }
 
+/// Persisted record of a quarantined terminal sync conflict (`sync_conflicts` table).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncConflictRecord {
+    pub table: SyncTable,
+    pub record_id: String,
+    pub reason: String,
+    pub incoming_updated_at: String,
+    pub existing_updated_at: String,
+    pub quarantined_at: String,
+}
+
 /// Snapshot of sync cursor and pending dirty-row count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncStatusInfo {
     pub server_seq: i64,
     pub pending_local_changes: usize,
+    #[serde(default)]
+    pub quarantined_conflicts: usize,
 }

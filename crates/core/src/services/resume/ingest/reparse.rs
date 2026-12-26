@@ -3,8 +3,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
-use crate::db::Database;
-use crate::services::storage::{compute_file_sha256, FileKind};
+use crate::db::{now_sync_timestamp, Database};
+use crate::services::storage::compute_file_sha256;
 
 use super::super::extract::run_ocr_fallback_with_audit;
 use super::super::{
@@ -19,6 +19,78 @@ use super::{
     build_merged_profile_update, build_preview_item_from_text, preview_error_item,
     sanitize_resume_filename, CandidateProfilePatch,
 };
+
+/// Mirror `Database::sync_candidate_fts_conn` inside a caller-owned transaction so resume file,
+/// text, storage flags, and FTS5 index update atomically.
+fn sync_candidate_fts_in_tx(conn: &rusqlite::Connection, candidate_profile_id: &str) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    type FtsProfileRow = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<FtsProfileRow> = conn
+        .query_row(
+            "SELECT first_name, last_name, email, current_title, tags, deleted_at FROM candidate_profiles WHERE id = ?1",
+            rusqlite::params![candidate_profile_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()?;
+
+    let Some((first_name, last_name, email, current_title, tags, deleted_at)) = row else {
+        conn.execute(
+            "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+            rusqlite::params![candidate_profile_id],
+        )?;
+        return Ok(());
+    };
+    if deleted_at.is_some() {
+        conn.execute(
+            "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+            rusqlite::params![candidate_profile_id],
+        )?;
+        return Ok(());
+    }
+
+    let raw_resume_text: Option<String> = conn
+        .query_row(
+            "SELECT raw_text FROM candidate_resumes
+             WHERE candidate_profile_id = ?1 AND deleted_at IS NULL
+             ORDER BY uploaded_at DESC, id DESC
+             LIMIT 1",
+            rusqlite::params![candidate_profile_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+
+    let full_name = format!("{} {}", first_name, last_name).trim().to_string();
+    let norm_title = super::super::normalize_for_search(current_title.as_deref().unwrap_or(""));
+    let norm_tags = super::super::normalize_for_search(tags.as_deref().unwrap_or(""));
+    let plain_resume = super::super::strip_markdown(raw_resume_text.as_deref().unwrap_or(""));
+    let norm_resume = super::super::normalize_for_search(&plain_resume);
+
+    conn.execute(
+        "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+        rusqlite::params![candidate_profile_id],
+    )?;
+    conn.execute(
+        "INSERT INTO candidate_search_fts (candidate_profile_id, full_name, email, current_title, tags, resume_text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            candidate_profile_id,
+            full_name,
+            email.unwrap_or_default(),
+            norm_title,
+            norm_tags,
+            norm_resume,
+        ],
+    )?;
+    Ok(())
+}
 
 /// Extract text for an explicit re-parse request, forcing PDF OCR when a non-off engine is requested.
 fn extract_for_reparse(path: &Path, engine: OcrEngine) -> Result<(String, &'static str, Vec<AuditFlag>)> {
@@ -147,22 +219,55 @@ pub fn reparse_candidate_resume(
                     anyhow::anyhow!("Target DOCX path is not valid UTF-8: {:?}", docx_target)
                 })?
                 .to_string();
-            if let Err(err) = db.update_resume_file_and_text(
-                resume_id,
-                &docx_name,
-                &docx_path_str,
-                file_size,
-                &text,
-                "digital",
-            ) {
+            let now = now_sync_timestamp();
+            let sha_norm = new_sha256.trim().to_ascii_lowercase();
+            let tx_res: Result<()> = (|| {
+                let mut conn = db.write_conn();
+                let tx = conn.transaction()?;
+                let candidate_profile_id: String = tx.query_row(
+                    "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL",
+                    rusqlite::params![resume_id],
+                    |row| row.get(0),
+                )?;
+                let affected = tx.execute(
+                    "UPDATE candidate_resumes
+                     SET file_name = ?1,
+                         file_path = ?2,
+                         file_size = ?3,
+                         raw_text = ?4,
+                         parse_method = ?5,
+                         sha256 = ?6,
+                         has_remote = 0,
+                         remote_verified_at = NULL,
+                         pending_upload = 1,
+                         updated_at = ?7,
+                         sync_seq = 0
+                     WHERE id = ?8 AND deleted_at IS NULL",
+                    rusqlite::params![
+                        &docx_name,
+                        &docx_path_str,
+                        file_size,
+                        &text,
+                        "digital",
+                        &sha_norm,
+                        &now,
+                        resume_id
+                    ],
+                )?;
+                if affected == 0 {
+                    anyhow::bail!("Resume '{}' not found", resume_id);
+                }
+                sync_candidate_fts_in_tx(&tx, &candidate_profile_id)?;
+                tx.commit()?;
+                Ok(())
+            })();
+            if let Err(err) = tx_res {
                 let _ = std::fs::remove_file(&docx_target);
                 return Err(err);
             }
             if path != docx_target {
                 old_file_to_delete = Some(target_resume.file_path.clone());
             }
-            db.force_mark_file_remote_removed(FileKind::Resume, resume_id)?;
-            db.mark_file_pending_upload(FileKind::Resume, resume_id, &new_sha256)?;
             (text, docx_name)
         } else {
             let (raw_text, parse_method, _) = extract_for_reparse(path, engine)?;

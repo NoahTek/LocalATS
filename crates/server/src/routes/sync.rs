@@ -1,7 +1,8 @@
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use axum::Json;
 use localats_core::models::sync::{
-    SyncPullResponse, SyncPushRequest, SyncPushResult, SyncStatusInfo,
+    SyncPullResponse, SyncPushRequest, SyncPushResult, SyncStatusInfo, MAX_PUSH_CHANGES,
 };
 use serde::Deserialize;
 
@@ -45,8 +46,28 @@ pub(crate) async fn push_sync_changes(
     State(state): State<ServerState>,
     Json(body): Json<SyncPushRequest>,
 ) -> Result<Json<SyncPushResult>, ApiError> {
+    if body.changes.len() > MAX_PUSH_CHANGES {
+        return Err(ApiError {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            message: format!(
+                "Sync push batch exceeds maximum allowed size of {} changes (got {})",
+                MAX_PUSH_CHANGES,
+                body.changes.len()
+            ),
+        });
+    }
     let res = run_blocking(&state.db, move |db| {
-        db.apply_sync_push(&body).map_err(map_db_err)
+        db.apply_sync_push(&body).map_err(|err| {
+            let msg = err.to_string();
+            if msg.contains("exceeds maximum allowed size") {
+                ApiError {
+                    status: StatusCode::PAYLOAD_TOO_LARGE,
+                    message: msg,
+                }
+            } else {
+                map_db_err(err)
+            }
+        })
     })
     .await?;
     Ok(Json(res))

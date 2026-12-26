@@ -65,6 +65,10 @@
     function handleViewportChange() {
       onClose();
     }
+    function handleScroll(e: Event) {
+      if (e.target instanceof Node && popoverEl?.contains(e.target)) return;
+      onClose();
+    }
 
     // Delay click binding to avoid closing from the opening click event
     const timer = window.setTimeout(() => {
@@ -72,13 +76,13 @@
     }, 0);
     window.addEventListener("keydown", handleKeydown, true);
     window.addEventListener("resize", handleViewportChange);
-    window.addEventListener("scroll", handleViewportChange, true);
+    window.addEventListener("scroll", handleScroll, true);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("click", handlePointerDown);
       window.removeEventListener("keydown", handleKeydown, true);
       window.removeEventListener("resize", handleViewportChange);
-      window.removeEventListener("scroll", handleViewportChange, true);
+      window.removeEventListener("scroll", handleScroll, true);
     };
   });
 

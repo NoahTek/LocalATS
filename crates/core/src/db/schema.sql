@@ -1,4 +1,4 @@
--- LocalATS Embedded SQLite Schema v5 (WAL Mode + FTS5 + UUIDv7 + LWW Sync)
+-- LocalATS Embedded SQLite Schema v6 (WAL Mode + FTS5 + UUIDv7 + LWW Sync)
 --
 -- Synced entity tables use TEXT UUIDv7 primary keys and include:
 --   - updated_at: UTC last-write-wins (LWW) timestamp
@@ -9,7 +9,7 @@
 
 -- 1. Client companies the agency recruits for
 CREATE TABLE IF NOT EXISTS clients (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     website TEXT,
     contact_name TEXT,
@@ -19,15 +19,15 @@ CREATE TABLE IF NOT EXISTS clients (
     notes TEXT,
     default_pipeline_stages TEXT,
     status TEXT NOT NULL DEFAULT 'active', -- 'active', 'archived'
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 2. Job requisitions tied to a client
 CREATE TABLE IF NOT EXISTS jobs (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
     department TEXT,
@@ -39,29 +39,28 @@ CREATE TABLE IF NOT EXISTS jobs (
     fee_percentage REAL,
     status TEXT NOT NULL DEFAULT 'open',               -- 'open', 'closed', 'draft', 'archived'
     description TEXT,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 3. Pipeline stages per job
 CREATE TABLE IF NOT EXISTS pipeline_stages (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     position INTEGER NOT NULL,
     stage_type TEXT NOT NULL DEFAULT 'screening',      -- 'applied', 'screening', 'interview', 'shortlisted', 'offer', 'hired', 'rejected'
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
-    sync_seq INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(job_id, position)
+    sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 4. Global talent pool candidate bench
 CREATE TABLE IF NOT EXISTS candidate_profiles (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     first_name TEXT NOT NULL,
     last_name TEXT NOT NULL,
     email TEXT,
@@ -82,35 +81,30 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     tags TEXT,                                         -- Comma-separated or JSON list of skills/tags
     notes TEXT,
     status TEXT NOT NULL DEFAULT 'active',             -- 'active', 'archived'
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_candidate_profiles_email_lower
-    ON candidate_profiles (lower(email))
-    WHERE email IS NOT NULL AND deleted_at IS NULL;
-
 -- 5. Applications linking candidate profiles to specific jobs
 CREATE TABLE IF NOT EXISTS job_applications (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     candidate_profile_id TEXT NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
     current_stage_id TEXT REFERENCES pipeline_stages(id) ON DELETE SET NULL,
     stage_position INTEGER NOT NULL DEFAULT 0,
     rating INTEGER,                                    -- 1 to 5 stars
     status TEXT NOT NULL DEFAULT 'active',             -- 'active', 'hired', 'rejected', 'withdrawn'
-    applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    applied_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
-    sync_seq INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(job_id, candidate_profile_id)
+    sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 6. Resumes stored on disk and extracted text
 CREATE TABLE IF NOT EXISTS candidate_resumes (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     candidate_profile_id TEXT NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
     file_name TEXT NOT NULL,
     file_path TEXT NOT NULL,
@@ -122,52 +116,52 @@ CREATE TABLE IF NOT EXISTS candidate_resumes (
     has_remote INTEGER NOT NULL DEFAULT 0,
     pending_upload INTEGER NOT NULL DEFAULT 0,
     remote_verified_at DATETIME,
-    uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    uploaded_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 7. Timestamped recruiter notes
 CREATE TABLE IF NOT EXISTS candidate_notes (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     candidate_profile_id TEXT NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
     job_application_id TEXT REFERENCES job_applications(id) ON DELETE SET NULL,
     content TEXT NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 7b. Timestamped client account notes
 CREATE TABLE IF NOT EXISTS client_notes (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
     content TEXT NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 7c. Timestamped job requisition notes
 CREATE TABLE IF NOT EXISTS job_notes (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     content TEXT NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 7d. Job requisition attachments stored on disk
 CREATE TABLE IF NOT EXISTS job_attachments (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     file_name TEXT NOT NULL,
     file_path TEXT NOT NULL,
@@ -178,13 +172,11 @@ CREATE TABLE IF NOT EXISTS job_attachments (
     has_remote INTEGER NOT NULL DEFAULT 0,
     pending_upload INTEGER NOT NULL DEFAULT 0,
     remote_verified_at DATETIME,
-    uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    uploaded_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
-
-CREATE INDEX IF NOT EXISTS idx_job_attachments_job_id ON job_attachments (job_id);
 
 -- 8. SQLite FTS5 Full-Text Search Virtual Table (candidate_profile_id stores TEXT UUIDv7)
 CREATE VIRTUAL TABLE IF NOT EXISTS candidate_search_fts USING fts5(
@@ -214,37 +206,37 @@ CREATE TABLE IF NOT EXISTS skill_aliases (
     surface_form TEXT PRIMARY KEY,
     canonical_name TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'hard_skill',
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 11. Candidate sourcing channels (deterministic RFC 9562 UUIDv7 IDs for built-in defaults)
 CREATE TABLE IF NOT EXISTS candidate_sources (
-    id TEXT PRIMARY KEY,
-    key TEXT NOT NULL UNIQUE,
+    id TEXT PRIMARY KEY NOT NULL,
+    key TEXT NOT NULL,
     label TEXT NOT NULL,
     is_default INTEGER NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
-INSERT OR IGNORE INTO candidate_sources (id, key, label, is_default) VALUES
-    ('00000000-0000-7000-8000-000000000001', 'naukri', 'Naukri', 1),
-    ('00000000-0000-7000-8000-000000000002', 'linkedin', 'LinkedIn', 1),
-    ('00000000-0000-7000-8000-000000000003', 'direct', 'Direct', 1),
-    ('00000000-0000-7000-8000-000000000004', 'bulk_sourcing', 'Bulk Sourcing', 1),
-    ('00000000-0000-7000-8000-000000000005', 'resume_ingestion', 'CV Ingest', 1);
+INSERT OR IGNORE INTO candidate_sources (id, key, label, is_default, created_at, updated_at) VALUES
+    ('00000000-0000-7000-8000-000000000001', 'naukri', 'Naukri', 1, '2025-01-01T00:00:00.000000Z', '2025-01-01T00:00:00.000000Z'),
+    ('00000000-0000-7000-8000-000000000002', 'linkedin', 'LinkedIn', 1, '2025-01-01T00:00:00.000000Z', '2025-01-01T00:00:00.000000Z'),
+    ('00000000-0000-7000-8000-000000000003', 'direct', 'Direct', 1, '2025-01-01T00:00:00.000000Z', '2025-01-01T00:00:00.000000Z'),
+    ('00000000-0000-7000-8000-000000000004', 'bulk_sourcing', 'Bulk Sourcing', 1, '2025-01-01T00:00:00.000000Z', '2025-01-01T00:00:00.000000Z'),
+    ('00000000-0000-7000-8000-000000000005', 'resume_ingestion', 'CV Ingest', 1, '2025-01-01T00:00:00.000000Z', '2025-01-01T00:00:00.000000Z');
 
 -- 12. Normalized candidate tags
 CREATE TABLE IF NOT EXISTS tags (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
@@ -252,7 +244,7 @@ CREATE TABLE IF NOT EXISTS tags (
 CREATE TABLE IF NOT EXISTS candidate_tags (
     candidate_profile_id TEXT NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
     tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (candidate_profile_id, tag_id)
@@ -260,7 +252,7 @@ CREATE TABLE IF NOT EXISTS candidate_tags (
 
 -- 13. Calendar events (interviews, follow-ups, deadlines)
 CREATE TABLE IF NOT EXISTS calendar_events (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     title TEXT NOT NULL,
     event_type TEXT NOT NULL DEFAULT 'interview', -- 'interview', 'follow_up', 'deadline', 'other'
     status TEXT NOT NULL DEFAULT 'scheduled',     -- 'unscheduled', 'scheduled', 'completed', 'cancelled'
@@ -273,33 +265,56 @@ CREATE TABLE IF NOT EXISTS calendar_events (
     job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
     job_application_id TEXT REFERENCES job_applications(id) ON DELETE SET NULL,
     client_id TEXT REFERENCES clients(id) ON DELETE CASCADE,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
 -- 13b. Timestamped calendar event notes
 CREATE TABLE IF NOT EXISTS event_notes (
-    id TEXT PRIMARY KEY,
+    id TEXT PRIMARY KEY NOT NULL,
     calendar_event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
     content TEXT NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
 );
 
+-- 14. Quarantined sync conflicts (device-local)
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+    table_name TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    incoming_updated_at TEXT NOT NULL,
+    existing_updated_at TEXT NOT NULL DEFAULT '',
+    quarantined_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    PRIMARY KEY (table_name, record_id)
+);
+
+-- [INDEXES]
+-- Split out by db::Database::init_schema and applied via ensure_schema_indexes after column migrations.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_candidate_profiles_email_lower
+    ON candidate_profiles (lower(email))
+    WHERE email IS NOT NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_stages_job_position_active
+    ON pipeline_stages(job_id, position) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_job_applications_job_candidate_active
+    ON job_applications(job_id, candidate_profile_id) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_candidate_sources_key_active
+    ON candidate_sources(key) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_name_nocase_active
+    ON tags(name COLLATE NOCASE) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_job_attachments_job_id
+    ON job_attachments(job_id);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_starts_at
     ON calendar_events(starts_at);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_candidate
     ON calendar_events(candidate_profile_id);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_job
     ON calendar_events(job_id);
-
--- [INDEXES]
--- Split out by db::Database::init_schema and applied via ensure_schema_indexes after column migrations.
 CREATE INDEX IF NOT EXISTS idx_jobs_client_id
     ON jobs(client_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status
@@ -416,6 +431,26 @@ CREATE INDEX IF NOT EXISTS idx_job_attachments_deleted_at
     ON job_attachments(deleted_at) WHERE deleted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_calendar_events_deleted_at
     ON calendar_events(deleted_at) WHERE deleted_at IS NOT NULL;
+
+-- Soft-delete active row indexes (partial: only live rows)
+CREATE INDEX IF NOT EXISTS idx_pipeline_stages_active
+    ON pipeline_stages(id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_candidate_notes_active
+    ON candidate_notes(id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_client_notes_active
+    ON client_notes(id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_job_notes_active
+    ON job_notes(id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_skill_aliases_active
+    ON skill_aliases(surface_form) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_candidate_sources_active
+    ON candidate_sources(id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_tags_active
+    ON tags(id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_candidate_tags_active
+    ON candidate_tags(candidate_profile_id, tag_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_event_notes_active
+    ON event_notes(id) WHERE deleted_at IS NULL;
 
 -- File storage upload queue indexes (partial: only active rows pending upload)
 CREATE INDEX IF NOT EXISTS idx_candidate_resumes_pending_upload

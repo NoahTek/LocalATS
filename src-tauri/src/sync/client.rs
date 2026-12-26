@@ -1,4 +1,5 @@
-use std::fs::{self, File};
+use std::fmt;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -13,7 +14,8 @@ use localats_core::services::storage::{
     StorageOrphanCleanupRequest,
 };
 use reqwest::header::CONTENT_TYPE;
-use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use reqwest::redirect::Policy;
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
@@ -23,6 +25,7 @@ use super::SyncRuntimeStatus;
 /// Tauri event name emitted whenever sync status changes.
 pub const SYNC_STATUS_EVENT: &str = "sync:status";
 const LOCAL_SHA256_HEADER: &str = "X-LocalATS-Local-Sha256";
+const MAX_ERROR_BODY_BYTES: usize = 4096;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -44,20 +47,79 @@ struct ServerErrorBody {
 }
 
 /// HTTP client for communicating with a LocalATS sync server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SyncClient {
     http: Client,
     base_url: String,
     auth_token: Option<String>,
 }
 
+impl fmt::Debug for SyncClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncClient")
+            .field("base_url", &self.base_url)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+fn allow_insecure_http() -> bool {
+    matches!(
+        std::env::var("LOCALATS_ALLOW_INSECURE_HTTP")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
+    )
+}
+
+fn is_loopback_url(url: &Url) -> bool {
+    match url.host_str() {
+        Some(host) => {
+            if host.eq_ignore_ascii_case("localhost") {
+                return true;
+            }
+            let stripped = host.trim_start_matches('[').trim_end_matches(']');
+            stripped
+                .parse::<std::net::IpAddr>()
+                .map(|ip| ip.is_loopback())
+                .unwrap_or(false)
+        }
+        None => false,
+    }
+}
+
+fn validate_base_url(base_url: &str) -> Result<String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!("Sync server URL must not be empty");
+    }
+
+    let parsed = Url::parse(trimmed)
+        .with_context(|| format!("Invalid sync server URL '{trimmed}'"))?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        bail!("Sync server URL must use http or https scheme (got '{scheme}')");
+    }
+    if parsed.host_str().is_none() {
+        bail!("Sync server URL must include a host");
+    }
+    if scheme == "http" && !is_loopback_url(&parsed) && !allow_insecure_http() {
+        bail!(
+            "Refusing non-loopback plain HTTP sync server URL '{trimmed}'. Use https:// (or set LOCALATS_ALLOW_INSECURE_HTTP=1 to override)."
+        );
+    }
+
+    Ok(trimmed.to_string())
+}
+
 impl SyncClient {
     /// Create a new `SyncClient` targeting `base_url` with an optional bearer token.
     pub fn new(base_url: &str, auth_token: Option<String>) -> Result<Self> {
-        let trimmed = base_url.trim().trim_end_matches('/').to_string();
-        if trimmed.is_empty() {
-            bail!("Sync server URL must not be empty");
-        }
+        let normalized_base_url = validate_base_url(base_url)?;
 
         // `reqwest` uses `rustls-no-provider` to reuse the existing `ring` crypto
         // provider in the lockfile without compiling `aws-lc-rs`. Ensure a default
@@ -69,6 +131,7 @@ impl SyncClient {
 
         let http = Client::builder()
             .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+            .redirect(Policy::none())
             .build()
             .context("Failed to construct sync HTTP client")?;
 
@@ -78,7 +141,7 @@ impl SyncClient {
 
         Ok(Self {
             http,
-            base_url: trimmed,
+            base_url: normalized_base_url,
             auth_token: token,
         })
     }
@@ -181,7 +244,8 @@ impl SyncClient {
         .await
         .context("Upload file read task failed")??;
 
-        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, valid_id);
+        let encoded_id = encode_path_segment(valid_id);
+        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, encoded_id);
         let resp = self
             .apply_auth(
                 self.http
@@ -214,7 +278,8 @@ impl SyncClient {
     /// write it atomically to `dest_path` via a sibling temp file + rename.
     pub async fn download_file(&self, kind: FileKind, id: &str, dest_path: &Path) -> Result<u64> {
         let valid_id = validate_file_id(id)?;
-        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, valid_id);
+        let encoded_id = encode_path_segment(valid_id);
+        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, encoded_id);
         let resp = self
             .apply_auth(self.http.get(&url).timeout(DEFAULT_FILE_TRANSFER_TIMEOUT))
             .send()
@@ -250,7 +315,8 @@ impl SyncClient {
         local_sha256: Option<&str>,
     ) -> Result<()> {
         let valid_id = validate_file_id(id)?;
-        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, valid_id);
+        let encoded_id = encode_path_segment(valid_id);
+        let url = format!("{}/api/storage/files/{}/{}", self.base_url, kind, encoded_id);
         let mut req = self.apply_auth(self.http.delete(&url).timeout(DEFAULT_REQUEST_TIMEOUT));
         if let Some(sha) = local_sha256
             .map(|s| s.trim().to_ascii_lowercase())
@@ -336,13 +402,46 @@ fn validate_file_id(id: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
+fn encode_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+async fn read_bounded_body(mut resp: Response, limit: usize) -> String {
+    let mut buf = Vec::with_capacity(limit.min(1024));
+    while buf.len() < limit {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = limit - buf.len();
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if chunk.len() > remaining {
+                    break;
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 async fn ensure_success(resp: Response, action: &str) -> Result<Response> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
     }
 
-    let body = resp.text().await.unwrap_or_default();
+    let body = read_bounded_body(resp, MAX_ERROR_BODY_BYTES).await;
     let detail = serde_json::from_str::<ServerErrorBody>(&body)
         .map(|b| b.error)
         .ok()
@@ -362,6 +461,9 @@ async fn ensure_success(resp: Response, action: &str) -> Result<Response> {
     if status == StatusCode::UNAUTHORIZED {
         bail!("{action} failed (401 Unauthorized): {detail}");
     }
+    if status == StatusCode::FORBIDDEN {
+        bail!("{action} failed (403 Forbidden): {detail}");
+    }
     bail!("{action} failed ({}): {detail}", status);
 }
 
@@ -375,7 +477,15 @@ fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
 
     let tmp_path = parent.join(format!(".download-{}.tmp", new_uuid_v7()));
     let write_res = (|| -> Result<()> {
-        let mut file = File::create(&tmp_path)
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp_path)
             .with_context(|| format!("Failed to create temp file {:?}", tmp_path))?;
         file.write_all(bytes)
             .with_context(|| format!("Failed to write temp file {:?}", tmp_path))?;
@@ -726,5 +836,59 @@ mod tests {
         )
         .expect_err("traversal id must fail");
         assert!(err.to_string().contains("Invalid file id"), "{err}");
+    }
+
+    #[test]
+    fn debug_redacts_auth_token() {
+        let client = SyncClient::new("https://sync.example.com", Some("tok-secret".to_string()))
+            .expect("client");
+        let rendered = format!("{client:?}");
+        assert!(!rendered.contains("tok-secret"), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+    }
+
+    #[test]
+    fn validates_base_url_scheme_and_loopback_http() {
+        assert!(SyncClient::new("ftp://sync.example.com", None).is_err());
+        assert!(SyncClient::new("not-a-url", None).is_err());
+        assert!(SyncClient::new("http://sync.example.com", None).is_err());
+        assert!(SyncClient::new("http://127.0.0.1:3131", None).is_ok());
+        assert!(SyncClient::new("http://localhost:3131", None).is_ok());
+        assert!(SyncClient::new("http://[::1]:3131", None).is_ok());
+        assert!(SyncClient::new("https://sync.example.com", None).is_ok());
+    }
+
+    #[test]
+    fn percent_encodes_id_path_segments() {
+        assert_eq!(encode_path_segment("abc-123_4.5~6"), "abc-123_4.5~6");
+        assert_eq!(encode_path_segment("a?b#c%d e"), "a%3Fb%23c%25d%20e");
+    }
+
+    #[test]
+    fn truncates_large_error_responses() {
+        let oversized = vec![b'x'; MAX_ERROR_BODY_BYTES * 3];
+        let (url, handle) = spawn_single_response_server(
+            "500 Internal Server Error",
+            "text/plain",
+            oversized,
+        );
+        let client = SyncClient::new(&url, None).expect("client");
+        let err = tauri::async_runtime::block_on(client.health_check())
+            .expect_err("500 must error");
+        let msg = err.to_string();
+        assert!(msg.len() <= MAX_ERROR_BODY_BYTES + 128, "len={}", msg.len());
+        let _ = handle.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_bytes_atomic_sets_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("secret.bin");
+        write_bytes_atomic(&dest, b"payload").expect("write_bytes_atomic");
+        let mode = fs::metadata(&dest).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

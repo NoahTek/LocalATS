@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -34,6 +35,44 @@ fn deterministic_source_uuid(key: &str) -> Option<&'static str> {
         "resume_ingestion" => Some("00000000-0000-7000-8000-000000000005"),
         _ => None,
     }
+}
+
+/// Create a one-time `<db_path>.v4.bak` copy before running the destructive v4 -> v5 migration.
+/// Skips silently if the path does not exist or the backup file is already present.
+pub(super) fn backup_db_before_v5(conn: &Connection, db_path: &Path) -> Result<()> {
+    if db_path.as_os_str().is_empty() || !db_path.exists() {
+        return Ok(());
+    }
+    let mut backup_os = db_path.as_os_str().to_os_string();
+    backup_os.push(".v4.bak");
+    let backup_path = PathBuf::from(backup_os);
+    if backup_path.exists() {
+        return Ok(());
+    }
+
+    // Best-effort checkpoint so any pending WAL pages are flushed into the main DB file.
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+
+    let mut tmp_os = backup_path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp_path = PathBuf::from(tmp_os);
+
+    std::fs::copy(db_path, &tmp_path).with_context(|| {
+        format!(
+            "Failed to copy database {:?} to temporary backup {:?} before v5 migration",
+            db_path, tmp_path
+        )
+    })?;
+    if let Err(err) = std::fs::rename(&tmp_path, &backup_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "Failed to finalize pre-v5 database backup from {:?} to {:?}",
+                tmp_path, backup_path
+            )
+        });
+    }
+    Ok(())
 }
 
 /// Returns true if the database has legacy integer-keyed entity tables that need v4 -> v5 migration.
@@ -328,10 +367,12 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT INTO jobs (id, client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_id: i64 = r.get(0)?;
                 let old_client_id: i64 = r.get(1)?;
                 let Some(new_client_id) = client_map.get(&old_client_id) else {
+                    dropped += 1;
                     continue;
                 };
                 let new_id = new_uuid_v7();
@@ -352,6 +393,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     r.get::<_, String>(13)?,
                 ])?;
                 job_map.insert(old_id, new_id);
+            }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from jobs due to missing parent client_id"
+                );
             }
         }
 
@@ -417,9 +463,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     raw_source.trim().to_string()
                 };
                 let old_source_id: Option<i64> = r.get(17)?;
-                let new_source_id: Option<String> = old_source_id
+                let new_source_id: Option<String> = match old_source_id
                     .and_then(|sid| source_map.get(&sid).cloned())
-                    .or_else(|| {
+                {
+                    Some(mapped) => Some(mapped),
+                    None => {
                         if let Some(det) = deterministic_source_uuid(&source_key) {
                             Some(det.to_string())
                         } else {
@@ -430,20 +478,34 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                                     |row| row.get(0),
                                 )
                                 .optional()
-                                .ok()
-                                .flatten();
-                            if existing.is_some() {
-                                existing
+                                .with_context(|| {
+                                    format!("Failed to look up candidate_source key '{source_key}'")
+                                })?;
+                            if let Some(id) = existing {
+                                Some(id)
                             } else {
                                 let sid = new_uuid_v7();
-                                let _ = tx.execute(
+                                tx.execute(
                                     "INSERT OR IGNORE INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
                                     params![&sid, &source_key, &source_key],
-                                );
-                                Some(sid)
+                                )
+                                .with_context(|| {
+                                    format!("Failed to insert missing candidate_source key '{source_key}'")
+                                })?;
+                                let stored_id: String = tx
+                                    .query_row(
+                                        "SELECT id FROM candidate_sources WHERE key = ?1",
+                                        params![&source_key],
+                                        |row| row.get(0),
+                                    )
+                                    .with_context(|| {
+                                        format!("Failed to re-select candidate_source id for key '{source_key}'")
+                                    })?;
+                                Some(stored_id)
                             }
                         }
-                    });
+                    }
+                };
 
                 insert_stmt.execute(params![
                     &new_id,
@@ -493,9 +555,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT INTO client_notes (id, client_id, content, pinned, created_at, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_client_id: i64 = r.get(0)?;
                 let Some(new_client_id) = client_map.get(&old_client_id) else {
+                    dropped += 1;
                     continue;
                 };
                 insert_stmt.execute(params![
@@ -506,6 +570,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                 ])?;
+            }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from client_notes due to missing parent client_id"
+                );
             }
         }
 
@@ -528,10 +597,12 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_id: i64 = r.get(0)?;
                 let old_job_id: i64 = r.get(1)?;
                 let Some(new_job_id) = job_map.get(&old_job_id) else {
+                    dropped += 1;
                     continue;
                 };
                 let new_id = new_uuid_v7();
@@ -545,6 +616,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     r.get::<_, String>(6)?,
                 ])?;
                 stage_map.insert(old_id, new_id);
+            }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from pipeline_stages due to missing parent job_id"
+                );
             }
         }
 
@@ -567,9 +643,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT INTO job_notes (id, job_id, content, pinned, created_at, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_job_id: i64 = r.get(0)?;
                 let Some(new_job_id) = job_map.get(&old_job_id) else {
+                    dropped += 1;
                     continue;
                 };
                 insert_stmt.execute(params![
@@ -580,6 +658,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                 ])?;
+            }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from job_notes due to missing parent job_id"
+                );
             }
         }
 
@@ -603,9 +686,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, mime_type, sha256, has_local, has_remote, pending_upload, remote_verified_at, uploaded_at, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 1, 0, 0, NULL, ?7, ?8, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_job_id: i64 = r.get(0)?;
                 let Some(new_job_id) = job_map.get(&old_job_id) else {
+                    dropped += 1;
                     continue;
                 };
                 insert_stmt.execute(params![
@@ -618,6 +703,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                 ])?;
+            }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from job_attachments due to missing parent job_id"
+                );
             }
         }
 
@@ -643,9 +733,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, sha256, has_local, has_remote, pending_upload, remote_verified_at, uploaded_at, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 1, 0, 0, NULL, ?8, ?9, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_cand_id: i64 = r.get(0)?;
                 let Some(new_cand_id) = candidate_map.get(&old_cand_id) else {
+                    dropped += 1;
                     continue;
                 };
                 insert_stmt.execute(params![
@@ -660,6 +752,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     r.get::<_, String>(7)?,
                 ])?;
             }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from candidate_resumes due to missing parent candidate_profile_id"
+                );
+            }
         }
 
         // ── Tier 2: candidate_tags ────────────────────────────────────────
@@ -672,6 +769,7 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT OR IGNORE INTO candidate_tags (candidate_profile_id, tag_id, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, CURRENT_TIMESTAMP, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_cand_id: i64 = r.get(0)?;
                 let old_tag_id: i64 = r.get(1)?;
@@ -679,7 +777,14 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     (candidate_map.get(&old_cand_id), tag_map.get(&old_tag_id))
                 {
                     insert_stmt.execute(params![new_cand_id, new_tag_id])?;
+                } else {
+                    dropped += 1;
                 }
+            }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from candidate_tags due to missing parent candidate_profile_id or tag_id"
+                );
             }
         }
 
@@ -707,6 +812,7 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     "INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status, applied_at, updated_at, deleted_at, sync_seq)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 0)",
                 )?;
+                let mut dropped = 0usize;
                 while let Some(r) = rows.next()? {
                     let old_id: i64 = r.get(0)?;
                     let old_job_id: i64 = r.get(1)?;
@@ -714,6 +820,7 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     let (Some(new_job_id), Some(new_cand_id)) =
                         (job_map.get(&old_job_id), candidate_map.get(&old_cand_id))
                     else {
+                        dropped += 1;
                         continue;
                     };
                     let old_stage_id: Option<i64> = r.get(3)?;
@@ -732,6 +839,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                         r.get::<_, String>(8)?,
                     ])?;
                     app_map.insert(old_id, new_id);
+                }
+                if dropped > 0 {
+                    eprintln!(
+                        "[migrate_v5] Warning: dropped {dropped} row(s) from job_applications due to missing parent job_id or candidate_profile_id"
+                    );
                 }
             }
         }
@@ -757,9 +869,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT INTO candidate_notes (id, candidate_profile_id, job_application_id, content, pinned, created_at, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_cand_id: i64 = r.get(0)?;
                 let Some(new_cand_id) = candidate_map.get(&old_cand_id) else {
+                    dropped += 1;
                     continue;
                 };
                 let old_app_id: Option<i64> = r.get(1)?;
@@ -774,6 +888,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                 ])?;
+            }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from candidate_notes due to missing parent candidate_profile_id"
+                );
             }
         }
 
@@ -876,9 +995,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 "INSERT INTO event_notes (id, calendar_event_id, content, pinned, created_at, updated_at, deleted_at, sync_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0)",
             )?;
+            let mut dropped = 0usize;
             while let Some(r) = rows.next()? {
                 let old_event_id: i64 = r.get(0)?;
                 let Some(new_event_id) = event_map.get(&old_event_id) else {
+                    dropped += 1;
                     continue;
                 };
                 insert_stmt.execute(params![
@@ -889,6 +1010,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                 ])?;
+            }
+            if dropped > 0 {
+                eprintln!(
+                    "[migrate_v5] Warning: dropped {dropped} row(s) from event_notes due to missing parent calendar_event_id"
+                );
             }
         }
 
@@ -910,6 +1036,19 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
             Database::sync_candidate_fts_conn(&tx, new_cid)?;
         }
 
+        // Verify referential integrity inside the transaction before committing so any
+        // violation rolls back instead of committing user_version = 5 on a corrupt DB.
+        let fk_violations: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM pragma_foreign_key_check",
+            [],
+            |r| r.get(0),
+        )?;
+        if fk_violations > 0 {
+            anyhow::bail!(
+                "Foreign key check failed with {fk_violations} violation(s) during v5 migration"
+            );
+        }
+
         tx.execute_batch(&format!(
             "PRAGMA user_version = {};",
             super::CURRENT_SCHEMA_VERSION
@@ -922,16 +1061,6 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
 
     let _ = conn.execute("PRAGMA foreign_keys = ON", []);
     migration_result?;
-
-    // Verify referential integrity after re-enabling foreign keys.
-    let fk_violations: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_foreign_key_check",
-        [],
-        |r| r.get(0),
-    )?;
-    if fk_violations > 0 {
-        anyhow::bail!("Foreign key check failed with {fk_violations} violation(s) after v5 migration");
-    }
 
     Ok(())
 }

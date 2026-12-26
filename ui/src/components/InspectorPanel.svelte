@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import {
     BriefcaseBusiness,
     Building2,
@@ -23,9 +24,11 @@
 
   let inspectorWidth = $state(DEFAULT_WIDTH);
   let isResizing = $state(false);
+  let cleanupResize: (() => void) | null = null;
 
   function startResize(e: PointerEvent) {
     e.preventDefault();
+    cleanupResize?.();
     isResizing = true;
     const startX = e.clientX;
     const startWidth = inspectorWidth;
@@ -35,15 +38,23 @@
       inspectorWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + delta));
     };
 
-    const onUp = () => {
+    const stopResize = () => {
       isResizing = false;
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", stopResize);
+      window.removeEventListener("pointercancel", stopResize);
+      cleanupResize = null;
     };
 
+    cleanupResize = stopResize;
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", stopResize);
+    window.addEventListener("pointercancel", stopResize);
   }
+
+  onDestroy(() => {
+    cleanupResize?.();
+  });
 
   const visibleCategories = $derived.by(() => {
     const items: { id: InspectorEntity; label: string; count: number }[] = [];

@@ -4,6 +4,7 @@
     Building2,
     Calendar,
     CornerDownLeft,
+    HardDrive,
     Kanban,
     LayoutDashboard,
     Search,
@@ -30,6 +31,7 @@
     { tab: "calendar", label: "Calendar", sub: "Go to schedule" },
     { tab: "talent_pool", label: "Talent Pool", sub: "Go to global bench" },
     { tab: "clients", label: "Clients & Jobs", sub: "Go to client accounts" },
+    { tab: "storage", label: "Storage", sub: "Go to file storage" },
     { tab: "settings", label: "Settings", sub: "Go to preferences" },
   ];
 
@@ -62,6 +64,7 @@
 
   function resetState() {
     if (searchTimer) clearTimeout(searchTimer);
+    requestSeq++;
     quickQuery = "";
     candidateResults = [];
     loadingCandidates = false;
@@ -205,7 +208,10 @@
     if (e.key === "Escape") {
       e.preventDefault();
       close();
-    } else if (e.key === "ArrowDown") {
+      return;
+    }
+    if (e.target !== inputEl && e.target !== e.currentTarget) return;
+    if (e.key === "ArrowDown") {
       e.preventDefault();
       if (flatItems.length > 0) {
         activeIndex = (activeIndex + 1) % flatItems.length;
@@ -255,6 +261,8 @@
       role="dialog"
       aria-modal="true"
       aria-label="Quick jump search"
+      tabindex="-1"
+      onkeydown={handleKeydown}
       class="flex w-full max-w-xl flex-col overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl"
     >
       <!-- Search Input -->
@@ -267,7 +275,6 @@
           placeholder="Search candidates, jobs, clients, or jump to a view..."
           aria-label="Quick jump search"
           oninput={(e) => handleInput((e.currentTarget as HTMLInputElement).value)}
-          onkeydown={handleKeydown}
           class="min-w-0 flex-1 bg-transparent text-sm text-text placeholder:text-overlay-0 focus:outline-none"
         />
         {#if quickQuery.trim().length > 0}
@@ -425,6 +432,8 @@
                   <Users class="size-4 shrink-0 text-subtext-0" />
                 {:else if n.tab === "clients"}
                   <Building2 class="size-4 shrink-0 text-subtext-0" />
+                {:else if n.tab === "storage"}
+                  <HardDrive class="size-4 shrink-0 text-subtext-0" />
                 {:else}
                   <Settings class="size-4 shrink-0 text-subtext-0" />
                 {/if}

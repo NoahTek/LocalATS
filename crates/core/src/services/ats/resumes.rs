@@ -21,10 +21,10 @@ pub struct IngestBatchResult {
     pub errors: Vec<String>,
 }
 
-/// Delete a single candidate resume and clean up its managed file on disk.
+/// Soft-delete a single candidate resume.
+/// Its on-disk blob is retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
 pub fn delete_candidate_resume(db: &Database, resume_id: &str) -> Result<(), AtsError> {
-    let path = db.delete_candidate_resume(resume_id).map_err(map_db_err)?;
-    resume::delete_stored_resume_files(&[path]);
+    let _path = db.delete_candidate_resume(resume_id).map_err(map_db_err)?;
     Ok(())
 }
 

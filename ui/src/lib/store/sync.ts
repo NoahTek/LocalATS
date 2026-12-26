@@ -45,6 +45,7 @@ export async function initSyncStore(ctx: SyncStoreContext): Promise<void> {
   const existing = initPromiseByContext.get(ctx);
   if (existing) return existing;
 
+  let initialized = false;
   const task = (async () => {
     if (isTauri && !unlistenByContext.has(ctx)) {
       try {
@@ -58,17 +59,21 @@ export async function initSyncStore(ctx: SyncStoreContext): Promise<void> {
       }
     }
 
-    await Promise.all([
+    let statusOk = false;
+    const [config] = await Promise.all([
       loadSyncConfig(ctx),
       api
         .getSyncStatus()
         .then((status) => {
           ctx.syncStatus = status;
+          statusOk = true;
         })
         .catch(() => {
           // Non-fatal during initial bootstrap (e.g. before server auth prompt).
         }),
     ]);
+
+    initialized = config !== null && statusOk;
   })();
 
   initPromiseByContext.set(ctx, task);
@@ -77,6 +82,9 @@ export async function initSyncStore(ctx: SyncStoreContext): Promise<void> {
   } catch (e) {
     initPromiseByContext.delete(ctx);
     throw e;
+  }
+  if (!initialized) {
+    initPromiseByContext.delete(ctx);
   }
 }
 
@@ -253,10 +261,11 @@ function summarizeAuditReport(label: string, report: StorageAuditReport): string
     : `${label}: ${issues.join(", ")}`;
 }
 
-export async function runStorageAudit(
+async function executeStorageAudit(
   ctx: SyncStoreContext,
-  target: "local" | "server" | "both" = "both"
-): Promise<void> {
+  target: "local" | "server" | "both" = "both",
+  options: { silent?: boolean } = {}
+): Promise<{ hasError: boolean; hasIssues: boolean; summary: string }> {
   const effectiveTarget: "local" | "server" | "both" = isTauri ? target : "server";
   const checkLocal = effectiveTarget === "local" || effectiveTarget === "both";
   const checkServer = effectiveTarget === "server" || effectiveTarget === "both";
@@ -295,10 +304,20 @@ export async function runStorageAudit(
     }
 
     const summary = `Storage audit — ${parts.join("; ")}.`;
-    ctx.showNotice(hasError || hasIssues ? "error" : "success", summary);
+    if (!options.silent) {
+      ctx.showNotice(hasError || hasIssues ? "error" : "success", summary);
+    }
+    return { hasError, hasIssues, summary };
   } finally {
     ctx.auditingStorage = false;
   }
+}
+
+export async function runStorageAudit(
+  ctx: SyncStoreContext,
+  target: "local" | "server" | "both" = "both"
+): Promise<void> {
+  await executeStorageAudit(ctx, target);
 }
 
 export async function runStorageRepair(
@@ -338,9 +357,9 @@ export async function runStorageRepair(
     ctx.lastRepairReport = report;
 
     const lastFilter = lastFilterByContext.get(ctx);
-    await Promise.all([
+    const [, auditResult] = await Promise.all([
       loadStorage(ctx, lastFilter?.kind, lastFilter?.location),
-      runStorageAudit(ctx, effectiveScope),
+      executeStorageAudit(ctx, effectiveScope, { silent: true }),
     ]);
 
     const parts: string[] = [
@@ -349,8 +368,11 @@ export async function runStorageRepair(
       `${report.unrepairable.length} unrepairable`,
       `${report.failed.length} failed`,
     ];
-    const hasError = report.failed.length > 0;
-    ctx.showNotice(hasError ? "error" : "success", `Storage repair — ${parts.join(", ")}.`);
+    const hasError = report.failed.length > 0 || auditResult.hasError;
+    const message = auditResult.hasError
+      ? `Storage repair — ${parts.join(", ")}. ${auditResult.summary}`
+      : `Storage repair — ${parts.join(", ")}.`;
+    ctx.showNotice(hasError ? "error" : "success", message);
 
     return report;
   } catch (e) {

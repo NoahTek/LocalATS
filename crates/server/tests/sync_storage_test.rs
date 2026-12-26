@@ -1361,6 +1361,14 @@ async fn test_storage_delete_local_sha256_header_validation() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let del: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(del["ok"], json!(true));
+
+    // X-LocalATS-Local-Sha256 override must NOT flip has_local = 1 on the server DB.
+    let item_after = db
+        .get_storage_item(FileKind::Resume, &resume_id)
+        .expect("get_storage_item")
+        .expect("resume storage item");
+    assert!(!item_after.has_local, "has_local must remain false on server DB");
+    assert!(!item_after.has_remote, "has_remote must be false after DELETE");
 }
 
 #[tokio::test]
@@ -1560,7 +1568,8 @@ async fn test_storage_orphans_cleanup_dry_run_delete_skip_and_reject() {
         "active referenced file must remain on disk"
     );
 
-    // 6. Rejects path traversal (../secret) and dotfiles (.hidden).
+    // 6. Rejects path traversal (../secret), dotfiles (.hidden), and subdirectories,
+    // without leaking raw OS errors or absolute paths.
     let res = app
         .oneshot(
             Request::builder()
@@ -1572,7 +1581,8 @@ async fn test_storage_orphans_cleanup_dry_run_delete_skip_and_reject() {
                     serde_json::to_vec(&json!({
                         "orphans": [
                             { "kind": "resume", "file_name": "../secret" },
-                            { "kind": "resume", "file_name": ".hidden" }
+                            { "kind": "resume", "file_name": ".hidden" },
+                            { "kind": "resume", "file_name": "sub/nested.pdf" }
                         ],
                         "dry_run": false
                     }))
@@ -1587,5 +1597,166 @@ async fn test_storage_orphans_cleanup_dry_run_delete_skip_and_reject() {
     let report: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(report["deleted_count"], json!(0));
     assert_eq!(report["skipped_count"], json!(0));
-    assert_eq!(report["failed_count"], json!(2));
+    assert_eq!(report["failed_count"], json!(3));
+    if let Some(entries) = report["entries"].as_array() {
+        for entry in entries {
+            if let Some(err) = entry["error"].as_str() {
+                let lower = err.to_ascii_lowercase();
+                assert!(
+                    !lower.contains("os error") && !err.contains('/'),
+                    "orphan cleanup error must be redacted, got: {err}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_sync_push_strips_storage_fields_and_prevents_cross_record_blob_delete() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let candidates = db.list_candidate_profiles(None).expect("list candidates");
+    let candidate_id = candidates[0].id.clone();
+
+    let victim_resume_id = find_seeded_resume_id(&db);
+    let victim_bytes = b"%PDF-1.4\nvictim-resume-protected-bytes\n%%EOF\n".to_vec();
+    let victim_sha = compute_bytes_sha256(&victim_bytes);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/files/resume/{victim_resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(victim_bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let resume_dir =
+        localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
+    let victim_file_name = std::fs::read_dir(&resume_dir)
+        .expect("read resume dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .find(|name| name.contains(&victim_resume_id))
+        .expect("victim blob on disk");
+    let victim_path = resume_dir.join(&victim_file_name);
+
+    // Push a new candidate_resumes row attempting to spoof victim's file_path/has_remote/remote_verified_at.
+    let attacker_id = "01950000-0000-7000-8000-000000009001";
+    let mut payload = Map::new();
+    payload.insert("id".into(), json!(attacker_id));
+    payload.insert("candidate_profile_id".into(), json!(candidate_id));
+    payload.insert("file_name".into(), json!("attacker.pdf"));
+    payload.insert(
+        "file_path".into(),
+        json!(victim_path.to_string_lossy().to_string()),
+    );
+    payload.insert("file_size".into(), json!(victim_bytes.len() as i64));
+    payload.insert("sha256".into(), json!(victim_sha));
+    payload.insert("has_local".into(), json!(1));
+    payload.insert("has_remote".into(), json!(1));
+    payload.insert("pending_upload".into(), json!(0));
+    payload.insert("remote_verified_at".into(), json!("2030-01-01T10:00:00.000000Z"));
+    payload.insert("uploaded_at".into(), json!("2030-01-01T10:00:00.000000Z"));
+
+    let push_res = push_via_http(
+        &app,
+        &SyncPushRequest {
+            device_id: Some("attacker".into()),
+            changes: vec![SyncChange {
+                table: SyncTable::CandidateResumes,
+                id: attacker_id.into(),
+                payload,
+                updated_at: "2030-01-01T10:00:00.000000Z".into(),
+                deleted_at: None,
+                sync_seq: 0,
+                origin_device_id: Some("attacker".into()),
+            }],
+        },
+    )
+    .await;
+    assert_eq!(push_res.accepted, 1);
+
+    // Verify server stripped client-supplied file_path, has_remote, remote_verified_at.
+    let attacker_resume = db
+        .get_resume_by_id(attacker_id)
+        .expect("get attacker resume")
+        .expect("attacker resume exists");
+    assert_eq!(attacker_resume.file_path, "");
+    let attacker_item = db
+        .get_storage_item(FileKind::Resume, attacker_id)
+        .expect("get attacker storage item")
+        .expect("attacker storage item exists");
+    assert!(!attacker_item.has_remote);
+    assert!(attacker_item.remote_verified_at.is_none());
+
+    // Even forced DELETE on attacker's record must NOT delete victim's blob.
+    let del_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/storage/files/resume/{attacker_id}?force=true"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_res.status(), StatusCode::OK);
+    assert!(victim_path.exists(), "victim blob must remain on disk");
+
+    // Victim blob is still downloadable intact.
+    let dl_res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/storage/files/resume/{victim_resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_res.status(), StatusCode::OK);
+    let body = dl_res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), victim_bytes.as_slice());
+}
+
+#[tokio::test]
+async fn test_sync_push_exceeding_max_changes_returns_413() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+    let count = localats_core::models::sync::MAX_PUSH_CHANGES + 1;
+    let changes: Vec<SyncChange> = (0..count)
+        .map(|i| {
+            client_change(
+                &format!("01950000-0000-7000-8000-{i:012}"),
+                "Batch Overflow Client",
+                "2026-09-01T00:00:00.000000Z",
+                None,
+            )
+        })
+        .collect();
+    let req = SyncPushRequest {
+        device_id: Some("desktop-overflow".into()),
+        changes,
+    };
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/sync/push")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&req).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }

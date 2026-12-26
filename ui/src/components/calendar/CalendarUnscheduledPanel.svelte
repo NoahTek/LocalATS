@@ -81,7 +81,14 @@
               e.dataTransfer?.setData("text/plain", String(ev.id));
             }}
             ondragend={() => onDragEnd()}
+            onclick={() => ats.openEventTab(ev, { focus: true })}
             ondblclick={() => ats.openEventTab(ev, { focus: true })}
+            onkeydown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                ats.openEventTab(ev, { focus: true });
+              }
+            }}
             oncontextmenu={(e) => onContextMenu(e, ev)}
             class={`group inline-flex max-w-xs cursor-grab items-start gap-1.5 rounded-md border border-dashed px-2 py-1.5 text-left text-[0.6875rem] transition active:cursor-grabbing @5xl:flex @5xl:w-full @5xl:max-w-none @5xl:px-2.5 @5xl:py-2 ${
               typeBadgeClass[ev.event_type]

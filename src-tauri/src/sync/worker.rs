@@ -1,12 +1,13 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use localats_core::db::{now_sync_timestamp, Database};
-use localats_core::models::sync::SyncPushRequest;
+use localats_core::models::sync::{SyncChange, SyncConflict, SyncPushRequest};
 use localats_core::services::files;
 use localats_core::services::job_attachments::{
     get_job_description_storage_dir, sanitize_job_filename,
@@ -17,18 +18,27 @@ use tauri::Manager;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use super::client::{emit_sync_status, SyncClient};
-use super::config::{load_sync_config, save_sync_config, DefaultStorageMode, SyncConfig};
+use super::config::{
+    load_sync_config, save_sync_config, DefaultStorageMode, SyncConfig, MAX_SYNC_INTERVAL_SECS,
+};
 use super::{SyncConnectionState, SyncRuntimeStatus};
 
 pub(crate) const PUSH_BATCH_SIZE: usize = 100;
+const MAX_PUSH_BATCH_BYTES: usize = 24 * 1024 * 1024;
 const PULL_PAGE_LIMIT: usize = 200;
+const MAX_PULL_PAGES: usize = 1000;
 const MIN_SYNC_INTERVAL_SECS: u64 = 5;
+const AUTH_BACKOFF_MIN_SECS: u64 = 300;
+const MAX_BACKOFF_SECS: u64 = 3600;
 
 /// Shared runtime state for the desktop background sync worker.
 #[derive(Clone, Default)]
 pub struct SyncManager {
     status: Arc<StdMutex<SyncRuntimeStatus>>,
     trigger: Arc<Notify>,
+    shutdown: Arc<Notify>,
+    shutting_down: Arc<AtomicBool>,
+    last_server_url: Arc<StdMutex<Option<String>>>,
     cycle_lock: Arc<AsyncMutex<()>>,
 }
 
@@ -65,6 +75,39 @@ impl SyncManager {
     /// Wait until `trigger()` is called.
     pub async fn notified(&self) {
         self.trigger.notified().await;
+    }
+
+    /// Request graceful shutdown of the background sync worker loop.
+    pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        self.shutdown.notify_waiters();
+    }
+
+    /// Returns `true` after `shutdown()` has been called.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// Wait until `shutdown()` is called.
+    pub async fn shutdown_notified(&self) {
+        if self.is_shutting_down() {
+            return;
+        }
+        self.shutdown.notified().await;
+    }
+
+    /// Track the last normalized server URL and return `true` if it changed.
+    fn record_server_url_changed(&self, normalized_url: &str) -> bool {
+        let mut guard = self
+            .last_server_url
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let changed = match guard.as_deref() {
+            Some(prev) => prev != normalized_url,
+            None => false,
+        };
+        *guard = Some(normalized_url.to_string());
+        changed
     }
 
     /// Async mutex preventing overlapping sync cycles.
@@ -129,13 +172,21 @@ pub(crate) fn remove_local_file_if_exists(path: &Path) -> Result<()> {
     }
 }
 
-fn read_pending_counts(db: &Database) -> (usize, usize) {
-    let pending_changes = db.count_pending_local_changes().unwrap_or(0);
+fn read_sync_counts(db: &Database) -> (usize, usize, usize) {
+    let status = db.get_sync_status().ok();
+    let pending_changes = status
+        .as_ref()
+        .map(|s| s.pending_local_changes)
+        .unwrap_or_else(|| db.count_pending_local_changes().unwrap_or(0));
+    let quarantined_conflicts = status
+        .as_ref()
+        .map(|s| s.quarantined_conflicts)
+        .unwrap_or(0);
     let pending_uploads = db
         .list_storage_items(None, Some(StorageLocation::Pending))
         .map(|items| items.len())
         .unwrap_or(0);
-    (pending_changes, pending_uploads)
+    (pending_changes, pending_uploads, quarantined_conflicts)
 }
 
 fn make_status(
@@ -145,9 +196,9 @@ fn make_status(
     server_seq: i64,
     last_synced_at: Option<String>,
     last_error: Option<String>,
-    last_conflict_count: usize,
+    cycle_conflict_count: usize,
 ) -> SyncRuntimeStatus {
-    let (pending_changes, pending_uploads) = read_pending_counts(db);
+    let (pending_changes, pending_uploads, quarantined_conflicts) = read_sync_counts(db);
     let _ = config;
     SyncRuntimeStatus {
         state,
@@ -156,8 +207,27 @@ fn make_status(
         pending_changes,
         pending_uploads,
         server_seq,
-        last_conflict_count,
+        last_conflict_count: cycle_conflict_count.max(quarantined_conflicts),
     }
+}
+
+fn normalize_server_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
+fn is_terminal_conflict_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "unique_constraint_conflict" | "foreign_key_constraint_conflict"
+    )
+}
+
+fn is_auth_error(err_msg: &str) -> bool {
+    let lower = err_msg.to_ascii_lowercase();
+    lower.contains("401 unauthorized")
+        || lower.contains("403 forbidden")
+        || lower.contains("(401")
+        || lower.contains("(403")
 }
 
 fn is_likely_offline_error(err_msg: &str) -> bool {
@@ -168,6 +238,101 @@ fn is_likely_offline_error(err_msg: &str) -> bool {
         || lower.contains("network is unreachable")
         || lower.contains("timed out")
         || lower.contains("error sending request")
+}
+
+fn compute_retry_delay_secs(
+    base_interval_secs: u64,
+    consecutive_failures: u32,
+    is_auth_failure: bool,
+) -> u64 {
+    let base = base_interval_secs.clamp(MIN_SYNC_INTERVAL_SECS, MAX_SYNC_INTERVAL_SECS);
+    if consecutive_failures == 0 {
+        return base;
+    }
+
+    let floor = if is_auth_failure {
+        base.max(AUTH_BACKOFF_MIN_SECS)
+    } else {
+        base
+    };
+    let shift = consecutive_failures.saturating_sub(1).min(6);
+    let raw = floor.saturating_mul(1u64 << shift).min(MAX_BACKOFF_SECS);
+
+    // Add small pseudo-random jitter (up to +15%) without introducing a new RNG dependency.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let jitter_max = (raw / 7).max(1);
+    let jitter = nanos % (jitter_max + 1);
+    raw.saturating_add(jitter).min(MAX_BACKOFF_SECS)
+}
+
+fn split_push_batches<'a>(changes: &'a [SyncChange]) -> Vec<&'a [SyncChange]> {
+    let mut batches = Vec::new();
+    let mut start = 0usize;
+    let mut current_bytes = 0usize;
+
+    for (idx, change) in changes.iter().enumerate() {
+        let approx_bytes = serde_json::to_vec(change).map(|v| v.len()).unwrap_or(0);
+        let count_in_batch = idx - start;
+        if count_in_batch > 0
+            && (count_in_batch >= PUSH_BATCH_SIZE
+                || current_bytes.saturating_add(approx_bytes) > MAX_PUSH_BATCH_BYTES)
+        {
+            batches.push(&changes[start..idx]);
+            start = idx;
+            current_bytes = 0;
+        }
+        current_bytes = current_bytes.saturating_add(approx_bytes);
+    }
+
+    if start < changes.len() {
+        batches.push(&changes[start..]);
+    }
+    batches
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LocalFileFingerprint {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn capture_regular_file_fingerprint(path: &Path) -> Result<LocalFileFingerprint> {
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("Failed to stat local file {:?}", path))?;
+    if !meta.file_type().is_file() {
+        bail!("Refusing to operate on non-regular file (symlink/directory) at {:?}", path);
+    }
+    Ok(LocalFileFingerprint {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+fn remove_local_file_verified(path: &Path, expected: LocalFileFingerprint) -> Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to stat local file {:?}", path));
+        }
+    };
+    if !meta.file_type().is_file() {
+        bail!(
+            "Refusing to delete non-regular file (symlink/directory) at {:?}",
+            path
+        );
+    }
+    let current_modified = meta.modified().ok();
+    if meta.len() != expected.len || current_modified != expected.modified {
+        bail!(
+            "Refusing to delete local file {:?}: file changed on disk since upload verification",
+            path
+        );
+    }
+    remove_local_file_if_exists(path)
 }
 
 /// Run a single full desktop-to-server sync cycle (push, paginated pull, upload queue drain).
@@ -182,18 +347,32 @@ pub async fn run_sync_cycle(
     let manager = app.state::<SyncManager>();
     let _guard = manager.cycle_lock().lock().await;
 
-    let initial_seq = db
-        .get_last_pull_seq()
-        .unwrap_or(config.last_sync_seq)
-        .max(config.last_sync_seq);
+    // Reload config after acquiring cycle_lock so queued cycles never run with stale settings.
+    let mut active_config = load_sync_config().unwrap_or_else(|_| config.clone());
+    let normalized_url = normalize_server_url(&active_config.server_url);
 
-    if !config.enabled || config.server_url.trim().is_empty() {
+    let url_changed =
+        !normalized_url.is_empty() && manager.record_server_url_changed(&normalized_url);
+    let mut initial_seq = if url_changed {
+        eprintln!(
+            "[localats-sync] Server URL changed; resetting last_sync_seq cursor to 0"
+        );
+        active_config.last_sync_seq = 0;
+        let _ = save_sync_config(&active_config);
+        0
+    } else {
+        db.get_last_pull_seq()
+            .unwrap_or(active_config.last_sync_seq)
+            .max(active_config.last_sync_seq)
+    };
+
+    if !active_config.enabled || normalized_url.is_empty() {
         let status = make_status(
             SyncConnectionState::Offline,
-            config,
+            &active_config,
             db,
             initial_seq,
-            config.last_synced_at.clone(),
+            active_config.last_synced_at.clone(),
             None,
             0,
         );
@@ -203,24 +382,24 @@ pub async fn run_sync_cycle(
 
     let syncing = make_status(
         SyncConnectionState::ConnectedSyncing,
-        config,
+        &active_config,
         db,
         initial_seq,
-        config.last_synced_at.clone(),
+        active_config.last_synced_at.clone(),
         None,
         0,
     );
     manager.set_status(app, syncing);
 
-    let client = match SyncClient::from_config(config) {
+    let client = match SyncClient::from_config(&active_config) {
         Ok(c) => c,
         Err(err) => {
             let status = make_status(
                 SyncConnectionState::Error,
-                config,
+                &active_config,
                 db,
                 initial_seq,
-                config.last_synced_at.clone(),
+                active_config.last_synced_at.clone(),
                 Some(err.to_string()),
                 0,
             );
@@ -229,7 +408,7 @@ pub async fn run_sync_cycle(
         }
     };
 
-    match execute_sync_phases(db, config, &client, initial_seq).await {
+    match execute_sync_phases(db, &active_config, &client, initial_seq).await {
         Ok((new_seq, synced_at, conflict_count, upload_errors)) => {
             if conflict_count > 0 {
                 eprintln!("[localats-sync] Sync cycle resolved {conflict_count} conflict(s)");
@@ -246,7 +425,7 @@ pub async fn run_sync_cycle(
             };
             let status = make_status(
                 state,
-                config,
+                &active_config,
                 db,
                 new_seq,
                 Some(synced_at),
@@ -263,12 +442,15 @@ pub async fn run_sync_cycle(
             } else {
                 SyncConnectionState::Error
             };
+            if url_changed {
+                initial_seq = 0;
+            }
             let status = make_status(
                 state,
-                config,
+                &active_config,
                 db,
                 initial_seq,
-                config.last_synced_at.clone(),
+                active_config.last_synced_at.clone(),
                 Some(msg),
                 0,
             );
@@ -293,18 +475,49 @@ async fn push_dirty_changes_batched(
 
     let mut conflicts = 0usize;
     if !dirty_changes.is_empty() {
-        for chunk in dirty_changes.chunks(PUSH_BATCH_SIZE) {
+        for batch in split_push_batches(&dirty_changes) {
             let push_req = SyncPushRequest {
                 device_id: Some(config.device_id.clone()),
-                changes: chunk.to_vec(),
+                changes: batch.to_vec(),
             };
             let push_res = client.push_changes(&push_req).await?;
             observed_server_seq = observed_server_seq.max(push_res.server_seq);
             conflicts += push_res.conflicts.len();
+
+            let terminal_conflicts: Vec<SyncConflict> = push_res
+                .conflicts
+                .into_iter()
+                .filter(|c| is_terminal_conflict_reason(&c.reason))
+                .collect();
+            if !terminal_conflicts.is_empty() {
+                let db_for_quarantine = db.clone();
+                let quarantined = tauri::async_runtime::spawn_blocking(move || {
+                    db_for_quarantine.quarantine_sync_conflicts(&terminal_conflicts)
+                })
+                .await
+                .context("Failed to join quarantine_sync_conflicts task")??;
+                if quarantined > 0 {
+                    eprintln!(
+                        "[localats-sync] Quarantined {quarantined} terminal sync conflict(s)"
+                    );
+                }
+            }
         }
     }
 
     Ok((observed_server_seq, conflicts))
+}
+
+fn persist_cursor_if_same_server(expected_config: &SyncConfig, cursor: i64, synced_at: &str) {
+    let mut updated_cfg = load_sync_config().unwrap_or_else(|_| expected_config.clone());
+    if normalize_server_url(&updated_cfg.server_url)
+        != normalize_server_url(&expected_config.server_url)
+    {
+        return;
+    }
+    updated_cfg.last_sync_seq = cursor;
+    updated_cfg.last_synced_at = Some(synced_at.to_string());
+    let _ = save_sync_config(&updated_cfg);
 }
 
 async fn execute_sync_phases(
@@ -313,20 +526,21 @@ async fn execute_sync_phases(
     client: &SyncClient,
     initial_seq: i64,
 ) -> Result<(i64, String, usize, Vec<String>)> {
-    // 1. Collect and push dirty local rows in bounded batches.
+    // 1. Collect and push dirty local rows in bounded, byte-size-aware batches.
     let (mut observed_server_seq, mut conflict_count) =
         push_dirty_changes_batched(db, config, client, initial_seq).await?;
 
     // 2. Pull remote changes in pages of 200 and apply locally.
     let mut cursor = initial_seq;
+    let mut pages_pulled = 0usize;
     loop {
+        pages_pulled += 1;
         let page = client.pull_changes(cursor, PULL_PAGE_LIMIT).await?;
         observed_server_seq = observed_server_seq.max(page.server_seq);
 
         let changes = page.changes;
         let next_seq = page.next_seq;
         let has_more = page.has_more;
-        let is_empty = changes.is_empty();
 
         let db_for_pull = db.clone();
         let applied =
@@ -339,18 +553,23 @@ async fn execute_sync_phases(
         let progressed = new_cursor > cursor;
         cursor = new_cursor;
 
-        if !has_more || (is_empty && !progressed) {
+        if !has_more {
             break;
+        }
+        if !progressed {
+            bail!(
+                "Pull sync stopped making progress at cursor {cursor} (server reported has_more=true)"
+            );
+        }
+        if pages_pulled >= MAX_PULL_PAGES {
+            bail!("Pull sync exceeded safety limit of {MAX_PULL_PAGES} pages");
         }
     }
 
     let synced_at = now_sync_timestamp();
 
     // Persist cursor + last_synced_at in sync_config.json without clobbering user settings.
-    let mut updated_cfg = load_sync_config().unwrap_or_else(|_| config.clone());
-    updated_cfg.last_sync_seq = cursor;
-    updated_cfg.last_synced_at = Some(synced_at.clone());
-    let _ = save_sync_config(&updated_cfg);
+    persist_cursor_if_same_server(config, cursor, &synced_at);
 
     // 3. Drain pending_upload queue with SHA-256 verification and optional server_only cleanup.
     let (uploaded_count, mut upload_errors) = drain_pending_uploads(db, config, client).await;
@@ -380,11 +599,7 @@ async fn execute_sync_phases(
                                 let new_cursor = applied.cursor_seq.max(next_seq);
                                 if new_cursor > cursor {
                                     cursor = new_cursor;
-                                    let mut cfg =
-                                        load_sync_config().unwrap_or_else(|_| config.clone());
-                                    cfg.last_sync_seq = cursor;
-                                    cfg.last_synced_at = Some(synced_at.clone());
-                                    let _ = save_sync_config(&cfg);
+                                    persist_cursor_if_same_server(config, cursor, &synced_at);
                                 }
                             }
                             Ok(Err(err)) => {
@@ -446,7 +661,16 @@ async fn drain_pending_uploads(
         .await
         {
             Ok(()) => succeeded += 1,
-            Err(err) => errors.push(format!("{} '{}': {err}", item.kind, item.id)),
+            Err(err) => {
+                let err_msg = err.to_string();
+                errors.push(format!("{} '{}': {err_msg}", item.kind, item.id));
+                if is_auth_error(&err_msg) || is_likely_offline_error(&err_msg) {
+                    errors.push(
+                        "Aborted remaining pending uploads due to auth/network error".to_string(),
+                    );
+                    break;
+                }
+            }
         }
     }
     (succeeded, errors)
@@ -467,14 +691,14 @@ async fn upload_single_pending_item(
             .await
             .context("Resolve local file path task failed")??;
 
-    if !file_path.exists() {
-        bail!("Local file not found at {:?}", file_path);
-    }
-
-    let hash_path = file_path.clone();
-    let local_sha = tauri::async_runtime::spawn_blocking(move || compute_file_sha256(&hash_path))
-        .await
-        .context("Compute SHA-256 task failed")??;
+    let fp_path = file_path.clone();
+    let (fingerprint, local_sha) = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+        let fp = capture_regular_file_fingerprint(&fp_path)?;
+        let sha = compute_file_sha256(&fp_path)?;
+        Ok((fp, sha))
+    })
+    .await
+    .context("Compute SHA-256 task failed")??;
 
     if let Some(expected) = expected_sha256
         .map(|s| s.trim().to_ascii_lowercase())
@@ -498,8 +722,8 @@ async fn upload_single_pending_item(
     .await
     .context("Mark uploaded task failed")??;
 
-    // For server_only mode, delete local file ONLY after upload + checksum verification succeeded
-    // and SQLite's last-copy guard allows marking it removed.
+    // For server_only mode, delete local file ONLY after upload + checksum verification succeeded,
+    // SQLite's last-copy guard allows marking it removed, and TOCTOU metadata check passes.
     if storage_mode == DefaultStorageMode::ServerOnly {
         let id_for_remove = id.to_string();
         let db_for_remove = db.clone();
@@ -510,9 +734,11 @@ async fn upload_single_pending_item(
         .context("Mark local removed task failed")??;
 
         let path_for_del = file_path.clone();
-        tauri::async_runtime::spawn_blocking(move || remove_local_file_if_exists(&path_for_del))
-            .await
-            .context("Remove local file task failed")??;
+        tauri::async_runtime::spawn_blocking(move || {
+            remove_local_file_verified(&path_for_del, fingerprint)
+        })
+        .await
+        .context("Remove local file task failed")??;
     }
 
     Ok(())
@@ -521,13 +747,19 @@ async fn upload_single_pending_item(
 /// Spawn the background sync scheduler loop bound to the Tauri app runtime.
 pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let mut consecutive_failures: u32 = 0;
+
         loop {
             let manager = app_handle.state::<SyncManager>().inner().clone();
+            if manager.is_shutting_down() {
+                break;
+            }
             let db = app_handle.state::<Database>().inner().clone();
 
             let cfg = match load_sync_config() {
                 Ok(cfg) => cfg,
                 Err(err) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
                     let status = make_status(
                         SyncConnectionState::Error,
                         &SyncConfig::default(),
@@ -538,17 +770,37 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                         0,
                     );
                     manager.set_status(&app_handle, status);
+                    let delay = compute_retry_delay_secs(60, consecutive_failures, false);
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(60)) => {}
-                        _ = manager.notified() => {}
+                        _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                        _ = manager.notified() => {
+                            consecutive_failures = 0;
+                        }
+                        _ = manager.shutdown_notified() => break,
                     }
                     continue;
                 }
             };
 
+            let mut auth_failure = false;
             if cfg.enabled && !cfg.server_url.trim().is_empty() {
-                let _ = run_sync_cycle(&app_handle, &db, &cfg).await;
+                let status = run_sync_cycle(&app_handle, &db, &cfg).await;
+                match status.state {
+                    SyncConnectionState::Synced => {
+                        consecutive_failures = 0;
+                    }
+                    SyncConnectionState::Error | SyncConnectionState::Offline => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        auth_failure = status
+                            .last_error
+                            .as_deref()
+                            .map(is_auth_error)
+                            .unwrap_or(false);
+                    }
+                    SyncConnectionState::ConnectedSyncing => {}
+                }
             } else {
+                consecutive_failures = 0;
                 let seq = db
                     .get_last_pull_seq()
                     .unwrap_or(cfg.last_sync_seq)
@@ -565,11 +817,120 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                 manager.set_status(&app_handle, status);
             }
 
-            let wait_secs = cfg.sync_interval_secs.max(MIN_SYNC_INTERVAL_SECS);
+            let wait_secs =
+                compute_retry_delay_secs(cfg.sync_interval_secs, consecutive_failures, auth_failure);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
-                _ = manager.notified() => {}
+                _ = manager.notified() => {
+                    consecutive_failures = 0;
+                }
+                _ = manager.shutdown_notified() => break,
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_applies_exponential_and_auth_backoff() {
+        assert_eq!(compute_retry_delay_secs(10, 0, false), 10);
+        let first_err = compute_retry_delay_secs(10, 1, false);
+        assert!(first_err >= 10 && first_err <= 12, "got {first_err}");
+        let second_err = compute_retry_delay_secs(10, 2, false);
+        assert!(second_err >= 20 && second_err <= 24, "got {second_err}");
+
+        let auth_err = compute_retry_delay_secs(5, 1, true);
+        assert!(
+            auth_err >= AUTH_BACKOFF_MIN_SECS && auth_err <= MAX_BACKOFF_SECS,
+            "got {auth_err}"
+        );
+    }
+
+    #[test]
+    fn auth_and_terminal_conflict_helpers() {
+        assert!(is_auth_error("Health check failed (401 Unauthorized): bad token"));
+        assert!(is_auth_error("Pull sync changes failed (403 Forbidden): denied"));
+        assert!(!is_auth_error("Pull sync changes failed (500 Internal Server Error)"));
+
+        assert!(is_terminal_conflict_reason("unique_constraint_conflict"));
+        assert!(is_terminal_conflict_reason("foreign_key_constraint_conflict"));
+        assert!(!is_terminal_conflict_reason("stale_timestamp"));
+    }
+
+    #[test]
+    fn split_push_batches_respects_count_and_byte_limits() {
+        let make_change = |id: &str, text_len: usize| SyncChange {
+            table: localats_core::models::sync::SyncTable::Clients,
+            id: id.to_string(),
+            payload: {
+                let mut m = serde_json::Map::new();
+                m.insert(
+                    "notes".to_string(),
+                    serde_json::Value::String("x".repeat(text_len)),
+                );
+                m
+            },
+            updated_at: "2026-12-26T00:00:00Z".to_string(),
+            deleted_at: None,
+            sync_seq: 0,
+            origin_device_id: None,
+        };
+
+        let many: Vec<SyncChange> = (0..250).map(|i| make_change(&i.to_string(), 10)).collect();
+        let batches = split_push_batches(&many);
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0].len(), 100);
+        assert_eq!(batches[1].len(), 100);
+        assert_eq!(batches[2].len(), 50);
+
+        let large: Vec<SyncChange> = (0..3)
+            .map(|i| make_change(&i.to_string(), 10 * 1024 * 1024))
+            .collect();
+        let large_batches = split_push_batches(&large);
+        assert_eq!(large_batches.len(), 2);
+        assert_eq!(large_batches[0].len(), 2);
+        assert_eq!(large_batches[1].len(), 1);
+    }
+
+    #[test]
+    fn remove_local_file_verified_rejects_modified_and_non_regular() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("doc.pdf");
+        fs::write(&path, b"original").expect("write");
+        let fp = capture_regular_file_fingerprint(&path).expect("fingerprint");
+
+        // Modified length must fail.
+        fs::write(&path, b"modified-longer").expect("rewrite");
+        assert!(remove_local_file_verified(&path, fp).is_err());
+        assert!(path.exists());
+
+        // Matching fingerprint succeeds.
+        let fp2 = capture_regular_file_fingerprint(&path).expect("fingerprint2");
+        remove_local_file_verified(&path, fp2).expect("remove verified");
+        assert!(!path.exists());
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target.pdf");
+            let link = dir.path().join("link.pdf");
+            fs::write(&target, b"secret").expect("write target");
+            std::os::unix::fs::symlink(&target, &link).expect("symlink");
+            assert!(capture_regular_file_fingerprint(&link).is_err());
+        }
+    }
+
+    #[test]
+    fn sync_manager_shutdown_and_server_url_tracking() {
+        let manager = SyncManager::new();
+        assert!(!manager.is_shutting_down());
+        manager.shutdown();
+        assert!(manager.is_shutting_down());
+
+        assert!(!manager.record_server_url_changed("https://a.example.com"));
+        assert!(!manager.record_server_url_changed("https://a.example.com"));
+        assert!(manager.record_server_url_changed("https://b.example.com"));
+    }
 }

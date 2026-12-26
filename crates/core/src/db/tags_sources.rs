@@ -43,29 +43,13 @@ impl Database {
             anyhow::bail!("Source label must contain alphanumeric characters");
         }
 
+        let id = super::new_uuid_v7();
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
-        let existing_tombstone: Option<String> = conn
-            .query_row(
-                "SELECT id FROM candidate_sources WHERE key = ?1 AND deleted_at IS NOT NULL",
-                params![&key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let id = if let Some(tombstone_id) = existing_tombstone {
-            let now = super::now_sync_timestamp();
-            conn.execute(
-                "UPDATE candidate_sources SET label = ?1, deleted_at = NULL, updated_at = ?2, sync_seq = 0 WHERE id = ?3",
-                params![trimmed, &now, &tombstone_id],
-            )?;
-            tombstone_id
-        } else {
-            let new_id = super::new_uuid_v7();
-            conn.execute(
-                "INSERT INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
-                params![&new_id, key, trimmed],
-            )?;
-            new_id
-        };
+        conn.execute(
+            "INSERT INTO candidate_sources (id, key, label, is_default, created_at, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?4)",
+            params![&id, key, trimmed, &now],
+        )?;
         let source = conn.query_row(
             "SELECT id, key, label, is_default, created_at FROM candidate_sources WHERE id = ?1 AND deleted_at IS NULL",
             params![&id],
@@ -189,26 +173,20 @@ impl Database {
                 if tag_name.is_empty() {
                     continue;
                 }
-                let existing_tag: Option<(String, Option<String>)> = conn
+                let existing_tag: Option<String> = conn
                     .query_row(
-                        "SELECT id, deleted_at FROM tags WHERE name = ?1 COLLATE NOCASE",
+                        "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE AND deleted_at IS NULL",
                         params![tag_name],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| row.get(0),
                     )
                     .optional()?;
-                let tag_id = if let Some((id, deleted_at)) = existing_tag {
-                    if deleted_at.is_some() {
-                        conn.execute(
-                            "UPDATE tags SET deleted_at = NULL, updated_at = ?1, sync_seq = 0 WHERE id = ?2",
-                            params![&now, &id],
-                        )?;
-                    }
+                let tag_id = if let Some(id) = existing_tag {
                     id
                 } else {
                     let new_id = super::new_uuid_v7();
                     conn.execute(
-                        "INSERT INTO tags (id, name) VALUES (?1, ?2)",
-                        params![&new_id, tag_name],
+                        "INSERT INTO tags (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+                        params![&new_id, tag_name, &now],
                     )?;
                     new_id
                 };
@@ -248,8 +226,8 @@ impl Database {
                 Some(None) => {}
                 None => {
                     conn.execute(
-                        "INSERT INTO candidate_tags (candidate_profile_id, tag_id) VALUES (?1, ?2)",
-                        params![candidate_id, &tag_id],
+                        "INSERT INTO candidate_tags (candidate_profile_id, tag_id, updated_at) VALUES (?1, ?2, ?3)",
+                        params![candidate_id, &tag_id, &now],
                     )?;
                 }
             }
@@ -303,9 +281,10 @@ impl Database {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             r#"
-            SELECT t.id, t.name, COUNT(ct.candidate_profile_id) AS candidate_count, t.created_at
+            SELECT t.id, t.name, COUNT(cp.id) AS candidate_count, t.created_at
             FROM tags t
             LEFT JOIN candidate_tags ct ON ct.tag_id = t.id AND ct.deleted_at IS NULL
+            LEFT JOIN candidate_profiles cp ON cp.id = ct.candidate_profile_id AND cp.deleted_at IS NULL
             WHERE t.deleted_at IS NULL
             GROUP BY t.id
             ORDER BY candidate_count DESC, t.name COLLATE NOCASE ASC
@@ -327,29 +306,13 @@ impl Database {
         if trimmed.is_empty() {
             anyhow::bail!("Tag name cannot be empty");
         }
+        let id = super::new_uuid_v7();
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
-        let existing_tombstone: Option<String> = conn
-            .query_row(
-                "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE AND deleted_at IS NOT NULL",
-                params![trimmed],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let id = if let Some(tombstone_id) = existing_tombstone {
-            let now = super::now_sync_timestamp();
-            conn.execute(
-                "UPDATE tags SET name = ?1, deleted_at = NULL, updated_at = ?2, sync_seq = 0 WHERE id = ?3",
-                params![trimmed, &now, &tombstone_id],
-            )?;
-            tombstone_id
-        } else {
-            let new_id = super::new_uuid_v7();
-            conn.execute(
-                "INSERT INTO tags (id, name) VALUES (?1, ?2)",
-                params![&new_id, trimmed],
-            )?;
-            new_id
-        };
+        conn.execute(
+            "INSERT INTO tags (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+            params![&id, trimmed, &now],
+        )?;
         let tag = conn.query_row(
             "SELECT id, name, 0, created_at FROM tags WHERE id = ?1 AND deleted_at IS NULL",
             params![&id],
@@ -394,9 +357,10 @@ impl Database {
 
         let updated = tx.query_row(
             r#"
-            SELECT t.id, t.name, COUNT(ct.candidate_profile_id) AS candidate_count, t.created_at
+            SELECT t.id, t.name, COUNT(cp.id) AS candidate_count, t.created_at
             FROM tags t
             LEFT JOIN candidate_tags ct ON ct.tag_id = t.id AND ct.deleted_at IS NULL
+            LEFT JOIN candidate_profiles cp ON cp.id = ct.candidate_profile_id AND cp.deleted_at IS NULL
             WHERE t.id = ?1 AND t.deleted_at IS NULL
             GROUP BY t.id
             "#,

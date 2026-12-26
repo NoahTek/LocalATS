@@ -27,8 +27,8 @@ impl Database {
                 r#"
                 SELECT j.title || ' — ' || c.name
                 FROM job_applications ja
-                JOIN jobs j ON j.id = ja.job_id
-                JOIN clients c ON c.id = j.client_id
+                JOIN jobs j ON j.id = ja.job_id AND j.deleted_at IS NULL
+                JOIN clients c ON c.id = j.client_id AND c.deleted_at IS NULL
                 WHERE ja.id = ?1 AND ja.deleted_at IS NULL
                 "#,
                 params![id],
@@ -99,6 +99,28 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
+        let job_exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
+                params![app.job_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if job_exists.is_none() {
+            anyhow::bail!("Job {} not found", app.job_id);
+        }
+
+        let candidate_exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM candidate_profiles WHERE id = ?1 AND deleted_at IS NULL",
+                params![app.candidate_profile_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if candidate_exists.is_none() {
+            anyhow::bail!("Candidate profile {} not found", app.candidate_profile_id);
+        }
+
         // If current_stage_id is not provided, default to the job's initial stage (position 0).
         // When provided, verify the stage exists and belongs to the target job.
         let stage_id: Option<String> = match app.current_stage_id.as_deref() {
@@ -133,51 +155,23 @@ impl Database {
         let stage_position = app.stage_position.unwrap_or(0);
         let now = crate::db::now_sync_timestamp();
 
-        // Resurrect tombstoned row if UNIQUE(job_id, candidate_profile_id) already exists
-        let existing_tombstone: Option<String> = tx
-            .query_row(
-                "SELECT id FROM job_applications WHERE job_id = ?1 AND candidate_profile_id = ?2 AND deleted_at IS NOT NULL",
-                params![app.job_id, app.candidate_profile_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-
-        let id = if let Some(tombstone_id) = existing_tombstone {
-            tx.execute(
-                r#"
-                UPDATE job_applications
-                SET current_stage_id = ?1,
-                    stage_position = ?2,
-                    rating = ?3,
-                    status = ?4,
-                    applied_at = ?5,
-                    updated_at = ?5,
-                    deleted_at = NULL,
-                    sync_seq = 0
-                WHERE id = ?6
-                "#,
-                params![stage_id, stage_position, app.rating, status, &now, &tombstone_id],
-            )?;
-            tombstone_id
-        } else {
-            let new_id = crate::db::new_uuid_v7();
-            tx.execute(
-                r#"
-                INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                "#,
-                params![
-                    &new_id,
-                    app.job_id,
-                    app.candidate_profile_id,
-                    stage_id,
-                    stage_position,
-                    app.rating,
-                    status,
-                ],
-            )?;
-            new_id
-        };
+        let id = crate::db::new_uuid_v7();
+        tx.execute(
+            r#"
+            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status, applied_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+            "#,
+            params![
+                &id,
+                app.job_id,
+                app.candidate_profile_id,
+                stage_id,
+                stage_position,
+                app.rating,
+                status,
+                &now,
+            ],
+        )?;
 
         let application = {
             let mut stmt = tx.prepare(
@@ -492,6 +486,7 @@ impl Database {
                    CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
+            JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
             WHERE a.job_id = ?1
               AND a.status != 'withdrawn'
               AND a.current_stage_id IS NOT NULL
@@ -514,6 +509,7 @@ impl Database {
                 AND n.candidate_profile_id IN (
                     SELECT a.candidate_profile_id
                     FROM job_applications a
+                    JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
                     WHERE a.job_id = ?1
                       AND a.status != 'withdrawn'
                       AND a.current_stage_id IS NOT NULL
@@ -524,6 +520,7 @@ impl Database {
                     OR n.job_application_id IN (
                         SELECT a.id
                         FROM job_applications a
+                        JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
                         WHERE a.job_id = ?1
                           AND a.status != 'withdrawn'
                           AND a.current_stage_id IS NOT NULL
@@ -568,6 +565,7 @@ impl Database {
                    CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
+            JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
             WHERE a.job_id IN ({placeholders})
               AND a.status != 'withdrawn'
               AND a.current_stage_id IS NOT NULL
@@ -591,6 +589,7 @@ impl Database {
                 WITH active_apps AS (
                     SELECT a.id, a.candidate_profile_id
                     FROM job_applications a
+                    JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
                     WHERE a.job_id IN ({placeholders})
                       AND a.status != 'withdrawn'
                       AND a.current_stage_id IS NOT NULL

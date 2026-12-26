@@ -16,6 +16,7 @@
 
 ## UI Conventions
 - Always use `ui/src/components/Select.svelte` instead of native `<select>` elements for dropdowns.
+- Always use `ui/src/components/DataTable.svelte` (along with `DataTableCheckbox.svelte` and `dataTableRowClass` from `ui/src/components/dataTable.ts`) for data tables to keep headers, row hover/selection states, and checkboxes consistent.
 
 ## Verification
 - Run `cargo test` for Rust changes and `pnpm ui:check` for frontend changes.
@@ -27,3 +28,6 @@ Use a **low** thinking level (or lightweight subagent) for routine, deterministi
 - Git operations (`git status`, `git diff`, `git log`, branch/tag checks)
 - Version bumps (`package.json`, `Cargo.toml`, `src-tauri/tauri.conf.json`) and small config/doc updates
 - Searching/reading files, `testdata/` fixtures, or symbol lookups
+
+## Releases
+- Update `CHANGELOG.md` whenever creating a stable version tag (without a `-` prerelease suffix, e.g., `v0.3.2`, not `v0.3.1-alpha.1`).

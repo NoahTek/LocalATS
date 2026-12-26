@@ -1,5 +1,7 @@
 <script lang="ts">
   import { BriefcaseBusiness, Mail, Phone } from "@lucide/svelte";
+  import DataTableCheckbox from "../DataTableCheckbox.svelte";
+  import { dataTableRowClass } from "../dataTable";
   import type { CandidatePoolEntry, CandidateProfile, EducationEntry } from "../../lib/api";
   import { formatDate, parseTags } from "../../lib/format";
   import { ats } from "../../lib/state.svelte";
@@ -91,26 +93,22 @@
 <div
   role="group"
   oncontextmenu={onContextMenu}
-  class={`group relative grid cursor-pointer grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px] items-center border-b border-surface-0 px-4 py-2.5 transition ${
-    checked
-      ? "bg-blue/15"
-      : selected
-        ? "bg-blue/10"
-        : "bg-base hover:bg-surface-0/50"
-  }`}
+  class={dataTableRowClass({
+    checked,
+    selected,
+    interactive: true,
+    layout: "grid",
+    gridColsClass:
+      "grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px]",
+  })}
 >
   <div class="relative z-10 flex items-center">
-    <input
-      type="checkbox"
+    <DataTableCheckbox
       {checked}
+      {selectionActive}
+      ariaLabel={`Select ${fullName(candidate)}`}
       onclick={onCheckboxClick}
       onchange={onCheckboxToggle}
-      aria-label={`Select ${fullName(candidate)}`}
-      class={`size-3.5 cursor-pointer accent-blue transition-opacity ${
-        selectionActive
-          ? "opacity-100"
-          : "opacity-0 group-hover:opacity-100 focus:opacity-100"
-      }`}
     />
   </div>
   <div class="min-w-0 pr-3">

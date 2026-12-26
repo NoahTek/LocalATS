@@ -5,6 +5,8 @@
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
+  import DataTable from "./DataTable.svelte";
+  import DataTableCheckbox from "./DataTableCheckbox.svelte";
   import TalentBulkActionBar from "./TalentBulkActionBar.svelte";
   import TalentBulkEditModal from "./TalentBulkEditModal.svelte";
   import TalentPoolRow from "./talent/TalentPoolRow.svelte";
@@ -214,18 +216,22 @@
   {/if}
 
   <!-- Table -->
-  <div class="flex-1 overflow-auto rounded-lg border border-surface-0 bg-mantle">
-    <div class="sticky top-0 z-10 grid min-w-[980px] grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px] items-center border-b border-surface-0 bg-base px-4 py-2.5 text-[0.6875rem] font-semibold tracking-wider text-subtext-0 uppercase">
+  <DataTable
+    layout="grid"
+    fill
+    minWidthClass="min-w-[980px]"
+    gridColsClass="grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px]"
+    empty={displayedCandidates.length === 0}
+  >
+    {#snippet header()}
       <div class="flex items-center">
-        <input
-          type="checkbox"
+        <DataTableCheckbox
           checked={allVisibleSelected}
           indeterminate={someVisibleSelected}
+          {selectionActive}
+          header
           onchange={toggleAllVisible}
-          aria-label="Select all visible candidates"
-          class={`size-3.5 cursor-pointer accent-blue transition-opacity ${
-            selectionActive ? "opacity-100" : "opacity-0 hover:opacity-100 focus:opacity-100"
-          }`}
+          ariaLabel="Select all visible candidates"
         />
       </div>
       <div>Candidate</div>
@@ -235,43 +241,41 @@
       <div>Education</div>
       <div>Skills & Tags</div>
       <div>Source</div>
-    </div>
+    {/snippet}
 
-    <div class="min-w-[980px]">
-      {#if displayedCandidates.length === 0}
-        <div class="p-8 text-center text-sm text-overlay-0">
-          No candidates match your current search or filter.
-        </div>
-      {:else}
-        {#each displayedCandidates as candidate (candidate.id)}
-          <TalentPoolRow
-            {candidate}
-            selected={focusedCandidateId === candidate.id}
-            checked={selectedIds.has(candidate.id)}
-            {selectionActive}
-            onRowClick={(e) => handleRowClick(e, candidate.id)}
-            onDoubleClick={() => void ats.selectCandidate(candidate.id)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              candidateContextMenu = {
-                x: e.clientX,
-                y: e.clientY,
-                candidateId: candidate.id,
-              };
-            }}
-            onCheckboxClick={(e) => {
-              e.stopPropagation();
-              if (e.shiftKey) {
-                e.preventDefault();
-                selectRange(candidate.id, true);
-              }
-            }}
-            onCheckboxToggle={() => toggleOne(candidate.id)}
-          />
-        {/each}
-      {/if}
-    </div>
-  </div>
+    {#snippet emptyContent()}
+      <div class="p-8 text-center text-sm text-overlay-0">
+        No candidates match your current search or filter.
+      </div>
+    {/snippet}
+
+    {#each displayedCandidates as candidate (candidate.id)}
+      <TalentPoolRow
+        {candidate}
+        selected={focusedCandidateId === candidate.id}
+        checked={selectedIds.has(candidate.id)}
+        {selectionActive}
+        onRowClick={(e) => handleRowClick(e, candidate.id)}
+        onDoubleClick={() => void ats.selectCandidate(candidate.id)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          candidateContextMenu = {
+            x: e.clientX,
+            y: e.clientY,
+            candidateId: candidate.id,
+          };
+        }}
+        onCheckboxClick={(e) => {
+          e.stopPropagation();
+          if (e.shiftKey) {
+            e.preventDefault();
+            selectRange(candidate.id, true);
+          }
+        }}
+        onCheckboxToggle={() => toggleOne(candidate.id)}
+      />
+    {/each}
+  </DataTable>
 </div>
 
 {#if showBulkEditModal}

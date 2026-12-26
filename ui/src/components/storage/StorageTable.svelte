@@ -3,10 +3,12 @@
     BriefcaseBusiness,
     Database,
     FileText,
-    Loader2,
     Paperclip,
     User,
   } from "@lucide/svelte";
+  import DataTable from "../DataTable.svelte";
+  import DataTableCheckbox from "../DataTableCheckbox.svelte";
+  import { dataTableRowClass } from "../dataTable";
   import type { StorageItem } from "../../lib/api";
   import { formatBytes } from "../../lib/format";
   import { formatUploadedDate, itemKey, LOCATION_BADGES } from "./utils";
@@ -33,22 +35,16 @@
     onOpenParent: (item: StorageItem) => void;
   } = $props();
 
-  let selectAllEl = $state<HTMLInputElement | null>(null);
-
-  $effect(() => {
-    if (selectAllEl) {
-      selectAllEl.indeterminate = someFilteredSelected;
-    }
-  });
+  const selectionActive = $derived(selectedKeys.size > 0);
 </script>
 
-<div class="shrink-0 overflow-hidden rounded-lg border border-surface-0 bg-mantle">
-  {#if loadingStorage && totalCount === 0}
-    <div class="flex items-center justify-center gap-2 px-6 py-12 text-xs text-overlay-0">
-      <Loader2 class="size-4 animate-spin" />
-      <span>Loading storage inventory...</span>
-    </div>
-  {:else if items.length === 0}
+<DataTable
+  layout="table"
+  loading={loadingStorage && totalCount === 0}
+  loadingText="Loading storage inventory..."
+  empty={items.length === 0}
+>
+  {#snippet emptyContent()}
     <div class="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
       <Database class="size-6 text-overlay-0" />
       <div class="text-xs font-medium text-text">No files match these filters</div>
@@ -60,47 +56,39 @@
         {/if}
       </div>
     </div>
-  {:else}
-    <div class="overflow-x-auto">
-      <table class="w-full border-collapse text-left text-xs">
-        <thead>
-          <tr class="border-b border-surface-0 bg-crust/60 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-            <th class="w-9 px-3 py-2.5">
-              <input
-                bind:this={selectAllEl}
-                type="checkbox"
-                aria-label="Select all filtered files"
-                checked={allFilteredSelected}
-                onchange={onToggleSelectAll}
-                class="h-3.5 w-3.5 cursor-pointer accent-blue"
-              />
-            </th>
-            <th class="px-3 py-2.5">File</th>
-            <th class="px-3 py-2.5">Parent</th>
-            <th class="px-3 py-2.5">Storage</th>
-            <th class="px-3 py-2.5 text-right">Size</th>
-            <th class="px-3 py-2.5 text-right">Uploaded</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-surface-0">
-          {#each items as item (itemKey(item))}
-            {@const key = itemKey(item)}
-            {@const isSelected = selectedKeys.has(key)}
-            {@const badges = LOCATION_BADGES[item.location]}
-            <tr
-              class={`group transition ${
-                isSelected ? "bg-blue/8" : "hover:bg-surface-0/40"
-              }`}
-            >
-              <td class="px-3 py-2.5">
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${item.file_name}`}
-                  checked={isSelected}
-                  onchange={() => onToggleRow(item)}
-                  class="h-3.5 w-3.5 cursor-pointer accent-blue"
-                />
-              </td>
+  {/snippet}
+
+  {#snippet header()}
+    <th class="w-9 px-3 py-2.5">
+      <DataTableCheckbox
+        ariaLabel="Select all filtered files"
+        checked={allFilteredSelected}
+        indeterminate={someFilteredSelected}
+        {selectionActive}
+        header
+        onchange={onToggleSelectAll}
+      />
+    </th>
+    <th class="px-3 py-2.5">File</th>
+    <th class="px-3 py-2.5">Parent</th>
+    <th class="px-3 py-2.5">Storage</th>
+    <th class="px-3 py-2.5 text-right">Size</th>
+    <th class="px-3 py-2.5 text-right">Uploaded</th>
+  {/snippet}
+
+  {#each items as item (itemKey(item))}
+    {@const key = itemKey(item)}
+    {@const isSelected = selectedKeys.has(key)}
+    {@const badges = LOCATION_BADGES[item.location]}
+    <tr class={dataTableRowClass({ checked: isSelected })}>
+      <td class="px-3 py-2.5">
+        <DataTableCheckbox
+          ariaLabel={`Select ${item.file_name}`}
+          checked={isSelected}
+          {selectionActive}
+          onchange={() => onToggleRow(item)}
+        />
+      </td>
 
               <td class="max-w-[280px] px-3 py-2.5">
                 <div class="flex min-w-0 items-center gap-2">
@@ -154,13 +142,9 @@
                 {formatBytes(item.file_size)}
               </td>
 
-              <td class="whitespace-nowrap px-3 py-2.5 text-right text-[0.6875rem] text-overlay-0">
-                {formatUploadedDate(item.uploaded_at)}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  {/if}
-</div>
+      <td class="whitespace-nowrap px-3 py-2.5 text-right text-[0.6875rem] text-overlay-0">
+        {formatUploadedDate(item.uploaded_at)}
+      </td>
+    </tr>
+  {/each}
+</DataTable>

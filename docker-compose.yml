@@ -1,6 +1,6 @@
 services:
   localats:
-    image: ${LOCALATS_IMAGE:-localats-server:latest}
+    image: ${LOCALATS_IMAGE:-ghcr.io/noahtek/localats:latest}
     container_name: ${CONTAINER_NAME:-localats}
     restart: unless-stopped
     stop_grace_period: 30s

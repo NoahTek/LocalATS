@@ -99,7 +99,7 @@ pub fn all_tools() -> &'static [Tool] {
             ),
             tool_def::<DeleteCandidateRequest>(
                 "delete_candidate",
-                "Permanently delete a candidate profile, all job applications, notes, tags, calendar events, and stored resume files on disk. Requires confirm: true.",
+                "Soft-delete (tombstone for sync) a candidate profile and cascade-delete its job applications, notes, tags, calendar events, and resumes (stored resume blobs are removed by deferred GC). Requires confirm: true.",
                 false,
                 true,
                 true,
@@ -141,7 +141,7 @@ pub fn all_tools() -> &'static [Tool] {
             ),
             tool_def::<DeleteCandidateResumeRequest>(
                 "delete_candidate_resume",
-                "Delete a single resume record and its stored file from disk, and refresh the candidate's FTS5 search index.",
+                "Soft-delete (tombstone for sync) a single resume record (its stored blob is removed by deferred GC) and refresh the candidate's FTS5 search index.",
                 false,
                 true,
                 true,
@@ -177,7 +177,7 @@ pub fn all_tools() -> &'static [Tool] {
             ),
             tool_def::<DeleteClientRequest>(
                 "delete_client",
-                "Permanently delete a client account and cascade-delete all its jobs, pipeline stages, applications, notes, and calendar events. Requires confirm: true.",
+                "Soft-delete (tombstone for sync) a client account and cascade-delete all its jobs, pipeline stages, applications, notes, and calendar events. Requires confirm: true.",
                 false,
                 true,
                 true,
@@ -212,7 +212,7 @@ pub fn all_tools() -> &'static [Tool] {
             ),
             tool_def::<DeleteJobRequest>(
                 "delete_job",
-                "Permanently delete a job requisition and cascade-delete its pipeline stages, applications, notes, and calendar events. Requires confirm: true.",
+                "Soft-delete (tombstone for sync) a job requisition and cascade-delete its pipeline stages, applications, notes, and calendar events. Requires confirm: true.",
                 false,
                 true,
                 true,

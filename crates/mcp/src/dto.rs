@@ -116,7 +116,7 @@ pub fn require_delete_confirmation(
         return Ok(());
     }
     Err(McpAppError::validation(format!(
-        "Refusing to delete {entity_label} without confirm=true. This permanently cascades to {cascade_summary}. Either archive the record instead (via update with status=\"archived\" where supported) or re-invoke with confirm=true after explicit user confirmation."
+        "Refusing to delete {entity_label} without confirm=true. This soft-deletes (tombstones for sync) and cascades to {cascade_summary}. Either archive the record instead (via update with status=\"archived\" where supported) or re-invoke with confirm=true after explicit user confirmation."
     )))
 }
 
@@ -1481,10 +1481,10 @@ impl From<UpdateCandidateRequest> for PatchCandidateProfile {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteCandidateRequest {
-    #[schemars(description = "Candidate profile ID to permanently delete.")]
+    #[schemars(description = "Candidate profile ID to delete (soft-delete tombstone for sync).")]
     pub candidate_id: String,
     #[schemars(
-        description = "Must be true to confirm cascading deletion of applications, notes, tags, events, and stored resume files."
+        description = "Must be true to confirm cascading deletion of applications, notes, tags, events, and resumes (stored resume blobs are removed by deferred GC)."
     )]
     pub confirm: Option<bool>,
 }

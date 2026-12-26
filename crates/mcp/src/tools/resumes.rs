@@ -294,7 +294,7 @@ pub async fn update_candidate_resume_text(
         .await
 }
 
-/// Delete a single resume record and its stored file from disk, refreshing FTS5.
+/// Soft-delete (tombstone for sync) a single resume record (stored blob removed by deferred GC), refreshing FTS5.
 pub async fn delete_candidate_resume(
     state: &McpState,
     req: DeleteCandidateResumeRequest,

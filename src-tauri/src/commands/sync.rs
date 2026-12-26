@@ -682,7 +682,18 @@ pub(crate) async fn run_bulk_remove_remote(
             .map_err(|e| e.to_string())?;
 
         let local_sha = match local_sha {
-            Ok(sha) => sha,
+            Ok(Some(sha)) => sha,
+            Ok(None) => {
+                result.failed.push(BulkError {
+                    kind: file_ref.kind,
+                    id: file_ref.id.clone(),
+                    error: format!(
+                        "Cannot remove remote copy of {} '{}': local file is missing on disk",
+                        file_ref.kind, file_ref.id
+                    ),
+                });
+                continue;
+            }
             Err(err) => {
                 result.failed.push(BulkError {
                     kind: file_ref.kind,
@@ -694,7 +705,7 @@ pub(crate) async fn run_bulk_remove_remote(
         };
 
         if let Err(err) = client
-            .delete_remote_file(file_ref.kind, &file_ref.id, local_sha.as_deref(), true)
+            .delete_remote_file(file_ref.kind, &file_ref.id, Some(local_sha.as_str()), true)
             .await
         {
             result.failed.push(BulkError {
@@ -1532,6 +1543,39 @@ mod tests {
         assert_eq!(rm_res.succeeded, vec![resume_id]);
         assert_eq!(rm_res.failed.len(), 1);
         assert!(rm_res.failed[0].error.contains("no local copy"));
+    }
+
+    #[test]
+    fn bulk_remove_remote_refuses_when_local_file_missing_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, resume_id, resume_path, _, _) = seed_with_files(dir.path());
+        let bytes = fs::read(&resume_path).unwrap();
+        let sha = compute_bytes_sha256(&bytes);
+
+        db.mark_file_uploaded(
+            FileKind::Resume,
+            &resume_id,
+            &sha,
+            "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+        // Keep has_local = 1 in SQLite, but remove the file from disk.
+        fs::remove_file(&resume_path).unwrap();
+
+        let client = SyncClient::new("http://127.0.0.1:9", None).unwrap();
+        let rm_res = tauri::async_runtime::block_on(run_bulk_remove_remote(
+            &db,
+            &client,
+            &[BulkFileRef {
+                kind: FileKind::Resume,
+                id: resume_id,
+            }],
+        ))
+        .unwrap();
+
+        assert!(rm_res.succeeded.is_empty());
+        assert_eq!(rm_res.failed.len(), 1);
+        assert!(rm_res.failed[0].error.contains("local file is missing"));
     }
 
     #[test]

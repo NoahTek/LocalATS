@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { Calendar as CalendarIcon, ChevronDown, Pin, Plus, StickyNote } from "@lucide/svelte";
   import CardNotesPreview from "./CardNotesPreview.svelte";
   import EntityCard from "./EntityCard.svelte";
-  import { api, type CalendarEventItem } from "../lib/api";
+  import type { CalendarEventItem } from "../lib/api";
   import {
     formatTime,
     getEventNoteCount,
@@ -43,8 +44,8 @@
     const ids = agendaGroups.flatMap((g) => g.items.map((ev) => ev.id));
     for (const id of ids) {
       if (!(id in ats.eventNotesCache)) {
-        void api.listEventNotes(id).then((notes) => {
-          ats.eventNotesCache = { ...ats.eventNotesCache, [id]: notes };
+        untrack(() => {
+          void loadNotesForEvent(id);
         });
       }
     }
@@ -158,13 +159,30 @@
 
               {#if showNotes}
                 <div class="pl-5">
-                  <CardNotesPreview
-                    notes={cachedNotes ?? []}
-                    onNoteClick={(noteId) => {
-                      ats.pendingScrollToNoteId = noteId;
-                      ats.openEventTab(ev, { focus: true });
-                    }}
-                  />
+                  {#if notesFailedIds[ev.id]}
+                    <div class="mt-2 flex items-center justify-between gap-1 text-[0.6875rem] text-red">
+                      <span>Failed to load notes.</span>
+                      <button
+                        type="button"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          void loadNotesForEvent(ev.id);
+                        }}
+                        ondblclick={(e) => e.stopPropagation()}
+                        class="shrink-0 cursor-pointer font-semibold text-blue hover:underline"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  {:else}
+                    <CardNotesPreview
+                      notes={cachedNotes ?? []}
+                      onNoteClick={(noteId) => {
+                        ats.pendingScrollToNoteId = noteId;
+                        ats.openEventTab(ev, { focus: true });
+                      }}
+                    />
+                  {/if}
                 </div>
               {:else if isExpanded}
                 <div

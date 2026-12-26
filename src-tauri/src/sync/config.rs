@@ -341,34 +341,20 @@ fn load_token_with_reader<F>(
 where
     F: FnOnce() -> Result<Option<String>>,
 {
-    let mut keyring_error: Option<anyhow::Error> = None;
+    // Any successful keyring write removes the fallback file, and clear removes both,
+    // so a present non-empty fallback file is guaranteed to be newer than any stale
+    // keyring entry (and checking it first avoids unnecessary keyring prompts).
+    if let Some(token) = read_secret_file(fallback_path)? {
+        return Ok(Some(token));
+    }
 
     if let Some(read) = read_keyring {
-        match read() {
-            Ok(Some(secret)) => {
-                let trimmed = secret.trim();
-                if !trimmed.is_empty() {
-                    return Ok(Some(trimmed.to_string()));
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                eprintln!(
-                    "[localats-sync] OS keychain read unavailable ({err}); checking fallback file {:?}",
-                    fallback_path
-                );
-                keyring_error = Some(err);
-            }
-        }
+        return Ok(read()?
+            .map(|secret| secret.trim().to_string())
+            .filter(|secret| !secret.is_empty()));
     }
 
-    match read_secret_file(fallback_path)? {
-        Some(token) => Ok(Some(token)),
-        None => match keyring_error {
-            Some(err) => Err(err),
-            None => Ok(None),
-        },
-    }
+    Ok(None)
 }
 
 fn load_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<Option<String>> {
@@ -557,10 +543,7 @@ where
                 store_token_with_backend(&tok, use_keyring, fallback_path)?;
                 true
             } else {
-                load_token_with_backend(use_keyring, fallback_path)
-                    .ok()
-                    .flatten()
-                    .is_some()
+                load_token_with_backend(use_keyring, fallback_path)?.is_some()
             }
         }
         TokenUpdate::Set(token) => {
@@ -1040,6 +1023,18 @@ mod tests {
                 &fallback,
             )
             .expect("fallback rescues keyring error"),
+            Some("fallback-tok".to_string())
+        );
+
+        // Fallback file takes precedence over a stale keyring entry without reading it
+        assert_eq!(
+            load_token_with_reader(
+                Some(|| {
+                    panic!("keyring reader should not be called when fallback file has a token")
+                }),
+                &fallback,
+            )
+            .expect("fallback takes precedence over stale keyring entry"),
             Some("fallback-tok".to_string())
         );
     }

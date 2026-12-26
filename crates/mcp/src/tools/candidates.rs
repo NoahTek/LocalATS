@@ -110,7 +110,7 @@ pub async fn update_candidate(
         .await
 }
 
-/// Permanently delete a candidate profile and all cascading records and stored resume files.
+/// Soft-delete (tombstone for sync) a candidate profile and all cascading records; stored resume blobs are removed by deferred GC.
 pub async fn delete_candidate(
     state: &McpState,
     req: DeleteCandidateRequest,
@@ -119,7 +119,7 @@ pub async fn delete_candidate(
     require_delete_confirmation(
         req.confirm,
         "candidate",
-        "all job applications, notes, tags, calendar events, and stored resume files on disk",
+        "all job applications, notes, tags, calendar events, and resumes (stored resume blobs are removed by deferred GC)",
     )?;
     let candidate_id = req.candidate_id;
 

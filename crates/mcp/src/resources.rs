@@ -3,17 +3,17 @@ use std::collections::{BTreeMap, HashMap};
 use localats_core::models::{CalendarEventFilter, JobStatus};
 use localats_core::services::ats;
 use localats_core::services::skills::SkillTaxonomy;
-use rmcp::ErrorData as McpProtocolError;
 use rmcp::model::{ReadResourceResult, Resource, ResourceContents, ResourceTemplate};
+use rmcp::ErrorData as McpProtocolError;
 use serde::Serialize;
 
 use crate::dto::{
-    CandidateBoardCardDto, CandidateDetailsResponse, CustomSkillAliasDto,
-    DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS, GetClientResponse,
-    GetJobBoardResponse, GetJobResponse, GetOverviewResponse, JobSummaryDto,
-    ListCalendarEventsResponse, ListClientsResponse, ListJobsResponse, ListSourcesResponse,
-    ListTagsResponse, MAX_LIST_LIMIT, OverviewBoardDto, OverviewStageDto, SkillCategoryDto,
-    paginate_vec, truncate_chars,
+    paginate_vec, truncate_chars, CandidateBoardCardDto, CandidateDetailsResponse,
+    CustomSkillAliasDto, GetClientResponse, GetJobBoardResponse, GetJobResponse,
+    GetOverviewResponse, JobSummaryDto, ListCalendarEventsResponse, ListClientsResponse,
+    ListJobsResponse, ListSourcesResponse, ListTagsResponse, OverviewBoardDto, OverviewStageDto,
+    SkillCategoryDto, DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS,
+    MAX_LIST_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -104,31 +104,28 @@ struct SkillTaxonomyResource<'a> {
     has_more: bool,
 }
 
-fn parse_resource_id(raw: &str, entity_label: &str) -> Result<i64, McpAppError> {
-    let id = raw.parse::<i64>().map_err(|_| {
-        McpAppError::validation(format!(
-            "Invalid {entity_label} ID '{raw}': expected a positive integer."
-        ))
-    })?;
-    if id <= 0 {
+fn parse_resource_id(raw: &str, entity_label: &str) -> Result<String, McpAppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return Err(McpAppError::validation(format!(
-            "Invalid {entity_label} ID '{raw}': expected a positive integer."
+            "Invalid {entity_label} ID '{raw}': expected a non-empty UUID string."
         )));
     }
-    Ok(id)
+    Ok(trimmed.to_string())
 }
 
 fn json_resource(uri: &str, payload: &impl Serialize) -> Result<ReadResourceResult, McpAppError> {
     let text = serde_json::to_string_pretty(payload)
         .map_err(|e| McpAppError::internal(format!("Failed to serialize resource '{uri}': {e}")))?;
-    Ok(ReadResourceResult::new(vec![
-        ResourceContents::text(text, uri).with_mime_type("application/json"),
-    ]))
+    Ok(ReadResourceResult::new(vec![ResourceContents::text(
+        text, uri,
+    )
+    .with_mime_type("application/json")]))
 }
 
 fn text_resource(uri: &str, text: String) -> ReadResourceResult {
     ReadResourceResult::new(vec![
-        ResourceContents::text(text, uri).with_mime_type("text/plain"),
+        ResourceContents::text(text, uri).with_mime_type("text/plain")
     ])
 }
 
@@ -202,9 +199,9 @@ async fn read_overview(state: &McpState, uri: &str) -> Result<ReadResourceResult
 
             let mut boards = BTreeMap::new();
             for (job_id, board) in overview.boards {
-                let mut counts_by_stage: HashMap<i64, usize> = HashMap::new();
+                let mut counts_by_stage: HashMap<String, usize> = HashMap::new();
                 for card in &board.cards {
-                    *counts_by_stage.entry(card.stage_id).or_insert(0) += 1;
+                    *counts_by_stage.entry(card.stage_id.clone()).or_insert(0) += 1;
                 }
                 let stages = board
                     .stages
@@ -362,13 +359,13 @@ async fn read_tags(state: &McpState, uri: &str) -> Result<ReadResourceResult, Mc
 async fn read_job(
     state: &McpState,
     uri: &str,
-    job_id: i64,
+    job_id: String,
 ) -> Result<ReadResourceResult, McpAppError> {
     let response = state
         .run_blocking(move |db| {
-            let job = ats::get_job(&db, job_id)?;
-            let stages = db.list_stages_for_job(job_id).map_err(ats::map_db_err)?;
-            let notes = ats::list_job_notes(&db, job_id)?;
+            let job = ats::get_job(&db, &job_id)?;
+            let stages = db.list_stages_for_job(&job_id).map_err(ats::map_db_err)?;
+            let notes = ats::list_job_notes(&db, &job_id)?;
             Ok(GetJobResponse {
                 job: job.into(),
                 stages: Some(stages.into_iter().map(Into::into).collect()),
@@ -383,12 +380,12 @@ async fn read_job(
 async fn read_job_board(
     state: &McpState,
     uri: &str,
-    job_id: i64,
+    job_id: String,
 ) -> Result<ReadResourceResult, McpAppError> {
     let response = state
         .run_blocking(move |db| {
-            let job = ats::get_job(&db, job_id)?;
-            let board = ats::get_job_board(&db, job_id)?;
+            let job = ats::get_job(&db, &job_id)?;
+            let board = ats::get_job_board(&db, &job_id)?;
             Ok(GetJobBoardResponse {
                 job: JobSummaryDto::from_job(&job, false),
                 stages: board.stages.into_iter().map(Into::into).collect(),
@@ -403,13 +400,13 @@ async fn read_job_board(
 async fn read_client(
     state: &McpState,
     uri: &str,
-    client_id: i64,
+    client_id: String,
 ) -> Result<ReadResourceResult, McpAppError> {
     let response = state
         .run_blocking(move |db| {
-            let client = ats::get_client(&db, client_id)?;
-            let notes = ats::list_client_notes(&db, client_id)?;
-            let jobs = ats::list_jobs(&db, Some(client_id), Some("active"))?;
+            let client = ats::get_client(&db, &client_id)?;
+            let notes = ats::list_client_notes(&db, &client_id)?;
+            let jobs = ats::list_jobs(&db, Some(&client_id), Some("active"))?;
             Ok(GetClientResponse {
                 client: client.into(),
                 notes: Some(notes.into_iter().map(Into::into).collect()),
@@ -424,14 +421,13 @@ async fn read_client(
 async fn read_candidate(
     state: &McpState,
     uri: &str,
-    candidate_id: i64,
+    candidate_id: String,
 ) -> Result<ReadResourceResult, McpAppError> {
     let response = state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, candidate_id)?
-                .ok_or_else(|| {
-                    McpAppError::not_found(format!("Candidate {candidate_id} not found"))
-                })?;
+            let details = ats::get_candidate_details(&db, &candidate_id)?.ok_or_else(|| {
+                McpAppError::not_found(format!("Candidate {candidate_id} not found"))
+            })?;
             Ok(CandidateDetailsResponse::from_core(
                 details,
                 false,
@@ -446,11 +442,11 @@ async fn read_candidate(
 async fn read_candidate_resume_text(
     state: &McpState,
     uri: &str,
-    candidate_id: i64,
+    candidate_id: String,
 ) -> Result<ReadResourceResult, McpAppError> {
     let raw_text = state
         .run_blocking(move |db| {
-            let resume = ats::get_latest_resume_for_candidate(&db, candidate_id)?;
+            let resume = ats::get_latest_resume_for_candidate(&db, &candidate_id)?;
             let text = resume.raw_text.unwrap_or_default();
             if text.trim().is_empty() {
                 return Err(McpAppError::not_found(format!(
@@ -469,11 +465,11 @@ async fn read_candidate_resume_text(
 async fn read_resume_text(
     state: &McpState,
     uri: &str,
-    resume_id: i64,
+    resume_id: String,
 ) -> Result<ReadResourceResult, McpAppError> {
     let raw_text = state
         .run_blocking(move |db| {
-            let resume = ats::get_resume(&db, resume_id)?;
+            let resume = ats::get_resume(&db, &resume_id)?;
             let text = resume.raw_text.unwrap_or_default();
             if text.trim().is_empty() {
                 return Err(McpAppError::not_found(format!(

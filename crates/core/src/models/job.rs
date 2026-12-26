@@ -69,8 +69,8 @@ impl From<&str> for JobStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Job {
-    pub id: i64,
-    pub client_id: i64,
+    pub id: String,
+    pub client_id: String,
     pub title: String,
     pub department: Option<String>,
     pub location: Option<String>,
@@ -87,7 +87,7 @@ pub struct Job {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewJob {
-    pub client_id: i64,
+    pub client_id: String,
     pub title: String,
     pub department: Option<String>,
     pub location: Option<String>,
@@ -109,7 +109,7 @@ pub struct NewJob {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateJob {
-    pub client_id: Option<i64>,
+    pub client_id: Option<String>,
     pub title: String,
     pub department: Option<String>,
     pub location: Option<String>,
@@ -127,8 +127,8 @@ pub struct UpdateJob {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JobNote {
-    pub id: i64,
-    pub job_id: i64,
+    pub id: String,
+    pub job_id: String,
     pub content: String,
     pub pinned: bool,
     pub created_at: DateTime<Utc>,
@@ -136,8 +136,8 @@ pub struct JobNote {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JobAttachment {
-    pub id: i64,
-    pub job_id: i64,
+    pub id: String,
+    pub job_id: String,
     pub file_name: String,
     pub file_path: String,
     pub file_size: Option<i64>,

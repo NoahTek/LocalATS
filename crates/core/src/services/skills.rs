@@ -194,18 +194,39 @@ impl SkillTaxonomy {
             );
 
             // Open-vocabulary fallback for comma/bullet-delimited items in Skills sections
-            for raw_item in section_line.split([',', '|', ';', '•', '·', '\u{f0b7}', '▪', '▸', '►', '➢', '●', '○', '❖', '➤']) {
+            for raw_item in section_line.split([
+                ',', '|', ';', '•', '·', '\u{f0b7}', '▪', '▸', '►', '➢', '●', '○', '❖', '➤',
+            ]) {
                 let mut cleaned = raw_item
                     .trim()
                     .trim_start_matches(|c: char| {
-                        matches!(c, '-' | '*' | '•' | '·' | '\u{f0b7}' | '▪' | '▸' | '►' | '➢' | '●' | '○' | '❖' | '➤')
+                        matches!(
+                            c,
+                            '-' | '*'
+                                | '•'
+                                | '·'
+                                | '\u{f0b7}'
+                                | '▪'
+                                | '▸'
+                                | '►'
+                                | '➢'
+                                | '●'
+                                | '○'
+                                | '❖'
+                                | '➤'
+                        )
                     })
                     .trim();
                 if let Some((prefix, rest)) = cleaned.split_once(':') {
                     let p_lower = prefix.trim().to_lowercase();
                     if matches!(
                         p_lower.as_str(),
-                        "technical skills" | "soft skills" | "skills" | "packages" | "operating systems" | "tools"
+                        "technical skills"
+                            | "soft skills"
+                            | "skills"
+                            | "packages"
+                            | "operating systems"
+                            | "tools"
                     ) {
                         cleaned = rest.trim();
                     } else {
@@ -318,10 +339,7 @@ impl SkillTaxonomy {
 }
 
 /// Normalizes a single skill tag checking custom aliases first, then the global taxonomy.
-pub fn normalize_skill_tag_with_aliases(
-    raw: &str,
-    custom_aliases: &[CustomSkillAlias],
-) -> String {
+pub fn normalize_skill_tag_with_aliases(raw: &str, custom_aliases: &[CustomSkillAlias]) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -366,8 +384,23 @@ fn tokenize_preserving_skills(text: &str) -> Vec<String> {
         c.is_whitespace()
             || matches!(
                 c,
-                ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '|' | '•' | '·'
-                    | '—' | '–' | '!' | '?'
+                ',' | ';'
+                    | ':'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '"'
+                    | '\''
+                    | '|'
+                    | '•'
+                    | '·'
+                    | '—'
+                    | '–'
+                    | '!'
+                    | '?'
             )
     }) {
         let mut s = raw.trim();
@@ -661,15 +694,14 @@ Built APIs.
             category: SkillCategory::HardSkill,
         }];
 
-        let skills = taxonomy.extract_skills_with_aliases(
-            "Key Skills: Tally Prime, gst, postgres",
-            &aliases,
-        );
+        let skills = taxonomy
+            .extract_skills_with_aliases("Key Skills: Tally Prime, gst, postgres", &aliases);
         assert!(skills.contains(&"TallyPrime".to_string()));
         assert!(skills.contains(&"Accounting".to_string()));
         assert!(skills.contains(&"PostgreSQL".to_string()));
 
-        let norm = normalize_tag_list_with_aliases("postgres, PostgreSQL, tally prime, ReactJS", &aliases);
+        let norm =
+            normalize_tag_list_with_aliases("postgres, PostgreSQL, tally prime, ReactJS", &aliases);
         assert_eq!(norm, vec!["PostgreSQL", "TallyPrime", "React"]);
     }
 }

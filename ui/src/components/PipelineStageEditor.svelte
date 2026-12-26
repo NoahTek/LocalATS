@@ -4,7 +4,7 @@
   import type { StageType } from "../lib/api";
 
   export interface EditableStage {
-    id?: number | null;
+    id?: string | null;
     name: string;
     stage_type: StageType;
     candidateCount?: number;
@@ -59,15 +59,30 @@
     onRemoveWithCandidates?: (stage: EditableStage, index: number) => void;
   } = $props();
 
+  function firstUnusedType(list: EditableStage[]): StageType {
+    const used = new Set(list.map((s) => s.stage_type));
+    return MIDDLE_TYPES.find((t) => !used.has(t.value))?.value ?? "interview";
+  }
+
   let newStageType = $state<StageType>("interview");
+  let didInitNewStageType = false;
   let dragIndex = $state<number | null>(null);
   let dragOverIndex = $state<number | null>(null);
+
+  $effect(() => {
+    if (!didInitNewStageType) {
+      newStageType = firstUnusedType(stages);
+      didInitNewStageType = true;
+    }
+  });
 
   function addStage(type: StageType = newStageType) {
     const label = MIDDLE_TYPES.find((t) => t.value === type)?.label ?? "Stage";
     const existingCount = stages.filter((s) => s.stage_type === type).length;
     const name = existingCount > 0 ? `${label} ${existingCount + 1}` : label;
-    stages = [...stages, { id: null, name, stage_type: type, candidateCount: 0 }];
+    const next = [...stages, { id: null, name, stage_type: type, candidateCount: 0 }];
+    stages = next;
+    newStageType = firstUnusedType(next);
   }
 
   function handleDrop(targetIndex: number) {
@@ -140,7 +155,7 @@
           type="text"
           bind:value={stage.name}
           placeholder="Stage name"
-          class="min-w-0 flex-1 rounded border border-transparent bg-transparent px-2 py-1 text-xs text-foreground focus:border-primary focus:bg-background focus:outline-none"
+          class="min-w-0 flex-1 rounded border border-surface-1/60 bg-base/40 px-2 py-1 text-xs text-foreground hover:border-surface-2 focus:border-primary focus:bg-background focus:outline-none"
         />
 
         {#if (stage.candidateCount ?? 0) > 0}
@@ -166,8 +181,8 @@
   </div>
 
   <!-- Add stage controls -->
-  <div class="flex items-center">
-    <div class="inline-flex items-center overflow-hidden rounded border {STAGE_BORDER[newStageType] ?? 'border-border'} bg-background focus-within:ring-1 {STAGE_RING[newStageType] ?? 'focus-within:ring-primary'}">
+  <div class="flex items-center justify-center">
+    <div class="inline-flex items-center gap-2 rounded-md border border-dashed {STAGE_BORDER[newStageType] ?? 'border-border'} bg-card/60 px-2.5 py-1.5 focus-within:ring-1 {STAGE_RING[newStageType] ?? 'focus-within:ring-primary'}">
       <Select
         bind:value={newStageType}
         ariaLabel="New stage type"
@@ -177,11 +192,11 @@
       <button
         type="button"
         onclick={() => addStage(newStageType)}
-        class="border-l {STAGE_BORDER[newStageType] ?? 'border-border'} px-2.5 py-1 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground"
+        class="rounded border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text hover:border-surface-2 hover:bg-surface-0"
         title="Add stage"
         aria-label="Add stage"
       >
-        +
+        + Add
       </button>
     </div>
   </div>

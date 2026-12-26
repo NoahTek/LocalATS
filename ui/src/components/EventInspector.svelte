@@ -5,12 +5,9 @@
     Calendar as CalendarIcon,
     CheckCircle2,
     Clock,
-    Download,
-    ExternalLink,
     MapPin,
     Pencil,
     RotateCcw,
-    Trash2,
     UserRound,
   } from "@lucide/svelte";
   import { api, type CalendarEventItem } from "../lib/api";
@@ -18,17 +15,40 @@
   import { isSafeHttpUrl } from "../lib/format";
   import { buildGoogleCalendarUrl, downloadCalendarEventIcs, openExternalUrl } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
+  import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
   import NotesLog from "./NotesLog.svelte";
 
   const ev = $derived(ats.inspectedEvent);
-  let confirmDelete = $state(false);
 
-  $effect(() => {
-    void ev?.id;
-    confirmDelete = false;
+  const overflowItems = $derived.by((): InspectorOverflowItem[] => {
+    if (!ev) return [];
+    const items: InspectorOverflowItem[] = [];
+    if (ev.starts_at) {
+      items.push(
+        {
+          label: "Export .ics",
+          icon: "download",
+          onClick: () => downloadCalendarEventIcs(ev),
+        },
+        {
+          label: "Add to Google Calendar",
+          icon: "external",
+          onClick: () => void openExternalUrl(buildGoogleCalendarUrl(ev)),
+        }
+      );
+    }
+    items.push({
+      label: "Delete",
+      icon: "delete",
+      danger: true,
+      dividerBefore: ev.starts_at !== null,
+      onClick: () => void removeEvent(ev),
+    });
+    return items;
   });
 
   function formatFullDateTime(item: CalendarEventItem): string {
+    if (!item.starts_at) return "To be scheduled • Time TBD";
     const start = new Date(item.starts_at);
     const dateStr = new Intl.DateTimeFormat(undefined, {
       weekday: "short",
@@ -170,79 +190,49 @@
       />
     </div>
 
-    <div class="@container mt-auto space-y-2 border-t border-surface-0 pt-4 @[460px]:flex @[460px]:flex-wrap @[460px]:items-center @[460px]:justify-between @[460px]:gap-2 @[460px]:space-y-0">
-      <div class="contents @[460px]:order-2 @[460px]:flex @[460px]:flex-wrap @[460px]:items-center @[460px]:gap-2">
-        <div class="grid grid-cols-2 gap-2 @[460px]:contents">
-          <button
-            type="button"
-            onclick={() => void toggleStatus(ev)}
-            class={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition @[460px]:order-4 @[460px]:px-3 ${
-              ev.status === "completed"
-                ? "border border-surface-1 bg-base font-medium text-text hover:border-green hover:text-green"
-                : "bg-green font-bold text-on-accent hover:brightness-110"
-            }`}
-          >
-            {#if ev.status === "completed"}
-              <RotateCcw class="size-3.5" />
-              <span>Reopen</span>
-            {:else}
-              <CheckCircle2 class="size-3.5" />
-              <span>Mark Done</span>
-            {/if}
-          </button>
-
-          <button
-            type="button"
-            onclick={() => ats.openCalendarEventModal({ event: ev })}
-            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:order-3 @[460px]:px-3"
-          >
-            <Pencil class="size-3.5" />
-            <span>Edit</span>
-          </button>
-        </div>
-
-        <div class="grid grid-cols-2 gap-2 @[460px]:contents">
-          <button
-            type="button"
-            onclick={() => downloadCalendarEventIcs(ev)}
-            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text @[460px]:order-1 @[460px]:px-3"
-          >
-            <Download class="size-3.5" />
-            <span>.ics</span>
-          </button>
-
-          <button
-            type="button"
-            onclick={() => void openExternalUrl(buildGoogleCalendarUrl(ev))}
-            class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text @[460px]:order-2 @[460px]:px-3"
-          >
-            <ExternalLink class="size-3.5" />
-            <span>Add to Google</span>
-          </button>
-        </div>
-      </div>
-
-      {#if confirmDelete}
+    <InspectorFooter
+      entityKey={ev.id}
+      {overflowItems}
+      moreAriaLabel="More event actions"
+      class="mt-auto border-t border-surface-0 pt-4"
+    >
+      {#if ev.status !== "unscheduled"}
         <button
           type="button"
-          onclick={() => void removeEvent(ev)}
-          class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-red px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:order-1 @[460px]:w-auto @[460px]:px-3"
+          onclick={() => void toggleStatus(ev)}
+          class={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition ${
+            ev.status === "completed"
+              ? "border border-surface-1 bg-base font-medium text-text hover:border-green hover:text-green"
+              : "bg-green font-bold text-on-accent hover:brightness-110"
+          }`}
         >
-          <Trash2 class="size-3.5" />
-          <span>Confirm?</span>
+          {#if ev.status === "completed"}
+            <RotateCcw class="size-3.5" />
+            <span>Reopen</span>
+          {:else}
+            <CheckCircle2 class="size-3.5" />
+            <span>Mark Done</span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          onclick={() => ats.openCalendarEventModal({ event: ev })}
+          class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+        >
+          <Pencil class="size-3.5" />
+          <span>Edit</span>
         </button>
       {:else}
         <button
           type="button"
-          onclick={() => (confirmDelete = true)}
-          class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 @[460px]:order-1 @[460px]:w-auto @[460px]:px-3"
-          title="Delete event"
-          aria-label="Delete event"
+          onclick={() => ats.openCalendarEventModal({ event: ev })}
+          class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
         >
-          <Trash2 class="size-3.5" />
-          <span>Delete</span>
+          <Pencil class="size-3.5" />
+          <span>Schedule</span>
         </button>
       {/if}
-    </div>
+    </InspectorFooter>
   </div>
 {/if}

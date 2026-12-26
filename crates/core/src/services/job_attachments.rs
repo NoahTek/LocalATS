@@ -87,7 +87,7 @@ pub fn validate_job_attachment_extension(file_name: &str) -> Result<String> {
 /// If the database insert fails, the copied file is removed before returning the error.
 pub fn attach_job_file_from_path(
     db: &Database,
-    job_id: i64,
+    job_id: &str,
     src_path: &Path,
     original_name: Option<&str>,
 ) -> Result<JobAttachment> {
@@ -103,7 +103,7 @@ pub fn attach_job_file_from_path(
 /// in this batch are rolled back from both SQLite and managed storage before returning the error.
 pub fn attach_job_files_from_paths(
     db: &Database,
-    job_id: i64,
+    job_id: &str,
     files: &[(PathBuf, String)],
 ) -> Result<Vec<JobAttachment>> {
     if db.get_job(job_id)?.is_none() {
@@ -117,7 +117,7 @@ pub fn attach_job_files_from_paths(
             Err(err) => {
                 let mut rollback_paths = Vec::with_capacity(attached.len());
                 for inserted in attached {
-                    if let Ok(path) = db.delete_job_attachment(inserted.id) {
+                    if let Ok(path) = db.delete_job_attachment(&inserted.id) {
                         rollback_paths.push(path);
                     }
                 }
@@ -132,7 +132,7 @@ pub fn attach_job_files_from_paths(
 
 fn attach_job_file_from_path_inner(
     db: &Database,
-    job_id: i64,
+    job_id: &str,
     src_path: &Path,
     original_name: Option<&str>,
 ) -> Result<JobAttachment> {
@@ -185,17 +185,19 @@ fn attach_job_file_from_path_inner(
     let storage_dir = get_job_description_storage_dir()?;
     let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_name);
     let target_path = storage_dir.join(&unique_filename);
+    // Stage to a dot-prefixed temp file so storage audit/orphan cleanup never races an in-flight upload.
+    let tmp_path = storage_dir.join(format!(".upload-{}.tmp", Uuid::new_v4()));
 
     let mut out_file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&target_path)
-        .with_context(|| format!("Failed to create job attachment at {:?}", target_path))?;
+        .open(&tmp_path)
+        .with_context(|| format!("Failed to create staged job attachment at {:?}", tmp_path))?;
     let copied = match std::io::copy(&mut src_file.by_ref().take(max_bytes + 1), &mut out_file) {
         Ok(n) if n <= max_bytes => n,
         Ok(_) => {
             drop(out_file);
-            let _ = fs::remove_file(&target_path);
+            let _ = fs::remove_file(&tmp_path);
             anyhow::bail!(
                 "File size exceeds maximum allowed size ({} bytes)",
                 MAX_JOB_ATTACHMENT_BYTES
@@ -203,15 +205,21 @@ fn attach_job_file_from_path_inner(
         }
         Err(err) => {
             drop(out_file);
-            let _ = fs::remove_file(&target_path);
+            let _ = fs::remove_file(&tmp_path);
             return Err(err).with_context(|| {
                 format!(
                     "Failed to copy job attachment from {:?} to {:?}",
-                    src_path, target_path
+                    src_path, tmp_path
                 )
             });
         }
     };
+    if let Err(err) = out_file.sync_all() {
+        drop(out_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err)
+            .with_context(|| format!("Failed to sync staged job attachment at {:?}", tmp_path));
+    }
     drop(out_file);
 
     let insert_result = (|| -> Result<JobAttachment> {
@@ -232,11 +240,53 @@ fn attach_job_file_from_path_inner(
         )
     })();
 
-    if insert_result.is_err() {
-        let _ = fs::remove_file(&target_path);
+    let attachment = match insert_result {
+        Ok(att) => att,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
+
+    if let Err(err) = fs::rename(&tmp_path, &target_path) {
+        let _ = fs::remove_file(&tmp_path);
+        let _ = db.delete_job_attachment(&attachment.id);
+        return Err(err).with_context(|| {
+            format!(
+                "Failed to finalize job attachment rename from {:?} to {:?}",
+                tmp_path, target_path
+            )
+        });
     }
 
-    insert_result
+    Ok(attachment)
+}
+
+fn delete_stored_job_files_in_dir(storage_dir: &Path, paths: &[String]) {
+    let Ok(canonical_storage) = storage_dir.canonicalize() else {
+        return;
+    };
+
+    for raw in paths {
+        let path = Path::new(raw);
+        let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let Ok(canonical_parent) = parent.canonicalize() else {
+            continue;
+        };
+        if !canonical_parent.starts_with(&canonical_storage) {
+            continue;
+        }
+        let candidate = canonical_parent.join(file_name);
+        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        let file_type = meta.file_type();
+        if file_type.is_symlink() || file_type.is_file() {
+            let _ = fs::remove_file(&candidate);
+        }
+    }
 }
 
 /// Delete job description files that live inside LocalATS's managed storage directory.
@@ -244,23 +294,7 @@ pub fn delete_stored_job_files(paths: &[String]) {
     let Ok(storage_dir) = get_job_description_storage_dir() else {
         return;
     };
-    let Ok(canonical_storage) = storage_dir.canonicalize() else {
-        return;
-    };
-
-    for raw in paths {
-        let path = Path::new(raw);
-        if !path.exists() {
-            continue;
-        }
-        let canonical = match path.canonicalize() {
-            Ok(p) => p,
-            Err(_) => continue,
-        };
-        if canonical.starts_with(&canonical_storage) {
-            let _ = fs::remove_file(canonical);
-        }
-    }
+    delete_stored_job_files_in_dir(&storage_dir, paths);
 }
 
 /// Launch the external system viewer for a managed job description file.
@@ -357,10 +391,55 @@ mod tests {
         fs::write(&real, b"hello").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        let err = attach_job_file_from_path_inner(&db, job.id, &link, None).unwrap_err();
+        let err = attach_job_file_from_path_inner(&db, &job.id, &link, None).unwrap_err();
         assert!(
             err.to_string().contains("not a regular file"),
             "unexpected error: {err}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_stored_job_files_unlinks_symlink_without_deleting_target() {
+        let storage = tempfile::tempdir().unwrap();
+        let active = storage.path().join("active.pdf");
+        let link = storage.path().join("alias.pdf");
+        fs::write(&active, b"active content").unwrap();
+        std::os::unix::fs::symlink(&active, &link).unwrap();
+
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside_target = outside_dir.path().join("outside.pdf");
+        let outside_link = storage.path().join("outside_alias.pdf");
+        fs::write(&outside_target, b"outside content").unwrap();
+        std::os::unix::fs::symlink(&outside_target, &outside_link).unwrap();
+
+        let dir_link = storage.path().join("dir_alias");
+        std::os::unix::fs::symlink(outside_dir.path(), &dir_link).unwrap();
+        let through_dir_link = dir_link.join("outside.pdf");
+
+        let regular = storage.path().join("regular.pdf");
+        fs::write(&regular, b"regular content").unwrap();
+
+        delete_stored_job_files_in_dir(
+            storage.path(),
+            &[
+                link.to_string_lossy().into_owned(),
+                outside_link.to_string_lossy().into_owned(),
+                through_dir_link.to_string_lossy().into_owned(),
+                regular.to_string_lossy().into_owned(),
+            ],
+        );
+
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "symlink should be unlinked"
+        );
+        assert!(active.exists(), "active target inside storage must remain");
+        assert!(
+            fs::symlink_metadata(&outside_link).is_err(),
+            "symlink to outside target should be unlinked"
+        );
+        assert!(outside_target.exists(), "outside target must remain");
+        assert!(!regular.exists(), "regular managed file should be deleted");
     }
 }

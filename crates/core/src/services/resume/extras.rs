@@ -13,9 +13,7 @@ fn collect_urls<'a>(
 ) {
     for line in lines {
         for m in url_re.find_iter(line) {
-            let raw = m
-                .as_str()
-                .trim_end_matches(['.', ',', ';', ')', ']', '>']);
+            let raw = m.as_str().trim_end_matches(['.', ',', ';', ')', ']', '>']);
             let lower = raw.to_lowercase();
 
             if lower.contains("linkedin.com")
@@ -107,13 +105,22 @@ pub(super) fn extract_certifications_from_tags(
         for part in line.split(|c: char| {
             matches!(
                 c,
-                ',' | ';' | '|' | '•' | '·' | '\u{f0b7}' | '▪' | '▸' | '►' | '➢' | '●' | '○' | '❖' | '➤'
+                ',' | ';'
+                    | '|'
+                    | '•'
+                    | '·'
+                    | '\u{f0b7}'
+                    | '▪'
+                    | '▸'
+                    | '►'
+                    | '➢'
+                    | '●'
+                    | '○'
+                    | '❖'
+                    | '➤'
             )
         }) {
-            let clean = part
-                .trim()
-                .trim_start_matches(['-', '*', '—'])
-                .trim();
+            let clean = part.trim().trim_start_matches(['-', '*', '—']).trim();
             if clean.len() >= 3 && clean.len() <= 80 && seen.insert(clean.to_lowercase()) {
                 certs.push(clean.to_string());
             }

@@ -7,7 +7,7 @@
     type UpdateCheckResult,
     type UpdateProgress,
   } from "../../lib/api";
-  import { isSafeHttpUrl } from "../../lib/format";
+  import { formatBytes, isSafeHttpUrl } from "../../lib/format";
 
   const RELEASES_FALLBACK_URL = "https://github.com/NoahTek/LocalATS/releases";
   const FALLBACK_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.5";
@@ -24,12 +24,6 @@
       displayVersion = v;
     });
   });
-
-  function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
 
   const progressPercent = $derived.by(() => {
     if (!updateProgress?.totalBytes || updateProgress.totalBytes <= 0) return null;

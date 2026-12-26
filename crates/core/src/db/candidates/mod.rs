@@ -15,7 +15,9 @@ pub(super) const CANDIDATE_PROFILE_P_COLS: &str = "\
     p.source, p.tags, p.notes, p.created_at, p.updated_at, p.location, p.highest_education, p.educations_json, \
     p.total_experience_years, p.experiences_json, p.additional_links_json, p.certifications_json, p.languages_json, p.status";
 
-pub(super) fn map_candidate_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CandidateProfile> {
+pub(super) fn map_candidate_profile_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<CandidateProfile> {
     Ok(CandidateProfile {
         id: row.get(0)?,
         first_name: row.get(1)?,
@@ -42,7 +44,9 @@ pub(super) fn map_candidate_profile_row(row: &rusqlite::Row<'_>) -> rusqlite::Re
     })
 }
 
-pub(super) fn map_candidate_resume_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CandidateResume> {
+pub(super) fn map_candidate_resume_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<CandidateResume> {
     Ok(CandidateResume {
         id: row.get(0)?,
         candidate_profile_id: row.get(1)?,

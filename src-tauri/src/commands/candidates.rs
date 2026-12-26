@@ -4,9 +4,10 @@ use localats_core::models::{
     TagRecord, UpdateCandidateProfile,
 };
 use localats_core::services::ats::{self, CandidateDetails};
+use localats_core::services::storage::FileKind;
 use tauri::State;
 
-use super::{err_str, run_db};
+use super::{delete_managed_file_and_cancel_upload, err_str, run_db};
 
 #[tauri::command]
 pub async fn list_candidates(
@@ -68,19 +69,19 @@ pub async fn create_candidate(
 #[tauri::command]
 pub async fn update_candidate(
     db: State<'_, Database>,
-    candidate_id: i64,
+    candidate_id: String,
     profile: UpdateCandidateProfile,
 ) -> Result<CandidateProfile, String> {
     run_db(db, move |db| {
-        ats::update_candidate(db, candidate_id, profile).map_err(String::from)
+        ats::update_candidate(db, &candidate_id, profile).map_err(String::from)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn delete_candidate(db: State<'_, Database>, candidate_id: i64) -> Result<(), String> {
+pub async fn delete_candidate(db: State<'_, Database>, candidate_id: String) -> Result<(), String> {
     run_db(db, move |db| {
-        ats::delete_candidate(db, candidate_id).map_err(String::from)
+        ats::delete_candidate(db, &candidate_id).map_err(String::from)
     })
     .await
 }
@@ -93,11 +94,11 @@ pub async fn retag_all_candidates(db: State<'_, Database>) -> Result<usize, Stri
 #[tauri::command]
 pub async fn update_application_rating(
     db: State<'_, Database>,
-    application_id: i64,
+    application_id: String,
     rating: Option<i32>,
 ) -> Result<(), String> {
     run_db(db, move |db| {
-        db.update_application_rating(application_id, rating)
+        db.update_application_rating(&application_id, rating)
             .map_err(err_str)
     })
     .await
@@ -106,11 +107,11 @@ pub async fn update_application_rating(
 #[tauri::command]
 pub async fn update_application_status(
     db: State<'_, Database>,
-    application_id: i64,
+    application_id: String,
     status: String,
 ) -> Result<(), String> {
     run_db(db, move |db| {
-        db.update_application_status(application_id, &status)
+        db.update_application_status(&application_id, &status)
             .map_err(err_str)
     })
     .await
@@ -119,10 +120,10 @@ pub async fn update_application_status(
 #[tauri::command]
 pub async fn delete_job_application(
     db: State<'_, Database>,
-    application_id: i64,
+    application_id: String,
 ) -> Result<(), String> {
     run_db(db, move |db| {
-        ats::delete_job_application(db, application_id).map_err(String::from)
+        ats::delete_job_application(db, &application_id).map_err(String::from)
     })
     .await
 }
@@ -130,10 +131,10 @@ pub async fn delete_job_application(
 #[tauri::command]
 pub async fn delete_candidate_resume(
     db: State<'_, Database>,
-    resume_id: i64,
+    resume_id: String,
 ) -> Result<(), String> {
     run_db(db, move |db| {
-        ats::delete_candidate_resume(db, resume_id).map_err(String::from)
+        delete_managed_file_and_cancel_upload(db, FileKind::Resume, &resume_id)
     })
     .await
 }
@@ -193,20 +194,20 @@ pub async fn create_source(
 #[tauri::command]
 pub async fn update_source(
     db: State<'_, Database>,
-    source_id: i64,
+    source_id: String,
     label: String,
 ) -> Result<CandidateSource, String> {
     run_db(db, move |db| {
-        db.update_candidate_source(source_id, &label)
+        db.update_candidate_source(&source_id, &label)
             .map_err(err_str)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn delete_source(db: State<'_, Database>, source_id: i64) -> Result<(), String> {
+pub async fn delete_source(db: State<'_, Database>, source_id: String) -> Result<(), String> {
     run_db(db, move |db| {
-        db.delete_candidate_source(source_id).map_err(err_str)
+        db.delete_candidate_source(&source_id).map_err(err_str)
     })
     .await
 }
@@ -224,24 +225,24 @@ pub async fn create_tag(db: State<'_, Database>, name: String) -> Result<TagReco
 #[tauri::command]
 pub async fn update_tag(
     db: State<'_, Database>,
-    tag_id: i64,
+    tag_id: String,
     name: String,
 ) -> Result<TagRecord, String> {
-    run_db(db, move |db| db.update_tag(tag_id, &name).map_err(err_str)).await
+    run_db(db, move |db| db.update_tag(&tag_id, &name).map_err(err_str)).await
 }
 
 #[tauri::command]
-pub async fn delete_tag(db: State<'_, Database>, tag_id: i64) -> Result<(), String> {
-    run_db(db, move |db| db.delete_tag(tag_id).map_err(err_str)).await
+pub async fn delete_tag(db: State<'_, Database>, tag_id: String) -> Result<(), String> {
+    run_db(db, move |db| db.delete_tag(&tag_id).map_err(err_str)).await
 }
 
 #[tauri::command]
 pub async fn get_candidate_details(
     db: State<'_, Database>,
-    candidate_id: i64,
+    candidate_id: String,
 ) -> Result<Option<CandidateDetails>, String> {
     run_db(db, move |db| {
-        ats::get_candidate_details(db, candidate_id).map_err(String::from)
+        ats::get_candidate_details(db, &candidate_id).map_err(String::from)
     })
     .await
 }
@@ -249,16 +250,16 @@ pub async fn get_candidate_details(
 #[tauri::command]
 pub async fn add_note(
     db: State<'_, Database>,
-    candidate_id: i64,
-    job_application_id: Option<i64>,
+    candidate_id: String,
+    job_application_id: Option<String>,
     content: String,
     pinned: Option<bool>,
 ) -> Result<CandidateNote, String> {
     run_db(db, move |db| {
         ats::add_note(
             db,
-            candidate_id,
-            job_application_id,
+            &candidate_id,
+            job_application_id.as_deref(),
             &content,
             pinned.unwrap_or(false),
         )
@@ -270,19 +271,25 @@ pub async fn add_note(
 #[tauri::command]
 pub async fn update_note(
     db: State<'_, Database>,
-    note_id: i64,
+    note_id: String,
     content: String,
-    job_application_id: Option<i64>,
+    job_application_id: Option<String>,
     pinned: Option<bool>,
 ) -> Result<CandidateNote, String> {
     run_db(db, move |db| {
-        ats::patch_note(db, note_id, Some(&content), Some(job_application_id), pinned)
-            .map_err(String::from)
+        ats::patch_note(
+            db,
+            &note_id,
+            Some(&content),
+            Some(job_application_id.as_deref()),
+            pinned,
+        )
+        .map_err(String::from)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn delete_note(db: State<'_, Database>, note_id: i64) -> Result<(), String> {
-    run_db(db, move |db| db.delete_note(note_id).map_err(err_str)).await
+pub async fn delete_note(db: State<'_, Database>, note_id: String) -> Result<(), String> {
+    run_db(db, move |db| db.delete_note(&note_id).map_err(err_str)).await
 }

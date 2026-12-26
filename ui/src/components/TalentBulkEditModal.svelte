@@ -5,7 +5,7 @@
   import Select from "./Select.svelte";
 
   interface Props {
-    selectedIds: number[];
+    selectedIds: string[];
     bulkBusy: boolean;
     onSetBusy: (busy: boolean) => void;
     onClose: () => void;

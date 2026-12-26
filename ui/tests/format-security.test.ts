@@ -1,17 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { csvEscape } from "../src/lib/csv-export.ts";
 import { isSafeHttpUrl } from "../src/lib/format.ts";
-
-// Mirrors the formula neutralization logic in src/lib/csv-export.ts
-function csvEscape(value: string | number | null | undefined): string {
-  const raw = value === null || value === undefined ? "" : String(value);
-  const str =
-    /^[=+\-@\t\r]/.test(raw) || /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
 
 test("isSafeHttpUrl accepts http and https URLs", () => {
   assert.equal(isSafeHttpUrl("https://example.com"), true);

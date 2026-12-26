@@ -6,14 +6,12 @@
     Mail,
     Pencil,
     Phone,
-    Trash2,
     UserRound,
   } from "@lucide/svelte";
   import { formatDate, formatSalary, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
   import NotesLog from "./NotesLog.svelte";
-
-  let confirmDelete = $state(false);
 
   const client = $derived(ats.inspectedClient);
   const clientJobs = $derived(
@@ -21,9 +19,16 @@
   );
   const notes = $derived(client ? (ats.clientNotesCache[client.id] ?? []) : []);
 
-  $effect(() => {
-    void ats.inspectedClientId;
-    confirmDelete = false;
+  const clientOverflowItems = $derived.by((): InspectorOverflowItem[] => {
+    if (!client) return [];
+    return [
+      {
+        label: "Delete",
+        icon: "delete",
+        danger: true,
+        onClick: () => void ats.deleteClient(client.id),
+      },
+    ];
   });
 </script>
 
@@ -170,38 +175,18 @@
   </div>
 
   <!-- Client Footer Actions -->
-  <div class="@container border-t border-surface-0 bg-base p-3">
-    <div class="grid grid-cols-2 gap-2 @[460px]:flex @[460px]:items-center @[460px]:justify-between">
-      <button
-        type="button"
-        onclick={() => ats.openClientModal(client)}
-        class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:order-2 @[460px]:px-3"
-      >
-        <Pencil class="size-3.5" />
-        <span>Edit</span>
-      </button>
-
-      {#if confirmDelete}
-        <button
-          type="button"
-          onclick={() => void ats.deleteClient(client.id)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-red px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:order-1 @[460px]:px-3"
-        >
-          <Trash2 class="size-3.5" />
-          <span>Confirm?</span>
-        </button>
-      {:else}
-        <button
-          type="button"
-          onclick={() => (confirmDelete = true)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 @[460px]:order-1 @[460px]:px-3"
-          title="Delete client"
-          aria-label="Delete client"
-        >
-          <Trash2 class="size-3.5" />
-          <span>Delete</span>
-        </button>
-      {/if}
-    </div>
-  </div>
+  <InspectorFooter
+    entityKey={client.id}
+    overflowItems={clientOverflowItems}
+    moreAriaLabel="More client actions"
+  >
+    <button
+      type="button"
+      onclick={() => ats.openClientModal(client)}
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+    >
+      <Pencil class="size-3.5" />
+      <span>Edit</span>
+    </button>
+  </InspectorFooter>
 {/if}

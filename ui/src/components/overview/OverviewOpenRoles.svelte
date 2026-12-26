@@ -21,7 +21,7 @@
 
   let { jobSummaries, loadingBoards, stageDotClass }: Props = $props();
 
-  function stageCount(cards: CandidateBoardCard[], stageId: number): number {
+  function stageCount(cards: CandidateBoardCard[], stageId: string): number {
     let count = 0;
     for (const c of cards) {
       if (c.stage_id === stageId) count += 1;

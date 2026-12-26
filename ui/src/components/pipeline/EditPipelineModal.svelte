@@ -20,11 +20,11 @@
   let editStages = $state<EditableStage[]>(buildInitialStages());
   let saveAsClientDefault = $state(false);
   let savingPipeline = $state(false);
-  let deleteMigrations = $state<{ stage_id: number; move_to_stage_id: number }[]>([]);
+  let deleteMigrations = $state<{ stage_id: string; move_to_stage_id: string }[]>([]);
   let pendingDeleteStage = $state<{
     stage: EditableStage;
     index: number;
-    moveToStageId: number;
+    moveToStageId: string;
   } | null>(null);
 
   const boardClient = $derived(ats.clients.find((c) => c.id === job.client_id));
@@ -33,7 +33,7 @@
   function buildInitialStages(): EditableStage[] {
     const initialStages = stages ?? ats.stages;
     const initialCards = cards ?? ats.boardCards;
-    const cardCounts = new Map<number, number>();
+    const cardCounts = new Map<string, number>();
     for (const card of initialCards) {
       cardCounts.set(card.stage_id, (cardCounts.get(card.stage_id) ?? 0) + 1);
     }
@@ -57,7 +57,7 @@
     const prevStage = index > 0 ? editStages[index - 1] : null;
     const validPrevId =
       prevStage?.id && !queuedDeleteIds.has(prevStage.id) ? prevStage.id : null;
-    const defaultTargetId = (validPrevId ?? appliedStage?.id ?? validTargets[0]?.id) || 0;
+    const defaultTargetId = validPrevId ?? appliedStage?.id ?? validTargets[0]?.id ?? "";
     pendingDeleteStage = {
       stage,
       index,
@@ -136,7 +136,7 @@
             class="flex-1"
             value={String(pendingDeleteStage.moveToStageId ?? "")}
             onchange={(v) => {
-              if (pendingDeleteStage && v) pendingDeleteStage.moveToStageId = Number(v);
+              if (pendingDeleteStage && v) pendingDeleteStage.moveToStageId = v;
             }}
             options={sourceStages
               .filter(

@@ -9,7 +9,7 @@ pub type PatchCalendarEvent = UpdateCalendarEvent;
 /// Partially update a calendar event.
 pub fn patch_calendar_event(
     db: &Database,
-    event_id: i64,
+    event_id: &str,
     patch: PatchCalendarEvent,
 ) -> Result<CalendarEventItem, AtsError> {
     db.update_calendar_event(event_id, &patch)
@@ -23,7 +23,7 @@ pub fn list_calendar_events(
     db.list_calendar_events(filter).map_err(map_db_err)
 }
 
-pub fn get_calendar_event(db: &Database, event_id: i64) -> Result<CalendarEventItem, AtsError> {
+pub fn get_calendar_event(db: &Database, event_id: &str) -> Result<CalendarEventItem, AtsError> {
     db.get_calendar_event(event_id).map_err(map_db_err)
 }
 
@@ -36,13 +36,13 @@ pub fn create_calendar_event(
 
 pub fn update_calendar_event(
     db: &Database,
-    event_id: i64,
+    event_id: &str,
     patch: &UpdateCalendarEvent,
 ) -> Result<CalendarEventItem, AtsError> {
     db.update_calendar_event(event_id, patch)
         .map_err(map_db_err)
 }
 
-pub fn delete_calendar_event(db: &Database, event_id: i64) -> Result<(), AtsError> {
+pub fn delete_calendar_event(db: &Database, event_id: &str) -> Result<(), AtsError> {
     db.delete_calendar_event(event_id).map_err(map_db_err)
 }

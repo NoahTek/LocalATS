@@ -9,16 +9,16 @@
   interface Props {
     stage: PipelineStage;
     cards: CandidateBoardCard[];
-    nextStageId: number | null;
-    focusedCandidateId: number | null;
-    draggingApplicationId: number | null;
+    nextStageId: string | null;
+    focusedCandidateId: string | null;
+    draggingApplicationId: string | null;
     isDropTarget: boolean;
     dropInsertIndex: number | null;
     hasActiveBoardFilter: boolean;
-    expandedNoteCards: Record<number, boolean>;
-    onFocusCandidate: (candidateId: number) => void;
-    onToggleCardNotes: (applicationId: number) => void;
-    onContextMenu: (x: number, y: number, candidateId: number) => void;
+    expandedNoteCards: Record<string, boolean>;
+    onFocusCandidate: (candidateId: string) => void;
+    onToggleCardNotes: (applicationId: string) => void;
+    onContextMenu: (x: number, y: number, candidateId: string) => void;
     onDragStart: (e: DragEvent, card: CandidateBoardCard) => void;
     onDragEnd: () => void;
     onColumnDragOver: (e: DragEvent, cardCount: number) => void;

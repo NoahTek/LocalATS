@@ -4,7 +4,6 @@ use super::{map_db_err, merge_opt_copy, merge_opt_text, AtsError};
 use crate::db::Database;
 use crate::models::calendar::deserialize_double_option;
 use crate::models::{Client, NewClient, UpdateClient};
-use crate::services::job_attachments;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PatchClient {
@@ -27,7 +26,7 @@ pub struct PatchClient {
 /// Normalize and update a client account.
 pub fn update_client(
     db: &Database,
-    client_id: i64,
+    client_id: &str,
     mut client: UpdateClient,
 ) -> Result<Client, AtsError> {
     client.name = client.name.trim().to_string();
@@ -50,17 +49,17 @@ pub fn update_client(
     db.update_client(client_id, &client).map_err(map_db_err)
 }
 
-/// Delete a client account, cascade-delete its jobs and applications, and clean up managed job description files.
-pub fn delete_client(db: &Database, client_id: i64) -> Result<(), AtsError> {
-    let paths = db.delete_client(client_id).map_err(map_db_err)?;
-    job_attachments::delete_stored_job_files(&paths);
+/// Soft-delete a client account and cascade-tombstone its jobs, applications, and attachments.
+/// On-disk blobs are retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
+pub fn delete_client(db: &Database, client_id: &str) -> Result<(), AtsError> {
+    let _paths = db.delete_client(client_id).map_err(map_db_err)?;
     Ok(())
 }
 
 /// Partially update a client account, preserving omitted fields and clearing `Some(None)` nullable fields.
 pub fn patch_client(
     db: &Database,
-    client_id: i64,
+    client_id: &str,
     patch: PatchClient,
 ) -> Result<Client, AtsError> {
     db.patch_client_tx(
@@ -108,10 +107,7 @@ pub fn patch_client(
     )
 }
 
-pub fn list_clients(
-    db: &Database,
-    status_filter: Option<&str>,
-) -> Result<Vec<Client>, AtsError> {
+pub fn list_clients(db: &Database, status_filter: Option<&str>) -> Result<Vec<Client>, AtsError> {
     match status_filter
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()
@@ -129,7 +125,7 @@ pub fn list_clients(
     }
 }
 
-pub fn get_client(db: &Database, client_id: i64) -> Result<Client, AtsError> {
+pub fn get_client(db: &Database, client_id: &str) -> Result<Client, AtsError> {
     db.get_client(client_id)
         .map_err(map_db_err)?
         .ok_or_else(|| AtsError::NotFound(format!("Client {client_id} not found")))

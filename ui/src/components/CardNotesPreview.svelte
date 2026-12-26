@@ -2,17 +2,17 @@
   import { Pin } from "@lucide/svelte";
 
   export interface CardNoteItem {
-    id: number;
+    id: string;
     content: string;
     pinned?: boolean;
-    job_application_id?: number | null;
+    job_application_id?: string | null;
   }
 
   interface Props {
     notes: CardNoteItem[];
-    applicationId?: number | null;
+    applicationId?: string | null;
     clamp?: boolean;
-    onNoteClick?: (noteId: number) => void;
+    onNoteClick?: (noteId: string) => void;
   }
 
   let { notes, applicationId = null, clamp = false, onNoteClick }: Props = $props();

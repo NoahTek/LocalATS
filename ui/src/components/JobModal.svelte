@@ -38,7 +38,7 @@
   const editingJob = $derived(ats.jobModal?.job ?? null);
   const hasQueuedFiles = $derived(isTauri ? queuedPaths.length > 0 : queuedFiles.length > 0);
 
-  function initCustomStages(cid: number) {
+  function initCustomStages(cid: string) {
     const client = ats.clients.find((c) => c.id === cid);
     if (client?.default_pipeline_stages && client.default_pipeline_stages.length > 0) {
       customStages = client.default_pipeline_stages.map((s) => ({
@@ -88,8 +88,8 @@
         description = j.description ?? "";
         customizePipeline = false;
       } else {
-        const defaultCid = modal.defaultClientId ?? ats.selectedClientId ?? ats.clients[0]?.id ?? 0;
-        clientIdStr = defaultCid ? String(defaultCid) : "";
+        const defaultCid = modal.defaultClientId ?? ats.selectedClientId ?? ats.clients[0]?.id ?? "";
+        clientIdStr = defaultCid;
         title = "";
         department = "";
         location = "";
@@ -236,7 +236,7 @@
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
-    const targetClientId = Number(clientIdStr) || ats.selectedClientId || ats.clients[0]?.id;
+    const targetClientId = clientIdStr || ats.selectedClientId || ats.clients[0]?.id;
     if (!targetClientId || !title.trim()) return;
     saving = true;
     try {
@@ -522,7 +522,7 @@
                 type="checkbox"
                 bind:checked={customizePipeline}
                 onchange={() => {
-                  if (customizePipeline) initCustomStages(Number(clientIdStr));
+                  if (customizePipeline) initCustomStages(clientIdStr);
                 }}
                 class="h-3.5 w-3.5 rounded border-surface-1 bg-base text-blue focus:ring-0"
               />
@@ -533,7 +533,7 @@
                 <PipelineStageEditor
                   bind:stages={customStages}
                   bind:saveAsClientDefault={savePipelineAsClientDefault}
-                  clientName={ats.clients.find((c) => c.id === Number(clientIdStr))?.name ?? null}
+                  clientName={ats.clients.find((c) => c.id === clientIdStr)?.name ?? null}
                 />
               </div>
             {/if}

@@ -36,6 +36,7 @@ impl From<&str> for CalendarEventType {
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CalendarEventStatus {
+    Unscheduled,
     #[default]
     Scheduled,
     Completed,
@@ -45,6 +46,7 @@ pub enum CalendarEventStatus {
 impl CalendarEventStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::Unscheduled => "unscheduled",
             Self::Scheduled => "scheduled",
             Self::Completed => "completed",
             Self::Cancelled => "cancelled",
@@ -55,6 +57,7 @@ impl CalendarEventStatus {
 impl From<&str> for CalendarEventStatus {
     fn from(s: &str) -> Self {
         match s {
+            "unscheduled" => Self::Unscheduled,
             "completed" => Self::Completed,
             "cancelled" => Self::Cancelled,
             _ => Self::Scheduled,
@@ -64,22 +67,24 @@ impl From<&str> for CalendarEventStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CalendarEventItem {
-    pub id: i64,
+    pub id: String,
     pub title: String,
     pub event_type: CalendarEventType,
     pub status: CalendarEventStatus,
-    pub starts_at: DateTime<Utc>,
+    pub starts_at: Option<DateTime<Utc>>,
     pub ends_at: Option<DateTime<Utc>>,
     pub all_day: bool,
     pub location: Option<String>,
     pub description: Option<String>,
-    pub candidate_profile_id: Option<i64>,
+    pub candidate_profile_id: Option<String>,
     pub candidate_name: Option<String>,
-    pub job_id: Option<i64>,
+    pub job_id: Option<String>,
     pub job_title: Option<String>,
-    pub job_application_id: Option<i64>,
-    pub client_id: Option<i64>,
+    pub job_application_id: Option<String>,
+    pub client_id: Option<String>,
     pub client_name: Option<String>,
+    #[serde(default)]
+    pub note_count: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -91,19 +96,21 @@ pub struct NewCalendarEvent {
     pub event_type: CalendarEventType,
     #[serde(default)]
     pub status: CalendarEventStatus,
-    pub starts_at: DateTime<Utc>,
+    pub starts_at: Option<DateTime<Utc>>,
     pub ends_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub all_day: bool,
     pub location: Option<String>,
     pub description: Option<String>,
-    pub candidate_profile_id: Option<i64>,
-    pub job_id: Option<i64>,
-    pub job_application_id: Option<i64>,
-    pub client_id: Option<i64>,
+    pub candidate_profile_id: Option<String>,
+    pub job_id: Option<String>,
+    pub job_application_id: Option<String>,
+    pub client_id: Option<String>,
 }
 
-pub(crate) fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
     D: serde::Deserializer<'de>,
@@ -116,7 +123,8 @@ pub struct UpdateCalendarEvent {
     pub title: Option<String>,
     pub event_type: Option<CalendarEventType>,
     pub status: Option<CalendarEventStatus>,
-    pub starts_at: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub starts_at: Option<Option<DateTime<Utc>>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub ends_at: Option<Option<DateTime<Utc>>>,
     pub all_day: Option<bool>,
@@ -125,13 +133,13 @@ pub struct UpdateCalendarEvent {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub description: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub candidate_profile_id: Option<Option<i64>>,
+    pub candidate_profile_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub job_id: Option<Option<i64>>,
+    pub job_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub job_application_id: Option<Option<i64>>,
+    pub job_application_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub client_id: Option<Option<i64>>,
+    pub client_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -140,15 +148,15 @@ pub struct CalendarEventFilter {
     pub end: Option<DateTime<Utc>>,
     pub event_type: Option<CalendarEventType>,
     pub status: Option<CalendarEventStatus>,
-    pub candidate_profile_id: Option<i64>,
-    pub job_id: Option<i64>,
-    pub client_id: Option<i64>,
+    pub candidate_profile_id: Option<String>,
+    pub job_id: Option<String>,
+    pub client_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EventNote {
-    pub id: i64,
-    pub calendar_event_id: i64,
+    pub id: String,
+    pub calendar_event_id: String,
     pub content: String,
     pub pinned: bool,
     pub created_at: DateTime<Utc>,

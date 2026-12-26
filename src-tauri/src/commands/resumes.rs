@@ -5,9 +5,13 @@ use localats_core::services::ats::{self, CandidateDetails};
 use localats_core::services::resume::{
     self, CommitIngestResult, CommitResumeItem, PreviewIngestResult, ResumePreviewItem,
 };
+use localats_core::services::storage::FileKind;
 use tauri::State;
 
-use super::{err_str, run_db};
+use crate::sync::config::load_sync_config;
+use crate::sync::worker::SyncManager;
+
+use super::{ensure_local_file_for_open, err_str, queue_file_upload_if_needed, run_db};
 
 // Security: desktop-only IPC command; accepts raw local paths selected via the native file dialog or drag-and-drop.
 #[tauri::command]
@@ -42,12 +46,13 @@ pub async fn reparse_staged_resume(
 #[tauri::command]
 pub async fn reparse_candidate_resume(
     db: State<'_, Database>,
-    candidate_id: i64,
-    resume_id: i64,
+    candidate_id: String,
+    resume_id: String,
     ocr_engine: String,
 ) -> Result<CandidateDetails, String> {
     run_db(db, move |db| {
-        resume::reparse_candidate_resume(db, candidate_id, resume_id, &ocr_engine).map_err(err_str)
+        resume::reparse_candidate_resume(db, &candidate_id, &resume_id, &ocr_engine)
+            .map_err(err_str)
     })
     .await
 }
@@ -55,12 +60,12 @@ pub async fn reparse_candidate_resume(
 #[tauri::command]
 pub async fn update_candidate_resume_text(
     db: State<'_, Database>,
-    candidate_id: i64,
-    resume_id: i64,
+    candidate_id: String,
+    resume_id: String,
     raw_text: String,
 ) -> Result<CandidateDetails, String> {
     run_db(db, move |db| {
-        ats::update_candidate_resume_text(db, candidate_id, resume_id, &raw_text)
+        ats::update_candidate_resume_text(db, &candidate_id, &resume_id, &raw_text)
             .map_err(String::from)
     })
     .await
@@ -69,50 +74,80 @@ pub async fn update_candidate_resume_text(
 #[tauri::command]
 pub async fn commit_ingest_resumes(
     db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
     items: Vec<CommitResumeItem>,
     source: Option<String>,
-    job_id: Option<i64>,
+    job_id: Option<String>,
 ) -> Result<CommitIngestResult, String> {
-    run_db(db, move |db| {
-        Ok(resume::commit_reviewed_resumes_checked(
+    let (result, queued_any) = run_db(db, move |db| {
+        let mut res = resume::commit_reviewed_resumes_checked(
             db,
             &items,
             source.as_deref(),
-            job_id,
+            job_id.as_deref(),
             true,
-        ))
+        );
+        let config = load_sync_config().unwrap_or_default();
+        let mut queued = false;
+        for entry in &res.ingested {
+            match queue_file_upload_if_needed(
+                db,
+                FileKind::Resume,
+                &entry.resume.id,
+                Path::new(&entry.resume.file_path),
+                &config,
+            ) {
+                Ok(true) => queued = true,
+                Ok(false) => {}
+                Err(err) => {
+                    res.errors.push(format!(
+                        "Failed to queue sync upload for '{}': {err}",
+                        entry.resume.file_name
+                    ));
+                }
+            }
+        }
+        Ok((res, queued))
     })
-    .await
+    .await?;
+
+    if queued_any {
+        manager.trigger();
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn open_resume_external(
     db: State<'_, Database>,
-    resume_id: i64,
+    resume_id: String,
 ) -> Result<(), String> {
-    run_db(db, move |db| {
-        let record = db
-            .get_resume_by_id(resume_id)
-            .map_err(err_str)?
-            .ok_or_else(|| format!("Resume #{resume_id} not found"))?;
-        let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
-        let canonical_storage = storage_dir
-            .canonicalize()
-            .map_err(|e| format!("Failed to resolve resume storage directory: {e}"))?;
-        let canonical_path = Path::new(&record.file_path)
-            .canonicalize()
-            .map_err(|e| format!("Failed to resolve resume path: {e}"))?;
-        if !canonical_path.starts_with(&canonical_storage) {
-            return Err("Refusing to open file outside managed resume storage directory".to_string());
-        }
+    let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
+    let config = tauri::async_runtime::spawn_blocking(|| load_sync_config().unwrap_or_default())
+        .await
+        .map_err(|e| e.to_string())?;
+    let canonical_path = ensure_local_file_for_open(
+        db.inner(),
+        FileKind::Resume,
+        &resume_id,
+        storage_dir,
+        &config,
+        None,
+    )
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
         resume::open_resume_in_external_viewer(&canonical_path).map_err(err_str)
     })
     .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn get_ocr_engine(db: State<'_, Database>) -> Result<String, String> {
-    run_db(db, |db| Ok(resume::resolve_ocr_engine(db).as_str().to_string())).await
+    run_db(db, |db| {
+        Ok(resume::resolve_ocr_engine(db).as_str().to_string())
+    })
+    .await
 }
 
 #[tauri::command]

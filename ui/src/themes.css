@@ -335,6 +335,53 @@
   --color-on-accent: #f8f8f2;
 }
 
+/* Zenwritten (Zero-saturation monochrome) */
+:root[data-theme="zenwritten"][data-mode="dark"] {
+  --color-crust: #121212;
+  --color-mantle: #191919;
+  --color-base: #212121;
+  --color-surface-0: #2b2b2b;
+  --color-surface-1: #353535;
+  --color-surface-2: #474747;
+  --color-overlay-0: #9e9e9e;
+  --color-subtext-0: #acacac;
+  --color-subtext-1: #bcbcbc;
+  --color-text: #c2c2c2;
+  --color-rosewater: #e6e6e6;
+  --color-blue: #a8a8a8;
+  --color-sky: #8cb3c4;
+  --color-green: #8fb88f;
+  --color-yellow: #cbb585;
+  --color-amber: #c9a675;
+  --color-peach: #c9967a;
+  --color-mauve: #b096b8;
+  --color-red: #cc8585;
+  --color-on-accent: #141414;
+}
+
+:root[data-theme="zenwritten"][data-mode="light"] {
+  --color-crust: #dcdcdc;
+  --color-mantle: #e5e5e5;
+  --color-base: #f0f0f0;
+  --color-surface-0: #d9d9d9;
+  --color-surface-1: #cccccc;
+  --color-surface-2: #b0b0b0;
+  --color-overlay-0: #6e6e6e;
+  --color-subtext-0: #525252;
+  --color-subtext-1: #424242;
+  --color-text: #353535;
+  --color-rosewater: #1f1f1f;
+  --color-blue: #383838;
+  --color-sky: #35667a;
+  --color-green: #446e44;
+  --color-yellow: #856728;
+  --color-amber: #8f5c20;
+  --color-peach: #915538;
+  --color-mauve: #6e4e7a;
+  --color-red: #964444;
+  --color-on-accent: #f0f0f0;
+}
+
 /* Theme Variants */
 
 /* Everforest Hard & Soft */
@@ -522,4 +569,25 @@
   --color-surface-1: #4b5066;
   --color-surface-2: #5e647e;
   --color-on-accent: #1e1f29;
+}
+
+/* Zenwritten Soft */
+:root[data-theme="zenwritten"][data-variant="soft"][data-mode="dark"] {
+  --color-crust: #1c1c1c;
+  --color-mantle: #242424;
+  --color-base: #2c2c2c;
+  --color-surface-0: #363636;
+  --color-surface-1: #424242;
+  --color-surface-2: #525252;
+  --color-on-accent: #1c1c1c;
+}
+
+:root[data-theme="zenwritten"][data-variant="soft"][data-mode="light"] {
+  --color-crust: #d6d6d6;
+  --color-mantle: #dfdfdf;
+  --color-base: #e8e8e8;
+  --color-surface-0: #d1d1d1;
+  --color-surface-1: #c4c4c4;
+  --color-surface-2: #ababab;
+  --color-on-accent: #e8e8e8;
 }

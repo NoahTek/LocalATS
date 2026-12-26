@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import {
     BriefcaseBusiness,
     Building2,
@@ -23,9 +24,11 @@
 
   let inspectorWidth = $state(DEFAULT_WIDTH);
   let isResizing = $state(false);
+  let cleanupResize: (() => void) | null = null;
 
   function startResize(e: PointerEvent) {
     e.preventDefault();
+    cleanupResize?.();
     isResizing = true;
     const startX = e.clientX;
     const startWidth = inspectorWidth;
@@ -35,15 +38,23 @@
       inspectorWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + delta));
     };
 
-    const onUp = () => {
+    const stopResize = () => {
       isResizing = false;
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", stopResize);
+      window.removeEventListener("pointercancel", stopResize);
+      cleanupResize = null;
     };
 
+    cleanupResize = stopResize;
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", stopResize);
+    window.addEventListener("pointercancel", stopResize);
   }
+
+  onDestroy(() => {
+    cleanupResize?.();
+  });
 
   const visibleCategories = $derived.by(() => {
     const items: { id: InspectorEntity; label: string; count: number }[] = [];
@@ -62,7 +73,7 @@
     return items;
   });
 
-  function candidateTabLabel(id: number): string {
+  function candidateTabLabel(id: string): string {
     const cached = ats.candidateDetailsCache[id]?.profile;
     if (cached) return `${cached.first_name} ${cached.last_name}`.trim();
     const pool = ats.talentPool.find((c) => c.id === id);
@@ -71,7 +82,7 @@
     return card?.full_name ?? `Candidate #${id}`;
   }
 
-  function jobTabLabel(id: number): string {
+  function jobTabLabel(id: string): string {
     return (
       ats.allJobsCache[id]?.title ??
       ats.jobs.find((j) => j.id === id)?.title ??
@@ -79,11 +90,11 @@
     );
   }
 
-  function clientTabLabel(id: number): string {
+  function clientTabLabel(id: string): string {
     return ats.clients.find((c) => c.id === id)?.name ?? `Client #${id}`;
   }
 
-  function eventTabLabel(id: number): string {
+  function eventTabLabel(id: string): string {
     return ats.eventCache[id]?.title ?? `Event #${id}`;
   }
 
@@ -95,7 +106,7 @@
   }
 
   interface InspectorTabItem {
-    id: number;
+    id: string;
     label: string;
     active: boolean;
     open: () => void;
@@ -148,44 +159,53 @@
 
 {#if ats.inspectorCollapsed}
   <aside class="hidden h-full w-9 shrink-0 flex-col items-center border-l border-surface-0 bg-mantle py-3 sm:flex">
-    <button
-      type="button"
-      onclick={() => ats.toggleInspector()}
-      class="cursor-pointer rounded bg-surface-0 p-1.5 text-blue hover:bg-surface-1"
-      title="Expand inspector"
-      aria-label="Expand inspector"
-    >
-      <PanelRightOpen class="size-3.5" />
-    </button>
-
     {#if visibleCategories.length > 0}
-      <div class="mt-3 flex flex-col items-center gap-1.5">
+      <div class="flex flex-col items-center gap-1.5">
         {#each visibleCategories as cat (cat.id)}
           {@const active = ats.inspectorEntity === cat.id}
-          <button
-            type="button"
-            onclick={() => {
-              ats.inspectorEntity = cat.id;
-            }}
-            class={`flex cursor-pointer flex-col items-center gap-0.5 rounded border px-1 py-1 text-[0.625rem] font-semibold transition ${
+          <div
+            class={`group flex flex-col items-center gap-0.5 rounded border px-1 py-1 text-[0.625rem] font-semibold transition ${
               active
                 ? "border-blue bg-surface-0 text-blue"
                 : "border-transparent text-subtext-0 hover:border-surface-1 hover:bg-base hover:text-text"
             }`}
-            title={`${cat.label} (${cat.count} open)`}
-            aria-label={`Open ${cat.label} inspector (${cat.count} open)`}
           >
-            {#if cat.id === "talent"}
-              <UserRound class="size-3" />
-            {:else if cat.id === "job"}
-              <BriefcaseBusiness class="size-3" />
-            {:else if cat.id === "client"}
-              <Building2 class="size-3" />
-            {:else}
-              <Calendar class="size-3" />
-            {/if}
-            <span class="leading-none">{cat.count}</span>
-          </button>
+            <button
+              type="button"
+              onclick={() => {
+                ats.inspectorEntity = cat.id;
+              }}
+              class="cursor-pointer rounded p-0.5"
+              title={`${cat.label} (${cat.count} open)`}
+              aria-label={`Open ${cat.label} inspector (${cat.count} open)`}
+            >
+              {#if cat.id === "talent"}
+                <UserRound class="size-3" />
+              {:else if cat.id === "job"}
+                <BriefcaseBusiness class="size-3" />
+              {:else if cat.id === "client"}
+                <Building2 class="size-3" />
+              {:else}
+                <Calendar class="size-3" />
+              {/if}
+            </button>
+            <span class="relative inline-flex h-3.5 min-w-3.5 items-center justify-center">
+              <button
+                type="button"
+                onclick={() => ats.closeAllTabs(cat.id)}
+                class="peer pointer-events-none absolute inset-0 inline-flex cursor-pointer items-center justify-center rounded-full text-overlay-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-mantle hover:text-red focus-visible:pointer-events-auto focus-visible:opacity-100"
+                title={`Close all ${cat.label} tabs`}
+                aria-label={`Close all ${cat.label} tabs`}
+              >
+                <X class="size-2.5" />
+              </button>
+              <span
+                class="leading-none transition-opacity group-hover:opacity-0 peer-focus-visible:opacity-0"
+              >
+                {cat.count}
+              </span>
+            </span>
+          </div>
         {/each}
       </div>
     {/if}
@@ -194,24 +214,51 @@
       <div class="my-2.5 h-px w-5 shrink-0 bg-surface-0"></div>
       <div class="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {#each activeEntityTabs as tab (tab.id)}
-          <button
-            type="button"
-            onclick={() => tab.open()}
-            title={tab.label}
-            aria-label={tab.label}
-            class={`flex w-full shrink-0 cursor-pointer items-center justify-center rounded py-1 transition ${
-              tab.active
-                ? "font-semibold text-blue"
-                : "font-medium text-subtext-0 hover:text-text"
-            }`}
-          >
-            <span class="block max-h-28 truncate text-[0.6875rem] tracking-wider [writing-mode:vertical-rl]">
-              {tab.label}
+          <div class="group relative flex w-full shrink-0 items-center justify-center rounded py-1">
+            <button
+              type="button"
+              onclick={() => tab.open()}
+              title={tab.label}
+              aria-label={tab.label}
+              class={`flex w-full cursor-pointer items-center justify-center transition ${
+                tab.active
+                  ? "font-semibold text-blue"
+                  : "font-medium text-subtext-0 hover:text-text"
+              }`}
+            >
+              <span class="block max-h-28 truncate text-[0.6875rem] tracking-wider [writing-mode:vertical-rl]">
+                {tab.label}
+              </span>
+            </button>
+            <span
+              class="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-mantle via-mantle to-transparent pt-3 pb-0.5 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 has-[button:focus-visible]:pointer-events-auto has-[button:focus-visible]:opacity-100"
+            >
+              <button
+                type="button"
+                onclick={() => tab.close()}
+                class="cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-0 hover:text-red"
+                title="Close tab"
+                aria-label={`Close ${tab.label}`}
+              >
+                <X class="size-2.5" />
+              </button>
             </span>
-          </button>
+          </div>
         {/each}
       </div>
     {/if}
+
+    <div class="mt-auto pt-3">
+      <button
+        type="button"
+        onclick={() => ats.toggleInspector()}
+        class="cursor-pointer rounded bg-surface-0 p-1.5 text-blue transition hover:bg-surface-1"
+        title="Expand inspector"
+        aria-label="Expand inspector"
+      >
+        <PanelRightOpen class="size-3.5" />
+      </button>
+    </div>
   </aside>
 {:else}
   <div
@@ -236,12 +283,67 @@
       ></div>
     {/if}
 
-    <!-- Inspector Bar Header -->
-    <div class="flex items-center justify-between border-b border-surface-0 bg-mantle px-3 py-2">
-      <span class="text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
-        Inspector
-      </span>
-      <div class="flex items-center gap-1">
+    <!-- Merged Inspector Header & Category Switcher -->
+    <div class="flex items-center justify-between gap-2 border-b border-surface-0 bg-mantle px-2.5 py-1.5">
+      {#if visibleCategories.length === 0}
+        <span class="px-0.5 text-[0.6875rem] font-semibold tracking-wider text-overlay-0 uppercase">
+          Inspector
+        </span>
+      {:else}
+        <div
+          role="tablist"
+          aria-label="Inspector entity categories"
+          onwheel={handleHorizontalWheel}
+          class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {#each visibleCategories as cat (cat.id)}
+            {@const active = ats.inspectorEntity === cat.id}
+            <div
+              class={`group inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition ${
+                active
+                  ? "border-blue bg-surface-0 font-semibold text-blue"
+                  : "border-transparent text-subtext-0 hover:border-surface-0 hover:bg-base hover:text-text"
+              }`}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onclick={() => (ats.inspectorEntity = cat.id)}
+                class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap"
+              >
+                {#if cat.id === "talent"}
+                  <UserRound class="size-3 shrink-0" />
+                {:else if cat.id === "job"}
+                  <BriefcaseBusiness class="size-3 shrink-0" />
+                {:else if cat.id === "client"}
+                  <Building2 class="size-3 shrink-0" />
+                {:else}
+                  <Calendar class="size-3 shrink-0" />
+                {/if}
+                <span>{cat.label}</span>
+              </button>
+              <span class="relative inline-flex h-4 min-w-4 shrink-0 items-center justify-center">
+                <button
+                  type="button"
+                  onclick={() => ats.closeAllTabs(cat.id)}
+                  class="peer pointer-events-none absolute inset-0 inline-flex cursor-pointer items-center justify-center rounded-full text-overlay-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-mantle hover:text-red focus-visible:pointer-events-auto focus-visible:opacity-100"
+                  title={`Close all ${cat.label} tabs`}
+                  aria-label={`Close all ${cat.label} tabs`}
+                >
+                  <X class="size-3" />
+                </button>
+                <span
+                  class="rounded-full bg-mantle px-1 text-[0.625rem] leading-4 font-semibold text-subtext-1 transition-opacity group-hover:opacity-0 peer-focus-visible:opacity-0"
+                >
+                  {cat.count}
+                </span>
+              </span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <div class="flex shrink-0 items-center gap-1">
         {#if !ats.inspectorMaximized && inspectorWidth !== DEFAULT_WIDTH}
           <button
             type="button"
@@ -289,66 +391,17 @@
         </p>
       </div>
     {:else}
-      <!-- Tier 1: Entity Category Switcher (only categories with >= 1 open tab) -->
-      <div
-        role="tablist"
-        aria-label="Inspector entity categories"
-        class="flex flex-wrap items-center gap-1 border-b border-surface-0 bg-base/50 px-2.5 py-1.5"
-      >
-        {#each visibleCategories as cat (cat.id)}
-          {@const active = ats.inspectorEntity === cat.id}
-          <div
-            class={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${
-              active
-                ? "border-blue bg-surface-0 font-semibold text-blue"
-                : "border-transparent text-subtext-0 hover:border-surface-0 hover:bg-base hover:text-text"
-            }`}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onclick={() => (ats.inspectorEntity = cat.id)}
-              class="inline-flex cursor-pointer items-center gap-1.5"
-            >
-              {#if cat.id === "talent"}
-                <UserRound class="size-3" />
-              {:else if cat.id === "job"}
-                <BriefcaseBusiness class="size-3" />
-              {:else if cat.id === "client"}
-                <Building2 class="size-3" />
-              {:else}
-                <Calendar class="size-3" />
-              {/if}
-              <span>{cat.label}</span>
-              <span class="rounded-full bg-mantle px-1.5 text-[0.625rem] font-semibold text-subtext-1">
-                {cat.count}
-              </span>
-            </button>
-            <button
-              type="button"
-              onclick={() => ats.closeAllTabs(cat.id)}
-              class="cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-mantle hover:text-red"
-              title={`Close all ${cat.label} tabs`}
-              aria-label={`Close all ${cat.label} tabs`}
-            >
-              <X class="size-3" />
-            </button>
-          </div>
-        {/each}
-      </div>
-
-      <!-- Tier 2: Open-Record Tab Strip -->
-      {#if activeEntityTabs.length > 0}
+      <!-- Tier 2: Open-Record Tab Strip (only shown when > 1 record open in active category) -->
+      {#if activeEntityTabs.length > 1}
         <div
           role="tablist"
           aria-label="Open inspector records"
           onwheel={handleHorizontalWheel}
-          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {#each activeEntityTabs as tab (tab.id)}
             <div
-              class={`inline-flex max-w-44 shrink-0 items-center gap-1 rounded border px-2 py-1 text-[0.6875rem] transition ${
+              class={`group relative inline-flex max-w-44 shrink-0 items-center rounded border px-2 py-0.5 text-[0.6875rem] transition ${
                 tab.active
                   ? `${ats.inspectorEntity === "job" ? "border-green/70" : "border-blue/70"} bg-base font-semibold text-rosewater`
                   : "border-surface-0 bg-mantle text-subtext-0 hover:border-surface-1 hover:text-text"
@@ -364,15 +417,21 @@
               >
                 {tab.label}
               </button>
-              <button
-                type="button"
-                onclick={() => tab.close()}
-                class="shrink-0 cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-0 hover:text-red"
-                title="Close tab"
-                aria-label={`Close ${tab.label}`}
+              <span
+                class={`pointer-events-none absolute inset-y-0 right-0 flex items-center rounded-r bg-linear-to-l pr-0.5 pl-4 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 ${
+                  tab.active ? "from-base via-base to-transparent" : "from-mantle via-mantle to-transparent"
+                }`}
               >
-                <X class="size-3" />
-              </button>
+                <button
+                  type="button"
+                  onclick={() => tab.close()}
+                  class="cursor-pointer rounded p-0.5 text-overlay-0 hover:bg-surface-0 hover:text-red"
+                  title="Close tab"
+                  aria-label={`Close ${tab.label}`}
+                >
+                  <X class="size-3" />
+                </button>
+              </span>
             </div>
           {/each}
         </div>

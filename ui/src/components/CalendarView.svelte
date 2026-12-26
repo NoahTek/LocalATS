@@ -8,6 +8,7 @@
   import {
     addDays,
     dateKey,
+    getMonthGridDays,
     startOfDay,
     startOfWeekMonday,
   } from "../lib/calendar-utils";
@@ -20,6 +21,7 @@
   import { ats } from "../lib/state.svelte";
   import CalendarFilterBar from "./calendar/CalendarFilterBar.svelte";
   import CalendarToolbar, { type CalendarViewMode } from "./calendar/CalendarToolbar.svelte";
+  import CalendarUnscheduledPanel from "./calendar/CalendarUnscheduledPanel.svelte";
   import CalendarAgendaView from "./CalendarAgendaView.svelte";
   import CalendarMonthView from "./CalendarMonthView.svelte";
   import CalendarWeekView from "./CalendarWeekView.svelte";
@@ -34,12 +36,13 @@
   let hideCompleted = $state(false);
 
   let events = $state<CalendarEventItem[]>([]);
+  let unscheduledEvents = $state<CalendarEventItem[]>([]);
   let allJobs = $state<Job[]>([]);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
   let eventsReqId = 0;
   let jobsReqId = 0;
-  let draggedEventId = $state<number | null>(null);
+  let draggedEventId = $state<string | null>(null);
   let dropTargetKey = $state<string | null>(null);
   let contextMenu = $state<{ x: number; y: number; event: CalendarEventItem } | null>(null);
 
@@ -74,7 +77,7 @@
   const contextMenuItems = $derived.by((): ContextMenuItem[] => {
     const ev = contextMenu?.event;
     if (!ev) return [];
-    return [
+    const items: ContextMenuItem[] = [
       {
         label: "Add Note",
         icon: "note",
@@ -83,44 +86,52 @@
           ats.openEventTab(ev, { focus: true });
         },
       },
-      {
+    ];
+    if (ev.status !== "unscheduled") {
+      items.push({
         label: ev.status === "completed" ? "Reopen" : "Mark Done",
         icon: ev.status === "completed" ? "reopen" : "done",
         onClick: () => void toggleEventStatus(ev),
-      },
-      {
-        label: "Edit",
-        icon: "edit",
-        onClick: () => ats.openCalendarEventModal({ event: ev }),
-      },
-      {
-        label: "Export .ics",
-        icon: "download",
-        onClick: () => downloadCalendarEventIcs(ev),
-      },
-      {
-        label: "Add to Google Calendar",
-        icon: "external",
-        onClick: () => {
-          void openExternalUrl(buildGoogleCalendarUrl(ev)).catch((err) => {
-            ats.showNotice("error", `Failed to open external URL: ${String(err)}`);
-          });
+      });
+    }
+    items.push({
+      label: ev.status === "unscheduled" ? "Schedule" : "Edit",
+      icon: "edit",
+      onClick: () => ats.openCalendarEventModal({ event: ev }),
+    });
+    if (ev.starts_at) {
+      items.push(
+        {
+          label: "Export .ics",
+          icon: "download",
+          onClick: () => downloadCalendarEventIcs(ev),
         },
-      },
-      {
-        label: "Delete",
-        icon: "delete",
-        danger: true,
-        onClick: () => void deleteEventFromMenu(ev),
-      },
-    ];
+        {
+          label: "Add to Google Calendar",
+          icon: "external",
+          onClick: () => {
+            void openExternalUrl(buildGoogleCalendarUrl(ev)).catch((err) => {
+              ats.showNotice("error", `Failed to open external URL: ${String(err)}`);
+            });
+          },
+        }
+      );
+    }
+    items.push({
+      label: "Delete",
+      icon: "delete",
+      danger: true,
+      onClick: () => void deleteEventFromMenu(ev),
+    });
+    return items;
   });
 
   const filteredFilterJobs = $derived.by(() => {
     if (clientFilter === "all") return allJobs;
-    const cid = Number(clientFilter);
-    return allJobs.filter((j) => j.client_id === cid);
+    return allJobs.filter((j) => j.client_id === clientFilter);
   });
+
+  const monthDays = $derived.by(() => getMonthGridDays(anchorDate));
 
   const rangeBounds = $derived.by(() => {
     if (viewMode === "week") {
@@ -128,9 +139,7 @@
       return { start, end: addDays(start, 7) };
     }
     if (viewMode === "month") {
-      const firstOfMonth = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1);
-      const gridStart = startOfWeekMonday(firstOfMonth);
-      return { start: gridStart, end: addDays(gridStart, 42) };
+      return { start: monthDays[0], end: addDays(monthDays[monthDays.length - 1], 1) };
     }
     const start = startOfDay(anchorDate);
     return { start, end: addDays(start, 30) };
@@ -164,26 +173,30 @@
     return Array.from({ length: 7 }, (_, i) => addDays(start, i));
   });
 
-  const monthDays = $derived.by(() => {
-    const firstOfMonth = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1);
-    const gridStart = startOfWeekMonday(firstOfMonth);
-    return Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
-  });
-
   async function loadEvents() {
     const reqId = ++eventsReqId;
     loading = true;
     loadError = null;
     try {
-      const nextEvents = await api.listCalendarEvents({
-        start: rangeBounds.start.toISOString(),
-        end: rangeBounds.end.toISOString(),
+      const commonFilters = {
         event_type: typeFilter === "all" ? undefined : typeFilter,
-        client_id: clientFilter === "all" ? undefined : Number(clientFilter),
-        job_id: jobFilter === "all" ? undefined : Number(jobFilter),
-      });
+        client_id: clientFilter === "all" ? undefined : clientFilter,
+        job_id: jobFilter === "all" ? undefined : jobFilter,
+      };
+      const [nextEvents, nextUnscheduled] = await Promise.all([
+        api.listCalendarEvents({
+          start: rangeBounds.start.toISOString(),
+          end: rangeBounds.end.toISOString(),
+          ...commonFilters,
+        }),
+        api.listCalendarEvents({
+          status: "unscheduled",
+          ...commonFilters,
+        }),
+      ]);
       if (reqId !== eventsReqId) return;
       events = nextEvents;
+      unscheduledEvents = nextUnscheduled;
     } catch (err) {
       if (reqId !== eventsReqId) return;
       loadError = String(err);
@@ -226,6 +239,7 @@
   const eventsByDay = $derived.by(() => {
     const map = new Map<string, CalendarEventItem[]>();
     for (const ev of visibleEvents) {
+      if (!ev.starts_at) continue;
       const key = dateKey(new Date(ev.starts_at));
       const list = map.get(key) ?? [];
       list.push(ev);
@@ -238,6 +252,7 @@
     const groups: { key: string; date: Date; items: CalendarEventItem[] }[] = [];
     const seen = new Map<string, number>();
     for (const ev of visibleEvents) {
+      if (!ev.starts_at) continue;
       const d = new Date(ev.starts_at);
       const key = dateKey(d);
       const idx = seen.get(key);
@@ -271,8 +286,42 @@
     draggedEventId = null;
     dropTargetKey = null;
     if (id === null) return;
-    const ev = events.find((e) => e.id === id);
+    const ev =
+      events.find((e) => e.id === id) ?? unscheduledEvents.find((e) => e.id === id);
     if (!ev) return;
+
+    if (!ev.starts_at) {
+      const newStart = new Date(
+        targetDay.getFullYear(),
+        targetDay.getMonth(),
+        targetDay.getDate(),
+        targetHour !== undefined ? targetHour : 10,
+        0,
+        0,
+        0
+      );
+      if (targetHour === undefined) {
+        ats.openCalendarEventModal({
+          event: ev,
+          defaultStartsAt: newStart.toISOString(),
+        });
+        return;
+      }
+      const newEnd = new Date(newStart.getTime() + 45 * 60 * 1000);
+      try {
+        await api.updateCalendarEvent(ev.id, {
+          status: "scheduled",
+          starts_at: newStart.toISOString(),
+          ends_at: newEnd.toISOString(),
+          all_day: false,
+        });
+        ats.showNotice("success", "Event scheduled.");
+        ats.bumpCalendarRefresh();
+      } catch (err) {
+        ats.showNotice("error", `Failed to schedule event: ${String(err)}`);
+      }
+      return;
+    }
 
     const oldStart = new Date(ev.starts_at);
     const newStart = new Date(
@@ -325,8 +374,8 @@
   function handleClientFilterChange(nextClient: string) {
     clientFilter = nextClient;
     if (nextClient !== "all" && jobFilter !== "all") {
-      const j = allJobs.find((item) => item.id === Number(jobFilter));
-      if (j && j.client_id !== Number(nextClient)) {
+      const j = allJobs.find((item) => item.id === jobFilter);
+      if (j && j.client_id !== nextClient) {
         jobFilter = "all";
       }
     }
@@ -367,55 +416,72 @@
     </div>
   {/if}
 
-  <!-- Body: Calendar Grid -->
-  <div class="flex min-h-0 flex-1 overflow-hidden">
-    <div class="min-w-0 flex-1 overflow-auto p-4">
-      {#if loading && events.length === 0}
-        <div class="flex h-full items-center justify-center text-xs text-subtext-0">
-          Loading calendar...
-        </div>
-      {:else if viewMode === "week"}
-        <CalendarWeekView
-          {weekDays}
-          {today}
-          {eventsByDay}
-          {draggedEventId}
-          {dropTargetKey}
-          onOpenNewAt={openNewAt}
-          onContextMenu={openEventContextMenu}
-          onDragStart={(id) => (draggedEventId = id)}
-          onDragEnd={() => {
-            draggedEventId = null;
-            dropTargetKey = null;
-          }}
-          onSetDropTarget={(key) => (dropTargetKey = key)}
-          onReschedule={(day, hour) => void rescheduleEventTo(day, hour)}
-        />
-      {:else if viewMode === "month"}
-        <CalendarMonthView
-          {monthDays}
-          {anchorDate}
-          {today}
-          {eventsByDay}
-          {draggedEventId}
-          {dropTargetKey}
-          onOpenNewAt={openNewAt}
-          onContextMenu={openEventContextMenu}
-          onDragStart={(id) => (draggedEventId = id)}
-          onDragEnd={() => {
-            draggedEventId = null;
-            dropTargetKey = null;
-          }}
-          onSetDropTarget={(key) => (dropTargetKey = key)}
-          onReschedule={(day) => void rescheduleEventTo(day)}
-        />
-      {:else}
-        <CalendarAgendaView
-          {agendaGroups}
-          showNotes={showAgendaNotes}
-          onContextMenu={openEventContextMenu}
-        />
-      {/if}
+  <!-- Body: Calendar Grid + Responsive To-Be-Scheduled Panel -->
+  <div class="@container flex min-h-0 flex-1 overflow-hidden">
+    <div
+      class={`flex h-full w-full flex-col gap-3 overflow-hidden p-4 ${
+        ats.unscheduledPanelCollapsed ? "" : "@5xl:flex-row"
+      }`}
+    >
+      <div class="min-h-0 min-w-0 flex-1 overflow-auto">
+        {#if loading && events.length === 0}
+          <div class="flex h-full items-center justify-center text-xs text-subtext-0">
+            Loading calendar...
+          </div>
+        {:else if viewMode === "week"}
+          <CalendarWeekView
+            {weekDays}
+            {today}
+            {eventsByDay}
+            {draggedEventId}
+            {dropTargetKey}
+            onOpenNewAt={openNewAt}
+            onContextMenu={openEventContextMenu}
+            onDragStart={(id) => (draggedEventId = id)}
+            onDragEnd={() => {
+              draggedEventId = null;
+              dropTargetKey = null;
+            }}
+            onSetDropTarget={(key) => (dropTargetKey = key)}
+            onReschedule={(day, hour) => void rescheduleEventTo(day, hour)}
+          />
+        {:else if viewMode === "month"}
+          <CalendarMonthView
+            {monthDays}
+            {anchorDate}
+            {today}
+            {eventsByDay}
+            {draggedEventId}
+            {dropTargetKey}
+            onOpenNewAt={openNewAt}
+            onContextMenu={openEventContextMenu}
+            onDragStart={(id) => (draggedEventId = id)}
+            onDragEnd={() => {
+              draggedEventId = null;
+              dropTargetKey = null;
+            }}
+            onSetDropTarget={(key) => (dropTargetKey = key)}
+            onReschedule={(day) => void rescheduleEventTo(day)}
+          />
+        {:else}
+          <CalendarAgendaView
+            {agendaGroups}
+            showNotes={showAgendaNotes}
+            onContextMenu={openEventContextMenu}
+          />
+        {/if}
+      </div>
+
+      <CalendarUnscheduledPanel
+        events={unscheduledEvents}
+        {draggedEventId}
+        onDragStart={(id) => (draggedEventId = id)}
+        onDragEnd={() => {
+          draggedEventId = null;
+          dropTargetKey = null;
+        }}
+        onContextMenu={openEventContextMenu}
+      />
     </div>
   </div>
 

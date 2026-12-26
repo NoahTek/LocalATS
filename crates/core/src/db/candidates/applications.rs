@@ -18,7 +18,8 @@ fn validate_rating(rating: Option<i32>) -> Result<()> {
 }
 
 impl Database {
-    pub fn delete_job_application(&self, id: i64) -> Result<()> {
+    pub fn delete_job_application(&self, id: &str) -> Result<()> {
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let submission_label: Option<String> = tx
@@ -26,9 +27,9 @@ impl Database {
                 r#"
                 SELECT j.title || ' — ' || c.name
                 FROM job_applications ja
-                JOIN jobs j ON j.id = ja.job_id
-                JOIN clients c ON c.id = j.client_id
-                WHERE ja.id = ?1
+                JOIN jobs j ON j.id = ja.job_id AND j.deleted_at IS NULL
+                JOIN clients c ON c.id = j.client_id AND c.deleted_at IS NULL
+                WHERE ja.id = ?1 AND ja.deleted_at IS NULL
                 "#,
                 params![id],
                 |row| row.get(0),
@@ -38,21 +39,36 @@ impl Database {
         if let Some(label) = submission_label {
             let prefix = format!("[Deleted submission: {}]\n", label);
             tx.execute(
-                "UPDATE candidate_notes SET content = ?1 || content WHERE job_application_id = ?2",
-                params![prefix, id],
+                "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM candidate_notes WHERE job_application_id = ?2 AND deleted_at IS NULL)",
+                params![crate::models::SyncTable::CandidateNotes.as_str(), id],
+            )?;
+            tx.execute(
+                "UPDATE candidate_notes SET content = ?1 || content, updated_at = ?2, sync_seq = 0 WHERE job_application_id = ?3 AND deleted_at IS NULL",
+                params![prefix, &now, id],
             )?;
         }
 
-        let affected = tx.execute("DELETE FROM job_applications WHERE id = ?1", params![id])?;
+        let affected = tx.execute(
+            "UPDATE job_applications SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
         if affected == 0 {
             anyhow::bail!("Job application {} not found", id);
         }
+        crate::db::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::JobApplications,
+            id,
+        )?;
         tx.commit()?;
         Ok(())
     }
 
     /// List all client job submissions for a specific candidate in the Talent Pool
-    pub fn list_submissions_for_candidate(&self, candidate_profile_id: i64) -> Result<Vec<SubmissionDetail>> {
+    pub fn list_submissions_for_candidate(
+        &self,
+        candidate_profile_id: &str,
+    ) -> Result<Vec<SubmissionDetail>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             r#"
@@ -62,27 +78,32 @@ impl Database {
             FROM job_applications a
             JOIN jobs j ON a.job_id = j.id
             JOIN clients c ON j.client_id = c.id
-            LEFT JOIN pipeline_stages s ON a.current_stage_id = s.id
+            LEFT JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
             WHERE a.candidate_profile_id = ?1
+              AND a.deleted_at IS NULL
+              AND j.deleted_at IS NULL
+              AND c.deleted_at IS NULL
             ORDER BY a.applied_at DESC
             "#,
         )?;
 
-        let list = stmt.query_map(params![candidate_profile_id], |row| {
-            Ok(SubmissionDetail {
-                application_id: row.get(0)?,
-                job_id: row.get(1)?,
-                job_title: row.get(2)?,
-                client_id: row.get(3)?,
-                client_name: row.get(4)?,
-                stage_id: row.get(5)?,
-                stage_name: row.get(6)?,
-                stage_type: row.get(7)?,
-                status: row.get(8)?,
-                rating: row.get(9)?,
-                applied_at: row.get(10)?,
-            })
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let list = stmt
+            .query_map(params![candidate_profile_id], |row| {
+                Ok(SubmissionDetail {
+                    application_id: row.get(0)?,
+                    job_id: row.get(1)?,
+                    job_title: row.get(2)?,
+                    client_id: row.get(3)?,
+                    client_name: row.get(4)?,
+                    stage_id: row.get(5)?,
+                    stage_name: row.get(6)?,
+                    stage_type: row.get(7)?,
+                    status: row.get(8)?,
+                    rating: row.get(9)?,
+                    applied_at: row.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(list)
     }
@@ -92,13 +113,35 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
+        let job_exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
+                params![app.job_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if job_exists.is_none() {
+            anyhow::bail!("Job {} not found", app.job_id);
+        }
+
+        let candidate_exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM candidate_profiles WHERE id = ?1 AND deleted_at IS NULL",
+                params![app.candidate_profile_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if candidate_exists.is_none() {
+            anyhow::bail!("Candidate profile {} not found", app.candidate_profile_id);
+        }
+
         // If current_stage_id is not provided, default to the job's initial stage (position 0).
         // When provided, verify the stage exists and belongs to the target job.
-        let stage_id: Option<i64> = match app.current_stage_id {
+        let stage_id: Option<String> = match app.current_stage_id.as_deref() {
             Some(id) => {
-                let stage_job_id: i64 = tx
+                let stage_job_id: String = tx
                     .query_row(
-                        "SELECT job_id FROM pipeline_stages WHERE id = ?1",
+                        "SELECT job_id FROM pipeline_stages WHERE id = ?1 AND deleted_at IS NULL",
                         params![id],
                         |row| row.get(0),
                     )
@@ -111,11 +154,11 @@ impl Database {
                         app.job_id
                     );
                 }
-                Some(id)
+                Some(id.to_string())
             }
             None => {
                 tx.query_row(
-                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC LIMIT 1",
+                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC LIMIT 1",
                     params![app.job_id],
                     |row| row.get(0),
                 ).optional()?
@@ -124,23 +167,26 @@ impl Database {
 
         let status = app.status.clone().unwrap_or_else(|| "active".to_string());
         let stage_position = app.stage_position.unwrap_or(0);
+        let now = crate::db::now_sync_timestamp();
 
+        let id = crate::db::new_uuid_v7();
         tx.execute(
             r#"
-            INSERT INTO job_applications (job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status, applied_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
             "#,
             params![
+                &id,
                 app.job_id,
                 app.candidate_profile_id,
                 stage_id,
                 stage_position,
                 app.rating,
                 status,
+                &now,
             ],
         )?;
 
-        let id = tx.last_insert_rowid();
         let application = {
             let mut stmt = tx.prepare(
                 r#"
@@ -149,7 +195,7 @@ impl Database {
                 "#,
             )?;
 
-            stmt.query_row(params![id], |row| {
+            stmt.query_row(params![&id], |row| {
                 Ok(JobApplication {
                     id: row.get(0)?,
                     job_id: row.get(1)?,
@@ -168,21 +214,27 @@ impl Database {
         Ok(application)
     }
 
-    pub fn move_candidate_stage(&self, application_id: i64, target_stage_id: i64, new_position: i32) -> Result<()> {
+    pub fn move_candidate_stage(
+        &self,
+        application_id: &str,
+        target_stage_id: &str,
+        new_position: i32,
+    ) -> Result<()> {
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        let (job_id, old_stage_id, current_status): (i64, Option<i64>, String) = tx
+        let (job_id, old_stage_id, current_status): (String, Option<String>, String) = tx
             .query_row(
-                "SELECT job_id, current_stage_id, status FROM job_applications WHERE id = ?1",
+                "SELECT job_id, current_stage_id, status FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
                 params![application_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
-        let (target_stage_job_id, target_stage_type): (i64, String) = tx
+        let (target_stage_job_id, target_stage_type): (String, String) = tx
             .query_row(
-                "SELECT job_id, stage_type FROM pipeline_stages WHERE id = ?1",
+                "SELECT job_id, stage_type FROM pipeline_stages WHERE id = ?1 AND deleted_at IS NULL",
                 params![target_stage_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -207,7 +259,7 @@ impl Database {
             }
         };
 
-        let mut target_ids: Vec<i64> = {
+        let mut target_ids: Vec<String> = {
             let mut stmt = tx.prepare(
                 r#"
                 SELECT id FROM job_applications
@@ -215,65 +267,84 @@ impl Database {
                   AND current_stage_id = ?2
                   AND status != 'withdrawn'
                   AND id != ?3
+                  AND deleted_at IS NULL
                 ORDER BY stage_position ASC, updated_at DESC
                 "#,
             )?;
             let rows = stmt.query_map(params![job_id, target_stage_id, application_id], |r| {
-                r.get::<_, i64>(0)
+                r.get::<_, String>(0)
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
         let insert_idx = (new_position.max(0) as usize).min(target_ids.len());
-        target_ids.insert(insert_idx, application_id);
+        target_ids.insert(insert_idx, application_id.to_string());
 
-        let stage_changed = old_stage_id != Some(target_stage_id);
+        let stage_changed = old_stage_id.as_deref() != Some(target_stage_id);
 
         for (idx, id) in target_ids.iter().enumerate() {
-            if *id == application_id && stage_changed {
+            if id == application_id && stage_changed {
                 tx.execute(
                     r#"
                     UPDATE job_applications
                     SET current_stage_id = ?1,
                         stage_position = ?2,
                         status = ?3,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ?4
+                        updated_at = ?4,
+                        sync_seq = 0
+                    WHERE id = ?5 AND deleted_at IS NULL
                     "#,
-                    params![target_stage_id, idx as i32, synced_status, id],
+                    params![target_stage_id, idx as i32, synced_status, &now, id],
                 )?;
             } else {
                 tx.execute(
                     r#"
                     UPDATE job_applications
                     SET current_stage_id = ?1,
-                        stage_position = ?2
-                    WHERE id = ?3
+                        stage_position = ?2,
+                        updated_at = ?3,
+                        sync_seq = 0
+                    WHERE id = ?4 AND deleted_at IS NULL
                     "#,
-                    params![target_stage_id, idx as i32, id],
+                    params![target_stage_id, idx as i32, &now, id],
                 )?;
             }
+            crate::db::sync::clear_sync_conflict_for_row(
+                &tx,
+                crate::models::SyncTable::JobApplications,
+                id,
+            )?;
         }
 
-        if let Some(prev_stage_id) = old_stage_id.filter(|&sid| sid != target_stage_id) {
-            let old_ids: Vec<i64> = {
+        if let Some(prev_stage_id) = old_stage_id
+            .as_deref()
+            .filter(|&sid| sid != target_stage_id)
+        {
+            let old_ids: Vec<String> = {
                 let mut stmt = tx.prepare(
                     r#"
                     SELECT id FROM job_applications
                     WHERE job_id = ?1
                       AND current_stage_id = ?2
                       AND status != 'withdrawn'
+                      AND deleted_at IS NULL
                     ORDER BY stage_position ASC, updated_at DESC
                     "#,
                 )?;
-                let rows = stmt.query_map(params![job_id, prev_stage_id], |r| r.get::<_, i64>(0))?;
+                let rows =
+                    stmt.query_map(params![job_id, prev_stage_id], |r| r.get::<_, String>(0))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
 
             for (idx, id) in old_ids.iter().enumerate() {
                 tx.execute(
-                    "UPDATE job_applications SET stage_position = ?1 WHERE id = ?2",
-                    params![idx as i32, id],
+                    "UPDATE job_applications SET stage_position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+                    params![idx as i32, &now, id],
+                )?;
+                crate::db::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::JobApplications,
+                    id,
                 )?;
             }
         }
@@ -282,53 +353,66 @@ impl Database {
         Ok(())
     }
 
-    pub fn update_application_rating(&self, application_id: i64, rating: Option<i32>) -> Result<()> {
+    pub fn update_application_rating(
+        &self,
+        application_id: &str,
+        rating: Option<i32>,
+    ) -> Result<()> {
         validate_rating(rating)?;
+        let now = crate::db::now_sync_timestamp();
         let conn = self.write_conn();
         let affected = conn.execute(
             r#"
             UPDATE job_applications
             SET rating = ?1,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?2
+                updated_at = ?2,
+                sync_seq = 0
+            WHERE id = ?3 AND deleted_at IS NULL
             "#,
-            params![rating, application_id],
+            params![rating, &now, application_id],
         )?;
         if affected == 0 {
             anyhow::bail!("Job application {} not found", application_id);
         }
+        crate::db::sync::clear_sync_conflict_for_row(
+            &conn,
+            crate::models::SyncTable::JobApplications,
+            application_id,
+        )?;
         Ok(())
     }
 
-    pub fn update_application_status(&self, application_id: i64, status: &str) -> Result<()> {
+    pub fn update_application_status(&self, application_id: &str, status: &str) -> Result<()> {
         match status {
             "active" | "hired" | "rejected" | "withdrawn" => {}
             _ => anyhow::bail!("Invalid application status: {}", status),
         }
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        let (job_id, current_stage_id): (i64, Option<i64>) = tx
+        let (job_id, current_stage_id): (String, Option<String>) = tx
             .query_row(
-                "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1",
+                "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
                 params![application_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
-        let new_stage_id: Option<i64> = match status {
+        let new_stage_id: Option<String> = match status {
             "hired" | "rejected" => tx
                 .query_row(
-                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type = ?2 ORDER BY position ASC LIMIT 1",
+                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type = ?2 AND deleted_at IS NULL ORDER BY position ASC LIMIT 1",
                     params![job_id, status],
                     |row| row.get(0),
                 )
                 .ok(),
             "active" => {
                 let is_terminal = current_stage_id
+                    .as_deref()
                     .and_then(|sid| {
                         tx.query_row(
-                            "SELECT stage_type FROM pipeline_stages WHERE id = ?1",
+                            "SELECT stage_type FROM pipeline_stages WHERE id = ?1 AND deleted_at IS NULL",
                             params![sid],
                             |row| row.get::<_, String>(0),
                         )
@@ -337,7 +421,7 @@ impl Database {
                     .is_some_and(|st| st == "hired" || st == "rejected");
                 if is_terminal {
                     tx.query_row(
-                        "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type NOT IN ('hired', 'rejected') ORDER BY position ASC LIMIT 1",
+                        "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type NOT IN ('hired', 'rejected') AND deleted_at IS NULL ORDER BY position ASC LIMIT 1",
                         params![job_id],
                         |row| row.get(0),
                     )
@@ -355,28 +439,38 @@ impl Database {
                 UPDATE job_applications
                 SET status = ?1,
                     current_stage_id = ?2,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?3
+                    updated_at = ?3,
+                    sync_seq = 0
+                WHERE id = ?4 AND deleted_at IS NULL
                 "#,
-                params![status, stage_id, application_id],
+                params![status, stage_id, &now, application_id],
             )?;
         } else {
             tx.execute(
                 r#"
                 UPDATE job_applications
                 SET status = ?1,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?2
+                    updated_at = ?2,
+                    sync_seq = 0
+                WHERE id = ?3 AND deleted_at IS NULL
                 "#,
-                params![status, application_id],
+                params![status, &now, application_id],
             )?;
         }
+        crate::db::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::JobApplications,
+            application_id,
+        )?;
 
         tx.commit()?;
         Ok(())
     }
 
-    fn map_board_card_row(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<CandidateBoardCard> {
+    fn map_board_card_row(
+        row: &rusqlite::Row<'_>,
+        offset: usize,
+    ) -> rusqlite::Result<CandidateBoardCard> {
         Ok(CandidateBoardCard {
             application_id: row.get(offset)?,
             candidate_profile_id: row.get(offset + 1)?,
@@ -410,19 +504,22 @@ impl Database {
         cards: impl IntoIterator<Item = &'a mut CandidateBoardCard>,
         all_notes: &[CandidateNote],
     ) {
-        let mut notes_by_candidate: HashMap<i64, Vec<&CandidateNote>> = HashMap::new();
+        let mut notes_by_candidate: HashMap<&str, Vec<&CandidateNote>> = HashMap::new();
         for note in all_notes {
             notes_by_candidate
-                .entry(note.candidate_profile_id)
+                .entry(note.candidate_profile_id.as_str())
                 .or_default()
                 .push(note);
         }
 
         for card in cards {
-            if let Some(notes) = notes_by_candidate.get(&card.candidate_profile_id) {
+            if let Some(notes) = notes_by_candidate.get(card.candidate_profile_id.as_str()) {
                 card.notes = notes
                     .iter()
-                    .filter(|n| n.pinned || n.job_application_id == Some(card.application_id))
+                    .filter(|n| {
+                        n.pinned
+                            || n.job_application_id.as_deref() == Some(card.application_id.as_str())
+                    })
                     .map(|&n| n.clone())
                     .collect();
             } else {
@@ -431,7 +528,7 @@ impl Database {
         }
     }
 
-    pub fn list_board_cards_for_job(&self, job_id: i64) -> Result<Vec<CandidateBoardCard>> {
+    pub fn list_board_cards_for_job(&self, job_id: &str) -> Result<Vec<CandidateBoardCard>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             r#"
@@ -442,7 +539,12 @@ impl Database {
                    CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
-            WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
+            JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
+            WHERE a.job_id = ?1
+              AND a.status != 'withdrawn'
+              AND a.current_stage_id IS NOT NULL
+              AND a.deleted_at IS NULL
+              AND p.deleted_at IS NULL
             ORDER BY a.stage_position ASC, a.updated_at DESC
             "#,
         )?;
@@ -456,17 +558,26 @@ impl Database {
                 r#"
                 SELECT n.id, n.candidate_profile_id, n.job_application_id, n.content, n.pinned, n.created_at
                 FROM candidate_notes n
-                WHERE n.candidate_profile_id IN (
+                WHERE n.deleted_at IS NULL
+                AND n.candidate_profile_id IN (
                     SELECT a.candidate_profile_id
                     FROM job_applications a
-                    WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
+                    JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
+                    WHERE a.job_id = ?1
+                      AND a.status != 'withdrawn'
+                      AND a.current_stage_id IS NOT NULL
+                      AND a.deleted_at IS NULL
                 )
                 AND (
                     n.pinned = 1
                     OR n.job_application_id IN (
                         SELECT a.id
                         FROM job_applications a
-                        WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
+                        JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
+                        WHERE a.job_id = ?1
+                          AND a.status != 'withdrawn'
+                          AND a.current_stage_id IS NOT NULL
+                          AND a.deleted_at IS NULL
                     )
                 )
                 ORDER BY n.pinned DESC, n.created_at DESC
@@ -485,8 +596,8 @@ impl Database {
     /// Fetch board cards (with attached pinned/application notes) for multiple jobs in two queries.
     pub fn list_board_cards_for_jobs(
         &self,
-        job_ids: &[i64],
-    ) -> Result<HashMap<i64, Vec<CandidateBoardCard>>> {
+        job_ids: &[String],
+    ) -> Result<HashMap<String, Vec<CandidateBoardCard>>> {
         if job_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -507,16 +618,19 @@ impl Database {
                    CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
+            JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
             WHERE a.job_id IN ({placeholders})
               AND a.status != 'withdrawn'
               AND a.current_stage_id IS NOT NULL
+              AND a.deleted_at IS NULL
+              AND p.deleted_at IS NULL
             ORDER BY a.stage_position ASC, a.updated_at DESC
             "#
         );
         let mut stmt = conn.prepare(&cards_sql)?;
         let mut job_cards = stmt
-            .query_map(params_from_iter(job_ids.iter().copied()), |row| {
-                let job_id: i64 = row.get(0)?;
+            .query_map(params_from_iter(job_ids.iter()), |row| {
+                let job_id: String = row.get(0)?;
                 let card = Self::map_board_card_row(row, 1)?;
                 Ok((job_id, card))
             })?
@@ -528,13 +642,16 @@ impl Database {
                 WITH active_apps AS (
                     SELECT a.id, a.candidate_profile_id
                     FROM job_applications a
+                    JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
                     WHERE a.job_id IN ({placeholders})
                       AND a.status != 'withdrawn'
                       AND a.current_stage_id IS NOT NULL
+                      AND a.deleted_at IS NULL
                 )
                 SELECT n.id, n.candidate_profile_id, n.job_application_id, n.content, n.pinned, n.created_at
                 FROM candidate_notes n
-                WHERE n.candidate_profile_id IN (SELECT candidate_profile_id FROM active_apps)
+                WHERE n.deleted_at IS NULL
+                  AND n.candidate_profile_id IN (SELECT candidate_profile_id FROM active_apps)
                   AND (
                       n.pinned = 1
                       OR n.job_application_id IN (SELECT id FROM active_apps)
@@ -545,7 +662,7 @@ impl Database {
             let mut note_stmt = conn.prepare(&notes_sql)?;
             let all_notes = note_stmt
                 .query_map(
-                    params_from_iter(job_ids.iter().copied()),
+                    params_from_iter(job_ids.iter()),
                     Self::map_candidate_note_row,
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -553,7 +670,7 @@ impl Database {
             Self::attach_notes_to_cards(job_cards.iter_mut().map(|(_, card)| card), &all_notes);
         }
 
-        let mut grouped: HashMap<i64, Vec<CandidateBoardCard>> = HashMap::new();
+        let mut grouped: HashMap<String, Vec<CandidateBoardCard>> = HashMap::new();
         for (job_id, card) in job_cards {
             grouped.entry(job_id).or_default().push(card);
         }

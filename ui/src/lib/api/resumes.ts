@@ -28,7 +28,7 @@ export const resumesApi = {
   commitIngestResumes: (
     items: CommitResumeItem[],
     source?: string | null,
-    jobId?: number | null
+    jobId?: string | null
   ) =>
     isTauri
       ? tauriInvoke<CommitIngestResult>("commit_ingest_resumes", {
@@ -84,7 +84,7 @@ export const resumesApi = {
           ocr_engine: ocrEngine,
         }),
 
-  reparseCandidateResume: (candidateId: number, resumeId: number, ocrEngine: string) =>
+  reparseCandidateResume: (candidateId: string, resumeId: string, ocrEngine: string) =>
     isTauri
       ? tauriInvoke<CandidateDetails>("reparse_candidate_resume", {
           candidateId,
@@ -97,7 +97,7 @@ export const resumesApi = {
           { ocr_engine: ocrEngine }
         ),
 
-  updateCandidateResumeText: (candidateId: number, resumeId: number, rawText: string) =>
+  updateCandidateResumeText: (candidateId: string, resumeId: string, rawText: string) =>
     isTauri
       ? tauriInvoke<CandidateDetails>("update_candidate_resume_text", {
           candidateId,

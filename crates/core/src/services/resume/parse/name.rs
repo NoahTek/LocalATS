@@ -358,7 +358,10 @@ fn deduce_name_from_filename(file_name: &str) -> String {
         .unwrap_or("Candidate");
 
     let mut s = stem.to_string();
-    if let Some(rest) = s.strip_prefix("Naukri_").or_else(|| s.strip_prefix("naukri_")) {
+    if let Some(rest) = s
+        .strip_prefix("Naukri_")
+        .or_else(|| s.strip_prefix("naukri_"))
+    {
         s = rest.to_string();
     }
     let re_brackets = re!(r"\[.*?\]");
@@ -412,8 +415,7 @@ fn split_full_name(full_name: &str) -> (String, String) {
 }
 
 pub(super) fn extract_name(text: &str, file_name: &str) -> (String, String) {
-    let name_prefix_re =
-        re!(r"(?i)^\s*(?:name|candidate\s*name)\s*[:\-]\s*([^\n\r,;]{2,40})");
+    let name_prefix_re = re!(r"(?i)^\s*(?:name|candidate\s*name)\s*[:\-]\s*([^\n\r,;]{2,40})");
 
     // Tier 1: Explicit "Name :" or "Candidate Name :" label in text
     for raw_line in text.lines() {
@@ -470,7 +472,9 @@ pub(super) fn extract_name(text: &str, file_name: &str) -> (String, String) {
                         let next_clean = clean_candidate_name_line(next_line);
                         if is_valid_candidate_name(&next_clean)
                             && next_clean.split_whitespace().count() == 1
-                            && fn_tokens.iter().any(|t| t.eq_ignore_ascii_case(&next_clean))
+                            && fn_tokens
+                                .iter()
+                                .any(|t| t.eq_ignore_ascii_case(&next_clean))
                         {
                             return split_full_name(&to_title_case(&format!(
                                 "{cleaned} {next_clean}"

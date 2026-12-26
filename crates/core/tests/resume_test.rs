@@ -1,10 +1,10 @@
-use std::path::Path;
 use localats_core::db::Database;
 use localats_core::models::NewCandidateProfile;
 use localats_core::services::resume::{
     extract_text_from_file, extract_text_from_pdf, ingest_resume_file, normalize_for_search,
     parse_candidate_metadata, preview_resume_files,
 };
+use std::path::Path;
 
 #[test]
 fn test_resume_metadata_parser() {
@@ -24,8 +24,14 @@ Experienced backend developer specializing in distributed systems, Rust, Go, Pos
     assert_eq!(parsed.last_name, "Doe");
     assert_eq!(parsed.email.as_deref(), Some("john.doe@example.com"));
     assert!(parsed.phone.is_some());
-    assert_eq!(parsed.linkedin_url.as_deref(), Some("https://linkedin.com/in/johndoe"));
-    assert_eq!(parsed.current_title.as_deref(), Some("Staff Backend Engineer"));
+    assert_eq!(
+        parsed.linkedin_url.as_deref(),
+        Some("https://linkedin.com/in/johndoe")
+    );
+    assert_eq!(
+        parsed.current_title.as_deref(),
+        Some("Staff Backend Engineer")
+    );
     assert_eq!(parsed.current_company.as_deref(), Some("Tech Systems Corp"));
     assert!(parsed.tags.contains(&"Rust".to_string()));
     assert!(parsed.tags.contains(&"PostgreSQL".to_string()));
@@ -34,8 +40,7 @@ Experienced backend developer specializing in distributed systems, Rust, Go, Pos
 
 #[test]
 fn test_real_pdf_ingestion_and_fts_search() {
-    let sample_pdf_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/T Umesh.pdf");
+    let sample_pdf_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/T Umesh.pdf");
     if !sample_pdf_path.exists() {
         eprintln!("Sample PDF not found, skipping real PDF test.");
         return;
@@ -43,36 +48,60 @@ fn test_real_pdf_ingestion_and_fts_search() {
 
     // 1. Verify text extraction works on real PDF
     let text = extract_text_from_pdf(&sample_pdf_path).expect("PDF text extraction should succeed");
-    assert!(!text.trim().is_empty(), "Extracted text should not be empty");
+    assert!(
+        !text.trim().is_empty(),
+        "Extracted text should not be empty"
+    );
 
     // 2. Ingest into database
     let db = Database::open_in_memory().expect("In-memory DB should initialize");
-    let (profile, resume) = ingest_resume_file(&db, &sample_pdf_path).expect("Ingestion should succeed");
+    let (profile, resume) =
+        ingest_resume_file(&db, &sample_pdf_path).expect("Ingestion should succeed");
 
-    assert!(profile.id > 0);
+    assert!(uuid::Uuid::parse_str(&profile.id).is_ok());
     assert_eq!(resume.candidate_profile_id, profile.id);
     assert!(resume.raw_text.is_some());
 
     // 3. Verify resumes list query
-    let resumes = db.list_resumes_for_candidate(profile.id).expect("Should list resumes");
+    let resumes = db
+        .list_resumes_for_candidate(&profile.id)
+        .expect("Should list resumes");
     assert_eq!(resumes.len(), 1);
     assert_eq!(resumes[0].id, resume.id);
 
     // 4. Verify FTS5 search finds the candidate via text inside the resume
     // Pick words that exist in the resume text
-    let words: Vec<&str> = text.split_whitespace().filter(|w| w.len() > 5 && w.chars().all(|c| c.is_alphabetic())).collect();
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| w.len() > 5 && w.chars().all(|c| c.is_alphabetic()))
+        .collect();
     if let Some(&search_word) = words.get(5) {
-        let fts_results = db.search_candidates_fts(search_word, 10).expect("FTS search should succeed");
-        assert!(!fts_results.is_empty(), "FTS5 should match candidate from resume text word '{}'", search_word);
+        let fts_results = db
+            .search_candidates_fts(search_word, 10)
+            .expect("FTS search should succeed");
+        assert!(
+            !fts_results.is_empty(),
+            "FTS5 should match candidate from resume text word '{}'",
+            search_word
+        );
         assert_eq!(fts_results[0].id, profile.id);
     }
 }
 
 #[test]
 fn test_search_token_normalization_and_fts() {
-    assert_eq!(normalize_for_search("C++ and C# and F#"), "cplusplus and csharp and fsharp");
-    assert_eq!(normalize_for_search("ASP.NET and .NET Core, john@mail.net"), "ASP dotnet and dotnet Core, john@mail.net");
-    assert_eq!(normalize_for_search("Built with Node.js and React.js"), "Built with Node Nodejs and React Reactjs");
+    assert_eq!(
+        normalize_for_search("C++ and C# and F#"),
+        "cplusplus and csharp and fsharp"
+    );
+    assert_eq!(
+        normalize_for_search("ASP.NET and .NET Core, john@mail.net"),
+        "ASP dotnet and dotnet Core, john@mail.net"
+    );
+    assert_eq!(
+        normalize_for_search("Built with Node.js and React.js"),
+        "Built with Node Nodejs and React Reactjs"
+    );
 
     let db = Database::open_in_memory().expect("in-memory db");
     let c1 = db
@@ -125,15 +154,14 @@ fn test_search_token_normalization_and_fts() {
 
 #[test]
 fn test_real_docx_doc_and_zip_extraction() {
-    let docx_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/Jayabharathi.docx");
+    let docx_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/Jayabharathi.docx");
     if docx_path.exists() {
         let text = extract_text_from_file(&docx_path).expect("DOCX extraction should succeed");
         assert!(text.trim().len() > 50, "DOCX text should not be empty");
     }
 
-    let doc_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/Naukri_BalaKumar[5y_0m].doc");
+    let doc_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/Naukri_BalaKumar[5y_0m].doc");
     if doc_path.exists() {
         let text = extract_text_from_file(&doc_path).expect("OLE2 DOC extraction should succeed");
         assert!(text.trim().len() > 50, "DOC text should not be empty");
@@ -146,13 +174,19 @@ fn test_real_docx_doc_and_zip_extraction() {
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file("sample_resume.rtf", options).unwrap();
         use std::io::Write;
-        zip.write_all(br"{\rtf1\ansi Jane Doe \par jane.doe@example.com \par Senior Rust Engineer}").unwrap();
+        zip.write_all(
+            br"{\rtf1\ansi Jane Doe \par jane.doe@example.com \par Senior Rust Engineer}",
+        )
+        .unwrap();
         zip.finish().unwrap();
     }
     {
         let db = Database::open_in_memory().expect("in-memory db");
         let preview = preview_resume_files(&db, &[temp_zip.to_string_lossy().to_string()]);
-        assert!(!preview.items.is_empty(), "ZIP preview should extract resume entries");
+        assert!(
+            !preview.items.is_empty(),
+            "ZIP preview should extract resume entries"
+        );
     }
     let _ = std::fs::remove_file(&temp_zip);
 }
@@ -193,8 +227,7 @@ ajay_tn16@yahoo.com
     assert_eq!(parsed2.phone.as_deref(), Some("7096675217"));
 
     // 3. Real testdata files if present
-    let jay_docx = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/Jayabharathi.docx");
+    let jay_docx = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/Jayabharathi.docx");
     if jay_docx.exists() {
         let txt = extract_text_from_file(&jay_docx).unwrap();
         let p = parse_candidate_metadata(&txt, "Jayabharathi.docx");
@@ -202,8 +235,8 @@ ajay_tn16@yahoo.com
         assert!(p.first_name.to_lowercase().contains("jayabharathi"));
     }
 
-    let bala_doc = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/Naukri_BalaKumar[5y_0m].doc");
+    let bala_doc =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/Naukri_BalaKumar[5y_0m].doc");
     if bala_doc.exists() {
         let txt = extract_text_from_file(&bala_doc).unwrap();
         let p = parse_candidate_metadata(&txt, "Naukri_BalaKumar[5y_0m].doc");
@@ -215,11 +248,36 @@ ajay_tn16@yahoo.com
 #[test]
 fn test_leading_initials_moved_to_last_name() {
     let cases = [
-        ("M. KARTHIK\nvetrikarthik2000@yahoo.com", "M Karthik Updated CV.docx", "Karthik", "M."),
-        ("CURRICULUM VITAE\nT.UMESH\nt.umesh_1990@yahoo.com", "T Umesh.pdf", "Umesh", "T."),
-        ("V. K. Prasah\nprasah@example.com", "Naukri_VKPRASAH[4y_7m].pdf", "Prasah", "V. K."),
-        ("V.K. Prasah\nprasah@example.com", "Prasah.pdf", "Prasah", "V.K."),
-        ("E.Siva sha\nsivashamail@gmail.com", "Naukri_SIVASHAE[3y_3m].pdf", "Siva", "Sha E."),
+        (
+            "M. KARTHIK\nvetrikarthik2000@yahoo.com",
+            "M Karthik Updated CV.docx",
+            "Karthik",
+            "M.",
+        ),
+        (
+            "CURRICULUM VITAE\nT.UMESH\nt.umesh_1990@yahoo.com",
+            "T Umesh.pdf",
+            "Umesh",
+            "T.",
+        ),
+        (
+            "V. K. Prasah\nprasah@example.com",
+            "Naukri_VKPRASAH[4y_7m].pdf",
+            "Prasah",
+            "V. K.",
+        ),
+        (
+            "V.K. Prasah\nprasah@example.com",
+            "Prasah.pdf",
+            "Prasah",
+            "V.K.",
+        ),
+        (
+            "E.Siva sha\nsivashamail@gmail.com",
+            "Naukri_SIVASHAE[3y_3m].pdf",
+            "Siva",
+            "Sha E.",
+        ),
     ];
 
     for (text, file_name, expected_first, expected_last) in cases {
@@ -254,7 +312,11 @@ fn test_leading_initials_moved_to_last_name() {
 fn test_noisy_layout_pdf_names_from_testdata() {
     let cases = [
         ("Mani Ratnam Tyagi.pdf", "Mani", "Ratnam Tyagi"),
-        ("Naukri_ChandanManojZulya[2y_8m].pdf", "Chandan", "Manoj Zulya"),
+        (
+            "Naukri_ChandanManojZulya[2y_8m].pdf",
+            "Chandan",
+            "Manoj Zulya",
+        ),
         ("Naukri_KumarPramodJagtap[4y_0m].pdf", "Kumar", "Jagtap"),
         ("Naukri_Kumaresh[1y_1m].pdf", "Kumaresh", "R"),
     ];
@@ -299,7 +361,10 @@ fn test_text_quality_gate_and_ocr_fallback() {
     if mahendra.exists() {
         let txt = extract_text_from_file_with_ocr(&mahendra, OcrEngine::OcriaNano).unwrap();
         let parsed = parse_candidate_metadata(&txt, "Naukri_mahendrachauhan[5y_0m].pdf");
-        assert!(parsed.email.is_some(), "expected OCR to extract email for Mahendra");
+        assert!(
+            parsed.email.is_some(),
+            "expected OCR to extract email for Mahendra"
+        );
     }
 
     let chandan = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -351,7 +416,7 @@ fn test_skill_aliases_and_retag_all_candidates() {
         .expect("create manual profile");
 
     db.add_resume(
-        profile.id,
+        &profile.id,
         "asha.pdf",
         "/tmp/asha.pdf",
         Some(100),
@@ -369,7 +434,7 @@ fn test_skill_aliases_and_retag_all_candidates() {
     assert_eq!(updated_count, 2);
 
     let refreshed = db
-        .get_candidate_profile(profile.id)
+        .get_candidate_profile(&profile.id)
         .expect("get profile")
         .expect("profile exists");
     assert_eq!(refreshed.current_title.as_deref(), Some("Accountant"));
@@ -380,23 +445,25 @@ fn test_skill_aliases_and_retag_all_candidates() {
     assert!(!tags.contains("stale noisy tag"), "tags were: {tags}");
 
     let all_tags = db.list_tags().expect("list tags");
-    assert!(all_tags.iter().any(|t| t.name == "TallyPrime" && t.candidate_count >= 1));
+    assert!(all_tags
+        .iter()
+        .any(|t| t.name == "TallyPrime" && t.candidate_count >= 1));
 
     // Deleting the resume should also remove its raw_text from FTS5 search
     let resumes = db
-        .list_resumes_for_candidate(profile.id)
+        .list_resumes_for_candidate(&profile.id)
         .expect("list resumes");
     assert_eq!(resumes.len(), 1);
     let hits_before = db.search_candidates_fts("Tally", 10).expect("fts before");
     assert!(hits_before.iter().any(|c| c.id == profile.id));
 
-    db.delete_candidate_resume(resumes[0].id)
+    db.delete_candidate_resume(&resumes[0].id)
         .expect("delete resume");
     let hits_after = db.search_candidates_fts("Tally", 10).expect("fts after");
     assert!(!hits_after.iter().any(|c| c.id == profile.id));
 
     let refreshed_manual = db
-        .get_candidate_profile(manual_only.id)
+        .get_candidate_profile(&manual_only.id)
         .expect("get manual profile")
         .expect("manual profile exists");
     assert_eq!(refreshed_manual.tags.as_deref(), Some("PostgreSQL"));
@@ -431,7 +498,10 @@ fn test_zip_entry_exceeding_max_size_is_rejected() {
     let preview = preview_resume_files(&db, &[zip_path.to_string_lossy().to_string()]);
     assert!(preview.items.is_empty());
     assert!(
-        preview.errors.iter().any(|e| e.contains("exceeds 25 MB limit")),
+        preview
+            .errors
+            .iter()
+            .any(|e| e.contains("exceeds 25 MB limit")),
         "expected 25 MB limit error, got: {:?}",
         preview.errors
     );
@@ -475,7 +545,9 @@ fn test_testdata_audit_report() {
 
     println!("\n=== TESTDATA PARSE REPORT ({total} files) ===");
     for item in &preview.items {
-        let name = format!("{} {}", item.first_name, item.last_name).trim().to_string();
+        let name = format!("{} {}", item.first_name, item.last_name)
+            .trim()
+            .to_string();
         let name_ok = !name.is_empty()
             && !item
                 .audit_flags
@@ -488,13 +560,27 @@ fn test_testdata_audit_report() {
         let exp_ok = item.total_experience_years.is_some();
         let skills_ok = !item.tags.trim().is_empty();
 
-        if name_ok { has_name += 1; }
-        if email_ok { has_email += 1; }
-        if phone_ok { has_phone += 1; }
-        if loc_ok { has_loc += 1; }
-        if edu_ok { has_edu += 1; }
-        if exp_ok { has_exp_yrs += 1; }
-        if skills_ok { has_skills += 1; }
+        if name_ok {
+            has_name += 1;
+        }
+        if email_ok {
+            has_email += 1;
+        }
+        if phone_ok {
+            has_phone += 1;
+        }
+        if loc_ok {
+            has_loc += 1;
+        }
+        if edu_ok {
+            has_edu += 1;
+        }
+        if exp_ok {
+            has_exp_yrs += 1;
+        }
+        if skills_ok {
+            has_skills += 1;
+        }
 
         let warns: Vec<&str> = item
             .audit_flags
@@ -529,8 +615,15 @@ fn test_testdata_audit_report() {
         );
     }
 
-    let avg_score = if total > 0 { total_score as f64 / total as f64 } else { 0.0 };
-    println!("\n=== SUMMARY ({total} files, {} errors) ===", preview.errors.len());
+    let avg_score = if total > 0 {
+        total_score as f64 / total as f64
+    } else {
+        0.0
+    };
+    println!(
+        "\n=== SUMMARY ({total} files, {} errors) ===",
+        preview.errors.len()
+    );
     println!("Average Score : {avg_score:.1} / 100");
     println!("Name (clean)  : {has_name}/{total}");
     println!("Email         : {has_email}/{total}");
@@ -646,7 +739,10 @@ fn test_ocr_engine_comparison() {
         let batch_elapsed = t0.elapsed().as_secs_f32();
         let mut total_score: u32 = 0;
 
-        println!("\n--- {label} (batch total: {batch_elapsed:.2}s for {} files) ---", targets.len());
+        println!(
+            "\n--- {label} (batch total: {batch_elapsed:.2}s for {} files) ---",
+            targets.len()
+        );
         for (file_name, res) in targets.iter().zip(results) {
             match res {
                 Ok((raw_text, method)) => {
@@ -718,7 +814,9 @@ fn test_commit_reviewed_resumes_checked_staging_and_duplicates() {
     std::fs::write(&outside_file, "John Doe\njohn@example.com\n").unwrap();
 
     let staging_dir = get_resume_staging_dir().expect("staging dir");
-    let traversal_path = staging_dir.join("..").join(outside_file.file_name().unwrap());
+    let traversal_path = staging_dir
+        .join("..")
+        .join(outside_file.file_name().unwrap());
 
     let make_item = |path: &Path, email: &str, update_if_duplicate: bool| CommitResumeItem {
         staged_path: path.to_string_lossy().to_string(),
@@ -800,13 +898,8 @@ fn test_commit_reviewed_resumes_checked_staging_and_duplicates() {
 
     let mut update_item = make_item(&outside_file, &email, true);
     update_item.current_title = Some("Staff Backend Engineer".to_string());
-    let third_update = commit_reviewed_resumes_checked(
-        &db,
-        &[update_item],
-        Some("direct"),
-        None,
-        false,
-    );
+    let third_update =
+        commit_reviewed_resumes_checked(&db, &[update_item], Some("direct"), None, false);
     assert_eq!(third_update.created, 0);
     assert_eq!(third_update.updated, 1);
     assert_eq!(third_update.skipped, 0);

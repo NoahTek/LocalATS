@@ -5,7 +5,7 @@
 
   interface Props {
     selectedClient: Client | null;
-    onClientContextMenu: (e: MouseEvent, clientId: number) => void;
+    onClientContextMenu: (e: MouseEvent, clientId: string) => void;
   }
 
   let { selectedClient, onClientContextMenu }: Props = $props();

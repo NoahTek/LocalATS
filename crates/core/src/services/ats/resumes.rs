@@ -21,18 +21,18 @@ pub struct IngestBatchResult {
     pub errors: Vec<String>,
 }
 
-/// Delete a single candidate resume and clean up its managed file on disk.
-pub fn delete_candidate_resume(db: &Database, resume_id: i64) -> Result<(), AtsError> {
-    let path = db.delete_candidate_resume(resume_id).map_err(map_db_err)?;
-    resume::delete_stored_resume_files(&[path]);
+/// Soft-delete a single candidate resume.
+/// Its on-disk blob is retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
+pub fn delete_candidate_resume(db: &Database, resume_id: &str) -> Result<(), AtsError> {
+    let _path = db.delete_candidate_resume(resume_id).map_err(map_db_err)?;
     Ok(())
 }
 
 /// Verify resume ownership, update its raw text as a manual edit, and return refreshed candidate details.
 pub fn update_candidate_resume_text(
     db: &Database,
-    candidate_id: i64,
-    resume_id: i64,
+    candidate_id: &str,
+    resume_id: &str,
     raw_text: &str,
 ) -> Result<CandidateDetails, AtsError> {
     let details = get_candidate_details(db, candidate_id)?
@@ -65,7 +65,7 @@ pub fn ingest_resumes(db: &Database, paths: &[String]) -> IngestBatchResult {
     IngestBatchResult { ingested, errors }
 }
 
-pub fn get_resume(db: &Database, resume_id: i64) -> Result<CandidateResume, AtsError> {
+pub fn get_resume(db: &Database, resume_id: &str) -> Result<CandidateResume, AtsError> {
     db.get_resume_by_id(resume_id)
         .map_err(map_db_err)?
         .ok_or_else(|| AtsError::NotFound(format!("Resume {resume_id} not found")))
@@ -73,7 +73,7 @@ pub fn get_resume(db: &Database, resume_id: i64) -> Result<CandidateResume, AtsE
 
 pub fn get_latest_resume_for_candidate(
     db: &Database,
-    candidate_id: i64,
+    candidate_id: &str,
 ) -> Result<CandidateResume, AtsError> {
     if db
         .get_candidate_profile(candidate_id)
@@ -86,9 +86,7 @@ pub fn get_latest_resume_for_candidate(
     }
     db.get_latest_resume_for_candidate(candidate_id)
         .map_err(map_db_err)?
-        .ok_or_else(|| {
-            AtsError::NotFound(format!("No resumes found for candidate {candidate_id}"))
-        })
+        .ok_or_else(|| AtsError::NotFound(format!("No resumes found for candidate {candidate_id}")))
 }
 
 pub fn preview_ingest_resumes(db: &Database, paths: &[String]) -> PreviewIngestResult {
@@ -99,7 +97,7 @@ pub fn commit_ingest_resumes(
     db: &Database,
     items: &[CommitResumeItem],
     source: Option<&str>,
-    job_id: Option<i64>,
+    job_id: Option<&str>,
     require_staged_dir: bool,
 ) -> CommitIngestResult {
     resume::commit_reviewed_resumes_checked(db, items, source, job_id, require_staged_dir)
@@ -107,8 +105,8 @@ pub fn commit_ingest_resumes(
 
 pub fn reparse_candidate_resume(
     db: &Database,
-    candidate_id: i64,
-    resume_id: i64,
+    candidate_id: &str,
+    resume_id: &str,
     ocr_engine: &str,
 ) -> Result<CandidateDetails, AtsError> {
     resume::reparse_candidate_resume(db, candidate_id, resume_id, ocr_engine).map_err(map_db_err)

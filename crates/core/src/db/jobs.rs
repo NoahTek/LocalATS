@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 use crate::models::{
-    EmploymentType, Job, JobAttachment, JobStatus, NewJob, PipelineStage,
-    PipelineStageTemplate, StageType, UpdateJob, UpdateJobPipeline, UpdatePipelineStageInput,
+    EmploymentType, Job, JobAttachment, JobStatus, NewJob, PipelineStage, PipelineStageTemplate,
+    StageType, UpdateJob, UpdateJobPipeline, UpdatePipelineStageInput,
 };
 
 use super::Database;
@@ -26,30 +26,36 @@ impl Database {
     // ─────────────────────────────────────────────────────────────
 
     pub fn create_job(&self, job: &NewJob) -> Result<Job> {
+        let now = super::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let employment_type = job.employment_type.clone().unwrap_or_default().to_string();
         let status = job.status.clone().unwrap_or_default().to_string();
         let currency = job.currency.clone().unwrap_or_else(|| "INR".to_string());
 
-        let effective_fee: Option<f64> = if job.fee_percentage.is_some() {
-            job.fee_percentage
-        } else {
-            tx.query_row(
-                "SELECT fee_percentage FROM clients WHERE id = ?1",
+        let client_fee: Option<f64> = tx
+            .query_row(
+                "SELECT fee_percentage FROM clients WHERE id = ?1 AND deleted_at IS NULL",
                 params![job.client_id],
                 |row| row.get(0),
             )
             .optional()?
-            .flatten()
+            .context("Client not found")?;
+
+        let effective_fee: Option<f64> = if job.fee_percentage.is_some() {
+            job.fee_percentage
+        } else {
+            client_fee
         };
 
+        let job_id = super::new_uuid_v7();
         tx.execute(
             r#"
-            INSERT INTO jobs (client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            INSERT INTO jobs (id, client_id, title, department, location, employment_type, salary_min, salary_max, currency, fee_percentage, status, description, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
             "#,
             params![
+                &job_id,
                 job.client_id,
                 job.title,
                 job.department,
@@ -61,29 +67,42 @@ impl Database {
                 effective_fee,
                 status,
                 job.description,
+                &now,
             ],
         )?;
 
         if job.save_fee_as_client_default == Some(true) {
-            tx.execute(
-                "UPDATE clients SET fee_percentage = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                params![effective_fee, job.client_id],
+            let affected_client = tx.execute(
+                "UPDATE clients SET fee_percentage = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+                params![effective_fee, &now, job.client_id],
             )?;
+            if affected_client > 0 {
+                super::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::Clients,
+                    &job.client_id,
+                )?;
+            }
         }
 
-        let job_id = tx.last_insert_rowid();
-
         // Determine middle stages: custom -> company default -> system default
-        let middle_stages: Vec<PipelineStageTemplate> = if let Some(ref custom) = job.pipeline_stages {
+        let middle_stages: Vec<PipelineStageTemplate> = if let Some(ref custom) =
+            job.pipeline_stages
+        {
             custom
                 .iter()
-                .filter(|s| !matches!(s.stage_type, StageType::Applied | StageType::Hired | StageType::Rejected))
+                .filter(|s| {
+                    !matches!(
+                        s.stage_type,
+                        StageType::Applied | StageType::Hired | StageType::Rejected
+                    )
+                })
                 .cloned()
                 .collect()
         } else {
             let client_default_json: Option<String> = tx
                 .query_row(
-                    "SELECT default_pipeline_stages FROM clients WHERE id = ?1",
+                    "SELECT default_pipeline_stages FROM clients WHERE id = ?1 AND deleted_at IS NULL",
                     params![job.client_id],
                     |row| row.get(0),
                 )
@@ -100,37 +119,50 @@ impl Database {
 
         // Insert Applied (0), middle stages (1..=N), Hired (N+1), Rejected (N+2)
         tx.execute(
-            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-            params![job_id, "Applied", 0i32, "applied"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![super::new_uuid_v7(), &job_id, "Applied", 0i32, "applied", &now],
         )?;
 
         for (idx, stage) in middle_stages.iter().enumerate() {
             tx.execute(
-                "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-                params![job_id, stage.name, (idx + 1) as i32, stage.stage_type.to_string()],
+                "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![
+                    super::new_uuid_v7(),
+                    &job_id,
+                    stage.name,
+                    (idx + 1) as i32,
+                    stage.stage_type.to_string(),
+                    &now,
+                ],
             )?;
         }
 
         let end_pos = (middle_stages.len() + 1) as i32;
         tx.execute(
-            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-            params![job_id, "Hired", end_pos, "hired"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![super::new_uuid_v7(), &job_id, "Hired", end_pos, "hired", &now],
         )?;
         tx.execute(
-            "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-            params![job_id, "Rejected", end_pos + 1, "rejected"],
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![super::new_uuid_v7(), &job_id, "Rejected", end_pos + 1, "rejected", &now],
         )?;
 
         if job.save_as_client_default == Some(true) {
             let json = serde_json::to_string(&middle_stages)?;
-            tx.execute(
-                "UPDATE clients SET default_pipeline_stages = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                params![json, job.client_id],
+            let affected_client = tx.execute(
+                "UPDATE clients SET default_pipeline_stages = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+                params![json, &now, job.client_id],
             )?;
+            if affected_client > 0 {
+                super::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::Clients,
+                    &job.client_id,
+                )?;
+            }
         }
 
-        let created = Self::get_job_conn(&tx, job_id)?
-            .context("Newly created job not found")?;
+        let created = Self::get_job_conn(&tx, &job_id)?.context("Newly created job not found")?;
         tx.commit()?;
         Ok(created)
     }
@@ -156,14 +188,14 @@ impl Database {
         ]
     }
 
-    pub(super) fn get_job_conn(conn: &Connection, id: i64) -> Result<Option<Job>> {
-        let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE id = ?1");
+    pub(super) fn get_job_conn(conn: &Connection, id: &str) -> Result<Option<Job>> {
+        let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
         let job = stmt.query_row(params![id], Self::map_job_row).optional()?;
         Ok(job)
     }
 
-    pub fn get_job(&self, id: i64) -> Result<Option<Job>> {
+    pub fn get_job(&self, id: &str) -> Result<Option<Job>> {
         let conn = self.read_conn();
         Self::get_job_conn(&conn, id)
     }
@@ -191,7 +223,7 @@ impl Database {
 
     fn query_jobs_by_status_clause(
         &self,
-        client_id: Option<i64>,
+        client_id: Option<&str>,
         status_clause: &str,
     ) -> Result<Vec<Job>> {
         let conn = self.read_conn();
@@ -199,7 +231,7 @@ impl Database {
 
         if let Some(cid) = client_id {
             let sql = format!(
-                "SELECT {JOB_COLS} FROM jobs WHERE client_id = ?1 AND {status_clause} ORDER BY created_at DESC"
+                "SELECT {JOB_COLS} FROM jobs WHERE client_id = ?1 AND deleted_at IS NULL AND {status_clause} ORDER BY created_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![cid], Self::map_job_row)?;
@@ -208,7 +240,7 @@ impl Database {
             }
         } else {
             let sql = format!(
-                "SELECT {JOB_COLS} FROM jobs WHERE {status_clause} ORDER BY created_at DESC"
+                "SELECT {JOB_COLS} FROM jobs WHERE deleted_at IS NULL AND {status_clause} ORDER BY created_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], Self::map_job_row)?;
@@ -220,15 +252,29 @@ impl Database {
         Ok(jobs)
     }
 
-    pub fn list_jobs(&self, client_id: Option<i64>) -> Result<Vec<Job>> {
+    pub fn list_jobs(&self, client_id: Option<&str>) -> Result<Vec<Job>> {
         self.query_jobs_by_status_clause(client_id, "status != 'archived'")
     }
 
-    pub fn list_archived_jobs(&self, client_id: Option<i64>) -> Result<Vec<Job>> {
+    pub fn list_archived_jobs(&self, client_id: Option<&str>) -> Result<Vec<Job>> {
         self.query_jobs_by_status_clause(client_id, "status = 'archived'")
     }
 
-    pub(super) fn update_job_conn(tx: &Connection, id: i64, patch: &UpdateJob) -> Result<Job> {
+    pub(super) fn update_job_conn(tx: &Connection, id: &str, patch: &UpdateJob) -> Result<Job> {
+        if let Some(ref client_id) = patch.client_id {
+            let client_exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM clients WHERE id = ?1 AND deleted_at IS NULL",
+                    params![client_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if client_exists.is_none() {
+                anyhow::bail!("Client {client_id} not found");
+            }
+        }
+
+        let now = super::now_sync_timestamp();
         let emp_type = patch.employment_type.as_ref().map(|e| e.to_string());
         let status = patch.status.as_ref().map(|s| s.to_string());
 
@@ -246,8 +292,9 @@ impl Database {
                 fee_percentage = ?9,
                 status = COALESCE(?10, status),
                 description = ?11,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?12
+                updated_at = ?12,
+                sync_seq = 0
+            WHERE id = ?13 AND deleted_at IS NULL
             "#,
             params![
                 patch.client_id,
@@ -261,6 +308,7 @@ impl Database {
                 patch.fee_percentage,
                 status,
                 patch.description,
+                &now,
                 id,
             ],
         )?;
@@ -268,23 +316,31 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Job {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(tx, crate::models::SyncTable::Jobs, id)?;
 
         if patch.save_fee_as_client_default == Some(true) {
-            let cid: i64 = tx.query_row(
-                "SELECT client_id FROM jobs WHERE id = ?1",
+            let cid: String = tx.query_row(
+                "SELECT client_id FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |row| row.get(0),
             )?;
-            tx.execute(
-                "UPDATE clients SET fee_percentage = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                params![patch.fee_percentage, cid],
+            let affected_client = tx.execute(
+                "UPDATE clients SET fee_percentage = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+                params![patch.fee_percentage, &now, cid],
             )?;
+            if affected_client > 0 {
+                super::sync::clear_sync_conflict_for_row(
+                    tx,
+                    crate::models::SyncTable::Clients,
+                    &cid,
+                )?;
+            }
         }
 
         Self::get_job_conn(tx, id)?.context("Updated job not found")
     }
 
-    pub fn update_job(&self, id: i64, patch: &UpdateJob) -> Result<Job> {
+    pub fn update_job(&self, id: &str, patch: &UpdateJob) -> Result<Job> {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let updated = Self::update_job_conn(&tx, id, patch)?;
@@ -292,21 +348,80 @@ impl Database {
         Ok(updated)
     }
 
-    pub fn delete_job(&self, id: i64) -> Result<Vec<String>> {
+    pub fn delete_job(&self, id: &str) -> Result<Vec<String>> {
+        let now = super::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let attachment_paths: Vec<String> = {
-            let mut stmt =
-                tx.prepare("SELECT file_path FROM job_attachments WHERE job_id = ?1")?;
+            let mut stmt = tx.prepare(
+                "SELECT file_path FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NULL",
+            )?;
             let paths = stmt
                 .query_map(params![id], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             paths
         };
-        let affected = tx.execute("DELETE FROM jobs WHERE id = ?1", params![id])?;
+        let affected = tx.execute(
+            "UPDATE jobs SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
         if affected == 0 {
             anyhow::bail!("Job {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Jobs, id)?;
+
+        // Clear quarantined conflicts for cascaded child records before soft-deleting them
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM event_notes WHERE calendar_event_id IN (SELECT id FROM calendar_events WHERE job_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::EventNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM calendar_events WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CalendarEvents.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_attachments WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobAttachments.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_notes WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_applications WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobApplications.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM pipeline_stages WHERE job_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::PipelineStages.as_str(), id],
+        )?;
+
+        // Soft-delete cascade for child records belonging to this job
+        tx.execute(
+            "UPDATE event_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE calendar_event_id IN (SELECT id FROM calendar_events WHERE job_id = ?2) AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE calendar_events SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE job_attachments SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE job_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE job_applications SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE pipeline_stages SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+
         tx.commit()?;
         Ok(attachment_paths)
     }
@@ -329,32 +444,45 @@ impl Database {
 
     pub fn add_job_attachment(
         &self,
-        job_id: i64,
+        job_id: &str,
         file_name: &str,
         file_path: &str,
         file_size: Option<i64>,
         mime_type: Option<&str>,
     ) -> Result<JobAttachment> {
+        let now = super::now_sync_timestamp();
+        let id = super::new_uuid_v7();
         let conn = self.write_conn();
+        let job_exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
+                params![job_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !job_exists {
+            anyhow::bail!("Job {} not found", job_id);
+        }
+
         conn.execute(
             r#"
-            INSERT INTO job_attachments (job_id, file_name, file_path, file_size, mime_type)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, mime_type, uploaded_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
             "#,
-            params![job_id, file_name, file_path, file_size, mime_type],
+            params![&id, job_id, file_name, file_path, file_size, mime_type, &now],
         )?;
 
-        let id = conn.last_insert_rowid();
-        let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1");
+        let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
-        let attachment = stmt.query_row(params![id], Self::map_job_attachment_row)?;
+        let attachment = stmt.query_row(params![&id], Self::map_job_attachment_row)?;
         Ok(attachment)
     }
 
-    pub fn list_job_attachments(&self, job_id: i64) -> Result<Vec<JobAttachment>> {
+    pub fn list_job_attachments(&self, job_id: &str) -> Result<Vec<JobAttachment>> {
         let conn = self.read_conn();
         let sql = format!(
-            "SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE job_id = ?1 ORDER BY uploaded_at DESC, id DESC"
+            "SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
         let attachments = stmt
@@ -363,9 +491,9 @@ impl Database {
         Ok(attachments)
     }
 
-    pub fn get_job_attachment(&self, attachment_id: i64) -> Result<Option<JobAttachment>> {
+    pub fn get_job_attachment(&self, attachment_id: &str) -> Result<Option<JobAttachment>> {
         let conn = self.read_conn();
-        let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1");
+        let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
         let attachment = stmt
             .query_row(params![attachment_id], Self::map_job_attachment_row)
@@ -373,20 +501,26 @@ impl Database {
         Ok(attachment)
     }
 
-    pub fn delete_job_attachment(&self, attachment_id: i64) -> Result<String> {
+    pub fn delete_job_attachment(&self, attachment_id: &str) -> Result<String> {
+        let now = super::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let file_path: String = tx
             .query_row(
-                "SELECT file_path FROM job_attachments WHERE id = ?1",
+                "SELECT file_path FROM job_attachments WHERE id = ?1 AND deleted_at IS NULL",
                 params![attachment_id],
                 |row| row.get(0),
             )
             .map_err(|_| anyhow::anyhow!("Job attachment {} not found", attachment_id))?;
 
         tx.execute(
-            "DELETE FROM job_attachments WHERE id = ?1",
-            params![attachment_id],
+            "UPDATE job_attachments SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, attachment_id],
+        )?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::JobAttachments,
+            attachment_id,
         )?;
         tx.commit()?;
         Ok(file_path)
@@ -409,10 +543,10 @@ impl Database {
         })
     }
 
-    pub fn list_stages_for_job(&self, job_id: i64) -> Result<Vec<PipelineStage>> {
+    pub fn list_stages_for_job(&self, job_id: &str) -> Result<Vec<PipelineStage>> {
         let conn = self.read_conn();
         let sql = format!(
-            "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC"
+            "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
 
@@ -423,7 +557,10 @@ impl Database {
         Ok(stages)
     }
 
-    pub fn list_stages_for_jobs(&self, job_ids: &[i64]) -> Result<HashMap<i64, Vec<PipelineStage>>> {
+    pub fn list_stages_for_jobs(
+        &self,
+        job_ids: &[String],
+    ) -> Result<HashMap<String, Vec<PipelineStage>>> {
         if job_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -432,41 +569,45 @@ impl Database {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id IN ({placeholders}) ORDER BY job_id ASC, position ASC"
+            "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id IN ({placeholders}) AND deleted_at IS NULL ORDER BY job_id ASC, position ASC"
         );
         let conn = self.read_conn();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(params_from_iter(job_ids.iter().copied()), Self::map_pipeline_stage_row)?
+            .query_map(
+                params_from_iter(job_ids.iter()),
+                Self::map_pipeline_stage_row,
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let mut grouped: HashMap<i64, Vec<PipelineStage>> = HashMap::new();
+        let mut grouped: HashMap<String, Vec<PipelineStage>> = HashMap::new();
         for stage in rows {
-            grouped.entry(stage.job_id).or_default().push(stage);
+            grouped.entry(stage.job_id.clone()).or_default().push(stage);
         }
         Ok(grouped)
     }
 
     pub fn update_job_pipeline(
         &self,
-        job_id: i64,
+        job_id: &str,
         req: &UpdateJobPipeline,
     ) -> Result<Vec<PipelineStage>> {
+        let now = super::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        let client_id: i64 = tx
+        let client_id: String = tx
             .query_row(
-                "SELECT client_id FROM jobs WHERE id = ?1",
+                "SELECT client_id FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
                 params![job_id],
                 |row| row.get(0),
             )
             .context("Job not found")?;
 
         // Load existing stages for this job
-        let existing: Vec<(i64, String)> = {
+        let existing: Vec<(String, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT id, stage_type FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC",
+                "SELECT id, stage_type FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC",
             )?;
             let rows = stmt
                 .query_map(params![job_id], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -477,17 +618,17 @@ impl Database {
         let applied_id = existing
             .iter()
             .find(|(_, t)| t == "applied")
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .context("Applied stage missing for job")?;
         let hired_id = existing
             .iter()
             .find(|(_, t)| t == "hired")
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .context("Hired stage missing for job")?;
         let rejected_id = existing
             .iter()
             .find(|(_, t)| t == "rejected")
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .context("Rejected stage missing for job")?;
 
         let middle_inputs: Vec<&UpdatePipelineStageInput> = req
@@ -501,36 +642,38 @@ impl Database {
             })
             .collect();
 
-        let existing_types: HashMap<i64, &str> = existing
+        let existing_types: HashMap<&str, &str> = existing
             .iter()
-            .map(|(id, t)| (*id, t.as_str()))
+            .map(|(id, t)| (id.as_str(), t.as_str()))
             .collect();
 
-        let kept_ids: std::collections::HashSet<i64> =
-            middle_inputs.iter().filter_map(|s| s.id).collect();
+        let kept_ids: std::collections::HashSet<&str> = middle_inputs
+            .iter()
+            .filter_map(|s| s.id.as_deref())
+            .collect();
 
-        let deleted_ids: std::collections::HashSet<i64> = existing
+        let deleted_ids: std::collections::HashSet<&str> = existing
             .iter()
             .filter(|(id, stage_type)| {
                 stage_type != "applied"
                     && stage_type != "hired"
                     && stage_type != "rejected"
-                    && !kept_ids.contains(id)
+                    && !kept_ids.contains(id.as_str())
             })
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.as_str())
             .collect();
 
         // Validate every migration target belongs to this job and is not being deleted
         for migration in &req.delete_stage_migrations {
-            if let Some(target_id) = migration.move_to_stage_id {
-                if !existing_types.contains_key(&target_id) {
+            if let Some(ref target_id) = migration.move_to_stage_id {
+                if !existing_types.contains_key(target_id.as_str()) {
                     anyhow::bail!(
                         "Invalid migration target stage {}: does not belong to job {}",
                         target_id,
                         job_id
                     );
                 }
-                if deleted_ids.contains(&target_id) {
+                if deleted_ids.contains(target_id.as_str()) {
                     anyhow::bail!(
                         "Invalid migration target stage {}: cannot migrate candidates to a deleted stage",
                         target_id
@@ -539,55 +682,86 @@ impl Database {
             }
         }
 
-        // Delete removed middle stages, migrating any candidates first
+        // Soft-delete removed middle stages, migrating any candidates first.
+        // The partial unique index on (job_id, position) WHERE deleted_at IS NULL frees the position immediately.
         for stage_id in &deleted_ids {
             let target_id = req
                 .delete_stage_migrations
                 .iter()
                 .find(|m| m.stage_id == *stage_id)
-                .and_then(|m| m.move_to_stage_id)
-                .unwrap_or(applied_id);
-            let target_stage_type = existing_types.get(&target_id).copied().unwrap_or("applied");
+                .and_then(|m| m.move_to_stage_id.as_deref())
+                .unwrap_or(applied_id.as_str());
+            let target_stage_type = existing_types.get(target_id).copied().unwrap_or("applied");
 
+            tx.execute(
+                "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_applications WHERE current_stage_id = ?2 AND job_id = ?3 AND deleted_at IS NULL)",
+                params![crate::models::SyncTable::JobApplications.as_str(), stage_id, job_id],
+            )?;
             if matches!(target_stage_type, "hired" | "rejected") {
                 tx.execute(
                     r#"
                     UPDATE job_applications
                     SET current_stage_id = ?1,
                         status = CASE WHEN status = 'withdrawn' THEN status ELSE ?2 END,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE current_stage_id = ?3 AND job_id = ?4
+                        updated_at = ?3,
+                        sync_seq = 0
+                    WHERE current_stage_id = ?4 AND job_id = ?5 AND deleted_at IS NULL
                     "#,
-                    params![target_id, target_stage_type, stage_id, job_id],
+                    params![target_id, target_stage_type, &now, stage_id, job_id],
                 )?;
             } else {
                 tx.execute(
                     r#"
                     UPDATE job_applications
                     SET current_stage_id = ?1,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE current_stage_id = ?2 AND job_id = ?3
+                        updated_at = ?2,
+                        sync_seq = 0
+                    WHERE current_stage_id = ?3 AND job_id = ?4 AND deleted_at IS NULL
                     "#,
-                    params![target_id, stage_id, job_id],
+                    params![target_id, &now, stage_id, job_id],
                 )?;
             }
 
             tx.execute(
-                "DELETE FROM pipeline_stages WHERE id = ?1 AND job_id = ?2",
-                params![stage_id, job_id],
+                "UPDATE pipeline_stages SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND job_id = ?3 AND deleted_at IS NULL",
+                params![&now, stage_id, job_id],
+            )?;
+            super::sync::clear_sync_conflict_for_row(
+                &tx,
+                crate::models::SyncTable::PipelineStages,
+                stage_id,
             )?;
         }
 
-        // Shift remaining stages to negative temporary offsets to avoid UNIQUE(job_id, position) collisions
-        tx.execute(
-            "UPDATE pipeline_stages SET position = -position - 10000 WHERE job_id = ?1",
-            params![job_id],
-        )?;
+        // Park remaining active stages at distinct negative positions without touching updated_at/sync_seq
+        let active_stages: Vec<(String, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, position FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC, id ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![job_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let min_active_pos: i64 = active_stages.iter().map(|(_, pos)| *pos).min().unwrap_or(0);
+        let temp_base: i64 = min_active_pos.min(0) - 1;
+        for (idx, (stage_id, _)) in active_stages.iter().enumerate() {
+            let temp_pos: i64 = temp_base - idx as i64;
+            tx.execute(
+                "UPDATE pipeline_stages SET position = ?1 WHERE id = ?2 AND job_id = ?3 AND deleted_at IS NULL",
+                params![temp_pos, stage_id, job_id],
+            )?;
+        }
 
         // Update or insert middle stages
         tx.execute(
-            "UPDATE pipeline_stages SET position = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
-            params![applied_id],
+            "UPDATE pipeline_stages SET position = 0, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, applied_id],
+        )?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::PipelineStages,
+            &applied_id,
         )?;
 
         for (idx, stage) in middle_inputs.iter().enumerate() {
@@ -598,30 +772,45 @@ impl Database {
             } else {
                 trimmed.to_string()
             };
-            if let Some(id) = stage.id {
+            if let Some(ref id) = stage.id {
                 let affected = tx.execute(
-                    "UPDATE pipeline_stages SET name = ?1, stage_type = ?2, position = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4 AND job_id = ?5",
-                    params![name, stage.stage_type.to_string(), pos, id, job_id],
+                    "UPDATE pipeline_stages SET name = ?1, stage_type = ?2, position = ?3, updated_at = ?4, sync_seq = 0 WHERE id = ?5 AND job_id = ?6 AND deleted_at IS NULL",
+                    params![name, stage.stage_type.to_string(), pos, &now, id, job_id],
                 )?;
                 if affected != 1 {
                     anyhow::bail!("Pipeline stage {} not found for job {}", id, job_id);
                 }
+                super::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::PipelineStages,
+                    id,
+                )?;
             } else {
                 tx.execute(
-                    "INSERT INTO pipeline_stages (job_id, name, position, stage_type) VALUES (?1, ?2, ?3, ?4)",
-                    params![job_id, name, pos, stage.stage_type.to_string()],
+                    "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                    params![super::new_uuid_v7(), job_id, name, pos, stage.stage_type.to_string(), &now],
                 )?;
             }
         }
 
         let end_pos = (middle_inputs.len() + 1) as i32;
         tx.execute(
-            "UPDATE pipeline_stages SET position = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-            params![end_pos, hired_id],
+            "UPDATE pipeline_stages SET position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+            params![end_pos, &now, hired_id],
+        )?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::PipelineStages,
+            &hired_id,
         )?;
         tx.execute(
-            "UPDATE pipeline_stages SET position = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-            params![end_pos + 1, rejected_id],
+            "UPDATE pipeline_stages SET position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+            params![end_pos + 1, &now, rejected_id],
+        )?;
+        super::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::PipelineStages,
+            &rejected_id,
         )?;
 
         if req.save_as_client_default {
@@ -633,10 +822,17 @@ impl Database {
                 })
                 .collect();
             let json = serde_json::to_string(&templates)?;
-            tx.execute(
-                "UPDATE clients SET default_pipeline_stages = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
-                params![json, client_id],
+            let affected_client = tx.execute(
+                "UPDATE clients SET default_pipeline_stages = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+                params![json, &now, client_id],
             )?;
+            if affected_client > 0 {
+                super::sync::clear_sync_conflict_for_row(
+                    &tx,
+                    crate::models::SyncTable::Clients,
+                    &client_id,
+                )?;
+            }
         }
 
         tx.commit()?;

@@ -9,10 +9,7 @@ use crate::common::{map_db_err, run_blocking, ApiError, ClientJobNoteBody, Serve
 pub(crate) async fn list_clients(
     State(state): State<ServerState>,
 ) -> Result<Json<Vec<Client>>, ApiError> {
-    let res = run_blocking(&state.db, move |db| {
-        db.list_clients().map_err(map_db_err)
-    })
-    .await?;
+    let res = run_blocking(&state.db, move |db| db.list_clients().map_err(map_db_err)).await?;
     Ok(Json(res))
 }
 
@@ -39,11 +36,11 @@ pub(crate) async fn create_client(
 
 pub(crate) async fn update_client(
     State(state): State<ServerState>,
-    AxumPath(client_id): AxumPath<i64>,
+    AxumPath(client_id): AxumPath<String>,
     Json(client): Json<UpdateClient>,
 ) -> Result<Json<Client>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_client(&db, client_id, client).map_err(ApiError::from)
+        ats::update_client(&db, &client_id, client).map_err(ApiError::from)
     })
     .await?;
     Ok(Json(res))
@@ -51,10 +48,10 @@ pub(crate) async fn update_client(
 
 pub(crate) async fn delete_client(
     State(state): State<ServerState>,
-    AxumPath(client_id): AxumPath<i64>,
+    AxumPath(client_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_client(&db, client_id).map_err(ApiError::from)
+        ats::delete_client(&db, &client_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -62,10 +59,10 @@ pub(crate) async fn delete_client(
 
 pub(crate) async fn list_client_notes(
     State(state): State<ServerState>,
-    AxumPath(client_id): AxumPath<i64>,
+    AxumPath(client_id): AxumPath<String>,
 ) -> Result<Json<Vec<ClientNote>>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        db.list_client_notes(client_id).map_err(map_db_err)
+        db.list_client_notes(&client_id).map_err(map_db_err)
     })
     .await?;
     Ok(Json(res))
@@ -73,11 +70,11 @@ pub(crate) async fn list_client_notes(
 
 pub(crate) async fn add_client_note(
     State(state): State<ServerState>,
-    AxumPath(client_id): AxumPath<i64>,
+    AxumPath(client_id): AxumPath<String>,
     Json(body): Json<ClientJobNoteBody>,
 ) -> Result<Json<ClientNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::add_client_note(&db, client_id, &body.content, body.pinned.unwrap_or(false))
+        ats::add_client_note(&db, &client_id, &body.content, body.pinned.unwrap_or(false))
             .map_err(ApiError::from)
     })
     .await?;
@@ -86,11 +83,11 @@ pub(crate) async fn add_client_note(
 
 pub(crate) async fn update_client_note(
     State(state): State<ServerState>,
-    AxumPath(note_id): AxumPath<i64>,
+    AxumPath(note_id): AxumPath<String>,
     Json(body): Json<ClientJobNoteBody>,
 ) -> Result<Json<ClientNote>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::patch_client_note(&db, note_id, Some(&body.content), body.pinned)
+        ats::patch_client_note(&db, &note_id, Some(&body.content), body.pinned)
             .map_err(ApiError::from)
     })
     .await?;
@@ -99,10 +96,10 @@ pub(crate) async fn update_client_note(
 
 pub(crate) async fn delete_client_note(
     State(state): State<ServerState>,
-    AxumPath(note_id): AxumPath<i64>,
+    AxumPath(note_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        db.delete_client_note(note_id).map_err(map_db_err)
+        db.delete_client_note(&note_id).map_err(map_db_err)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

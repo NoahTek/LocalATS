@@ -1,4 +1,5 @@
 mod commands;
+mod sync;
 
 use localats_core::db::Database;
 use localats_core::run_startup_maintenance;
@@ -16,6 +17,8 @@ pub fn run() {
             let db = Database::open_default()?;
             run_startup_maintenance(&db)?;
             app.manage(db);
+            app.manage(sync::worker::SyncManager::new());
+            sync::worker::spawn_sync_worker(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -87,7 +90,30 @@ pub fn run() {
             commands::update_event_note,
             commands::delete_event_note,
             commands::get_updater_target,
+            commands::get_sync_config,
+            commands::save_sync_config,
+            commands::test_server_connection,
+            commands::trigger_sync_now,
+            commands::get_sync_status,
+            commands::list_sync_conflicts,
+            commands::retry_sync_conflict,
+            commands::list_storage_items,
+            commands::get_storage_summary,
+            commands::audit_local_storage,
+            commands::audit_server_storage,
+            commands::repair_storage,
+            commands::bulk_backup_files,
+            commands::bulk_download_files,
+            commands::bulk_remove_local_files,
+            commands::bulk_remove_remote_files,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LocalATS Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building LocalATS Tauri application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(manager) = app_handle.try_state::<sync::worker::SyncManager>() {
+                    manager.shutdown();
+                }
+            }
+        });
 }

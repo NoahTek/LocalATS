@@ -4,11 +4,13 @@ use axum::extract::{Multipart, Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Json;
+use localats_core::db::now_sync_timestamp;
 use localats_core::services::ats::{self, CandidateDetails, IngestBatchResult};
 use localats_core::services::files::sanitize_filename;
 use localats_core::services::resume::{
     self, resolve_ocr_engine, CommitIngestResult, CommitResumeItem, OcrEngine, PreviewIngestResult,
 };
+use localats_core::services::storage::{compute_file_sha256, resolve_stored_blob_path, FileKind};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
@@ -48,7 +50,7 @@ pub(crate) struct UpdateResumeTextRequest {
 pub(crate) struct CommitResumesBody {
     items: Vec<CommitResumeItem>,
     source: Option<String>,
-    job_id: Option<i64>,
+    job_id: Option<String>,
 }
 
 pub(crate) async fn reparse_staged_resume_handler(
@@ -74,11 +76,11 @@ pub(crate) async fn reparse_staged_resume_handler(
 
 pub(crate) async fn reparse_candidate_resume_handler(
     State(state): State<ServerState>,
-    AxumPath((candidate_id, resume_id)): AxumPath<(i64, i64)>,
+    AxumPath((candidate_id, resume_id)): AxumPath<(String, String)>,
     Json(body): Json<ReparseCandidateBody>,
 ) -> Result<Json<CandidateDetails>, ApiError> {
     let res = run_heavy_blocking(&state.db, move |db| {
-        resume::reparse_candidate_resume(&db, candidate_id, resume_id, &body.ocr_engine)
+        resume::reparse_candidate_resume(&db, &candidate_id, &resume_id, &body.ocr_engine)
             .map_err(map_db_err)
     })
     .await?;
@@ -87,11 +89,11 @@ pub(crate) async fn reparse_candidate_resume_handler(
 
 pub(crate) async fn update_candidate_resume_text_handler(
     State(state): State<ServerState>,
-    AxumPath((candidate_id, resume_id)): AxumPath<(i64, i64)>,
+    AxumPath((candidate_id, resume_id)): AxumPath<(String, String)>,
     Json(body): Json<UpdateResumeTextRequest>,
 ) -> Result<Json<CandidateDetails>, ApiError> {
     let res = run_blocking(&state.db, move |db| {
-        ats::update_candidate_resume_text(&db, candidate_id, resume_id, &body.raw_text)
+        ats::update_candidate_resume_text(&db, &candidate_id, &resume_id, &body.raw_text)
             .map_err(ApiError::from)
     })
     .await?;
@@ -126,10 +128,10 @@ pub(crate) async fn set_ocr_engine(
 
 pub(crate) async fn delete_candidate_resume(
     State(state): State<ServerState>,
-    AxumPath(resume_id): AxumPath<i64>,
+    AxumPath(resume_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     run_blocking(&state.db, move |db| {
-        ats::delete_candidate_resume(&db, resume_id).map_err(ApiError::from)
+        ats::delete_candidate_resume(&db, &resume_id).map_err(ApiError::from)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -212,16 +214,46 @@ async fn stage_multipart_uploads(
     Ok((guard.disarm(), staged_paths))
 }
 
+fn mark_resumes_server_stored(
+    db: &localats_core::db::Database,
+    resumes: &[(&str, &str)],
+) -> Result<(), ApiError> {
+    let verified_at = now_sync_timestamp();
+    for &(id, file_path) in resumes {
+        let sha = compute_file_sha256(Path::new(file_path)).map_err(|e| {
+            let msg = format!("Failed to hash resume {id} at {file_path}: {e}");
+            eprintln!("[localats-server] {msg}");
+            ApiError::internal(msg)
+        })?;
+        db.mark_file_server_stored(FileKind::Resume, id, &sha, &verified_at)
+            .map_err(|e| {
+                let msg = format!("Failed to mark resume {id} as server-stored: {e}");
+                eprintln!("[localats-server] {msg}");
+                ApiError::internal(msg)
+            })?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<IngestBatchResult>, ApiError> {
-    let _permit = acquire_heavy_work_permit().await?;
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
+    let mut batch_guard = TempDirGuard::new(batch_dir);
+    let _permit = acquire_heavy_work_permit().await?;
+    let batch_dir = batch_guard.disarm();
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || {
         let out = ats::ingest_resumes(&db, &staged_paths);
+        let stored: Vec<(&str, &str)> = out
+            .ingested
+            .iter()
+            .map(|item| (item.resume.id.as_str(), item.resume.file_path.as_str()))
+            .collect();
+        let mark_res = mark_resumes_server_stored(&db, &stored);
         let _ = std::fs::remove_dir_all(&batch_dir);
+        mark_res?;
         Ok::<_, ApiError>(out)
     })
     .await
@@ -233,8 +265,10 @@ pub(crate) async fn preview_ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<PreviewIngestResult>, ApiError> {
-    let _permit = acquire_heavy_work_permit().await?;
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
+    let mut batch_guard = TempDirGuard::new(batch_dir);
+    let _permit = acquire_heavy_work_permit().await?;
+    let batch_dir = batch_guard.disarm();
     let has_zip = staged_paths
         .iter()
         .any(|p| p.to_ascii_lowercase().ends_with(".zip"));
@@ -268,13 +302,20 @@ pub(crate) async fn commit_ingest_resumes(
     Json(body): Json<CommitResumesBody>,
 ) -> Result<Json<CommitIngestResult>, ApiError> {
     let res = run_heavy_blocking(&state.db, move |db| {
-        Ok(resume::commit_reviewed_resumes_checked(
+        let out = resume::commit_reviewed_resumes_checked(
             &db,
             &body.items,
             body.source.as_deref(),
-            body.job_id,
+            body.job_id.as_deref(),
             true,
-        ))
+        );
+        let stored: Vec<(&str, &str)> = out
+            .ingested
+            .iter()
+            .map(|item| (item.resume.id.as_str(), item.resume.file_path.as_str()))
+            .collect();
+        mark_resumes_server_stored(&db, &stored)?;
+        Ok(out)
     })
     .await?;
     Ok(Json(res))
@@ -300,20 +341,29 @@ fn content_disposition_for_resume(file_name: &str) -> (&'static str, &'static st
 
 pub(crate) async fn serve_resume_file(
     State(state): State<ServerState>,
-    AxumPath(resume_id): AxumPath<i64>,
+    AxumPath(resume_id): AxumPath<String>,
 ) -> Result<Response, ApiError> {
+    let resume_id_for_db = resume_id.clone();
     let record = run_blocking(&state.db, move |db| {
-        db.get_resume_by_id(resume_id).map_err(map_db_err)
+        db.get_resume_by_id(&resume_id_for_db).map_err(map_db_err)
     })
     .await?
     .ok_or_else(|| ApiError::not_found(format!("Resume #{resume_id} not found")))?;
 
-    let raw_path = PathBuf::from(&record.file_path);
+    let storage_dir =
+        resume::get_resume_storage_dir().map_err(|e| ApiError::internal(e.to_string()))?;
+    let resolved_path = resolve_stored_blob_path(
+        &storage_dir,
+        FileKind::Resume,
+        &record.id,
+        &record.file_name,
+        Path::new(&record.file_path),
+    );
     let (content_type, disposition_type) = content_disposition_for_resume(&record.file_name);
     let safe_name = sanitize_filename(&record.file_name, "resume.pdf", false);
 
     serve_managed_file(
-        raw_path,
+        resolved_path,
         resume::get_resume_storage_dir,
         "Resume file is missing from disk",
         "Resume file path is outside storage directory",

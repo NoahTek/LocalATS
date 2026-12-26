@@ -40,7 +40,7 @@
     loadingJobs = true;
     jobsError = null;
     try {
-      const cid = clientFilter === "all" ? null : Number(clientFilter);
+      const cid = clientFilter === "all" ? null : clientFilter;
       clientJobs = await api.listJobs(cid);
     } catch (err) {
       clientJobs = [];
@@ -130,7 +130,7 @@
 
     committing = true;
     try {
-      const targetJob = selectedJobId ? Number(selectedJobId) : null;
+      const targetJob = selectedJobId || null;
       const customLabel = source === "__custom__" ? customSource.trim() : "";
       const resolvedSource =
         source === "__custom__" ? customLabel || "bulk_sourcing" : source;
@@ -263,7 +263,7 @@
       <div class="flex items-center gap-2.5">
         <button
           type="button"
-          onclick={() => (ats.reviewModal = null)}
+          onclick={() => ats.dismissPendingReview()}
           class="cursor-pointer rounded-md bg-surface-0 px-3.5 py-1.5 text-xs font-semibold text-text hover:bg-surface-1"
         >
           Cancel

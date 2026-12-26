@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import {
     ArrowRight,
     BriefcaseBusiness,
@@ -13,7 +14,7 @@
     SlidersHorizontal,
     Trash2,
   } from "@lucide/svelte";
-  import { isTauri, type StageType } from "../lib/api";
+  import { isTauri, type StageType, type StorageLocation } from "../lib/api";
   import {
     employmentLabel,
     formatDate,
@@ -22,8 +23,9 @@
     formatSize,
     jobStatusBadgeClass,
   } from "../lib/format";
-  import { ats } from "../lib/state.svelte";
+  import { ats, syncStore } from "../lib/state.svelte";
   import { JD_ACCEPT, pickJdPathsTauri } from "../lib/utils/jobAttachments";
+  import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
   import NotesLog from "./NotesLog.svelte";
   import EditPipelineModal from "./pipeline/EditPipelineModal.svelte";
 
@@ -37,8 +39,17 @@
     rejected: "border-red/60",
   };
 
-  let confirmDelete = $state(false);
-  let confirmDeleteAttachmentId = $state<number | null>(null);
+  const LOCATION_BADGES: Record<StorageLocation, { label: string; className: string }[]> = {
+    local: [{ label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" }],
+    server: [{ label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" }],
+    both: [
+      { label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" },
+      { label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" },
+    ],
+    pending: [{ label: "Pending", className: "border border-yellow/30 bg-yellow/15 text-yellow" }],
+  };
+
+  let confirmDeleteAttachmentId = $state<string | null>(null);
   let uploadingAttachments = $state(false);
   let showEditPipeline = $state(false);
   let attachmentInputEl = $state<HTMLInputElement | null>(null);
@@ -50,10 +61,34 @@
   const board = $derived(job ? (ats.jobBoardsCache[job.id] ?? null) : null);
   const notes = $derived(job ? (ats.jobNotesCache[job.id] ?? []) : []);
   const attachments = $derived(job ? (ats.jobAttachmentsCache[job.id] ?? []) : []);
+  const attachmentLocations = $derived.by(() => {
+    const map = new Map<string, StorageLocation>();
+    for (const item of syncStore.storageItems) {
+      if (item.kind === "job_attachment") map.set(item.id, item.location);
+    }
+    return map;
+  });
+
+  onMount(() => {
+    if (syncStore.storageItems.length === 0 && !syncStore.loadingStorage) {
+      void syncStore.loadStorage();
+    }
+  });
+
+  const jobOverflowItems = $derived.by((): InspectorOverflowItem[] => {
+    if (!job) return [];
+    return [
+      {
+        label: "Delete",
+        icon: "delete",
+        danger: true,
+        onClick: () => void ats.deleteJob(job.id),
+      },
+    ];
+  });
 
   $effect(() => {
     void ats.inspectedJobId;
-    confirmDelete = false;
     confirmDeleteAttachmentId = null;
   });
 
@@ -244,17 +279,29 @@
               {@const meta = [formatSize(att.file_size), formatDate(att.uploaded_at)]
                 .filter(Boolean)
                 .join(" · ")}
+              {@const location = attachmentLocations.get(att.id)}
+              {@const badges = location ? LOCATION_BADGES[location] : []}
               <div
                 class="flex items-center justify-between gap-2 rounded-md border border-surface-0 bg-mantle/60 px-2.5 py-1.5"
               >
                 <div class="flex min-w-0 items-center gap-2">
                   <FileText class="size-3.5 shrink-0 text-blue" />
                   <div class="min-w-0">
-                    <div
-                      class="truncate text-xs font-medium text-text"
-                      title={att.file_name}
-                    >
-                      {att.file_name}
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        class="truncate text-xs font-medium text-text"
+                        title={att.file_name}
+                      >
+                        {att.file_name}
+                      </span>
+                      {#each badges as badge (badge.label)}
+                        <span
+                          class={`shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold tracking-wide uppercase ${badge.className}`}
+                          title={`Storage: ${badge.label}`}
+                        >
+                          {badge.label}
+                        </span>
+                      {/each}
                     </div>
                     {#if meta}
                       <div class="truncate text-[0.6875rem] text-overlay-0">{meta}</div>
@@ -386,51 +433,29 @@
 
 {#if job}
   <!-- Job Footer Actions -->
-  <div class="@container border-t border-surface-0 bg-base p-3">
-    <div class="grid grid-cols-2 gap-2 @[460px]:flex @[460px]:items-center @[460px]:justify-between">
-      <div class="contents @[460px]:order-2 @[460px]:flex @[460px]:items-center @[460px]:gap-2">
-        <button
-          type="button"
-          onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
-          class="col-span-2 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:order-2 @[460px]:px-3.5"
-        >
-          <span>Board</span>
-          <ArrowRight class="size-3.5" />
-        </button>
+  <InspectorFooter
+    entityKey={job.id}
+    overflowItems={jobOverflowItems}
+    moreAriaLabel="More job actions"
+  >
+    <button
+      type="button"
+      onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
+    >
+      <span>Board</span>
+      <ArrowRight class="size-3.5" />
+    </button>
 
-        <button
-          type="button"
-          onclick={() => ats.openJobModal({ job })}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-2.5 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:order-1 @[460px]:px-3"
-        >
-          <Pencil class="size-3.5" />
-          <span>Edit</span>
-        </button>
-      </div>
-
-      {#if confirmDelete}
-        <button
-          type="button"
-          onclick={() => void ats.deleteJob(job.id)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-red px-2.5 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:order-1 @[460px]:px-3"
-        >
-          <Trash2 class="size-3.5" />
-          <span>Confirm?</span>
-        </button>
-      {:else}
-        <button
-          type="button"
-          onclick={() => (confirmDelete = true)}
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-red/30 bg-red/10 px-2.5 py-1.5 text-xs font-medium text-red transition hover:bg-red/20 @[460px]:order-1 @[460px]:px-3"
-          title="Delete requisition"
-          aria-label="Delete requisition"
-        >
-          <Trash2 class="size-3.5" />
-          <span>Delete</span>
-        </button>
-      {/if}
-    </div>
-  </div>
+    <button
+      type="button"
+      onclick={() => ats.openJobModal({ job })}
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+    >
+      <Pencil class="size-3.5" />
+      <span>Edit</span>
+    </button>
+  </InspectorFooter>
 {/if}
 
 {#if showEditPipeline && job && board}

@@ -16,13 +16,13 @@ export async function refreshClients(ctx: AtsStoreContext, autoSelectFirst = fal
   await ctx.refreshJobs();
 }
 
-export async function selectClient(ctx: AtsStoreContext, clientId: number | null) {
+export async function selectClient(ctx: AtsStoreContext, clientId: string | null) {
   ctx.selectedClientId = clientId;
   ctx.selectedJobId = null;
   await ctx.refreshJobs();
 }
 
-export async function archiveClient(ctx: AtsStoreContext, clientId: number) {
+export async function archiveClient(ctx: AtsStoreContext, clientId: string) {
   const client = ctx.clients.find((c) => c.id === clientId);
   if (!client) return;
   await ctx.runAction(
@@ -62,7 +62,7 @@ export async function createClient(ctx: AtsStoreContext, payload: NewClient) {
 
 export async function updateClient(
   ctx: AtsStoreContext,
-  clientId: number,
+  clientId: string,
   payload: UpdateClient
 ) {
   return ctx.runAction(
@@ -79,7 +79,7 @@ export async function updateClient(
   );
 }
 
-export async function deleteClient(ctx: AtsStoreContext, clientId: number) {
+export async function deleteClient(ctx: AtsStoreContext, clientId: string) {
   const targetName = ctx.clients.find((c) => c.id === clientId)?.name;
   await ctx.runAction(
     "Failed to delete client",
@@ -101,7 +101,7 @@ export async function deleteClient(ctx: AtsStoreContext, clientId: number) {
 
 export async function addClientNote(
   ctx: AtsStoreContext,
-  clientId: number,
+  clientId: string,
   content: string,
   pinned = false
 ) {
@@ -120,8 +120,8 @@ export async function addClientNote(
 
 export async function updateClientNote(
   ctx: AtsStoreContext,
-  clientId: number,
-  noteId: number,
+  clientId: string,
+  noteId: string,
   content: string,
   pinned = false
 ) {
@@ -140,8 +140,8 @@ export async function updateClientNote(
 
 export async function deleteClientNote(
   ctx: AtsStoreContext,
-  clientId: number,
-  noteId: number
+  clientId: string,
+  noteId: string
 ) {
   await ctx.runAction(
     "Failed to delete client note",

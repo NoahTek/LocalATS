@@ -140,12 +140,14 @@ Backend Developer at Gamma Tech (Jan 2018 - Dec 2019)
         assert_eq!(dr1.1, "2022-01");
         assert!(!dr1.2);
 
-        let dr2 = parse_date_range("OCT -2020 AUG -2021").expect("OCT -2020 AUG -2021 should parse");
+        let dr2 =
+            parse_date_range("OCT -2020 AUG -2021").expect("OCT -2020 AUG -2021 should parse");
         assert_eq!(dr2.0, "2020-10");
         assert_eq!(dr2.1, "2021-08");
         assert!(!dr2.2);
 
-        let dr3 = parse_date_range("NOVEMBER 2021 CURRENT").expect("NOVEMBER 2021 CURRENT should parse");
+        let dr3 =
+            parse_date_range("NOVEMBER 2021 CURRENT").expect("NOVEMBER 2021 CURRENT should parse");
         assert_eq!(dr3.0, "2021-11");
         assert_eq!(dr3.1, "Present");
         assert!(dr3.2);
@@ -153,7 +155,10 @@ Backend Developer at Gamma Tech (Jan 2018 - Dec 2019)
         // Year-only pairs without an explicit separator must still be rejected
         assert_eq!(parse_date_range("2017 2019"), None);
         assert_eq!(parse_date_range("Graduated Jan 2020 2022 batch"), None);
-        assert_eq!(parse_date_range("Since Jan 2020 presentation was ready"), None);
+        assert_eq!(
+            parse_date_range("Since Jan 2020 presentation was ready"),
+            None
+        );
     }
 
     #[test]
@@ -161,11 +166,10 @@ Backend Developer at Gamma Tech (Jan 2018 - Dec 2019)
         let adj_line = "Senior Equity Dealer and Research Analyst | First Choice Financial Services Ltd | Chennai, Tamilnadu";
         assert!(adj_line.len() > 90 && adj_line.len() <= 140);
 
-        let text = format!(
-            "Work History\nOCTOBER 2020 - OCTOBER 2021\n{adj_line}\n"
-        );
+        let text = format!("Work History\nOCTOBER 2020 - OCTOBER 2021\n{adj_line}\n");
         let sections = segment_resume(&text);
-        let (entries, years) = extract_experience_timeline(&text, "Naukri_VigneshKumarM[1y_6m].pdf", &sections);
+        let (entries, years) =
+            extract_experience_timeline(&text, "Naukri_VigneshKumarM[1y_6m].pdf", &sections);
 
         assert_eq!(entries.len(), 1);
         assert_eq!(
@@ -207,7 +211,10 @@ Backend Developer at Gamma Tech (Jan 2018 - Dec 2019)
             "Motilal Oswal Financial Services Pvt Ltd - Equity Advisor managing HNI equity and derivative client portfolios across NSE",
         );
         assert_eq!(t2.as_deref(), Some("Equity Advisor"));
-        assert_eq!(c2.as_deref(), Some("Motilal Oswal Financial Services Pvt Ltd"));
+        assert_eq!(
+            c2.as_deref(),
+            Some("Motilal Oswal Financial Services Pvt Ltd")
+        );
 
         // Long (>100 char) "Title at Company <description>"
         let (t3, c3) = parse_title_company_from_fragment(

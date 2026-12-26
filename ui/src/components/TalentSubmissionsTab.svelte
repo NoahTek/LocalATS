@@ -6,13 +6,13 @@
   import Select from "./Select.svelte";
 
   interface Props {
-    candidateId: number;
+    candidateId: string;
     submissions: SubmissionDetail[];
   }
 
   let { candidateId, submissions }: Props = $props();
 
-  let confirmDeleteSubmissionId = $state<number | null>(null);
+  let confirmDeleteSubmissionId = $state<string | null>(null);
 
   $effect(() => {
     void candidateId;

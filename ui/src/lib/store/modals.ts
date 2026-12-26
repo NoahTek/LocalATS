@@ -6,7 +6,7 @@ export function openCandidateModal(ctx: AtsStoreContext, candidate?: CandidatePr
   ctx.candidateModal = { candidate };
 }
 
-export async function openCandidateEditModal(ctx: AtsStoreContext, candidateId: number) {
+export async function openCandidateEditModal(ctx: AtsStoreContext, candidateId: string) {
   const cached =
     ctx.candidateDetailsCache[candidateId]?.profile ??
     ctx.talentPool.find((c) => c.id === candidateId);
@@ -40,7 +40,7 @@ export function closeClientModal(ctx: AtsStoreContext) {
 
 export function openJobModal(
   ctx: AtsStoreContext,
-  opts: { job?: Job; defaultClientId?: number } = {}
+  opts: { job?: Job; defaultClientId?: string } = {}
 ) {
   ctx.jobModal = opts;
 }

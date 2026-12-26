@@ -4,6 +4,7 @@
   import SettingsAppearanceSection from "./settings/SettingsAppearanceSection.svelte";
   import SettingsManageListSection from "./settings/SettingsManageListSection.svelte";
   import SettingsOcrSection from "./settings/SettingsOcrSection.svelte";
+  import SettingsSyncSection from "./settings/SettingsSyncSection.svelte";
 
   const sourceItems = $derived(
     ats.sources.map((s) => ({
@@ -37,6 +38,8 @@
     <SettingsAppearanceSection />
 
     <SettingsOcrSection />
+
+    <SettingsSyncSection />
 
     <SettingsManageListSection
       title="Candidate Sources"

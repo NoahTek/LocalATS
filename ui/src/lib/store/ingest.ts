@@ -51,10 +51,14 @@ async function handlePreviewResult(ctx: AtsStoreContext, preview: PreviewIngestR
     return;
   }
 
-  ctx.reviewModal = {
+  ctx.pendingReview = {
     items: editableItems,
     errors: preview.errors,
   };
+  ctx.showNotice(
+    "info",
+    `${editableItems.length} resume${editableItems.length === 1 ? "" : "s"} parsed and ready to review in the sidebar.`
+  );
 }
 
 async function previewIngest<T>(
@@ -103,7 +107,7 @@ export async function commitReviewedIngest(
   ctx: AtsStoreContext,
   items: CommitResumeItem[],
   source: string | null,
-  jobId: number | null
+  jobId: string | null
 ) {
   await withIngestProgress(
     ctx,
@@ -112,11 +116,8 @@ export async function commitReviewedIngest(
       ctx.runAction("Batch ingest failed", async () => {
         const res = await api.commitIngestResumes(items, source, jobId);
         ctx.reviewModal = null;
+        ctx.pendingReview = null;
         await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshTags()]);
-        if (res.ingested.length > 0) {
-          await ctx.selectCandidate(res.ingested[0].profile.id);
-          ctx.currentTab = jobId ? "pipeline" : "talent_pool";
-        }
         const summary = [
           res.created > 0 ? `${res.created} created` : null,
           res.updated > 0 ? `${res.updated} updated` : null,
@@ -132,6 +133,16 @@ export async function commitReviewedIngest(
         );
       })
   );
+}
+
+export function openPendingReview(ctx: AtsStoreContext) {
+  if (!ctx.pendingReview) return;
+  ctx.reviewModal = ctx.pendingReview;
+}
+
+export function dismissPendingReview(ctx: AtsStoreContext) {
+  ctx.pendingReview = null;
+  ctx.reviewModal = null;
 }
 
 export async function openResumeDialog(ctx: AtsStoreContext) {

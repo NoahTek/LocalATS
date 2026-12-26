@@ -2,11 +2,11 @@ use localats_core::models::{CalendarEventFilter, NewCalendarEvent};
 use localats_core::services::ats::{self, PatchCalendarEvent};
 
 use crate::dto::{
-    CalendarEventDto, CreateCalendarEventRequest, DEFAULT_LIST_LIMIT, DeleteCalendarEventRequest,
-    DeleteCalendarEventResponse, EmptyInput, EventNoteDto, GetCalendarEventRequest,
-    GetCalendarEventResponse, ListCalendarEventsRequest, ListCalendarEventsResponse,
-    MAX_LIST_LIMIT, OcrEngineResponse, SetOcrEngineRequest, UpdateCalendarEventRequest,
-    paginate_vec, parse_rfc3339, validate_limit,
+    paginate_vec, parse_rfc3339, validate_limit, CalendarEventDto, CreateCalendarEventRequest,
+    DeleteCalendarEventRequest, DeleteCalendarEventResponse, EmptyInput, EventNoteDto,
+    GetCalendarEventRequest, GetCalendarEventResponse, ListCalendarEventsRequest,
+    ListCalendarEventsResponse, OcrEngineResponse, SetOcrEngineRequest, UpdateCalendarEventRequest,
+    DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -58,10 +58,10 @@ pub async fn get_calendar_event(
     let include_notes = req.include_notes.unwrap_or(true);
     state
         .run_blocking(move |db| {
-            let event = ats::get_calendar_event(&db, req.event_id)?;
+            let event = ats::get_calendar_event(&db, &req.event_id)?;
             let notes = if include_notes {
                 Some(
-                    ats::list_event_notes(&db, req.event_id)?
+                    ats::list_event_notes(&db, &req.event_id)?
                         .into_iter()
                         .map(EventNoteDto::from)
                         .collect(),
@@ -96,11 +96,11 @@ pub async fn update_calendar_event(
     req: UpdateCalendarEventRequest,
 ) -> Result<CalendarEventDto, McpAppError> {
     state.ensure_writable()?;
-    let event_id = req.event_id;
+    let event_id = req.event_id.clone();
     let patch = PatchCalendarEvent::try_from(req)?;
     state
         .run_blocking(move |db| {
-            let event = ats::patch_calendar_event(&db, event_id, patch)?;
+            let event = ats::patch_calendar_event(&db, &event_id, patch)?;
             Ok(CalendarEventDto::from(event))
         })
         .await
@@ -113,7 +113,7 @@ pub async fn delete_calendar_event(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            ats::delete_calendar_event(&db, req.event_id)?;
+            ats::delete_calendar_event(&db, &req.event_id)?;
             Ok(DeleteCalendarEventResponse {
                 deleted_event_id: req.event_id,
                 status: "deleted".to_string(),

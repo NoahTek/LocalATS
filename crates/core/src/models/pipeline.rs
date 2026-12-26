@@ -45,8 +45,8 @@ impl From<&str> for StageType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PipelineStage {
-    pub id: i64,
-    pub job_id: i64,
+    pub id: String,
+    pub job_id: String,
     pub name: String,
     pub position: i32,
     pub stage_type: StageType,
@@ -62,15 +62,15 @@ pub struct PipelineStageTemplate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdatePipelineStageInput {
-    pub id: Option<i64>,
+    pub id: Option<String>,
     pub name: String,
     pub stage_type: StageType,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageDeleteMigration {
-    pub stage_id: i64,
-    pub move_to_stage_id: Option<i64>,
+    pub stage_id: String,
+    pub move_to_stage_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

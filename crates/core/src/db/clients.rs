@@ -11,8 +11,7 @@ const CLIENT_COLS: &str = "\
 
 fn map_client_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Client> {
     let default_stages_json: Option<String> = row.get(8)?;
-    let default_pipeline_stages =
-        default_stages_json.and_then(|s| serde_json::from_str(&s).ok());
+    let default_pipeline_stages = default_stages_json.and_then(|s| serde_json::from_str(&s).ok());
     Ok(Client {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -35,13 +34,15 @@ impl Database {
     // ─────────────────────────────────────────────────────────────
 
     pub fn create_client(&self, client: &NewClient) -> Result<Client> {
+        let id = super::new_uuid_v7();
         let conn = self.write_conn();
         conn.execute(
             r#"
-            INSERT INTO clients (name, website, contact_name, contact_email, contact_phone, fee_percentage, notes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO clients (id, name, website, contact_name, contact_email, contact_phone, fee_percentage, notes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             "#,
             params![
+                &id,
                 client.name,
                 client.website,
                 client.contact_name,
@@ -52,15 +53,14 @@ impl Database {
             ],
         )?;
 
-        let id = conn.last_insert_rowid();
         drop(conn);
-        self.get_client(id)?
+        self.get_client(&id)?
             .context("Newly created client not found")
     }
 
-    pub fn get_client(&self, id: i64) -> Result<Option<Client>> {
+    pub fn get_client(&self, id: &str) -> Result<Option<Client>> {
         let conn = self.read_conn();
-        let sql = format!("SELECT {CLIENT_COLS} FROM clients WHERE id = ?1");
+        let sql = format!("SELECT {CLIENT_COLS} FROM clients WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
         let client = stmt.query_row(params![id], map_client_row).optional()?;
         Ok(client)
@@ -69,7 +69,7 @@ impl Database {
     fn list_clients_by_status(&self, status: &str) -> Result<Vec<Client>> {
         let conn = self.read_conn();
         let sql = format!(
-            "SELECT {CLIENT_COLS} FROM clients WHERE status = ?1 ORDER BY name ASC"
+            "SELECT {CLIENT_COLS} FROM clients WHERE status = ?1 AND deleted_at IS NULL ORDER BY name ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
         let clients = stmt
@@ -86,7 +86,8 @@ impl Database {
         self.list_clients_by_status("archived")
     }
 
-    pub fn update_client(&self, id: i64, patch: &UpdateClient) -> Result<Client> {
+    pub fn update_client(&self, id: &str, patch: &UpdateClient) -> Result<Client> {
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
         let affected = conn.execute(
             r#"
@@ -99,8 +100,9 @@ impl Database {
                 fee_percentage = ?6,
                 notes = ?7,
                 status = COALESCE(?8, status),
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?9
+                updated_at = ?9,
+                sync_seq = 0
+            WHERE id = ?10 AND deleted_at IS NULL
             "#,
             params![
                 patch.name.trim(),
@@ -111,6 +113,7 @@ impl Database {
                 patch.fee_percentage,
                 patch.notes,
                 patch.status,
+                &now,
                 id,
             ],
         )?;
@@ -118,28 +121,102 @@ impl Database {
         if affected == 0 {
             anyhow::bail!("Client {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(&conn, crate::models::SyncTable::Clients, id)?;
 
         drop(conn);
-        self.get_client(id)?
-            .context("Updated client not found")
+        self.get_client(id)?.context("Updated client not found")
     }
 
-    pub fn delete_client(&self, id: i64) -> Result<Vec<String>> {
+    pub fn delete_client(&self, id: &str) -> Result<Vec<String>> {
+        let now = super::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let attachment_paths: Vec<String> = {
             let mut stmt = tx.prepare(
-                "SELECT ja.file_path FROM job_attachments ja JOIN jobs j ON ja.job_id = j.id WHERE j.client_id = ?1",
+                "SELECT ja.file_path FROM job_attachments ja JOIN jobs j ON ja.job_id = j.id WHERE j.client_id = ?1 AND ja.deleted_at IS NULL AND j.deleted_at IS NULL",
             )?;
             let paths = stmt
                 .query_map(params![id], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             paths
         };
-        let affected = tx.execute("DELETE FROM clients WHERE id = ?1", params![id])?;
+        let affected = tx.execute(
+            "UPDATE clients SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
         if affected == 0 {
             anyhow::bail!("Client {} not found", id);
         }
+        super::sync::clear_sync_conflict_for_row(&tx, crate::models::SyncTable::Clients, id)?;
+
+        // Clear quarantined conflicts for cascaded child records before soft-deleting them
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM client_notes WHERE client_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::ClientNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM event_notes WHERE calendar_event_id IN (SELECT id FROM calendar_events WHERE client_id = ?2 OR job_id IN (SELECT id FROM jobs WHERE client_id = ?2)) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::EventNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM calendar_events WHERE (client_id = ?2 OR job_id IN (SELECT id FROM jobs WHERE client_id = ?2)) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::CalendarEvents.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_attachments WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobAttachments.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_notes WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobNotes.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM job_applications WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::JobApplications.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM pipeline_stages WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::PipelineStages.as_str(), id],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id IN (SELECT id FROM jobs WHERE client_id = ?2 AND deleted_at IS NULL)",
+            params![crate::models::SyncTable::Jobs.as_str(), id],
+        )?;
+
+        // Soft-delete cascade for child records belonging to this client and its jobs
+        tx.execute(
+            "UPDATE client_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE client_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE event_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE calendar_event_id IN (SELECT id FROM calendar_events WHERE client_id = ?2 OR job_id IN (SELECT id FROM jobs WHERE client_id = ?2)) AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE calendar_events SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE (client_id = ?2 OR job_id IN (SELECT id FROM jobs WHERE client_id = ?2)) AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE job_attachments SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE job_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE job_applications SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE pipeline_stages SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE job_id IN (SELECT id FROM jobs WHERE client_id = ?2) AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE jobs SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE client_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+
         tx.commit()?;
         Ok(attachment_paths)
     }

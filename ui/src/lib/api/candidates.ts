@@ -36,32 +36,32 @@ export const candidatesApi = {
       ? tauriInvoke<CandidateProfile>("create_candidate", { profile })
       : apiJson<CandidateProfile>("/api/candidates", "POST", profile),
 
-  updateCandidate: (candidateId: number, profile: UpdateCandidateProfile) =>
+  updateCandidate: (candidateId: string, profile: UpdateCandidateProfile) =>
     isTauri
       ? tauriInvoke<CandidateProfile>("update_candidate", { candidateId, profile })
       : apiJson<CandidateProfile>(`/api/candidates/${candidateId}`, "PUT", profile),
 
-  deleteCandidate: (candidateId: number) =>
+  deleteCandidate: (candidateId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_candidate", { candidateId })
       : apiFetch<void>(`/api/candidates/${candidateId}`, { method: "DELETE" }),
 
-  updateApplicationRating: (applicationId: number, rating: number | null) =>
+  updateApplicationRating: (applicationId: string, rating: number | null) =>
     isTauri
       ? tauriInvoke<void>("update_application_rating", { applicationId, rating })
       : apiJson<void>(`/api/applications/${applicationId}/rating`, "PATCH", { rating }),
 
-  updateApplicationStatus: (applicationId: number, status: string) =>
+  updateApplicationStatus: (applicationId: string, status: string) =>
     isTauri
       ? tauriInvoke<void>("update_application_status", { applicationId, status })
       : apiJson<void>(`/api/applications/${applicationId}/status`, "PATCH", { status }),
 
-  deleteJobApplication: (applicationId: number) =>
+  deleteJobApplication: (applicationId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_job_application", { applicationId })
       : apiFetch<void>(`/api/applications/${applicationId}`, { method: "DELETE" }),
 
-  deleteCandidateResume: (resumeId: number) =>
+  deleteCandidateResume: (resumeId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_candidate_resume", { resumeId })
       : apiFetch<void>(`/api/resumes/${resumeId}`, { method: "DELETE" }),
@@ -76,12 +76,12 @@ export const candidatesApi = {
       ? tauriInvoke<CandidateSource>("create_source", { label })
       : apiJson<CandidateSource>("/api/sources", "POST", { label }),
 
-  updateSource: (sourceId: number, label: string) =>
+  updateSource: (sourceId: string, label: string) =>
     isTauri
       ? tauriInvoke<CandidateSource>("update_source", { sourceId, label })
       : apiJson<CandidateSource>(`/api/sources/${sourceId}`, "PATCH", { label }),
 
-  deleteSource: (sourceId: number) =>
+  deleteSource: (sourceId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_source", { sourceId })
       : apiFetch<void>(`/api/sources/${sourceId}`, { method: "DELETE" }),
@@ -96,25 +96,25 @@ export const candidatesApi = {
       ? tauriInvoke<TagRecord>("create_tag", { name })
       : apiJson<TagRecord>("/api/tags", "POST", { name }),
 
-  updateTag: (tagId: number, name: string) =>
+  updateTag: (tagId: string, name: string) =>
     isTauri
       ? tauriInvoke<TagRecord>("update_tag", { tagId, name })
       : apiJson<TagRecord>(`/api/tags/${tagId}`, "PATCH", { name }),
 
-  deleteTag: (tagId: number) =>
+  deleteTag: (tagId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_tag", { tagId })
       : apiFetch<void>(`/api/tags/${tagId}`, { method: "DELETE" }),
 
-  getCandidateDetails: (candidateId: number) =>
+  getCandidateDetails: (candidateId: string) =>
     isTauri
       ? tauriInvoke<CandidateDetails | null>("get_candidate_details", { candidateId })
       : apiFetch<CandidateDetails | null>(`/api/candidates/${candidateId}`),
 
   addNote: (
-    candidateId: number,
+    candidateId: string,
     content: string,
-    jobApplicationId?: number | null,
+    jobApplicationId?: string | null,
     pinned = false,
   ) =>
     isTauri
@@ -131,9 +131,9 @@ export const candidatesApi = {
         }),
 
   updateNote: (
-    noteId: number,
+    noteId: string,
     content: string,
-    jobApplicationId?: number | null,
+    jobApplicationId?: string | null,
     pinned = false,
   ) =>
     isTauri
@@ -149,7 +149,7 @@ export const candidatesApi = {
           pinned,
         }),
 
-  deleteNote: (noteId: number) =>
+  deleteNote: (noteId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_note", { noteId })
       : apiFetch<void>(`/api/notes/${noteId}`, { method: "DELETE" }),

@@ -28,7 +28,7 @@ async function runInChunks<T>(items: T[], fn: (item: T) => Promise<void>): Promi
 
 export async function bulkUpdateCandidates(
   ctx: AtsStoreContext,
-  candidateIds: number[],
+  candidateIds: string[],
   patch: {
     source?: string;
     current_company?: string | null;
@@ -97,7 +97,7 @@ export async function bulkUpdateCandidates(
 
 export async function bulkSetCandidateStatus(
   ctx: AtsStoreContext,
-  candidateIds: number[],
+  candidateIds: string[],
   status: "active" | "archived"
 ) {
   if (candidateIds.length === 0) return;
@@ -134,7 +134,7 @@ export async function bulkSetCandidateStatus(
   }
 }
 
-export async function bulkDeleteCandidates(ctx: AtsStoreContext, candidateIds: number[]) {
+export async function bulkDeleteCandidates(ctx: AtsStoreContext, candidateIds: string[]) {
   if (candidateIds.length === 0) return;
   const { succeeded, failures } = await runInChunks(candidateIds, async (id) => {
     await api.deleteCandidate(id);

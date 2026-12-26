@@ -1,13 +1,13 @@
 use std::sync::OnceLock;
 
-use rmcp::ErrorData as McpProtocolError;
 use rmcp::handler::server::tool::schema_for_input;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations,
 };
+use rmcp::ErrorData as McpProtocolError;
 use schemars::JsonSchema;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::dto::*;
 use crate::error::McpAppError;
@@ -99,7 +99,7 @@ pub fn all_tools() -> &'static [Tool] {
             ),
             tool_def::<DeleteCandidateRequest>(
                 "delete_candidate",
-                "Permanently delete a candidate profile, all job applications, notes, tags, calendar events, and stored resume files on disk. Requires confirm: true.",
+                "Soft-delete (tombstone for sync) a candidate profile and cascade-delete its job applications, notes, tags, calendar events, and resumes (stored resume blobs are removed by deferred GC). Requires confirm: true.",
                 false,
                 true,
                 true,
@@ -141,7 +141,7 @@ pub fn all_tools() -> &'static [Tool] {
             ),
             tool_def::<DeleteCandidateResumeRequest>(
                 "delete_candidate_resume",
-                "Delete a single resume record and its stored file from disk, and refresh the candidate's FTS5 search index.",
+                "Soft-delete (tombstone for sync) a single resume record (its stored blob is removed by deferred GC) and refresh the candidate's FTS5 search index.",
                 false,
                 true,
                 true,
@@ -177,7 +177,7 @@ pub fn all_tools() -> &'static [Tool] {
             ),
             tool_def::<DeleteClientRequest>(
                 "delete_client",
-                "Permanently delete a client account and cascade-delete all its jobs, pipeline stages, applications, notes, and calendar events. Requires confirm: true.",
+                "Soft-delete (tombstone for sync) a client account and cascade-delete all its jobs, pipeline stages, applications, notes, and calendar events. Requires confirm: true.",
                 false,
                 true,
                 true,
@@ -212,7 +212,7 @@ pub fn all_tools() -> &'static [Tool] {
             ),
             tool_def::<DeleteJobRequest>(
                 "delete_job",
-                "Permanently delete a job requisition and cascade-delete its pipeline stages, applications, notes, and calendar events. Requires confirm: true.",
+                "Soft-delete (tombstone for sync) a job requisition and cascade-delete its pipeline stages, applications, notes, and calendar events. Requires confirm: true.",
                 false,
                 true,
                 true,
@@ -617,7 +617,9 @@ pub async fn call_tool(
         "get_job_board" => run_typed(args, |req| pipeline::get_job_board(state, req)).await,
 
         // Domain 2: Candidates & Resumes
-        "search_candidates" => run_typed(args, |req| candidates::search_candidates(state, req)).await,
+        "search_candidates" => {
+            run_typed(args, |req| candidates::search_candidates(state, req)).await
+        }
         "get_candidate_details" => {
             run_typed(args, |req| candidates::get_candidate_details(state, req)).await
         }
@@ -636,7 +638,10 @@ pub async fn call_tool(
             run_typed(args, |req| resumes::reparse_candidate_resume(state, req)).await
         }
         "update_candidate_resume_text" => {
-            run_typed(args, |req| resumes::update_candidate_resume_text(state, req)).await
+            run_typed(args, |req| {
+                resumes::update_candidate_resume_text(state, req)
+            })
+            .await
         }
         "delete_candidate_resume" => {
             run_typed(args, |req| resumes::delete_candidate_resume(state, req)).await

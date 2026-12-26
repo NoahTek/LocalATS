@@ -5,15 +5,15 @@
   import { ats } from "../lib/state.svelte";
 
   export interface NoteItem {
-    id: number;
+    id: string;
     content: string;
     created_at: string;
-    job_application_id?: number | null;
+    job_application_id?: string | null;
     pinned?: boolean;
   }
 
   export interface SubmissionOption {
-    id: number;
+    id: string;
     label: string;
   }
 
@@ -23,20 +23,20 @@
     entityKey: string | number | null;
     notes: NoteItem[];
     submissions?: SubmissionOption[];
-    defaultSubmissionId?: number | null;
+    defaultSubmissionId?: string | null;
     enablePinning?: boolean;
     onAdd: (
       content: string,
-      jobApplicationId?: number | null,
+      jobApplicationId?: string | null,
       pinned?: boolean,
     ) => Promise<void>;
     onUpdate: (
-      noteId: number,
+      noteId: string,
       content: string,
-      jobApplicationId?: number | null,
+      jobApplicationId?: string | null,
       pinned?: boolean,
     ) => Promise<void>;
-    onDelete: (noteId: number) => Promise<void>;
+    onDelete: (noteId: string) => Promise<void>;
   }
 
   let {
@@ -53,16 +53,16 @@
   }: Props = $props();
 
   let noteDraft = $state("");
-  let noteSubmissionId = $state<number | null>(null);
+  let noteSubmissionId = $state<string | null>(null);
   let notePinned = $state(false);
   let savingNote = $state(false);
   let savingEditNote = $state(false);
-  let editingNoteId = $state<number | null>(null);
+  let editingNoteId = $state<string | null>(null);
   let editingNoteContent = $state("");
-  let editingNoteSubmissionId = $state<number | null>(null);
+  let editingNoteSubmissionId = $state<string | null>(null);
   let editingNotePinned = $state(false);
-  let confirmDeleteNoteId = $state<number | null>(null);
-  let highlightedNoteId = $state<number | null>(null);
+  let confirmDeleteNoteId = $state<string | null>(null);
+  let highlightedNoteId = $state<string | null>(null);
   let noteTextareaEl: HTMLTextAreaElement | undefined = $state();
 
   $effect(() => {
@@ -104,7 +104,7 @@
     confirmDeleteNoteId = null;
   });
 
-  function submissionLabel(appId: number | null | undefined): string | null {
+  function submissionLabel(appId: string | null | undefined): string | null {
     if (appId == null) return null;
     return submissions.find((s) => s.id === appId)?.label ?? null;
   }
@@ -138,7 +138,7 @@
     }
   }
 
-  async function saveNoteEdit(noteId: number) {
+  async function saveNoteEdit(noteId: string) {
     if (!editingNoteContent.trim() || savingEditNote) return;
     savingEditNote = true;
     try {
@@ -185,7 +185,7 @@
             value={noteSubmissionId === null ? "" : String(noteSubmissionId)}
             ariaLabel="Tag note with submission"
             class="w-52"
-            onchange={(v) => (noteSubmissionId = v ? Number(v) : null)}
+            onchange={(v) => (noteSubmissionId = v || null)}
             options={[
               { value: "", label: "General note" },
               ...submissions.map((sub) => ({ value: String(sub.id), label: sub.label })),
@@ -211,7 +211,7 @@
       <button
         type="submit"
         disabled={savingNote || !noteDraft.trim()}
-        class="ml-auto cursor-pointer rounded-md bg-blue px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-40"
+        class="ml-auto cursor-pointer rounded-md bg-blue px-3 py-1 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
       >
         {savingNote ? "Saving..." : "Add Note"}
       </button>
@@ -244,7 +244,7 @@
                 value={editingNoteSubmissionId === null ? "" : String(editingNoteSubmissionId)}
                 ariaLabel="Edit note submission tag"
                 class="w-52"
-                onchange={(v) => (editingNoteSubmissionId = v ? Number(v) : null)}
+                onchange={(v) => (editingNoteSubmissionId = v || null)}
                 options={[
                   { value: "", label: "General note" },
                   ...submissions.map((sub) => ({ value: String(sub.id), label: sub.label })),

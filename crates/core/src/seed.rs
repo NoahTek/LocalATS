@@ -32,7 +32,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
     })?;
 
     let job1 = db.create_job(&NewJob {
-        client_id: itc.id,
+        client_id: itc.id.clone(),
         title: "Marketing Manager".to_string(),
         department: Some("Marketing".to_string()),
         location: Some("Mumbai (On-site)".to_string()),
@@ -51,7 +51,7 @@ pub fn seed_sample_data_if_empty(db: &Database) -> Result<()> {
     })?;
 
     let job2 = db.create_job(&NewJob {
-        client_id: acme.id,
+        client_id: acme.id.clone(),
         title: "Staff Backend Engineer".to_string(),
         department: Some("Core Engineering".to_string()),
         location: Some("Bangalore (Hybrid)".to_string()),
@@ -147,7 +147,7 @@ Email: hardiksh12@gmail.com | Phone: +91 90330 42842
 Summary:
 7 years of experience in FMCG brand strategy, ATL/BTL trade marketing, and national product launches.";
     let _ = db.add_resume(
-        c1.id,
+        &c1.id,
         "Hardik_Sheth_CV.pdf",
         "",
         Some(hardik_sample_cv.len() as i64),
@@ -162,14 +162,14 @@ Email: bankarsaurabh1712@gmail.com | Phone: +91 95185 05749
 Summary:
 Distributed systems engineer specializing in Rust, Python, AWS, and PostgreSQL.";
     let _ = db.add_resume(
-        c4.id,
+        &c4.id,
         "Naukri_BankarSaurabh.pdf",
         "",
         Some(saurabh_sample_cv.len() as i64),
         Some(saurabh_sample_cv),
     );
 
-    let stages1 = db.list_stages_for_job(job1.id)?;
+    let stages1 = db.list_stages_for_job(&job1.id)?;
     let default_stage1 = stages1
         .first()
         .ok_or_else(|| anyhow!("job {} has no pipeline stages", job1.id))?;
@@ -183,33 +183,33 @@ Distributed systems engineer specializing in Rust, Python, AWS, and PostgreSQL."
         .unwrap_or(default_stage1);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job1.id,
-        candidate_profile_id: c1.id,
-        current_stage_id: Some(screening1.id),
+        job_id: job1.id.clone(),
+        candidate_profile_id: c1.id.clone(),
+        current_stage_id: Some(screening1.id.clone()),
         stage_position: Some(0),
         rating: Some(5),
         status: Some("active".to_string()),
     });
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job1.id,
-        candidate_profile_id: c2.id,
-        current_stage_id: Some(screening1.id),
+        job_id: job1.id.clone(),
+        candidate_profile_id: c2.id.clone(),
+        current_stage_id: Some(screening1.id.clone()),
         stage_position: Some(1),
         rating: Some(4),
         status: Some("active".to_string()),
     });
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job1.id,
-        candidate_profile_id: c3.id,
-        current_stage_id: Some(interview1.id),
+        job_id: job1.id.clone(),
+        candidate_profile_id: c3.id.clone(),
+        current_stage_id: Some(interview1.id.clone()),
         stage_position: Some(0),
         rating: Some(4),
         status: Some("active".to_string()),
     });
 
-    let stages2 = db.list_stages_for_job(job2.id)?;
+    let stages2 = db.list_stages_for_job(&job2.id)?;
     let default_stage2 = stages2
         .first()
         .ok_or_else(|| anyhow!("job {} has no pipeline stages", job2.id))?;
@@ -223,31 +223,31 @@ Distributed systems engineer specializing in Rust, Python, AWS, and PostgreSQL."
         .unwrap_or(default_stage2);
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job2.id,
-        candidate_profile_id: c4.id,
-        current_stage_id: Some(screening2.id),
+        job_id: job2.id.clone(),
+        candidate_profile_id: c4.id.clone(),
+        current_stage_id: Some(screening2.id.clone()),
         stage_position: Some(0),
         rating: Some(5),
         status: Some("active".to_string()),
     });
 
     let _ = db.submit_candidate_to_job(&NewJobApplication {
-        job_id: job2.id,
-        candidate_profile_id: c1.id,
-        current_stage_id: Some(interview2.id),
+        job_id: job2.id.clone(),
+        candidate_profile_id: c1.id.clone(),
+        current_stage_id: Some(interview2.id.clone()),
         stage_position: Some(0),
         rating: Some(4),
         status: Some("active".to_string()),
     });
 
     let _ = db.add_note(
-        c1.id,
+        &c1.id,
         None,
         "Initial recruiter screening completed. Excellent track record in brand building and GTM.",
         false,
     );
     let _ = db.add_note(
-        c4.id,
+        &c4.id,
         None,
         "Backend architecture interview passed: deep understanding of distributed systems, concurrency, and SQLite WAL.",
         false,

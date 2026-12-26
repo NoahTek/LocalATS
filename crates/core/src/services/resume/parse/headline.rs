@@ -6,7 +6,10 @@ use super::{find_ascii_ci, strip_prefix_ascii_ci};
 fn is_blank_placeholder(val: &str) -> bool {
     let lower = val.trim().to_lowercase();
     lower.is_empty()
-        || matches!(lower.as_str(), "-" | "n/a" | "na" | "none" | "nil" | "not mentioned")
+        || matches!(
+            lower.as_str(),
+            "-" | "n/a" | "na" | "none" | "nil" | "not mentioned"
+        )
 }
 
 pub(super) fn extract_experience_headline(
@@ -27,11 +30,9 @@ pub(super) fn extract_experience_headline(
         }
     }
     (
-        found_title
-            .map(|t| clean_headline_field(&t))
-            .filter(|t| {
-                !t.is_empty() && !t.eq_ignore_ascii_case("working") && !is_duration_sentence(t)
-            }),
+        found_title.map(|t| clean_headline_field(&t)).filter(|t| {
+            !t.is_empty() && !t.eq_ignore_ascii_case("working") && !is_duration_sentence(t)
+        }),
         found_company
             .map(|c| strip_trailing_company_location(&clean_headline_field(&c)))
             .filter(|c| !c.is_empty()),
@@ -98,12 +99,7 @@ fn extract_experience_headline_raw(
         }
 
         if found_company.is_none() {
-            for prefix in [
-                "current company:",
-                "company:",
-                "organization:",
-                "employer:",
-            ] {
+            for prefix in ["current company:", "company:", "organization:", "employer:"] {
                 if let Some(rest) = strip_prefix_ascii_ci(trimmed, prefix) {
                     let val = rest.trim();
                     if !is_blank_placeholder(val) && val.len() <= 80 {
@@ -136,11 +132,7 @@ fn extract_experience_headline_raw(
             ] {
                 if let Some(idx) = find_ascii_ci(trimmed, pat) {
                     let after = trimmed[idx + pat.len()..].trim();
-                    let cand = after
-                        .split(['.', '|', '\n'])
-                        .next()
-                        .unwrap_or("")
-                        .trim();
+                    let cand = after.split(['.', '|', '\n']).next().unwrap_or("").trim();
                     if !cand.is_empty() && cand.len() <= 70 && looks_like_company(cand) {
                         found_company = Some(cand.to_string());
                         break;
@@ -208,8 +200,7 @@ fn extract_experience_headline_raw(
                     }
                 }
             }
-        } else if found_title.is_none() && looks_like_title(&clean) && !looks_like_company(&clean)
-        {
+        } else if found_title.is_none() && looks_like_title(&clean) && !looks_like_company(&clean) {
             found_title = Some(clean);
         }
 
@@ -299,7 +290,19 @@ pub(in crate::services::resume) fn clean_headline_field(s: &str) -> String {
             .trim_start_matches(|c: char| {
                 matches!(
                     c,
-                    '❖' | '\u{f0d8}' | '\u{f0b7}' | '•' | '·' | '-' | '*' | '▪' | '▸' | '►' | '➢' | '●' | '○' | '➤'
+                    '❖' | '\u{f0d8}'
+                        | '\u{f0b7}'
+                        | '•'
+                        | '·'
+                        | '-'
+                        | '*'
+                        | '▪'
+                        | '▸'
+                        | '►'
+                        | '➢'
+                        | '●'
+                        | '○'
+                        | '➤'
                 )
             })
             .trim()
@@ -347,9 +350,29 @@ pub(in crate::services::resume) fn clean_headline_field(s: &str) -> String {
 
     // Strip unparenthesized trailing date ranges like "May 2018 - Till Date"
     let months = [
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-        "january", "february", "march", "april", "june", "july", "august", "september",
-        "october", "november", "december",
+        "jan",
+        "feb",
+        "mar",
+        "apr",
+        "may",
+        "jun",
+        "jul",
+        "aug",
+        "sep",
+        "oct",
+        "nov",
+        "dec",
+        "january",
+        "february",
+        "march",
+        "april",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
     ];
     for m in months {
         let needle = format!(" {m} ");

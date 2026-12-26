@@ -7,7 +7,7 @@ fn default_active_status() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CandidateProfile {
-    pub id: i64,
+    pub id: String,
     pub first_name: String,
     pub last_name: String,
     pub email: Option<String>,
@@ -42,7 +42,9 @@ pub struct CandidateProfile {
 
 impl CandidateProfile {
     pub fn full_name(&self) -> String {
-        format!("{} {}", self.first_name, self.last_name).trim().to_string()
+        format!("{} {}", self.first_name, self.last_name)
+            .trim()
+            .to_string()
     }
 }
 
@@ -110,10 +112,10 @@ pub struct UpdateCandidateProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JobApplication {
-    pub id: i64,
-    pub job_id: i64,
-    pub candidate_profile_id: i64,
-    pub current_stage_id: Option<i64>,
+    pub id: String,
+    pub job_id: String,
+    pub candidate_profile_id: String,
+    pub current_stage_id: Option<String>,
     pub stage_position: i32,
     pub rating: Option<i32>,
     pub status: String,
@@ -123,9 +125,9 @@ pub struct JobApplication {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewJobApplication {
-    pub job_id: i64,
-    pub candidate_profile_id: i64,
-    pub current_stage_id: Option<i64>,
+    pub job_id: String,
+    pub candidate_profile_id: String,
+    pub current_stage_id: Option<String>,
     pub stage_position: Option<i32>,
     pub rating: Option<i32>,
     pub status: Option<String>,
@@ -133,8 +135,8 @@ pub struct NewJobApplication {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CandidateResume {
-    pub id: i64,
-    pub candidate_profile_id: i64,
+    pub id: String,
+    pub candidate_profile_id: String,
     pub file_name: String,
     pub file_path: String,
     pub file_size: Option<i64>,
@@ -145,9 +147,9 @@ pub struct CandidateResume {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CandidateNote {
-    pub id: i64,
-    pub candidate_profile_id: i64,
-    pub job_application_id: Option<i64>,
+    pub id: String,
+    pub candidate_profile_id: String,
+    pub job_application_id: Option<String>,
     pub content: String,
     pub pinned: bool,
     pub created_at: DateTime<Utc>,
@@ -156,12 +158,12 @@ pub struct CandidateNote {
 /// Represents an application's details from the perspective of the Global Talent Pool bench
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SubmissionDetail {
-    pub application_id: i64,
-    pub job_id: i64,
+    pub application_id: String,
+    pub job_id: String,
     pub job_title: String,
-    pub client_id: i64,
+    pub client_id: String,
     pub client_name: String,
-    pub stage_id: Option<i64>,
+    pub stage_id: Option<String>,
     pub stage_name: Option<String>,
     pub stage_type: Option<String>,
     pub status: String,
@@ -172,8 +174,8 @@ pub struct SubmissionDetail {
 /// Represents a candidate card on the Kanban pipeline board
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CandidateBoardCard {
-    pub application_id: i64,
-    pub candidate_profile_id: i64,
+    pub application_id: String,
+    pub candidate_profile_id: String,
     pub full_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
@@ -181,7 +183,7 @@ pub struct CandidateBoardCard {
     pub current_title: Option<String>,
     pub tags: Option<String>,
     pub rating: Option<i32>,
-    pub stage_id: i64,
+    pub stage_id: String,
     pub stage_position: i32,
     pub applied_at: DateTime<Utc>,
     pub days_in_stage: i64,
@@ -200,7 +202,7 @@ pub struct CandidatePoolEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CandidateSource {
-    pub id: i64,
+    pub id: String,
     pub key: String,
     pub label: String,
     pub is_default: bool,
@@ -209,7 +211,7 @@ pub struct CandidateSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TagRecord {
-    pub id: i64,
+    pub id: String,
     pub name: String,
     pub candidate_count: i64,
     pub created_at: DateTime<Utc>,

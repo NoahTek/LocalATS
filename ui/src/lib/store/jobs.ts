@@ -24,17 +24,17 @@ export async function refreshJobs(ctx: AtsStoreContext) {
   await ctx.refreshBoard();
 }
 
-export async function selectJob(ctx: AtsStoreContext, jobId: number) {
+export async function selectJob(ctx: AtsStoreContext, jobId: string) {
   ctx.selectedJobId = jobId;
   await ctx.refreshBoard();
 }
 
 export async function jumpToBoard(
   ctx: AtsStoreContext,
-  clientId: number,
-  jobId: number,
-  candidateId?: number,
-  stageId?: number
+  clientId: string,
+  jobId: string,
+  candidateId?: string,
+  stageId?: string
 ) {
   ctx.selectedClientId = clientId;
   ctx.selectedJobId = jobId;
@@ -66,8 +66,8 @@ export async function refreshBoard(ctx: AtsStoreContext) {
 
 export async function moveCardToStage(
   ctx: AtsStoreContext,
-  applicationId: number,
-  targetStageId: number,
+  applicationId: string,
+  targetStageId: string,
   position = 0
 ) {
   await ctx.runAction("Failed to move candidate", async () => {
@@ -84,8 +84,8 @@ export async function moveCardToStage(
 
 export async function submitCandidate(
   ctx: AtsStoreContext,
-  candidateId: number,
-  jobId: number,
+  candidateId: string,
+  jobId: string,
   rating: number | null = null
 ) {
   await ctx.runAction(
@@ -112,8 +112,8 @@ export async function submitCandidate(
 
 export async function submitCandidates(
   ctx: AtsStoreContext,
-  candidateIds: number[],
-  jobId: number,
+  candidateIds: string[],
+  jobId: string,
   rating: number | null = null
 ) {
   await ctx.runAction("Failed to submit candidates", async () => {
@@ -160,9 +160,9 @@ export async function submitCandidates(
 
 export async function deleteSubmission(
   ctx: AtsStoreContext,
-  applicationId: number,
-  candidateId: number,
-  jobId: number
+  applicationId: string,
+  candidateId: string,
+  jobId: string
 ) {
   await ctx.runAction(
     "Failed to remove submission",
@@ -181,7 +181,7 @@ export async function deleteSubmission(
 
 export async function updateApplicationRating(
   ctx: AtsStoreContext,
-  applicationId: number,
+  applicationId: string,
   rating: number | null
 ) {
   await ctx.runAction("Failed to update rating", async () => {
@@ -195,7 +195,7 @@ export async function updateApplicationRating(
 
 export async function updateApplicationStatus(
   ctx: AtsStoreContext,
-  applicationId: number,
+  applicationId: string,
   status: string
 ) {
   await ctx.runAction(
@@ -232,7 +232,7 @@ export async function createJob(ctx: AtsStoreContext, payload: NewJob) {
   );
 }
 
-export async function updateJob(ctx: AtsStoreContext, jobId: number, payload: UpdateJob) {
+export async function updateJob(ctx: AtsStoreContext, jobId: string, payload: UpdateJob) {
   return ctx.runAction(
     "Failed to update requisition",
     async () => {
@@ -252,7 +252,7 @@ export async function updateJob(ctx: AtsStoreContext, jobId: number, payload: Up
   );
 }
 
-export async function archiveJob(ctx: AtsStoreContext, jobId: number) {
+export async function archiveJob(ctx: AtsStoreContext, jobId: string) {
   const job = ctx.allJobsCache[jobId] ?? ctx.jobs.find((j) => j.id === jobId);
   if (!job) return;
   await ctx.runAction(
@@ -287,7 +287,7 @@ export async function archiveJob(ctx: AtsStoreContext, jobId: number) {
   );
 }
 
-export async function deleteJob(ctx: AtsStoreContext, jobId: number) {
+export async function deleteJob(ctx: AtsStoreContext, jobId: string) {
   const target = ctx.allJobsCache[jobId] ?? ctx.jobs.find((j) => j.id === jobId);
   const targetTitle = target?.title;
   await ctx.runAction(
@@ -314,7 +314,7 @@ export async function deleteJob(ctx: AtsStoreContext, jobId: number) {
 
 export async function addJobNote(
   ctx: AtsStoreContext,
-  jobId: number,
+  jobId: string,
   content: string,
   pinned = false
 ) {
@@ -330,8 +330,8 @@ export async function addJobNote(
 
 export async function updateJobNote(
   ctx: AtsStoreContext,
-  jobId: number,
-  noteId: number,
+  jobId: string,
+  noteId: string,
   content: string,
   pinned = false
 ) {
@@ -345,7 +345,7 @@ export async function updateJobNote(
   );
 }
 
-export async function deleteJobNote(ctx: AtsStoreContext, jobId: number, noteId: number) {
+export async function deleteJobNote(ctx: AtsStoreContext, jobId: string, noteId: string) {
   await ctx.runAction(
     "Failed to delete job note",
     async () => {
@@ -356,7 +356,7 @@ export async function deleteJobNote(ctx: AtsStoreContext, jobId: number, noteId:
   );
 }
 
-export async function refreshJobAttachments(ctx: AtsStoreContext, jobId: number) {
+export async function refreshJobAttachments(ctx: AtsStoreContext, jobId: string) {
   const reqId = nextRequestId(ctx, `job-attachments:${jobId}`);
   const attachments = await api.listJobAttachments(jobId);
   if (!isCurrentRequest(ctx, `job-attachments:${jobId}`, reqId)) return;
@@ -365,7 +365,7 @@ export async function refreshJobAttachments(ctx: AtsStoreContext, jobId: number)
 
 export async function attachJobFilePaths(
   ctx: AtsStoreContext,
-  jobId: number,
+  jobId: string,
   paths: string[]
 ) {
   if (paths.length === 0) return;
@@ -394,7 +394,7 @@ export async function attachJobFilePaths(
 
 export async function uploadJobAttachmentFiles(
   ctx: AtsStoreContext,
-  jobId: number,
+  jobId: string,
   files: File[]
 ) {
   if (files.length === 0) return;
@@ -417,8 +417,8 @@ export async function uploadJobAttachmentFiles(
 
 export async function deleteJobAttachment(
   ctx: AtsStoreContext,
-  jobId: number,
-  attachmentId: number
+  jobId: string,
+  attachmentId: string
 ) {
   await ctx.runAction(
     "Failed to delete attachment",

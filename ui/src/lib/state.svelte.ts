@@ -1,6 +1,10 @@
 import { formatError } from "./format";
 import {
   api,
+  DEFAULT_SYNC_RUNTIME_STATUS,
+  type BulkFileAction,
+  type BulkFileRef,
+  type BulkFileResult,
   type CalendarEventItem,
   type CandidateBoardCard,
   type CandidateDetails,
@@ -11,11 +15,22 @@ import {
   type Client,
   type ClientNote,
   type EventNote,
+  type FileKind,
   type Job,
   type JobAttachment,
   type JobBoardData,
   type JobNote,
   type PipelineStage,
+  type SaveSyncConfigRequest,
+  type StorageAuditReport,
+  type StorageItem,
+  type StorageLocation,
+  type StorageRepairReport,
+  type StorageSummary,
+  type SyncConfig,
+  type SyncConflictRecord,
+  type SyncRuntimeStatus,
+  type SyncStatusInfo,
   type TagRecord,
 } from "./api";
 import {
@@ -40,6 +55,7 @@ import {
 import * as ingestStore from "./store/ingest";
 import * as jobStore from "./store/jobs";
 import * as modalStore from "./store/modals";
+import * as syncActions from "./store/sync";
 import * as tabStore from "./store/tabs";
 import * as talentStore from "./store/talent";
 import { readBoolPref, UI_PREF_KEYS, writeBoolPref } from "./store/uiPrefs";
@@ -59,9 +75,9 @@ class AtsStoreState {
   currentTab = $state<AppTab>("overview");
   inspectorEntity = $state<InspectorEntity>("talent");
   inspectorTab = $state<InspectorTab>("summary");
-  pendingScrollToNoteId = $state<number | null>(null);
-  pendingFocusCandidateId = $state<number | null>(null);
-  pendingFocusStageId = $state<number | null>(null);
+  pendingScrollToNoteId = $state<string | null>(null);
+  pendingFocusCandidateId = $state<string | null>(null);
+  pendingFocusStageId = $state<string | null>(null);
   loading = $state(false);
   ingesting = $state(false);
   ingestingMessage = $state<string | null>(null);
@@ -75,30 +91,30 @@ class AtsStoreState {
   sources = $state<CandidateSource[]>([]);
   tags = $state<TagRecord[]>([]);
 
-  selectedClientId = $state<number | null>(null);
-  selectedJobId = $state<number | null>(null);
+  selectedClientId = $state<string | null>(null);
+  selectedJobId = $state<string | null>(null);
   pendingFocusNote = $state(false);
-  pendingEditPipelineJobId = $state<number | null>(null);
-  selectedCandidateId = $state<number | null>(null);
+  pendingEditPipelineJobId = $state<string | null>(null);
+  selectedCandidateId = $state<string | null>(null);
 
-  openTalentIds = $state<number[]>([]);
-  openJobIds = $state<number[]>([]);
-  openClientIds = $state<number[]>([]);
-  openEventIds = $state<number[]>([]);
+  openTalentIds = $state<string[]>([]);
+  openJobIds = $state<string[]>([]);
+  openClientIds = $state<string[]>([]);
+  openEventIds = $state<string[]>([]);
 
-  inspectedJobId = $state<number | null>(null);
-  inspectedClientId = $state<number | null>(null);
-  inspectedEventId = $state<number | null>(null);
+  inspectedJobId = $state<string | null>(null);
+  inspectedClientId = $state<string | null>(null);
+  inspectedEventId = $state<string | null>(null);
 
-  candidateDetailsCache = $state<Record<number, CandidateDetails>>({});
-  allJobsCache = $state<Record<number, Job>>({});
-  jobBoardsCache = $state<Record<number, JobBoardData>>({});
-  jobNotesCache = $state<Record<number, JobNote[]>>({});
-  jobAttachmentsCache = $state<Record<number, JobAttachment[]>>({});
-  clientJobsCache = $state<Record<number, Job[]>>({});
-  clientNotesCache = $state<Record<number, ClientNote[]>>({});
-  eventCache = $state<Record<number, CalendarEventItem>>({});
-  eventNotesCache = $state<Record<number, EventNote[]>>({});
+  candidateDetailsCache = $state<Record<string, CandidateDetails>>({});
+  allJobsCache = $state<Record<string, Job>>({});
+  jobBoardsCache = $state<Record<string, JobBoardData>>({});
+  jobNotesCache = $state<Record<string, JobNote[]>>({});
+  jobAttachmentsCache = $state<Record<string, JobAttachment[]>>({});
+  clientJobsCache = $state<Record<string, Job[]>>({});
+  clientNotesCache = $state<Record<string, ClientNote[]>>({});
+  eventCache = $state<Record<string, CalendarEventItem>>({});
+  eventNotesCache = $state<Record<string, EventNote[]>>({});
 
   get selectedDetails(): CandidateDetails | null {
     if (this.selectedCandidateId === null) return null;
@@ -140,8 +156,9 @@ class AtsStoreState {
   submitModal = $state<SubmitModalState | null>(null);
   candidateModal = $state<{ candidate?: CandidateProfile } | null>(null);
   clientModal = $state<{ client?: Client } | null>(null);
-  jobModal = $state<{ job?: Job; defaultClientId?: number } | null>(null);
+  jobModal = $state<{ job?: Job; defaultClientId?: string } | null>(null);
   reviewModal = $state<ReviewModalState | null>(null);
+  pendingReview = $state<ReviewModalState | null>(null);
   calendarModal = $state<CalendarModalState | null>(null);
   calendarRefreshTick = $state(0);
   skipReviewOnMultiIngest = $state(false);
@@ -150,6 +167,7 @@ class AtsStoreState {
   inspectorMaximized = $state(false);
   showCollapsedInspectorTabs = $state(readBoolPref(UI_PREF_KEYS.showCollapsedInspectorTabs, true));
   clientsPanelCollapsed = $state(readBoolPref(UI_PREF_KEYS.clientsPanelCollapsed, false));
+  unscheduledPanelCollapsed = $state(readBoolPref(UI_PREF_KEYS.unscheduledPanelCollapsed, false));
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   fileInputEl: HTMLInputElement | null = null;
@@ -183,6 +201,11 @@ class AtsStoreState {
   toggleClientsPanel() {
     this.clientsPanelCollapsed = !this.clientsPanelCollapsed;
     writeBoolPref(UI_PREF_KEYS.clientsPanelCollapsed, this.clientsPanelCollapsed);
+  }
+
+  toggleUnscheduledPanel() {
+    this.unscheduledPanelCollapsed = !this.unscheduledPanelCollapsed;
+    writeBoolPref(UI_PREF_KEYS.unscheduledPanelCollapsed, this.unscheduledPanelCollapsed);
   }
 
   selectTab(tab: AppTab) {
@@ -250,7 +273,7 @@ class AtsStoreState {
     }
   }
 
-  async refreshCachedCandidate(candidateId: number) {
+  async refreshCachedCandidate(candidateId: string) {
     if (!this.openTalentIds.includes(candidateId) && this.selectedCandidateId !== candidateId) {
       return;
     }
@@ -268,7 +291,7 @@ class AtsStoreState {
     }
   }
 
-  async refreshCachedJob(jobId: number) {
+  async refreshCachedJob(jobId: string) {
     if (!this.openJobIds.includes(jobId)) return;
     const reqId = nextRequestId(this, `job:${jobId}`);
     const [board, notes, attachments] = await Promise.all([
@@ -312,7 +335,7 @@ export function createAtsStore() {
     ...bindActions(getCtx, modalStore),
     ...bindActions(getCtx, calendarStore),
     selectCandidate(
-      candidateId: number,
+      candidateId: string,
       opts?: { focus?: boolean; expand?: boolean }
     ): Promise<void> {
       return tabStore.openCandidateTab(getCtx(), candidateId, { focus: true, ...opts });
@@ -322,7 +345,7 @@ export function createAtsStore() {
       try {
         const c = getCtx();
         await Promise.all([
-          c.refreshClients(true),
+          c.refreshClients(),
           c.refreshTalentPool(),
           c.refreshSources(),
           c.refreshTags(),
@@ -345,3 +368,80 @@ const _missingFromContext: Exclude<keyof typeof ats, keyof AtsStoreContext> exte
   : never = true;
 void _ctx;
 void _missingFromContext;
+
+class SyncStoreState implements syncActions.SyncStoreContext {
+  syncConfig = $state<SyncConfig | null>(null);
+  syncStatus = $state<SyncRuntimeStatus>({ ...DEFAULT_SYNC_RUNTIME_STATUS });
+  syncConflicts = $state<SyncConflictRecord[]>([]);
+  storageItems = $state<StorageItem[]>([]);
+  storageSummary = $state<StorageSummary | null>(null);
+  loadingStorage = $state(false);
+  syncBusy = $state(false);
+  lastBulkResult = $state<BulkFileResult | null>(null);
+  localAudit = $state<StorageAuditReport | null>(null);
+  serverAudit = $state<StorageAuditReport | null>(null);
+  auditingStorage = $state(false);
+  repairingStorage = $state(false);
+  lastRepairReport = $state<StorageRepairReport | null>(null);
+
+  showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number) {
+    ats.showNotice(kind, message, autoHideMs);
+  }
+}
+
+export function createSyncStore() {
+  const state = new SyncStoreState();
+  return Object.assign(state, {
+    initSyncStore(): Promise<void> {
+      return syncActions.initSyncStore(state);
+    },
+    disposeSyncStore(): void {
+      syncActions.disposeSyncStore(state);
+    },
+    loadSyncConfig(): Promise<SyncConfig | null> {
+      return syncActions.loadSyncConfig(state);
+    },
+    loadSyncConflicts(): Promise<SyncConflictRecord[]> {
+      return syncActions.loadSyncConflicts(state);
+    },
+    retrySyncConflict(table: string, recordId: string): Promise<boolean> {
+      return syncActions.retrySyncConflict(state, table, recordId);
+    },
+    saveSyncConfig(config: SaveSyncConfigRequest): Promise<SyncConfig | null> {
+      return syncActions.saveSyncConfig(state, config);
+    },
+    testServerConnection(
+      serverUrl: string,
+      authToken?: string | null
+    ): Promise<SyncStatusInfo | null> {
+      return syncActions.testServerConnection(state, serverUrl, authToken);
+    },
+    triggerSyncNow(): Promise<SyncRuntimeStatus | null> {
+      return syncActions.triggerSyncNow(state);
+    },
+    loadStorage(
+      kind?: FileKind | null,
+      location?: StorageLocation | null
+    ): Promise<void> {
+      return syncActions.loadStorage(state, kind, location);
+    },
+    runBulkFileAction(
+      action: BulkFileAction,
+      items: BulkFileRef[]
+    ): Promise<BulkFileResult | null> {
+      return syncActions.runBulkFileAction(state, action, items);
+    },
+    runStorageAudit(target?: "local" | "server" | "both"): Promise<void> {
+      return syncActions.runStorageAudit(state, target);
+    },
+    runStorageRepair(options?: {
+      scope?: "local" | "server" | "both";
+      deleteOrphans?: boolean;
+    }): Promise<StorageRepairReport | null> {
+      return syncActions.runStorageRepair(state, options);
+    },
+  });
+}
+
+export const syncStore = createSyncStore();
+export type { SyncStoreContext } from "./store/sync";

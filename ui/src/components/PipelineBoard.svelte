@@ -6,10 +6,10 @@
   import PipelineStageColumn from "./pipeline/PipelineStageColumn.svelte";
   import PipelineToolbar from "./pipeline/PipelineToolbar.svelte";
 
-  let draggingApplicationId = $state<number | null>(null);
-  let expandedNoteCards = $state<Record<number, boolean>>({});
-  let focusedCandidateId = $state<number | null>(null);
-  let dragOverStageId = $state<number | null>(null);
+  let draggingApplicationId = $state<string | null>(null);
+  let expandedNoteCards = $state<Record<string, boolean>>({});
+  let focusedCandidateId = $state<string | null>(null);
+  let dragOverStageId = $state<string | null>(null);
   let dropInsertIndex = $state<number | null>(null);
 
   let boardFilterOverride = $state<string | null>(null);
@@ -17,11 +17,11 @@
   let hideRejectedStage = $state<boolean>(false);
 
   let showEditPipeline = $state(false);
-  let candidateContextMenu = $state<{ x: number; y: number; candidateId: number } | null>(null);
+  let candidateContextMenu = $state<{ x: number; y: number; candidateId: string } | null>(null);
 
   const activeJob = $derived(ats.jobs.find((j) => j.id === ats.selectedJobId) ?? null);
 
-  function toggleCardNotes(applicationId: number) {
+  function toggleCardNotes(applicationId: string) {
     expandedNoteCards = {
       ...expandedNoteCards,
       [applicationId]: !expandedNoteCards[applicationId],
@@ -112,11 +112,11 @@
     return q.split(/\s+/).every((term) => hay.includes(term));
   }
 
-  function rawCardsForStage(stageId: number): CandidateBoardCard[] {
+  function rawCardsForStage(stageId: string): CandidateBoardCard[] {
     return ats.boardCards.filter((c) => c.stage_id === stageId);
   }
 
-  function cardsForStage(stageId: number): CandidateBoardCard[] {
+  function cardsForStage(stageId: string): CandidateBoardCard[] {
     return ats.boardCards.filter(
       (c) => c.stage_id === stageId && matchesBoardFilters(c)
     );
@@ -139,7 +139,7 @@
     hideRejectedStage = false;
   }
 
-  function nextStageId(currentStageId: number): number | null {
+  function nextStageId(currentStageId: string): string | null {
     const idx = ats.stages.findIndex((s) => s.id === currentStageId);
     if (idx >= 0 && idx + 1 < ats.stages.length) {
       return ats.stages[idx + 1].id;
@@ -161,7 +161,7 @@
     dropInsertIndex = null;
   }
 
-  function handleColumnDragOver(e: DragEvent, stageId: number, cardCount: number) {
+  function handleColumnDragOver(e: DragEvent, stageId: string, cardCount: number) {
     if (draggingApplicationId === null) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
@@ -171,7 +171,7 @@
     }
   }
 
-  function handleCardDragOver(e: DragEvent, stageId: number, visibleIndex: number) {
+  function handleCardDragOver(e: DragEvent, stageId: string, visibleIndex: number) {
     if (draggingApplicationId === null) return;
     e.preventDefault();
     e.stopPropagation();
@@ -182,10 +182,10 @@
     dropInsertIndex = isAfterMidpoint ? visibleIndex + 1 : visibleIndex;
   }
 
-  async function handleDrop(e: DragEvent, targetStageId: number) {
+  async function handleDrop(e: DragEvent, targetStageId: string) {
     e.preventDefault();
     const raw = e.dataTransfer?.getData("text/plain");
-    const appId = draggingApplicationId ?? (raw ? Number(raw) : null);
+    const appId = draggingApplicationId ?? (raw || null);
     const chosenVisibleIdx = dropInsertIndex;
     draggingApplicationId = null;
     dragOverStageId = null;

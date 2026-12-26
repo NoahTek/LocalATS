@@ -55,7 +55,12 @@ async fn setup_test_app(
     (app, db, dir, guard)
 }
 
-fn build_multipart_body(boundary: &str, field_name: &str, file_name: &str, content: &[u8]) -> Vec<u8> {
+fn build_multipart_body(
+    boundary: &str,
+    field_name: &str,
+    file_name: &str,
+    content: &[u8],
+) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
     body.extend_from_slice(
@@ -121,7 +126,7 @@ async fn test_spa_and_crud_endpoints() {
                 .method(Method::POST)
                 .uri("/api/clients")
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(payload))
                 .unwrap(),
@@ -132,7 +137,7 @@ async fn test_spa_and_crud_endpoints() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(client["name"], "Browser Test Client");
-    let client_id = client["id"].as_i64().unwrap();
+    let client_id = client["id"].as_str().unwrap().to_string();
 
     // Update client via PUT
     let update_client_payload = serde_json::json!({
@@ -149,7 +154,7 @@ async fn test_spa_and_crud_endpoints() {
                 .method(Method::PUT)
                 .uri(format!("/api/clients/{client_id}"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(update_client_payload))
                 .unwrap(),
@@ -175,7 +180,7 @@ async fn test_spa_and_crud_endpoints() {
                 .method(Method::POST)
                 .uri("/api/jobs")
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(create_job_payload))
                 .unwrap(),
@@ -185,7 +190,7 @@ async fn test_spa_and_crud_endpoints() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let job_id = job["id"].as_i64().unwrap();
+    let job_id = job["id"].as_str().unwrap().to_string();
 
     let update_job_payload = serde_json::json!({
         "title": "Staff Platform Engineer",
@@ -201,7 +206,7 @@ async fn test_spa_and_crud_endpoints() {
                 .method(Method::PUT)
                 .uri(format!("/api/jobs/{job_id}"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(update_job_payload))
                 .unwrap(),
@@ -222,7 +227,7 @@ async fn test_spa_and_crud_endpoints() {
                 .method(Method::DELETE)
                 .uri(format!("/api/jobs/{job_id}"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -238,7 +243,7 @@ async fn test_spa_and_crud_endpoints() {
                 .method(Method::DELETE)
                 .uri(format!("/api/jobs/{job_id}"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -254,7 +259,7 @@ async fn test_spa_and_crud_endpoints() {
                 .method(Method::DELETE)
                 .uri(format!("/api/clients/{client_id}"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -269,7 +274,7 @@ async fn test_spa_and_crud_endpoints() {
                 .method(Method::DELETE)
                 .uri(format!("/api/clients/{client_id}"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -314,6 +319,123 @@ async fn test_security_guards_host_origin_and_bearer_token() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert_eq!(
+        res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+
+    // Cross-port loopback Origin rejected
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://127.0.0.1:5173")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"Bad"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Cross-host loopback Origin rejected
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"Bad"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Cross-host and cross-port loopback Origin rejected
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"Bad"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Matching host and port loopback Origin accepted
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/clients")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert_eq!(
+        res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+
+    // IPv6 loopback matching host+port accepted, mismatched port rejected
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/clients")
+                .header(header::HOST, "[::1]:3000")
+                .header(header::ORIGIN, "http://[::1]:3000")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/clients")
+                .header(header::HOST, "[::1]:3000")
+                .header(header::ORIGIN, "http://[::1]:5173")
+                .header(header::AUTHORIZATION, "Bearer secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     // Missing Bearer token -> 401
     let res = app
@@ -328,6 +450,14 @@ async fn test_security_guards_host_origin_and_bearer_token() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert_eq!(
+        res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
 
     // Valid Bearer token -> 200
     let res = app
@@ -342,6 +472,14 @@ async fn test_security_guards_host_origin_and_bearer_token() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert_eq!(
+        res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
 }
 
 #[tokio::test]
@@ -386,7 +524,10 @@ async fn test_multipart_zip_preview_commit_path_guard_and_file_download() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let preview: PreviewIngestResult = serde_json::from_slice(&body).unwrap();
     assert_eq!(preview.items.len(), 1);
-    assert_eq!(preview.items[0].email.as_deref(), Some("priya.sharma@example.com"));
+    assert_eq!(
+        preview.items[0].email.as_deref(),
+        Some("priya.sharma@example.com")
+    );
 
     // 2. Reject arbitrary path outside staging directory on commit
     let bad_commit = serde_json::json!({
@@ -483,12 +624,15 @@ async fn test_multipart_zip_preview_commit_path_guard_and_file_download() {
     let committed: CommitIngestResult = serde_json::from_slice(&body).unwrap();
     assert_eq!(committed.created, 1);
     assert_eq!(committed.ingested.len(), 1);
-    assert_eq!(committed.ingested[0].resume.file_name, "Priya_Sharma_CV.doc");
+    assert_eq!(
+        committed.ingested[0].resume.file_name,
+        "Priya_Sharma_CV.doc"
+    );
     // Staged file should have been cleaned up after commit
     assert!(!std::path::Path::new(&item.staged_path).exists());
 
     // 4. Download / serve stored resume by ID with safe headers
-    let resume_id = committed.ingested[0].resume.id;
+    let resume_id = committed.ingested[0].resume.id.clone();
     let res = app
         .oneshot(
             Request::builder()
@@ -568,17 +712,18 @@ async fn test_update_candidate_resume_text_endpoint() {
     let (candidate_id, resume_id) = candidates
         .iter()
         .find_map(|c| {
-            let d = localats_core::services::ats::get_candidate_details(&db, c.id)
+            let d = localats_core::services::ats::get_candidate_details(&db, &c.id)
                 .expect("get details")
                 .expect("candidate exists");
-            d.resumes.first().map(|r| (c.id, r.id))
+            d.resumes.first().map(|r| (c.id.clone(), r.id.clone()))
         })
         .expect("seeded candidate with resume");
     let other_candidate_id = candidates
         .iter()
         .find(|c| c.id != candidate_id)
         .expect("other candidate")
-        .id;
+        .id
+        .clone();
 
     let app = localats_server::build_router(ServerState {
         db,
@@ -591,7 +736,9 @@ async fn test_update_candidate_resume_text_endpoint() {
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
-                .uri(format!("/api/candidates/{candidate_id}/resumes/{resume_id}"))
+                .uri(format!(
+                    "/api/candidates/{candidate_id}/resumes/{resume_id}"
+                ))
                 .header(header::HOST, "127.0.0.1:3000")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
@@ -608,7 +755,7 @@ async fn test_update_candidate_resume_text_endpoint() {
         .as_array()
         .expect("resumes array")
         .iter()
-        .find(|r| r["id"].as_i64() == Some(resume_id))
+        .find(|r| r["id"].as_str() == Some(resume_id.as_str()))
         .expect("resume in details");
     assert_eq!(
         updated_resume["raw_text"].as_str(),
@@ -649,7 +796,7 @@ async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
                 .method(Method::OPTIONS)
                 .uri("/api/clients")
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -756,7 +903,7 @@ async fn test_subphase_2a_auth_preflight_404s_and_ocr_settings() {
     assert_eq!(ocr_json["engine"], "off");
 }
 
-async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
+async fn create_test_client_and_job(app: &axum::Router) -> (String, String) {
     let client_payload = serde_json::json!({ "name": "Attachment Test Client" }).to_string();
     let res = app
         .clone()
@@ -765,7 +912,7 @@ async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
                 .method(Method::POST)
                 .uri("/api/clients")
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(client_payload))
                 .unwrap(),
@@ -775,7 +922,7 @@ async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let client: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let client_id = client["id"].as_i64().unwrap();
+    let client_id = client["id"].as_str().unwrap().to_string();
 
     let job_payload = serde_json::json!({
         "client_id": client_id,
@@ -789,7 +936,7 @@ async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
                 .method(Method::POST)
                 .uri("/api/jobs")
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(job_payload))
                 .unwrap(),
@@ -799,7 +946,7 @@ async fn create_test_client_and_job(app: &axum::Router) -> (i64, i64) {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let job_id = job["id"].as_i64().unwrap();
+    let job_id = job["id"].as_str().unwrap().to_string();
 
     (client_id, job_id)
 }
@@ -821,7 +968,7 @@ async fn test_job_attachment_full_lifecycle() {
                 .method(Method::POST)
                 .uri(format!("/api/jobs/{job_id}/attachments"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(
                     header::CONTENT_TYPE,
                     format!("multipart/form-data; boundary={boundary}"),
@@ -835,7 +982,7 @@ async fn test_job_attachment_full_lifecycle() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let uploaded: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
     assert_eq!(uploaded.len(), 1);
-    let attachment_id = uploaded[0]["id"].as_i64().unwrap();
+    let attachment_id = uploaded[0]["id"].as_str().unwrap().to_string();
     let stored_path = std::path::PathBuf::from(uploaded[0]["file_path"].as_str().unwrap());
     assert!(stored_path.exists());
 
@@ -855,7 +1002,7 @@ async fn test_job_attachment_full_lifecycle() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let listed: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0]["id"].as_i64(), Some(attachment_id));
+    assert_eq!(listed[0]["id"].as_str(), Some(attachment_id.as_str()));
     assert_eq!(listed[0]["file_name"].as_str(), Some("role_spec.pdf"));
 
     // 3. Download attachment file and verify bytes & headers
@@ -900,14 +1047,15 @@ async fn test_job_attachment_full_lifecycle() {
                 .method(Method::DELETE)
                 .uri(format!("/api/job-attachments/{attachment_id}"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert!(!stored_path.exists());
+    // Blobs are retained for the 30-day tombstone window so LWW resurrection stays intact.
+    assert!(stored_path.exists());
 
     let res = app
         .oneshot(
@@ -940,7 +1088,7 @@ async fn test_job_attachment_rejects_disallowed_extension_and_empty_upload() {
                 .method(Method::POST)
                 .uri(format!("/api/jobs/{job_id}/attachments"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(
                     header::CONTENT_TYPE,
                     format!("multipart/form-data; boundary={boundary}"),
@@ -961,7 +1109,7 @@ async fn test_job_attachment_rejects_disallowed_extension_and_empty_upload() {
                 .method(Method::POST)
                 .uri(format!("/api/jobs/{job_id}/attachments"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(
                     header::CONTENT_TYPE,
                     format!("multipart/form-data; boundary={empty_boundary}"),
@@ -980,7 +1128,8 @@ async fn test_job_delete_cascades_attachment_file_cleanup() {
     let (_client_id, job_id) = create_test_client_and_job(&app).await;
 
     let boundary = "----LocalATSJobAttachmentCascade";
-    let mp_body = build_multipart_body(boundary, "files", "jd.txt", b"Senior Rust role description");
+    let mp_body =
+        build_multipart_body(boundary, "files", "jd.txt", b"Senior Rust role description");
     let res = app
         .clone()
         .oneshot(
@@ -988,7 +1137,7 @@ async fn test_job_delete_cascades_attachment_file_cleanup() {
                 .method(Method::POST)
                 .uri(format!("/api/jobs/{job_id}/attachments"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .header(
                     header::CONTENT_TYPE,
                     format!("multipart/form-data; boundary={boundary}"),
@@ -1012,14 +1161,15 @@ async fn test_job_delete_cascades_attachment_file_cleanup() {
                 .method(Method::DELETE)
                 .uri(format!("/api/jobs/{job_id}"))
                 .header(header::HOST, "127.0.0.1:3000")
-                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert!(!stored_path.exists());
+    // Blobs are retained for the 30-day tombstone window so LWW resurrection stays intact.
+    assert!(stored_path.exists());
 }
 
 #[tokio::test]
@@ -1113,7 +1263,7 @@ async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_trav
         .expect("create candidate");
     let resume = db
         .add_resume(
-            candidate.id,
+            &candidate.id,
             "outside_secret.pdf",
             outside_file.to_str().unwrap(),
             Some(15),
@@ -1146,7 +1296,7 @@ async fn test_job_attachment_outside_storage_returns_403() {
     std::fs::write(&outside_file, b"%PDF-1.4 secret jd").expect("write outside file");
 
     let clients = db.list_clients().expect("list clients");
-    let client_id = clients[0].id;
+    let client_id = clients[0].id.clone();
     let job = db
         .create_job(&localats_core::models::NewJob {
             client_id,
@@ -1168,7 +1318,7 @@ async fn test_job_attachment_outside_storage_returns_403() {
 
     let attachment = db
         .add_job_attachment(
-            job.id,
+            &job.id,
             "outside_jd.pdf",
             outside_file.to_str().unwrap(),
             Some(18),
@@ -1198,7 +1348,7 @@ async fn test_long_filename_upload_truncates_and_preserves_pdf_extension() {
 
     // 1. Job attachment upload
     let clients = db.list_clients().expect("list clients");
-    let client_id = clients[0].id;
+    let client_id = clients[0].id.clone();
     let job = db
         .create_job(&localats_core::models::NewJob {
             client_id,
@@ -1290,10 +1440,10 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
     let (app, db, _dir, _guard) = setup_test_app(None, true).await;
 
     let clients = db.list_clients().expect("list clients");
-    let client_id = clients[0].id;
+    let client_id = clients[0].id.clone();
     let job = db
         .create_job(&localats_core::models::NewJob {
-            client_id,
+            client_id: client_id.clone(),
             title: "Note Pin Job".to_string(),
             department: None,
             location: None,
@@ -1317,20 +1467,19 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
             ..Default::default()
         })
         .expect("create candidate");
-    let new_event: localats_core::models::NewCalendarEvent = serde_json::from_value(
-        serde_json::json!({
+    let new_event: localats_core::models::NewCalendarEvent =
+        serde_json::from_value(serde_json::json!({
             "title": "Note Pin Event",
             "starts_at": "2026-01-01T10:00:00Z",
-        }),
-    )
-    .expect("deserialize NewCalendarEvent");
+        }))
+        .expect("deserialize NewCalendarEvent");
     let event = db
         .create_calendar_event(&new_event)
         .expect("create calendar event");
 
     let cases = [
         (
-            format!("/api/clients/{client_id}/notes"),
+            format!("/api/clients/{}/notes", client_id),
             "/api/client-notes".to_string(),
         ),
         (
@@ -1357,7 +1506,8 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
                     .header(header::HOST, "127.0.0.1:3000")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
-                        serde_json::json!({ "content": "Initial note", "pinned": true }).to_string(),
+                        serde_json::json!({ "content": "Initial note", "pinned": true })
+                            .to_string(),
                     ))
                     .unwrap(),
             )
@@ -1366,8 +1516,11 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
         assert_eq!(res.status(), StatusCode::OK, "POST {create_uri} failed");
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        let note_id = created["id"].as_i64().unwrap();
-        assert_eq!(created["pinned"], true, "expected pinned=true after POST {create_uri}");
+        let note_id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            created["pinned"], true,
+            "expected pinned=true after POST {create_uri}"
+        );
 
         let patch_uri = format!("{patch_base}/{note_id}");
         let res = app
@@ -1406,8 +1559,8 @@ async fn test_patch_note_preserves_and_clears_job_application_id() {
     let job = &jobs[0];
     let app_record = db
         .submit_candidate_to_job(&localats_core::models::NewJobApplication {
-            job_id: job.id,
-            candidate_profile_id: candidate.id,
+            job_id: job.id.clone(),
+            candidate_profile_id: candidate.id.clone(),
             current_stage_id: None,
             stage_position: None,
             rating: None,
@@ -1437,7 +1590,7 @@ async fn test_patch_note_preserves_and_clears_job_application_id() {
     assert_eq!(res.status(), StatusCode::OK);
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let created: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let note_id = created["id"].as_i64().unwrap();
+    let note_id = created["id"].as_str().unwrap().to_string();
     assert_eq!(created["job_application_id"], app_record.id);
 
     // Omitting job_application_id preserves it
@@ -1515,7 +1668,7 @@ async fn test_unicode_filename_content_disposition_and_content_length() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let uploaded: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
-    let attachment_id = uploaded[0]["id"].as_i64().unwrap();
+    let attachment_id = uploaded[0]["id"].as_str().unwrap().to_string();
 
     let res = app
         .oneshot(

@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use localats_core::models::{
-    CalendarEventItem, CalendarEventStatus, CalendarEventType, CandidateBoardCard,
-    CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume, CandidateSource, Client,
-    ClientNote, EmploymentType, EventNote, Job, JobApplication, JobNote, JobStatus,
-    NewCalendarEvent, NewCandidateProfile, NewClient, NewJob, NewJobApplication, PipelineStage,
+    CalendarEventItem, CalendarEventStatus, CalendarEventType, CandidateBoardCard, CandidateNote,
+    CandidatePoolEntry, CandidateProfile, CandidateResume, CandidateSource, Client, ClientNote,
+    EmploymentType, EventNote, Job, JobApplication, JobNote, JobStatus, NewCalendarEvent,
+    NewCandidateProfile, NewClient, NewJob, NewJobApplication, PipelineStage,
     PipelineStageTemplate, StageDeleteMigration, StageType, SubmissionDetail, TagRecord,
     UpdateCalendarEvent, UpdateJobPipeline, UpdatePipelineStageInput,
 };
@@ -74,7 +74,11 @@ pub fn slice_chars(text: &str, offset_chars: usize, max_chars: usize) -> (String
     }
 
     let has_more = end_char < total_chars;
-    (text[start_byte..end_byte].to_string(), total_chars, has_more)
+    (
+        text[start_byte..end_byte].to_string(),
+        total_chars,
+        has_more,
+    )
 }
 
 /// Validate and normalize a bounded pagination limit.
@@ -116,7 +120,7 @@ pub fn require_delete_confirmation(
         return Ok(());
     }
     Err(McpAppError::validation(format!(
-        "Refusing to delete {entity_label} without confirm=true. This permanently cascades to {cascade_summary}. Either archive the record instead (via update with status=\"archived\" where supported) or re-invoke with confirm=true after explicit user confirmation."
+        "Refusing to delete {entity_label} without confirm=true. This soft-deletes (tombstones for sync) and cascades to {cascade_summary}. Either archive the record instead (via update with status=\"archived\" where supported) or re-invoke with confirm=true after explicit user confirmation."
     )))
 }
 
@@ -166,9 +170,7 @@ where
 /// - omitted => `None` (preserve existing value)
 /// - explicit `null` => deserialization error (rejected as validation error)
 /// - value => `Some(value)` (update column)
-pub fn deserialize_non_null_patch_option<'de, T, D>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error>
+pub fn deserialize_non_null_patch_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
@@ -494,6 +496,7 @@ impl From<CalendarEventType> for CalendarEventTypeDto {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CalendarEventStatusDto {
+    Unscheduled,
     #[default]
     Scheduled,
     Completed,
@@ -503,6 +506,7 @@ pub enum CalendarEventStatusDto {
 impl From<CalendarEventStatusDto> for CalendarEventStatus {
     fn from(v: CalendarEventStatusDto) -> Self {
         match v {
+            CalendarEventStatusDto::Unscheduled => CalendarEventStatus::Unscheduled,
             CalendarEventStatusDto::Scheduled => CalendarEventStatus::Scheduled,
             CalendarEventStatusDto::Completed => CalendarEventStatus::Completed,
             CalendarEventStatusDto::Cancelled => CalendarEventStatus::Cancelled,
@@ -513,6 +517,7 @@ impl From<CalendarEventStatusDto> for CalendarEventStatus {
 impl From<CalendarEventStatus> for CalendarEventStatusDto {
     fn from(v: CalendarEventStatus) -> Self {
         match v {
+            CalendarEventStatus::Unscheduled => CalendarEventStatusDto::Unscheduled,
             CalendarEventStatus::Scheduled => CalendarEventStatusDto::Scheduled,
             CalendarEventStatus::Completed => CalendarEventStatusDto::Completed,
             CalendarEventStatus::Cancelled => CalendarEventStatusDto::Cancelled,
@@ -557,8 +562,8 @@ impl From<PipelineStageTemplate> for PipelineStageTemplateViewDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PipelineStageDto {
-    pub id: i64,
-    pub job_id: i64,
+    pub id: String,
+    pub job_id: String,
     pub name: String,
     pub position: i32,
     pub stage_type: StageTypeDto,
@@ -582,7 +587,7 @@ impl From<PipelineStage> for PipelineStageDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ClientDto {
-    pub id: i64,
+    pub id: String,
     pub name: String,
     pub website: Option<String>,
     pub contact_name: Option<String>,
@@ -619,8 +624,8 @@ impl From<Client> for ClientDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobDto {
-    pub id: i64,
-    pub client_id: i64,
+    pub id: String,
+    pub client_id: String,
     pub title: String,
     pub department: Option<String>,
     pub location: Option<String>,
@@ -661,8 +666,8 @@ pub type JobSummaryDto = JobDto;
 impl JobDto {
     pub fn from_job(job: &Job, include_description: bool) -> Self {
         Self {
-            id: job.id,
-            client_id: job.client_id,
+            id: job.id.clone(),
+            client_id: job.client_id.clone(),
             title: job.title.clone(),
             department: job.department.clone(),
             location: job.location.clone(),
@@ -685,9 +690,9 @@ impl JobDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CandidateNoteDto {
-    pub id: i64,
-    pub candidate_profile_id: i64,
-    pub job_application_id: Option<i64>,
+    pub id: String,
+    pub candidate_profile_id: String,
+    pub job_application_id: Option<String>,
     pub content: String,
     pub pinned: bool,
     pub created_at: String,
@@ -708,8 +713,8 @@ impl From<CandidateNote> for CandidateNoteDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ClientNoteDto {
-    pub id: i64,
-    pub client_id: i64,
+    pub id: String,
+    pub client_id: String,
     pub content: String,
     pub pinned: bool,
     pub created_at: String,
@@ -729,8 +734,8 @@ impl From<ClientNote> for ClientNoteDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobNoteDto {
-    pub id: i64,
-    pub job_id: i64,
+    pub id: String,
+    pub job_id: String,
     pub content: String,
     pub pinned: bool,
     pub created_at: String,
@@ -750,8 +755,8 @@ impl From<JobNote> for JobNoteDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EventNoteDto {
-    pub id: i64,
-    pub calendar_event_id: i64,
+    pub id: String,
+    pub calendar_event_id: String,
     pub content: String,
     pub pinned: bool,
     pub created_at: String,
@@ -771,8 +776,8 @@ impl From<EventNote> for EventNoteDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CandidateBoardCardDto {
-    pub application_id: i64,
-    pub candidate_profile_id: i64,
+    pub application_id: String,
+    pub candidate_profile_id: String,
     pub full_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
@@ -780,7 +785,7 @@ pub struct CandidateBoardCardDto {
     pub current_title: Option<String>,
     pub tags: Option<String>,
     pub rating: Option<i32>,
-    pub stage_id: i64,
+    pub stage_id: String,
     pub stage_position: i32,
     pub applied_at: String,
     pub days_in_stage: i64,
@@ -810,7 +815,7 @@ impl From<CandidateBoardCard> for CandidateBoardCardDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CandidateProfileDto {
-    pub id: i64,
+    pub id: String,
     pub first_name: String,
     pub last_name: String,
     pub full_name: String,
@@ -869,7 +874,7 @@ impl From<CandidateProfile> for CandidateProfileDto {
 /// Decoded candidate profile projection for `get_candidate_details` (parses JSON string fields when valid JSON).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CandidateProfileDetailedDto {
-    pub id: i64,
+    pub id: String,
     pub first_name: String,
     pub last_name: String,
     pub full_name: String,
@@ -933,12 +938,12 @@ impl From<CandidateProfile> for CandidateProfileDetailedDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SubmissionDetailDto {
-    pub application_id: i64,
-    pub job_id: i64,
+    pub application_id: String,
+    pub job_id: String,
     pub job_title: String,
-    pub client_id: i64,
+    pub client_id: String,
     pub client_name: String,
-    pub stage_id: Option<i64>,
+    pub stage_id: Option<String>,
     pub stage_name: Option<String>,
     pub stage_type: Option<String>,
     pub status: String,
@@ -966,8 +971,8 @@ impl From<SubmissionDetail> for SubmissionDetailDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CandidateResumeSummaryDto {
-    pub id: i64,
-    pub candidate_profile_id: i64,
+    pub id: String,
+    pub candidate_profile_id: String,
     pub file_name: String,
     pub file_size: Option<i64>,
     pub parse_method: String,
@@ -996,8 +1001,8 @@ impl CandidateResumeSummaryDto {
         };
 
         Self {
-            id: resume.id,
-            candidate_profile_id: resume.candidate_profile_id,
+            id: resume.id.clone(),
+            candidate_profile_id: resume.candidate_profile_id.clone(),
             file_name: resume.file_name.clone(),
             file_size: resume.file_size,
             parse_method: resume.parse_method.clone(),
@@ -1012,10 +1017,10 @@ impl CandidateResumeSummaryDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobApplicationDto {
-    pub id: i64,
-    pub job_id: i64,
-    pub candidate_profile_id: i64,
-    pub current_stage_id: Option<i64>,
+    pub id: String,
+    pub job_id: String,
+    pub candidate_profile_id: String,
+    pub current_stage_id: Option<String>,
     pub stage_position: i32,
     pub rating: Option<i32>,
     pub status: String,
@@ -1041,7 +1046,7 @@ impl From<JobApplication> for JobApplicationDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CandidateSourceDto {
-    pub id: i64,
+    pub id: String,
     pub key: String,
     pub label: String,
     pub is_default: bool,
@@ -1062,7 +1067,7 @@ impl From<CandidateSource> for CandidateSourceDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TagRecordDto {
-    pub id: i64,
+    pub id: String,
     pub name: String,
     pub candidate_count: i64,
     pub created_at: String,
@@ -1098,22 +1103,23 @@ impl From<CustomSkillAlias> for CustomSkillAliasDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CalendarEventDto {
-    pub id: i64,
+    pub id: String,
     pub title: String,
     pub event_type: CalendarEventTypeDto,
     pub status: CalendarEventStatusDto,
-    pub starts_at: String,
+    pub starts_at: Option<String>,
     pub ends_at: Option<String>,
     pub all_day: bool,
     pub location: Option<String>,
     pub description: Option<String>,
-    pub candidate_profile_id: Option<i64>,
+    pub candidate_profile_id: Option<String>,
     pub candidate_name: Option<String>,
-    pub job_id: Option<i64>,
+    pub job_id: Option<String>,
     pub job_title: Option<String>,
-    pub job_application_id: Option<i64>,
-    pub client_id: Option<i64>,
+    pub job_application_id: Option<String>,
+    pub client_id: Option<String>,
     pub client_name: Option<String>,
+    pub note_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1125,7 +1131,7 @@ impl From<CalendarEventItem> for CalendarEventDto {
             title: v.title,
             event_type: v.event_type.into(),
             status: v.status.into(),
-            starts_at: v.starts_at.to_rfc3339(),
+            starts_at: v.starts_at.map(|d| d.to_rfc3339()),
             ends_at: v.ends_at.map(|d| d.to_rfc3339()),
             all_day: v.all_day,
             location: v.location,
@@ -1137,6 +1143,7 @@ impl From<CalendarEventItem> for CalendarEventDto {
             job_application_id: v.job_application_id,
             client_id: v.client_id,
             client_name: v.client_name,
+            note_count: v.note_count,
             created_at: v.created_at.to_rfc3339(),
             updated_at: v.updated_at.to_rfc3339(),
         }
@@ -1151,7 +1158,7 @@ impl From<CalendarEventItem> for CalendarEventDto {
 #[serde(deny_unknown_fields)]
 pub struct GetOverviewRequest {
     #[schemars(description = "Optional client ID to filter jobs and boards.")]
-    pub client_id: Option<i64>,
+    pub client_id: Option<String>,
     #[schemars(description = "Include archived jobs in the jobs list (default false).")]
     pub include_archived_jobs: Option<bool>,
     #[schemars(description = "Include full job description text (default false).")]
@@ -1162,7 +1169,7 @@ pub struct GetOverviewRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OverviewStageDto {
-    pub id: i64,
+    pub id: String,
     pub name: String,
     pub position: i32,
     pub stage_type: StageTypeDto,
@@ -1188,7 +1195,7 @@ pub struct GetOverviewResponse {
 #[serde(deny_unknown_fields)]
 pub struct GetJobBoardRequest {
     #[schemars(description = "Target job ID.")]
-    pub job_id: i64,
+    pub job_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1221,7 +1228,7 @@ pub struct SearchCandidatesRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CandidateSearchEntryDto {
-    pub id: i64,
+    pub id: String,
     pub full_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
@@ -1273,7 +1280,7 @@ pub struct SearchCandidatesResponse {
 #[serde(deny_unknown_fields)]
 pub struct GetCandidateDetailsRequest {
     #[schemars(description = "Target candidate profile ID.")]
-    pub candidate_id: i64,
+    pub candidate_id: String,
     #[schemars(
         description = "Include extracted resume raw_text (bounded by max_resume_chars). Default false."
     )]
@@ -1306,11 +1313,7 @@ impl CandidateDetailsResponse {
                 .resumes
                 .iter()
                 .map(|r| {
-                    CandidateResumeSummaryDto::from_resume(
-                        r,
-                        include_resume_text,
-                        max_resume_chars,
-                    )
+                    CandidateResumeSummaryDto::from_resume(r, include_resume_text, max_resume_chars)
                 })
                 .collect(),
         }
@@ -1321,11 +1324,11 @@ impl CandidateDetailsResponse {
 #[serde(deny_unknown_fields)]
 pub struct GetResumeTextRequest {
     #[schemars(description = "Specific resume ID. Either resume_id or candidate_id is required.")]
-    pub resume_id: Option<i64>,
+    pub resume_id: Option<String>,
     #[schemars(
         description = "Candidate ID to read the latest resume for when resume_id is omitted."
     )]
-    pub candidate_id: Option<i64>,
+    pub candidate_id: Option<String>,
     #[schemars(description = "Character offset to start reading from (default 0).")]
     pub offset_chars: Option<usize>,
     #[schemars(description = "Maximum characters to return (default 12000, range 100..=50000).")]
@@ -1334,8 +1337,8 @@ pub struct GetResumeTextRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GetResumeTextResponse {
-    pub resume_id: i64,
-    pub candidate_profile_id: i64,
+    pub resume_id: String,
+    pub candidate_profile_id: String,
     pub file_name: String,
     pub parse_method: String,
     pub total_chars: usize,
@@ -1401,7 +1404,7 @@ impl From<CreateCandidateRequest> for NewCandidateProfile {
 #[serde(deny_unknown_fields)]
 pub struct UpdateCandidateRequest {
     #[schemars(description = "Candidate profile ID to update.")]
-    pub candidate_id: i64,
+    pub candidate_id: String,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     #[schemars(description = "Candidate first name (omit to keep; null not allowed).")]
     pub first_name: Option<String>,
@@ -1476,10 +1479,10 @@ impl From<UpdateCandidateRequest> for PatchCandidateProfile {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteCandidateRequest {
-    #[schemars(description = "Candidate profile ID to permanently delete.")]
-    pub candidate_id: i64,
+    #[schemars(description = "Candidate profile ID to delete (soft-delete tombstone for sync).")]
+    pub candidate_id: String,
     #[schemars(
-        description = "Must be true to confirm cascading deletion of applications, notes, tags, events, and stored resume files."
+        description = "Must be true to confirm cascading deletion of applications, notes, tags, events, and resumes (stored resume blobs are removed by deferred GC)."
     )]
     pub confirm: Option<bool>,
 }
@@ -1488,7 +1491,7 @@ macro_rules! define_delete_response {
     ($name:ident, $id_field:ident) => {
         #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
         pub struct $name {
-            pub $id_field: i64,
+            pub $id_field: String,
             pub status: String,
         }
     };
@@ -1507,7 +1510,9 @@ define_delete_response!(DeleteCalendarEventResponse, deleted_event_id);
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestResumesRequest {
-    #[schemars(description = "Absolute local file paths (.pdf, .docx, .doc, .rtf, .zip) to ingest.")]
+    #[schemars(
+        description = "Absolute local file paths (.pdf, .docx, .doc, .rtf, .zip) to ingest."
+    )]
     pub paths: Vec<String>,
     #[schemars(
         description = "Include truncated raw_text (up to 4000 chars) on returned resume summaries (default false)."
@@ -1679,7 +1684,7 @@ pub struct ResumePreviewSummaryDto {
     pub raw_text_truncated: bool,
     pub parse_method: String,
     pub status: String,
-    pub duplicate_candidate_id: Option<i64>,
+    pub duplicate_candidate_id: Option<String>,
     pub error_message: Option<String>,
 }
 
@@ -1804,7 +1809,7 @@ pub struct CommitIngestResumesRequest {
     #[schemars(description = "Sourcing channel key to record (default 'bulk_sourcing').")]
     pub source: Option<String>,
     #[schemars(description = "Optional job ID to automatically submit ingested candidates to.")]
-    pub job_id: Option<i64>,
+    pub job_id: Option<String>,
     #[schemars(
         description = "Include truncated raw_text (up to 4000 chars) on returned resume summaries (default false)."
     )]
@@ -1824,8 +1829,8 @@ pub struct CommitIngestResumesResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReparseCandidateResumeRequest {
-    pub candidate_id: i64,
-    pub resume_id: i64,
+    pub candidate_id: String,
+    pub resume_id: String,
     #[schemars(description = "OCR engine override (defaults to active configured engine).")]
     pub ocr_engine: Option<OcrEngineDto>,
     #[schemars(description = "Include truncated raw_text in response (default false).")]
@@ -1835,8 +1840,8 @@ pub struct ReparseCandidateResumeRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateCandidateResumeTextRequest {
-    pub candidate_id: i64,
-    pub resume_id: i64,
+    pub candidate_id: String,
+    pub resume_id: String,
     pub raw_text: String,
     #[schemars(description = "Include truncated raw_text in response (default false).")]
     pub include_resume_text: Option<bool>,
@@ -1845,7 +1850,7 @@ pub struct UpdateCandidateResumeTextRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteCandidateResumeRequest {
-    pub resume_id: i64,
+    pub resume_id: String,
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1873,7 +1878,7 @@ pub struct ListClientsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetClientRequest {
-    pub client_id: i64,
+    pub client_id: String,
     #[schemars(description = "Include client notes (default true).")]
     pub include_notes: Option<bool>,
     #[schemars(description = "Include non-archived jobs for this client (default true).")]
@@ -1917,7 +1922,7 @@ impl From<CreateClientRequest> for NewClient {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateClientRequest {
-    pub client_id: i64,
+    pub client_id: String,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     #[schemars(description = "Client name (omit to keep; null not allowed).")]
     pub name: Option<String>,
@@ -1956,7 +1961,7 @@ impl From<UpdateClientRequest> for PatchClient {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteClientRequest {
-    pub client_id: i64,
+    pub client_id: String,
     #[schemars(
         description = "Must be true to confirm cascading deletion of all jobs, stages, applications, notes, and events for this client."
     )]
@@ -1966,7 +1971,7 @@ pub struct DeleteClientRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListJobsRequest {
-    pub client_id: Option<i64>,
+    pub client_id: Option<String>,
     #[schemars(description = "Job status filter (default 'non_archived').")]
     pub status: Option<JobStatusFilterDto>,
     #[schemars(description = "Include full job descriptions (default false).")]
@@ -1987,7 +1992,7 @@ pub struct ListJobsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetJobRequest {
-    pub job_id: i64,
+    pub job_id: String,
     #[schemars(description = "Include ordered pipeline stages (default true).")]
     pub include_stages: Option<bool>,
     #[schemars(description = "Include job notes (default true).")]
@@ -2004,7 +2009,7 @@ pub struct GetJobResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateJobRequest {
-    pub client_id: i64,
+    pub client_id: String,
     #[schemars(description = "Job title (required, non-empty).")]
     pub title: String,
     pub department: Option<String>,
@@ -2055,10 +2060,10 @@ pub struct CreateJobResponse {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateJobRequest {
-    pub job_id: i64,
+    pub job_id: String,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     #[schemars(description = "Client ID (omit to keep; null not allowed).")]
-    pub client_id: Option<i64>,
+    pub client_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     #[schemars(description = "Job title (omit to keep; null not allowed).")]
     pub title: Option<String>,
@@ -2106,7 +2111,7 @@ impl From<UpdateJobRequest> for PatchJob {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteJobRequest {
-    pub job_id: i64,
+    pub job_id: String,
     #[schemars(
         description = "Must be true to confirm cascading deletion of pipeline stages, applications, job notes, and events."
     )]
@@ -2120,7 +2125,7 @@ pub struct DeleteJobRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePipelineStageInputDto {
-    pub id: Option<i64>,
+    pub id: Option<String>,
     pub name: String,
     pub stage_type: MiddleStageTypeDto,
 }
@@ -2138,8 +2143,8 @@ impl From<UpdatePipelineStageInputDto> for UpdatePipelineStageInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StageDeleteMigrationDto {
-    pub stage_id: i64,
-    pub move_to_stage_id: Option<i64>,
+    pub stage_id: String,
+    pub move_to_stage_id: Option<String>,
 }
 
 impl From<StageDeleteMigrationDto> for StageDeleteMigration {
@@ -2154,7 +2159,7 @@ impl From<StageDeleteMigrationDto> for StageDeleteMigration {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateJobPipelineRequest {
-    pub job_id: i64,
+    pub job_id: String,
     pub stages: Vec<UpdatePipelineStageInputDto>,
     #[serde(default)]
     pub delete_stage_migrations: Vec<StageDeleteMigrationDto>,
@@ -2177,16 +2182,16 @@ impl From<UpdateJobPipelineRequest> for UpdateJobPipeline {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UpdateJobPipelineResponse {
-    pub job_id: i64,
+    pub job_id: String,
     pub stages: Vec<PipelineStageDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitCandidateToJobRequest {
-    pub job_id: i64,
-    pub candidate_profile_id: i64,
-    pub current_stage_id: Option<i64>,
+    pub job_id: String,
+    pub candidate_profile_id: String,
+    pub current_stage_id: Option<String>,
     pub stage_position: Option<i32>,
     #[schemars(description = "Optional star rating (1..=5).")]
     pub rating: Option<i32>,
@@ -2209,16 +2214,16 @@ impl From<SubmitCandidateToJobRequest> for NewJobApplication {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MoveCandidateStageRequest {
-    pub application_id: i64,
-    pub target_stage_id: i64,
+    pub application_id: String,
+    pub target_stage_id: String,
     #[schemars(description = "Zero-based position in the target stage (default 0).")]
     pub new_position: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MoveCandidateStageResponse {
-    pub application_id: i64,
-    pub target_stage_id: i64,
+    pub application_id: String,
+    pub target_stage_id: String,
     pub new_position: i32,
     pub status: String,
 }
@@ -2226,34 +2231,34 @@ pub struct MoveCandidateStageResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateApplicationRatingRequest {
-    pub application_id: i64,
+    pub application_id: String,
     #[schemars(description = "Rating from 1 to 5, or null to clear the rating.")]
     pub rating: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UpdateApplicationRatingResponse {
-    pub application_id: i64,
+    pub application_id: String,
     pub rating: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateApplicationStatusRequest {
-    pub application_id: i64,
+    pub application_id: String,
     pub status: ApplicationStatusDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UpdateApplicationStatusResponse {
-    pub application_id: i64,
+    pub application_id: String,
     pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteJobApplicationRequest {
-    pub application_id: i64,
+    pub application_id: String,
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -2263,25 +2268,25 @@ pub struct DeleteJobApplicationRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListCandidateNotesRequest {
-    pub candidate_id: i64,
+    pub candidate_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListClientNotesRequest {
-    pub client_id: i64,
+    pub client_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListJobNotesRequest {
-    pub job_id: i64,
+    pub job_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListEventNotesRequest {
-    pub event_id: i64,
+    pub event_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2292,22 +2297,22 @@ pub struct ListNotesResponse<T> {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddCandidateNoteRequest {
-    pub candidate_id: i64,
+    pub candidate_id: String,
     pub content: String,
-    pub job_application_id: Option<i64>,
+    pub job_application_id: Option<String>,
     pub pinned: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateCandidateNoteRequest {
-    pub note_id: i64,
+    pub note_id: String,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     #[schemars(description = "Note content (omit to keep; null not allowed).")]
     pub content: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[schemars(description = "Linked job application ID (omit to keep; pass null to unlink).")]
-    pub job_application_id: Option<Option<i64>>,
+    pub job_application_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     #[schemars(description = "Whether the note is pinned (omit to keep; null not allowed).")]
     pub pinned: Option<bool>,
@@ -2316,7 +2321,7 @@ pub struct UpdateCandidateNoteRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddClientNoteRequest {
-    pub client_id: i64,
+    pub client_id: String,
     pub content: String,
     pub pinned: Option<bool>,
 }
@@ -2324,7 +2329,7 @@ pub struct AddClientNoteRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddJobNoteRequest {
-    pub job_id: i64,
+    pub job_id: String,
     pub content: String,
     pub pinned: Option<bool>,
 }
@@ -2332,7 +2337,7 @@ pub struct AddJobNoteRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddEventNoteRequest {
-    pub event_id: i64,
+    pub event_id: String,
     pub content: String,
     pub pinned: Option<bool>,
 }
@@ -2340,7 +2345,7 @@ pub struct AddEventNoteRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateEntityNoteRequest {
-    pub note_id: i64,
+    pub note_id: String,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     #[schemars(description = "Note content (omit to keep; null not allowed).")]
     pub content: Option<String>,
@@ -2352,7 +2357,7 @@ pub struct UpdateEntityNoteRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteNoteRequest {
-    pub note_id: i64,
+    pub note_id: String,
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -2373,14 +2378,14 @@ pub struct CreateSourceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSourceRequest {
-    pub source_id: i64,
+    pub source_id: String,
     pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteSourceRequest {
-    pub source_id: i64,
+    pub source_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2397,14 +2402,14 @@ pub struct CreateTagRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateTagRequest {
-    pub tag_id: i64,
+    pub tag_id: String,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteTagRequest {
-    pub tag_id: i64,
+    pub tag_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2438,7 +2443,9 @@ pub struct DeleteSkillAliasResponse {
 pub struct NormalizeSkillsRequest {
     #[schemars(description = "List of surface skill strings to normalize.")]
     pub skills: Option<Vec<String>>,
-    #[schemars(description = "Free-form text (e.g. JD or CV excerpt) to extract canonical skills from.")]
+    #[schemars(
+        description = "Free-form text (e.g. JD or CV excerpt) to extract canonical skills from."
+    )]
     pub text: Option<String>,
 }
 
@@ -2466,9 +2473,9 @@ pub struct ListCalendarEventsRequest {
     pub end: Option<String>,
     pub event_type: Option<CalendarEventTypeDto>,
     pub status: Option<CalendarEventStatusDto>,
-    pub candidate_profile_id: Option<i64>,
-    pub job_id: Option<i64>,
-    pub client_id: Option<i64>,
+    pub candidate_profile_id: Option<String>,
+    pub job_id: Option<String>,
+    pub client_id: Option<String>,
     #[schemars(description = "Maximum events to return (default 100, range 1..=500).")]
     pub limit: Option<usize>,
     #[schemars(description = "Zero-based pagination offset (default 0).")]
@@ -2485,7 +2492,7 @@ pub struct ListCalendarEventsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetCalendarEventRequest {
-    pub event_id: i64,
+    pub event_id: String,
     #[schemars(description = "Include event notes (default true).")]
     pub include_notes: Option<bool>,
 }
@@ -2500,26 +2507,33 @@ pub struct GetCalendarEventResponse {
 #[serde(deny_unknown_fields)]
 pub struct CreateCalendarEventRequest {
     pub title: String,
-    #[schemars(description = "Event start timestamp in RFC 3339 format (required).")]
-    pub starts_at: String,
-    #[schemars(description = "Optional event end timestamp in RFC 3339 format (must be >= starts_at).")]
+    #[schemars(
+        description = "Optional event start timestamp in RFC 3339 format. Omit or pass null to create an unscheduled event."
+    )]
+    pub starts_at: Option<String>,
+    #[schemars(
+        description = "Optional event end timestamp in RFC 3339 format (must be >= starts_at)."
+    )]
     pub ends_at: Option<String>,
     pub event_type: Option<CalendarEventTypeDto>,
     pub status: Option<CalendarEventStatusDto>,
     pub all_day: Option<bool>,
     pub location: Option<String>,
     pub description: Option<String>,
-    pub candidate_profile_id: Option<i64>,
-    pub job_id: Option<i64>,
-    pub job_application_id: Option<i64>,
-    pub client_id: Option<i64>,
+    pub candidate_profile_id: Option<String>,
+    pub job_id: Option<String>,
+    pub job_application_id: Option<String>,
+    pub client_id: Option<String>,
 }
 
 impl TryFrom<CreateCalendarEventRequest> for NewCalendarEvent {
     type Error = McpAppError;
 
     fn try_from(r: CreateCalendarEventRequest) -> Result<Self, Self::Error> {
-        let starts_at = parse_rfc3339(&r.starts_at, "starts_at")?;
+        let starts_at = match r.starts_at {
+            Some(ref s) => Some(parse_rfc3339(s, "starts_at")?),
+            None => None,
+        };
         let ends_at = match r.ends_at {
             Some(ref s) => Some(parse_rfc3339(s, "ends_at")?),
             None => None,
@@ -2544,7 +2558,7 @@ impl TryFrom<CreateCalendarEventRequest> for NewCalendarEvent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateCalendarEventRequest {
-    pub event_id: i64,
+    pub event_id: String,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     #[schemars(description = "Event title (omit to keep; null not allowed).")]
     pub title: Option<String>,
@@ -2552,9 +2566,9 @@ pub struct UpdateCalendarEventRequest {
     pub event_type: Option<CalendarEventTypeDto>,
     #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
     pub status: Option<CalendarEventStatusDto>,
-    #[serde(default, deserialize_with = "deserialize_non_null_patch_option")]
-    #[schemars(description = "RFC 3339 start timestamp (omit to keep; null not allowed).")]
-    pub starts_at: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[schemars(description = "RFC 3339 start timestamp (omit to keep; pass null to unschedule).")]
+    pub starts_at: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[schemars(description = "RFC 3339 end timestamp (omit to keep; pass null to clear).")]
     pub ends_at: Option<Option<String>>,
@@ -2565,13 +2579,13 @@ pub struct UpdateCalendarEventRequest {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub description: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub candidate_profile_id: Option<Option<i64>>,
+    pub candidate_profile_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub job_id: Option<Option<i64>>,
+    pub job_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub job_application_id: Option<Option<i64>>,
+    pub job_application_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub client_id: Option<Option<i64>>,
+    pub client_id: Option<Option<String>>,
 }
 
 impl TryFrom<UpdateCalendarEventRequest> for PatchCalendarEvent {
@@ -2579,8 +2593,9 @@ impl TryFrom<UpdateCalendarEventRequest> for PatchCalendarEvent {
 
     fn try_from(r: UpdateCalendarEventRequest) -> Result<Self, Self::Error> {
         let starts_at = match r.starts_at {
-            Some(ref s) => Some(parse_rfc3339(s, "starts_at")?),
             None => None,
+            Some(None) => Some(None),
+            Some(Some(ref s)) => Some(Some(parse_rfc3339(s, "starts_at")?)),
         };
         let ends_at = match r.ends_at {
             None => None,
@@ -2608,7 +2623,7 @@ impl TryFrom<UpdateCalendarEventRequest> for PatchCalendarEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteCalendarEventRequest {
-    pub event_id: i64,
+    pub event_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2628,11 +2643,10 @@ mod tests {
 
     #[test]
     fn test_double_option_and_non_null_patch_deserialization() {
-        let req: UpdateClientRequest = serde_json::from_str(
-            r#"{"client_id": 1, "website": null, "fee_percentage": 15.0}"#,
-        )
-        .expect("deserialize update_client");
-        assert_eq!(req.client_id, 1);
+        let req: UpdateClientRequest =
+            serde_json::from_str(r#"{"client_id": "1", "website": null, "fee_percentage": 15.0}"#)
+                .expect("deserialize update_client");
+        assert_eq!(req.client_id, "1");
         assert_eq!(req.name, None);
         assert_eq!(req.website, Some(None));
         assert_eq!(req.contact_name, None);
@@ -2640,27 +2654,27 @@ mod tests {
 
         // Explicit null on non-null field must fail deserialization
         let bad: Result<UpdateClientRequest, _> =
-            serde_json::from_str(r#"{"client_id": 1, "name": null}"#);
+            serde_json::from_str(r#"{"client_id": "1", "name": null}"#);
         assert!(bad.is_err());
 
         let job_bad: Result<UpdateJobRequest, _> =
-            serde_json::from_str(r#"{"job_id": 2, "title": null}"#);
+            serde_json::from_str(r#"{"job_id": "2", "title": null}"#);
         assert!(job_bad.is_err());
 
         let cand_bad: Result<UpdateCandidateRequest, _> =
-            serde_json::from_str(r#"{"candidate_id": 3, "first_name": null}"#);
+            serde_json::from_str(r#"{"candidate_id": "3", "first_name": null}"#);
         assert!(cand_bad.is_err());
 
-        let event_req: UpdateCalendarEventRequest = serde_json::from_str(
-            r#"{"event_id": 4, "ends_at": null, "location": "Zoom"}"#,
-        )
-        .expect("deserialize update_calendar_event");
+        let event_req: UpdateCalendarEventRequest =
+            serde_json::from_str(r#"{"event_id": "4", "ends_at": null, "location": "Zoom"}"#)
+                .expect("deserialize update_calendar_event");
         assert_eq!(event_req.ends_at, Some(None));
         assert_eq!(event_req.location, Some(Some("Zoom".to_string())));
 
-        let event_bad: Result<UpdateCalendarEventRequest, _> =
-            serde_json::from_str(r#"{"event_id": 4, "starts_at": null}"#);
-        assert!(event_bad.is_err());
+        let event_unschedule: UpdateCalendarEventRequest =
+            serde_json::from_str(r#"{"event_id": "4", "starts_at": null}"#)
+                .expect("deserialize unschedule update_calendar_event");
+        assert_eq!(event_unschedule.starts_at, Some(None));
     }
 
     #[test]

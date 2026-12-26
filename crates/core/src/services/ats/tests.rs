@@ -17,7 +17,7 @@ fn test_get_overview_data_matches_job_boards() {
     assert_eq!(overview.boards.len(), 2);
 
     for job in &overview.jobs {
-        let expected = get_job_board(&db, job.id).expect("job board");
+        let expected = get_job_board(&db, &job.id).expect("job board");
         let actual = overview.boards.get(&job.id).expect("batched board");
         assert_eq!(actual.stages.len(), expected.stages.len());
         assert_eq!(actual.cards.len(), expected.cards.len());
@@ -38,7 +38,7 @@ fn test_update_candidate_resume_text_ownership_and_not_found() {
     let details = candidates
         .iter()
         .find_map(|c| {
-            let d = get_candidate_details(&db, c.id).expect("get details")?;
+            let d = get_candidate_details(&db, &c.id).expect("get details")?;
             if d.resumes.is_empty() {
                 None
             } else {
@@ -46,20 +46,20 @@ fn test_update_candidate_resume_text_ownership_and_not_found() {
             }
         })
         .expect("at least one seeded candidate has a resume");
-    let cand_id = details.profile.id;
-    let other_cand_id = candidates
+    let cand_id = &details.profile.id;
+    let other_cand_id = &candidates
         .iter()
-        .find(|c| c.id != cand_id)
+        .find(|c| c.id != *cand_id)
         .expect("another candidate exists")
         .id;
-    let resume_id = details.resumes[0].id;
+    let resume_id = &details.resumes[0].id;
 
     let updated = update_candidate_resume_text(&db, cand_id, resume_id, "Updated resume text")
         .expect("update succeeds");
     let updated_resume = updated
         .resumes
         .iter()
-        .find(|r| r.id == resume_id)
+        .find(|r| r.id == *resume_id)
         .expect("resume present");
     assert_eq!(
         updated_resume.raw_text.as_deref(),
@@ -68,7 +68,7 @@ fn test_update_candidate_resume_text_ownership_and_not_found() {
     assert_eq!(updated_resume.parse_method, "manual");
 
     assert!(matches!(
-        update_candidate_resume_text(&db, 999_999, resume_id, "x"),
+        update_candidate_resume_text(&db, "missing-id", resume_id, "x"),
         Err(AtsError::NotFound(_))
     ));
     assert!(matches!(
@@ -138,7 +138,7 @@ fn test_patch_client_job_candidate_semantics() {
     let patch_json: PatchClient =
         serde_json::from_str(r#"{"website": null, "fee_percentage": 20.0}"#)
             .expect("deserialize patch");
-    let patched_client = patch_client(&db, client.id, patch_json).expect("patch client");
+    let patched_client = patch_client(&db, &client.id, patch_json).expect("patch client");
     assert_eq!(patched_client.name, "Acme Recruiting");
     assert_eq!(patched_client.website, None);
     assert_eq!(patched_client.contact_name.as_deref(), Some("Jane"));
@@ -148,7 +148,7 @@ fn test_patch_client_job_candidate_semantics() {
     assert!(matches!(
         patch_client(
             &db,
-            client.id,
+            &client.id,
             PatchClient {
                 name: Some("   ".into()),
                 ..Default::default()
@@ -157,14 +157,14 @@ fn test_patch_client_job_candidate_semantics() {
         Err(AtsError::Validation(_))
     ));
     assert!(matches!(
-        patch_client(&db, 999_999, PatchClient::default()),
+        patch_client(&db, "missing-id", PatchClient::default()),
         Err(AtsError::NotFound(_))
     ));
 
     let job = create_job(
         &db,
         NewJob {
-            client_id: client.id,
+            client_id: client.id.clone(),
             title: "Staff Rust Engineer".into(),
             department: Some("Platform".into()),
             location: Some("Remote".into()),
@@ -184,7 +184,7 @@ fn test_patch_client_job_candidate_semantics() {
 
     let patched_job = patch_job(
         &db,
-        job.id,
+        &job.id,
         PatchJob {
             department: Some(None),
             salary_max: Some(Some(175_000.0)),
@@ -216,7 +216,7 @@ fn test_patch_client_job_candidate_semantics() {
 
     let patched_cand = patch_candidate(
         &db,
-        cand.id,
+        &cand.id,
         PatchCandidateProfile {
             current_title: Some(None),
             location: Some(Some("Bengaluru".into())),
@@ -233,7 +233,7 @@ fn test_patch_client_job_candidate_semantics() {
     assert!(matches!(
         patch_candidate(
             &db,
-            cand.id,
+            &cand.id,
             PatchCandidateProfile {
                 first_name: Some("  ".into()),
                 ..Default::default()
@@ -277,7 +277,7 @@ fn test_query_talent_pool_paged() {
     assert_eq!(page3.len(), 1);
     assert!(!more3);
 
-    let mut ids: Vec<i64> = page1
+    let mut ids: Vec<String> = page1
         .into_iter()
         .chain(page2)
         .chain(page3)
@@ -303,8 +303,8 @@ fn test_stage_ownership_validation_and_ocr_setting() {
     let job_a = &jobs[0];
     let job_b = &jobs[1];
 
-    let stages_a = db.list_stages_for_job(job_a.id).expect("stages a");
-    let stages_b = db.list_stages_for_job(job_b.id).expect("stages b");
+    let stages_a = db.list_stages_for_job(&job_a.id).expect("stages a");
+    let stages_b = db.list_stages_for_job(&job_b.id).expect("stages b");
     assert!(!stages_a.is_empty() && !stages_b.is_empty());
 
     let cand = create_candidate(
@@ -322,9 +322,9 @@ fn test_stage_ownership_validation_and_ocr_setting() {
     let bad_submit = submit_candidate_to_job(
         &db,
         NewJobApplication {
-            job_id: job_a.id,
-            candidate_profile_id: cand.id,
-            current_stage_id: Some(stages_b[0].id),
+            job_id: job_a.id.clone(),
+            candidate_profile_id: cand.id.clone(),
+            current_stage_id: Some(stages_b[0].id.clone()),
             stage_position: None,
             rating: None,
             status: None,
@@ -336,9 +336,9 @@ fn test_stage_ownership_validation_and_ocr_setting() {
     let app = submit_candidate_to_job(
         &db,
         NewJobApplication {
-            job_id: job_a.id,
-            candidate_profile_id: cand.id,
-            current_stage_id: Some(stages_a[0].id),
+            job_id: job_a.id.clone(),
+            candidate_profile_id: cand.id.clone(),
+            current_stage_id: Some(stages_a[0].id.clone()),
             stage_position: None,
             rating: None,
             status: None,
@@ -347,11 +347,11 @@ fn test_stage_ownership_validation_and_ocr_setting() {
     .expect("valid submit");
 
     // Moving application on job A to a stage on job B must fail with Validation
-    let bad_move = move_candidate_stage(&db, app.id, stages_b[0].id, 0);
+    let bad_move = move_candidate_stage(&db, &app.id, &stages_b[0].id, 0);
     assert!(matches!(bad_move, Err(AtsError::Validation(_))));
 
     // Missing job board returns error
-    assert!(get_job_board(&db, 999_999).is_err());
+    assert!(get_job_board(&db, "missing-job").is_err());
 
     // OCR engine strict validation
     assert!(matches!(
@@ -380,7 +380,7 @@ fn test_patch_note_helpers_and_empty_search_limit() {
     let details = cands
         .iter()
         .find_map(|c| {
-            let d = get_candidate_details(&db, c.id).expect("details")?;
+            let d = get_candidate_details(&db, &c.id).expect("details")?;
             if d.submissions.is_empty() {
                 None
             } else {
@@ -388,43 +388,44 @@ fn test_patch_note_helpers_and_empty_search_limit() {
             }
         })
         .expect("at least one seeded candidate has a submission");
-    let cand_id = details.profile.id;
-    let app_id = details.submissions[0].application_id;
+    let cand_id = &details.profile.id;
+    let app_id = &details.submissions[0].application_id;
 
     // Candidate note partial update
     let cn = add_note(&db, cand_id, Some(app_id), "Initial note", true).expect("add note");
     let cn_pin_kept =
-        patch_note(&db, cn.id, Some("Updated text"), None, None).expect("patch content");
+        patch_note(&db, &cn.id, Some("Updated text"), None, None).expect("patch content");
     assert_eq!(cn_pin_kept.content, "Updated text");
-    assert_eq!(cn_pin_kept.job_application_id, Some(app_id));
+    assert_eq!(
+        cn_pin_kept.job_application_id.as_deref(),
+        Some(app_id.as_str())
+    );
     assert!(cn_pin_kept.pinned);
 
-    let cn_cleared =
-        patch_note(&db, cn.id, None, Some(None), Some(false)).expect("clear app_id");
+    let cn_cleared = patch_note(&db, &cn.id, None, Some(None), Some(false)).expect("clear app_id");
     assert_eq!(cn_cleared.content, "Updated text");
     assert_eq!(cn_cleared.job_application_id, None);
     assert!(!cn_cleared.pinned);
 
     assert!(matches!(
-        patch_note(&db, cn.id, Some("   "), None, None),
+        patch_note(&db, &cn.id, Some("   "), None, None),
         Err(AtsError::Validation(_))
     ));
     assert!(matches!(
-        patch_note(&db, 999_999, None, None, Some(true)),
+        patch_note(&db, "missing-note", None, None, Some(true)),
         Err(AtsError::NotFound(_))
     ));
 
     // Client note partial update
-    let cln =
-        add_client_note(&db, clients[0].id, "Client note", true).expect("add client note");
+    let cln = add_client_note(&db, &clients[0].id, "Client note", true).expect("add client note");
     let cln_patched =
-        patch_client_note(&db, cln.id, Some("Client note 2"), None).expect("patch client note");
+        patch_client_note(&db, &cln.id, Some("Client note 2"), None).expect("patch client note");
     assert_eq!(cln_patched.content, "Client note 2");
     assert!(cln_patched.pinned);
 
     // Job note partial update
-    let jn = add_job_note(&db, jobs[0].id, "Job note", true).expect("add job note");
-    let jn_patched = patch_job_note(&db, jn.id, None, Some(false)).expect("patch job note");
+    let jn = add_job_note(&db, &jobs[0].id, "Job note", true).expect("add job note");
+    let jn_patched = patch_job_note(&db, &jn.id, None, Some(false)).expect("patch job note");
     assert_eq!(jn_patched.content, "Job note");
     assert!(!jn_patched.pinned);
 
@@ -435,7 +436,7 @@ fn test_patch_note_helpers_and_empty_search_limit() {
             title: "Sync".into(),
             event_type: crate::models::CalendarEventType::Interview,
             status: crate::models::CalendarEventStatus::Scheduled,
-            starts_at: chrono::Utc::now(),
+            starts_at: Some(chrono::Utc::now()),
             ends_at: None,
             all_day: false,
             location: None,
@@ -447,9 +448,9 @@ fn test_patch_note_helpers_and_empty_search_limit() {
         },
     )
     .expect("create event");
-    let en = add_event_note(&db, ev.id, "Event note", true).expect("add event note");
+    let en = add_event_note(&db, &ev.id, "Event note", true).expect("add event note");
     let en_patched =
-        patch_event_note(&db, en.id, Some("Event note 2"), None).expect("patch event note");
+        patch_event_note(&db, &en.id, Some("Event note 2"), None).expect("patch event note");
     assert_eq!(en_patched.content, "Event note 2");
     assert!(en_patched.pinned);
 }

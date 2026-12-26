@@ -16,36 +16,36 @@ import type {
 } from "./types.ts";
 
 export const jobsApi = {
-  listJobs: (clientId?: number | null) => {
+  listJobs: (clientId?: string | null) => {
     if (isTauri) {
       return tauriInvoke<Job[]>("list_jobs", { clientId: clientId ?? null });
     }
-    const qs = clientId != null ? `?client_id=${encodeURIComponent(String(clientId))}` : "";
+    const qs = clientId != null ? `?client_id=${encodeURIComponent(clientId)}` : "";
     return apiFetch<Job[]>(`/api/jobs${qs}`);
   },
 
-  listArchivedJobs: (clientId?: number | null) => {
+  listArchivedJobs: (clientId?: string | null) => {
     if (isTauri) {
       return tauriInvoke<Job[]>("list_archived_jobs", { clientId: clientId ?? null });
     }
-    const qs = clientId != null ? `?client_id=${encodeURIComponent(String(clientId))}` : "";
+    const qs = clientId != null ? `?client_id=${encodeURIComponent(clientId)}` : "";
     return apiFetch<Job[]>(`/api/jobs/archived${qs}`);
   },
 
   createJob: (job: NewJob) =>
     isTauri ? tauriInvoke<Job>("create_job", { job }) : apiJson<Job>("/api/jobs", "POST", job),
 
-  updateJob: (jobId: number, job: UpdateJob) =>
+  updateJob: (jobId: string, job: UpdateJob) =>
     isTauri
       ? tauriInvoke<Job>("update_job", { jobId, job })
       : apiJson<Job>(`/api/jobs/${jobId}`, "PUT", job),
 
-  deleteJob: (jobId: number) =>
+  deleteJob: (jobId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_job", { jobId })
       : apiFetch<void>(`/api/jobs/${jobId}`, { method: "DELETE" }),
 
-  getJobBoard: (jobId: number) =>
+  getJobBoard: (jobId: string) =>
     isTauri
       ? tauriInvoke<JobBoardData>("get_job_board", { jobId })
       : apiFetch<JobBoardData>(`/api/jobs/${jobId}/board`),
@@ -55,12 +55,12 @@ export const jobsApi = {
       ? tauriInvoke<OverviewData>("get_overview_data")
       : apiFetch<OverviewData>("/api/overview"),
 
-  updateJobPipeline: (jobId: number, payload: UpdateJobPipeline) =>
+  updateJobPipeline: (jobId: string, payload: UpdateJobPipeline) =>
     isTauri
       ? tauriInvoke<PipelineStage[]>("update_job_pipeline", { jobId, payload })
       : apiJson<PipelineStage[]>(`/api/jobs/${jobId}/pipeline`, "PUT", payload),
 
-  moveCandidateStage: (applicationId: number, targetStageId: number, newPosition = 0) =>
+  moveCandidateStage: (applicationId: string, targetStageId: string, newPosition = 0) =>
     isTauri
       ? tauriInvoke<void>("move_candidate_stage", { applicationId, targetStageId, newPosition })
       : apiJson<void>(`/api/applications/${applicationId}/move`, "POST", {
@@ -73,32 +73,32 @@ export const jobsApi = {
       ? tauriInvoke<JobApplication>("submit_candidate_to_job", { application })
       : apiJson<JobApplication>("/api/applications", "POST", application),
 
-  listJobNotes: (jobId: number) =>
+  listJobNotes: (jobId: string) =>
     isTauri
       ? tauriInvoke<JobNote[]>("list_job_notes", { jobId })
       : apiFetch<JobNote[]>(`/api/jobs/${jobId}/notes`),
 
-  addJobNote: (jobId: number, content: string, pinned = false) =>
+  addJobNote: (jobId: string, content: string, pinned = false) =>
     isTauri
       ? tauriInvoke<JobNote>("add_job_note", { jobId, content, pinned })
       : apiJson<JobNote>(`/api/jobs/${jobId}/notes`, "POST", { content, pinned }),
 
-  updateJobNote: (noteId: number, content: string, pinned = false) =>
+  updateJobNote: (noteId: string, content: string, pinned = false) =>
     isTauri
       ? tauriInvoke<JobNote>("update_job_note", { noteId, content, pinned })
       : apiJson<JobNote>(`/api/job-notes/${noteId}`, "PATCH", { content, pinned }),
 
-  deleteJobNote: (noteId: number) =>
+  deleteJobNote: (noteId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_job_note", { noteId })
       : apiFetch<void>(`/api/job-notes/${noteId}`, { method: "DELETE" }),
 
-  listJobAttachments: (jobId: number) =>
+  listJobAttachments: (jobId: string) =>
     isTauri
       ? tauriInvoke<JobAttachment[]>("list_job_attachments", { jobId })
       : apiFetch<JobAttachment[]>(`/api/jobs/${jobId}/attachments`),
 
-  attachJobFile: (jobId: number, filePath: string) => {
+  attachJobFile: (jobId: string, filePath: string) => {
     if (!isTauri) {
       return Promise.reject(
         new Error("Path-based job attachment is only available in the desktop app.")
@@ -107,7 +107,7 @@ export const jobsApi = {
     return tauriInvoke<JobAttachment>("attach_job_file", { jobId, filePath });
   },
 
-  uploadJobAttachments: (jobId: number, files: File[]) => {
+  uploadJobAttachments: (jobId: string, files: File[]) => {
     const form = new FormData();
     for (const file of files) {
       form.append("file", file, file.name);
@@ -118,7 +118,7 @@ export const jobsApi = {
     });
   },
 
-  deleteJobAttachment: (attachmentId: number) =>
+  deleteJobAttachment: (attachmentId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_job_attachment", { attachmentId })
       : apiFetch<void>(`/api/job-attachments/${attachmentId}`, { method: "DELETE" }),

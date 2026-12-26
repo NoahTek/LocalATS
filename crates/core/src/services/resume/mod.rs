@@ -1,6 +1,6 @@
-use std::sync::OnceLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 use crate::db::Database;
 use crate::models::{CandidateProfile, CandidateResume};
@@ -69,7 +69,7 @@ pub struct ResumePreviewItem {
     pub raw_text_len: usize,
     pub parse_method: String,
     pub status: String, // "ready" | "duplicate" | "missing_email" | "error"
-    pub duplicate_candidate_id: Option<i64>,
+    pub duplicate_candidate_id: Option<String>,
     pub error_message: Option<String>,
 }
 
@@ -294,7 +294,10 @@ mod tests {
     #[test]
     fn strip_markdown_headings_and_bold() {
         let md = "### Senior Engineer\n\n**Acme Corp** — *2020 to Present*";
-        assert_eq!(strip_markdown(md), "Senior Engineer\nAcme Corp — 2020 to Present");
+        assert_eq!(
+            strip_markdown(md),
+            "Senior Engineer\nAcme Corp — 2020 to Present"
+        );
     }
 
     #[test]

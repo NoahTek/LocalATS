@@ -9,11 +9,10 @@ use crate::models::{
     CandidateBoardCard, EmploymentType, Job, JobStatus, NewJob, PipelineStage, UpdateJob,
     UpdateJobPipeline,
 };
-use crate::services::job_attachments;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PatchJob {
-    pub client_id: Option<i64>,
+    pub client_id: Option<String>,
     pub title: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub department: Option<Option<String>>,
@@ -42,11 +41,11 @@ pub struct JobBoardData {
 #[derive(Debug, Clone, Serialize)]
 pub struct OverviewData {
     pub jobs: Vec<Job>,
-    pub boards: HashMap<i64, JobBoardData>,
+    pub boards: HashMap<String, JobBoardData>,
 }
 
 /// Fetch a job's board stages and cards, returning an error if the job does not exist.
-pub fn get_job_board(db: &Database, job_id: i64) -> Result<JobBoardData, AtsError> {
+pub fn get_job_board(db: &Database, job_id: &str) -> Result<JobBoardData, AtsError> {
     if db.get_job(job_id).map_err(map_db_err)?.is_none() {
         return Err(AtsError::NotFound(format!("Job {job_id} not found")));
     }
@@ -58,11 +57,11 @@ pub fn get_job_board(db: &Database, job_id: i64) -> Result<JobBoardData, AtsErro
 /// Fetch all jobs and board data for up to 24 open jobs in a batched query.
 pub fn get_overview_data(db: &Database) -> Result<OverviewData, AtsError> {
     let jobs = db.list_jobs(None).map_err(map_db_err)?;
-    let open_job_ids: Vec<i64> = jobs
+    let open_job_ids: Vec<String> = jobs
         .iter()
         .filter(|j| j.status == JobStatus::Open)
         .take(24)
-        .map(|j| j.id)
+        .map(|j| j.id.clone())
         .collect();
 
     let mut stages_by_job = db.list_stages_for_jobs(&open_job_ids).map_err(map_db_err)?;
@@ -72,19 +71,15 @@ pub fn get_overview_data(db: &Database) -> Result<OverviewData, AtsError> {
 
     let mut boards = HashMap::with_capacity(open_job_ids.len());
     for job_id in open_job_ids {
-        boards.insert(
-            job_id,
-            JobBoardData {
-                stages: stages_by_job.remove(&job_id).unwrap_or_default(),
-                cards: cards_by_job.remove(&job_id).unwrap_or_default(),
-            },
-        );
+        let stages = stages_by_job.remove(&job_id).unwrap_or_default();
+        let cards = cards_by_job.remove(&job_id).unwrap_or_default();
+        boards.insert(job_id, JobBoardData { stages, cards });
     }
     Ok(OverviewData { jobs, boards })
 }
 
 /// Normalize and update a job requisition.
-pub fn update_job(db: &Database, job_id: i64, mut job: UpdateJob) -> Result<Job, AtsError> {
+pub fn update_job(db: &Database, job_id: &str, mut job: UpdateJob) -> Result<Job, AtsError> {
     job.title = job.title.trim().to_string();
     if job.title.is_empty() {
         return Err(AtsError::Validation(
@@ -100,24 +95,24 @@ pub fn update_job(db: &Database, job_id: i64, mut job: UpdateJob) -> Result<Job,
     db.update_job(job_id, &job).map_err(map_db_err)
 }
 
-/// Delete a job requisition, cascade-delete its stages and applications, and clean up managed job description files.
-pub fn delete_job(db: &Database, job_id: i64) -> Result<(), AtsError> {
-    let paths = db.delete_job(job_id).map_err(map_db_err)?;
-    job_attachments::delete_stored_job_files(&paths);
+/// Soft-delete a job requisition and cascade-tombstone its stages, applications, and attachments.
+/// On-disk blobs are retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
+pub fn delete_job(db: &Database, job_id: &str) -> Result<(), AtsError> {
+    let _paths = db.delete_job(job_id).map_err(map_db_err)?;
     Ok(())
 }
 
-/// Delete a single job attachment and clean up its managed file on disk.
-pub fn delete_job_attachment(db: &Database, attachment_id: i64) -> Result<(), AtsError> {
-    let path = db
+/// Soft-delete a single job attachment.
+/// Its on-disk blob is retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
+pub fn delete_job_attachment(db: &Database, attachment_id: &str) -> Result<(), AtsError> {
+    let _path = db
         .delete_job_attachment(attachment_id)
         .map_err(map_db_err)?;
-    job_attachments::delete_stored_job_files(&[path]);
     Ok(())
 }
 
 /// Partially update a job requisition, preserving omitted fields and clearing `Some(None)` nullable fields.
-pub fn patch_job(db: &Database, job_id: i64, patch: PatchJob) -> Result<Job, AtsError> {
+pub fn patch_job(db: &Database, job_id: &str, patch: PatchJob) -> Result<Job, AtsError> {
     db.patch_job_tx(
         job_id,
         |existing| {
@@ -171,7 +166,7 @@ pub fn patch_job(db: &Database, job_id: i64, patch: PatchJob) -> Result<Job, Ats
 
 pub fn list_jobs(
     db: &Database,
-    client_id: Option<i64>,
+    client_id: Option<&str>,
     status_filter: Option<&str>,
 ) -> Result<Vec<Job>, AtsError> {
     match status_filter
@@ -198,7 +193,7 @@ pub fn list_jobs(
     }
 }
 
-pub fn get_job(db: &Database, job_id: i64) -> Result<Job, AtsError> {
+pub fn get_job(db: &Database, job_id: &str) -> Result<Job, AtsError> {
     db.get_job(job_id)
         .map_err(map_db_err)?
         .ok_or_else(|| AtsError::NotFound(format!("Job {job_id} not found")))
@@ -211,7 +206,7 @@ pub fn create_job(db: &Database, mut job: NewJob) -> Result<Job, AtsError> {
             "Job title cannot be empty.".to_string(),
         ));
     }
-    if db.get_client(job.client_id).map_err(map_db_err)?.is_none() {
+    if db.get_client(&job.client_id).map_err(map_db_err)?.is_none() {
         return Err(AtsError::NotFound(format!(
             "Client {} not found",
             job.client_id
@@ -222,7 +217,7 @@ pub fn create_job(db: &Database, mut job: NewJob) -> Result<Job, AtsError> {
 
 pub fn update_job_pipeline(
     db: &Database,
-    job_id: i64,
+    job_id: &str,
     pipeline: UpdateJobPipeline,
 ) -> Result<Vec<PipelineStage>, AtsError> {
     db.update_job_pipeline(job_id, &pipeline)

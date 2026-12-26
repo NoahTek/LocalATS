@@ -28,7 +28,7 @@ test("defaults to Catppuccin Dark with no accent override", () => {
   assert.equal(getPresetMeta("catppuccin").isDefault, true);
 });
 
-test("exposes all 7 presets with valid dark and light preview palettes", () => {
+test("exposes all 8 presets with valid dark and light preview palettes", () => {
   const ids = THEME_PRESETS.map((p) => p.id);
   assert.deepEqual(ids, [
     "everforest",
@@ -38,6 +38,7 @@ test("exposes all 7 presets with valid dark and light preview palettes", () => {
     "tokyo-night",
     "nord",
     "dracula",
+    "zenwritten",
   ]);
 
   for (const preset of THEME_PRESETS) {
@@ -150,6 +151,14 @@ test("getVariantsForMode only returns variants that differ in the active mode", 
   assert.deepEqual(
     getVariantsForMode(getPresetMeta("rose-pine"), "light").map((v) => v.id),
     ["main"]
+  );
+  assert.deepEqual(
+    getVariantsForMode(getPresetMeta("zenwritten"), "dark").map((v) => v.id),
+    ["zero", "soft"]
+  );
+  assert.deepEqual(
+    getVariantsForMode(getPresetMeta("zenwritten"), "light").map((v) => v.id),
+    ["zero", "soft"]
   );
 });
 

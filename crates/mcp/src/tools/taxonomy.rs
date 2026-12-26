@@ -45,7 +45,7 @@ pub async fn update_source(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let source = ats::update_source(&db, req.source_id, &req.label)?;
+            let source = ats::update_source(&db, &req.source_id, &req.label)?;
             Ok(CandidateSourceDto::from(source))
         })
         .await
@@ -58,7 +58,7 @@ pub async fn delete_source(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            ats::delete_source(&db, req.source_id)?;
+            ats::delete_source(&db, &req.source_id)?;
             Ok(DeleteSourceResponse {
                 deleted_source_id: req.source_id,
                 status: "deleted".to_string(),
@@ -102,7 +102,7 @@ pub async fn update_tag(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            let tag = ats::update_tag(&db, req.tag_id, &req.name)?;
+            let tag = ats::update_tag(&db, &req.tag_id, &req.name)?;
             Ok(TagRecordDto::from(tag))
         })
         .await
@@ -115,7 +115,7 @@ pub async fn delete_tag(
     state.ensure_writable()?;
     state
         .run_blocking(move |db| {
-            ats::delete_tag(&db, req.tag_id)?;
+            ats::delete_tag(&db, &req.tag_id)?;
             Ok(DeleteTagResponse {
                 deleted_tag_id: req.tag_id,
                 status: "deleted".to_string(),
@@ -147,12 +147,7 @@ pub async fn upsert_skill_alias(
     state
         .run_blocking(move |db| {
             let category = req.category.unwrap_or_default();
-            ats::upsert_skill_alias(
-                &db,
-                &req.surface_form,
-                &req.canonical_name,
-                category.into(),
-            )?;
+            ats::upsert_skill_alias(&db, &req.surface_form, &req.canonical_name, category.into())?;
             Ok(CustomSkillAliasDto {
                 surface_form: req.surface_form.trim().to_lowercase(),
                 canonical_name: req.canonical_name.trim().to_string(),
@@ -201,7 +196,9 @@ pub async fn normalize_skills(
                 _ => Vec::new(),
             };
             let extracted_from_text = match req.text.as_deref() {
-                Some(text) if !text.trim().is_empty() => ats::normalize_skills(&db, &[], Some(text))?,
+                Some(text) if !text.trim().is_empty() => {
+                    ats::normalize_skills(&db, &[], Some(text))?
+                }
                 _ => Vec::new(),
             };
             Ok(NormalizeSkillsResponse {

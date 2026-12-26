@@ -2,11 +2,11 @@ use localats_core::models::NewCandidateProfile;
 use localats_core::services::ats::{self, PatchCandidateProfile};
 
 use crate::dto::{
-    CandidateDetailsResponse, CandidateProfileDto, CandidateSearchEntryDto, CreateCandidateRequest,
-    DEFAULT_MAX_RESUME_CHARS, DEFAULT_SEARCH_LIMIT, DeleteCandidateRequest,
-    DeleteCandidateResponse, GetCandidateDetailsRequest, MAX_SEARCH_LIMIT,
-    SearchCandidatesRequest, SearchCandidatesResponse, UpdateCandidateRequest,
-    require_delete_confirmation, validate_limit, validate_resume_chars,
+    require_delete_confirmation, validate_limit, validate_resume_chars, CandidateDetailsResponse,
+    CandidateProfileDto, CandidateSearchEntryDto, CreateCandidateRequest, DeleteCandidateRequest,
+    DeleteCandidateResponse, GetCandidateDetailsRequest, SearchCandidatesRequest,
+    SearchCandidatesResponse, UpdateCandidateRequest, DEFAULT_MAX_RESUME_CHARS,
+    DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -63,10 +63,9 @@ pub async fn get_candidate_details(
 
     state
         .run_blocking(move |db| {
-            let details = ats::get_candidate_details(&db, candidate_id)?
-                .ok_or_else(|| {
-                    McpAppError::not_found(format!("Candidate {candidate_id} not found"))
-                })?;
+            let details = ats::get_candidate_details(&db, &candidate_id)?.ok_or_else(|| {
+                McpAppError::not_found(format!("Candidate {candidate_id} not found"))
+            })?;
 
             Ok(CandidateDetailsResponse::from_core(
                 details,
@@ -99,18 +98,18 @@ pub async fn update_candidate(
     req: UpdateCandidateRequest,
 ) -> Result<CandidateProfileDto, McpAppError> {
     state.ensure_writable()?;
-    let candidate_id = req.candidate_id;
+    let candidate_id = req.candidate_id.clone();
     let patch: PatchCandidateProfile = req.into();
 
     state
         .run_blocking(move |db| {
-            let profile = ats::patch_candidate(&db, candidate_id, patch)?;
+            let profile = ats::patch_candidate(&db, &candidate_id, patch)?;
             Ok(profile.into())
         })
         .await
 }
 
-/// Permanently delete a candidate profile and all cascading records and stored resume files.
+/// Soft-delete (tombstone for sync) a candidate profile and all cascading records; stored resume blobs are removed by deferred GC.
 pub async fn delete_candidate(
     state: &McpState,
     req: DeleteCandidateRequest,
@@ -119,13 +118,13 @@ pub async fn delete_candidate(
     require_delete_confirmation(
         req.confirm,
         "candidate",
-        "all job applications, notes, tags, calendar events, and stored resume files on disk",
+        "all job applications, notes, tags, calendar events, and resumes (stored resume blobs are removed by deferred GC)",
     )?;
     let candidate_id = req.candidate_id;
 
     state
         .run_blocking(move |db| {
-            ats::delete_candidate(&db, candidate_id)?;
+            ats::delete_candidate(&db, &candidate_id)?;
             Ok(DeleteCandidateResponse {
                 deleted_candidate_id: candidate_id,
                 status: "deleted".to_string(),

@@ -7,7 +7,6 @@ use crate::models::{
     CandidateNote, CandidatePoolEntry, CandidateProfile, CandidateResume, JobApplication,
     NewCandidateProfile, NewJobApplication, SubmissionDetail, UpdateCandidateProfile,
 };
-use crate::services::resume;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PatchCandidateProfile {
@@ -82,7 +81,7 @@ pub fn search_candidates(
 /// Fetch a candidate's profile, submissions, notes, and attached resumes.
 pub fn get_candidate_details(
     db: &Database,
-    candidate_id: i64,
+    candidate_id: &str,
 ) -> Result<Option<CandidateDetails>, AtsError> {
     let Some(profile) = db.get_candidate_profile(candidate_id).map_err(map_db_err)? else {
         return Ok(None);
@@ -109,7 +108,7 @@ pub fn get_candidate_details(
 /// Normalize and update a candidate profile.
 pub fn update_candidate(
     db: &Database,
-    candidate_id: i64,
+    candidate_id: &str,
     mut profile: UpdateCandidateProfile,
 ) -> Result<CandidateProfile, AtsError> {
     profile.first_name = profile.first_name.trim().to_string();
@@ -134,17 +133,17 @@ pub fn update_candidate(
         .map_err(map_db_err)
 }
 
-/// Delete a candidate profile and clean up any managed resume files on disk.
-pub fn delete_candidate(db: &Database, candidate_id: i64) -> Result<(), AtsError> {
-    let paths = db
+/// Soft-delete a candidate profile and tombstone its resumes.
+/// On-disk blobs are retained for `TOMBSTONE_BLOB_RETENTION_DAYS` and reclaimed by tombstone GC.
+pub fn delete_candidate(db: &Database, candidate_id: &str) -> Result<(), AtsError> {
+    let _paths = db
         .delete_candidate_profile(candidate_id)
         .map_err(map_db_err)?;
-    resume::delete_stored_resume_files(&paths);
     Ok(())
 }
 
 /// Delete a job application (undo/remove a candidate's submission).
-pub fn delete_job_application(db: &Database, application_id: i64) -> Result<(), AtsError> {
+pub fn delete_job_application(db: &Database, application_id: &str) -> Result<(), AtsError> {
     db.delete_job_application(application_id)
         .map_err(map_db_err)
 }
@@ -152,7 +151,7 @@ pub fn delete_job_application(db: &Database, application_id: i64) -> Result<(), 
 /// Partially update a candidate profile, preserving omitted fields and clearing `Some(None)` nullable fields.
 pub fn patch_candidate(
     db: &Database,
-    candidate_id: i64,
+    candidate_id: &str,
     patch: PatchCandidateProfile,
 ) -> Result<CandidateProfile, AtsError> {
     db.patch_candidate_tx(
@@ -289,8 +288,8 @@ pub fn submit_candidate_to_job(
 
 pub fn move_candidate_stage(
     db: &Database,
-    application_id: i64,
-    target_stage_id: i64,
+    application_id: &str,
+    target_stage_id: &str,
     new_position: i32,
 ) -> Result<(), AtsError> {
     db.move_candidate_stage(application_id, target_stage_id, new_position)
@@ -299,7 +298,7 @@ pub fn move_candidate_stage(
 
 pub fn update_application_rating(
     db: &Database,
-    application_id: i64,
+    application_id: &str,
     rating: Option<i32>,
 ) -> Result<(), AtsError> {
     db.update_application_rating(application_id, rating)
@@ -308,7 +307,7 @@ pub fn update_application_rating(
 
 pub fn update_application_status(
     db: &Database,
-    application_id: i64,
+    application_id: &str,
     status: &str,
 ) -> Result<(), AtsError> {
     db.update_application_status(application_id, status)

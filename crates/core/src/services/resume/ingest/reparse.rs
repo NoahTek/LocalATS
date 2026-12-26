@@ -3,24 +3,98 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
-use crate::db::Database;
+use crate::db::{now_sync_timestamp, Database};
+use crate::services::storage::compute_file_sha256;
 
 use super::super::extract::run_ocr_fallback_with_audit;
 use super::super::{
     extract_text_from_file_with_method, parse_candidate_metadata_with_aliases, AuditFlag,
     OcrEngine, ResumePreviewItem,
 };
-use super::commit::{
-    delete_stored_resume_files, get_resume_storage_dir, is_in_resume_storage_dir,
-};
+use super::commit::{delete_stored_resume_files, get_resume_storage_dir, is_in_resume_storage_dir};
 use super::staging::is_in_staging_dir;
 use super::{
     build_merged_profile_update, build_preview_item_from_text, preview_error_item,
     sanitize_resume_filename, CandidateProfilePatch,
 };
 
+/// Mirror `Database::sync_candidate_fts_conn` inside a caller-owned transaction so resume file,
+/// text, storage flags, and FTS5 index update atomically.
+fn sync_candidate_fts_in_tx(conn: &rusqlite::Connection, candidate_profile_id: &str) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    type FtsProfileRow = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<FtsProfileRow> = conn
+        .query_row(
+            "SELECT first_name, last_name, email, current_title, tags, deleted_at FROM candidate_profiles WHERE id = ?1",
+            rusqlite::params![candidate_profile_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()?;
+
+    let Some((first_name, last_name, email, current_title, tags, deleted_at)) = row else {
+        conn.execute(
+            "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+            rusqlite::params![candidate_profile_id],
+        )?;
+        return Ok(());
+    };
+    if deleted_at.is_some() {
+        conn.execute(
+            "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+            rusqlite::params![candidate_profile_id],
+        )?;
+        return Ok(());
+    }
+
+    let raw_resume_text: Option<String> = conn
+        .query_row(
+            "SELECT raw_text FROM candidate_resumes
+             WHERE candidate_profile_id = ?1 AND deleted_at IS NULL
+             ORDER BY uploaded_at DESC, id DESC
+             LIMIT 1",
+            rusqlite::params![candidate_profile_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+
+    let full_name = format!("{} {}", first_name, last_name).trim().to_string();
+    let norm_title = super::super::normalize_for_search(current_title.as_deref().unwrap_or(""));
+    let norm_tags = super::super::normalize_for_search(tags.as_deref().unwrap_or(""));
+    let plain_resume = super::super::strip_markdown(raw_resume_text.as_deref().unwrap_or(""));
+    let norm_resume = super::super::normalize_for_search(&plain_resume);
+
+    conn.execute(
+        "DELETE FROM candidate_search_fts WHERE candidate_profile_id = ?1",
+        rusqlite::params![candidate_profile_id],
+    )?;
+    conn.execute(
+        "INSERT INTO candidate_search_fts (candidate_profile_id, full_name, email, current_title, tags, resume_text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            candidate_profile_id,
+            full_name,
+            email.unwrap_or_default(),
+            norm_title,
+            norm_tags,
+            norm_resume,
+        ],
+    )?;
+    Ok(())
+}
+
 /// Extract text for an explicit re-parse request, forcing PDF OCR when a non-off engine is requested.
-fn extract_for_reparse(path: &Path, engine: OcrEngine) -> Result<(String, &'static str, Vec<AuditFlag>)> {
+fn extract_for_reparse(
+    path: &Path,
+    engine: OcrEngine,
+) -> Result<(String, &'static str, Vec<AuditFlag>)> {
     let is_pdf = path
         .extension()
         .and_then(|e| e.to_str())
@@ -84,8 +158,8 @@ pub fn reparse_staged_resume(
 /// Re-extract and re-parse an already-ingested candidate resume, updating its stored text and profile metadata.
 pub fn reparse_candidate_resume(
     db: &Database,
-    candidate_id: i64,
-    resume_id: i64,
+    candidate_id: &str,
+    resume_id: &str,
     ocr_engine: &str,
 ) -> Result<crate::services::ats::CandidateDetails> {
     let details = crate::services::ats::get_candidate_details(db, candidate_id)?
@@ -123,45 +197,103 @@ pub fn reparse_candidate_resume(
     {
         anyhow::bail!("Target DOCX path escapes managed resume storage directory");
     }
+    let staged_docx = target_parent.join(format!(".reparse-{}.docx.tmp", Uuid::new_v4()));
 
     let mut old_file_to_delete: Option<String> = None;
-    let (raw_text, effective_file_name) =
-        if super::super::extract::normalize_doc_to_docx_path(path, &docx_target) {
-            let text = match super::super::extract::extract_text_from_docx(&docx_target) {
-                Ok(t) => t,
-                Err(err) => {
-                    let _ = std::fs::remove_file(&docx_target);
-                    return Err(err);
-                }
-            };
-            let file_size = std::fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
-            let docx_path_str = docx_target
-                .to_str()
-                .ok_or_else(|| {
-                    let _ = std::fs::remove_file(&docx_target);
-                    anyhow::anyhow!("Target DOCX path is not valid UTF-8: {:?}", docx_target)
-                })?
-                .to_string();
-            if let Err(err) = db.update_resume_file_and_text(
-                resume_id,
-                &docx_name,
-                &docx_path_str,
-                file_size,
-                &text,
-                "digital",
-            ) {
-                let _ = std::fs::remove_file(&docx_target);
+    let (raw_text, effective_file_name) = if super::super::extract::normalize_doc_to_docx_path(
+        path,
+        &staged_docx,
+    ) {
+        let text = match super::super::extract::extract_text_from_docx(&staged_docx) {
+            Ok(t) => t,
+            Err(err) => {
+                let _ = std::fs::remove_file(&staged_docx);
                 return Err(err);
             }
-            if path != docx_target {
-                old_file_to_delete = Some(target_resume.file_path.clone());
-            }
-            (text, docx_name)
-        } else {
-            let (raw_text, parse_method, _) = extract_for_reparse(path, engine)?;
-            db.update_resume_raw_text(resume_id, &raw_text, parse_method)?;
-            (raw_text, target_resume.file_name.clone())
         };
+        let file_size = std::fs::metadata(&staged_docx).map(|m| m.len() as i64).ok();
+        let new_sha256 = compute_file_sha256(&staged_docx).inspect_err(|_| {
+            let _ = std::fs::remove_file(&staged_docx);
+        })?;
+        let docx_path_str = docx_target
+            .to_str()
+            .ok_or_else(|| {
+                let _ = std::fs::remove_file(&staged_docx);
+                anyhow::anyhow!("Target DOCX path is not valid UTF-8: {:?}", docx_target)
+            })?
+            .to_string();
+        let now = now_sync_timestamp();
+        let sha_norm = new_sha256.trim().to_ascii_lowercase();
+        let mut renamed = false;
+        let tx_res: Result<()> = (|| {
+            let mut conn = db.write_conn();
+            let tx = conn.transaction()?;
+            let candidate_profile_id: String = tx.query_row(
+                    "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL",
+                    rusqlite::params![resume_id],
+                    |row| row.get(0),
+                )?;
+            let affected = tx.execute(
+                "UPDATE candidate_resumes
+                     SET file_name = ?1,
+                         file_path = ?2,
+                         file_size = ?3,
+                         raw_text = ?4,
+                         parse_method = ?5,
+                         sha256 = ?6,
+                         has_remote = 0,
+                         remote_verified_at = NULL,
+                         pending_upload = 1,
+                         updated_at = ?7,
+                         sync_seq = 0
+                     WHERE id = ?8 AND deleted_at IS NULL",
+                rusqlite::params![
+                    &docx_name,
+                    &docx_path_str,
+                    file_size,
+                    &text,
+                    "digital",
+                    &sha_norm,
+                    &now,
+                    resume_id
+                ],
+            )?;
+            if affected == 0 {
+                anyhow::bail!("Resume '{}' not found", resume_id);
+            }
+            crate::db::sync::clear_sync_conflict_for_row(
+                &tx,
+                crate::models::SyncTable::CandidateResumes,
+                resume_id,
+            )?;
+            sync_candidate_fts_in_tx(&tx, &candidate_profile_id)?;
+            std::fs::rename(&staged_docx, &docx_target).with_context(|| {
+                format!(
+                    "Failed to atomically move staged DOCX {:?} to {:?}",
+                    staged_docx, docx_target
+                )
+            })?;
+            renamed = true;
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(err) = tx_res {
+            if renamed {
+                let _ = std::fs::remove_file(&docx_target);
+            } else {
+                let _ = std::fs::remove_file(&staged_docx);
+            }
+            return Err(err);
+        }
+        if path != docx_target {
+            old_file_to_delete = Some(target_resume.file_path.clone());
+        }
+        (text, docx_name)
+    } else {
+        let (raw_text, parse_method, _) = extract_for_reparse(path, engine)?;
+        db.update_resume_raw_text(resume_id, &raw_text, parse_method)?;
+        (raw_text, target_resume.file_name.clone())
+    };
 
     let aliases = db.list_skill_aliases().unwrap_or_default();
     let parsed = parse_candidate_metadata_with_aliases(&raw_text, &effective_file_name, &aliases);
@@ -214,24 +346,19 @@ mod tests {
     #[test]
     fn reparse_staged_resume_rejects_path_outside_staging_dir() {
         let db = Database::open_in_memory().unwrap();
-        let temp_file = std::env::temp_dir().join(format!("localats_outside_{}.pdf", Uuid::new_v4()));
+        let temp_file =
+            std::env::temp_dir().join(format!("localats_outside_{}.pdf", Uuid::new_v4()));
         std::fs::write(&temp_file, b"%PDF-1.4 outside").unwrap();
 
-        let item = reparse_staged_resume(
-            &db,
-            &temp_file.to_string_lossy(),
-            "outside.pdf",
-            "off",
-        );
+        let item = reparse_staged_resume(&db, &temp_file.to_string_lossy(), "outside.pdf", "off");
         let _ = std::fs::remove_file(&temp_file);
 
         assert_eq!(item.status, "error");
-        assert!(
-            item.error_message
-                .as_deref()
-                .unwrap_or_default()
-                .contains("Invalid or expired staged file reference")
-        );
+        assert!(item
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Invalid or expired staged file reference"));
     }
 
     #[test]
@@ -264,7 +391,7 @@ mod tests {
         std::fs::write(&temp_file, b"%PDF-1.4 outside").unwrap();
         let resume = db
             .add_resume(
-                profile.id,
+                &profile.id,
                 "outside.pdf",
                 &temp_file.to_string_lossy(),
                 Some(16),
@@ -272,7 +399,7 @@ mod tests {
             )
             .unwrap();
 
-        let err = reparse_candidate_resume(&db, profile.id, resume.id, "off").unwrap_err();
+        let err = reparse_candidate_resume(&db, &profile.id, &resume.id, "off").unwrap_err();
         let _ = std::fs::remove_file(&temp_file);
 
         assert!(

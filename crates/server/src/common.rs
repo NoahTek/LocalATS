@@ -1,10 +1,13 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::uri::Authority;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -15,10 +18,112 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::ReaderStream;
 
 const MAX_CONCURRENT_HEAVY_WORK: usize = 2;
+pub(crate) const AUTH_RATE_LIMIT_MAX_FAILURES: u32 = 10;
+pub(crate) const AUTH_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
+pub(crate) const AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
+pub(crate) const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const UPLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn heavy_work_semaphore() -> &'static Arc<Semaphore> {
     static SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
     SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_HEAVY_WORK)))
+}
+
+struct AuthFailureEntry {
+    count: u32,
+    window_started: Instant,
+}
+
+pub(crate) struct AuthRateLimiter {
+    entries: Mutex<HashMap<String, AuthFailureEntry>>,
+    max_failures: u32,
+    window: Duration,
+    max_entries: usize,
+}
+
+impl AuthRateLimiter {
+    pub(crate) fn new() -> Self {
+        Self::with_config(
+            AUTH_RATE_LIMIT_MAX_FAILURES,
+            AUTH_RATE_LIMIT_WINDOW,
+            AUTH_RATE_LIMIT_MAX_ENTRIES,
+        )
+    }
+
+    pub(crate) fn with_config(max_failures: u32, window: Duration, max_entries: usize) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            max_failures: max_failures.max(1),
+            window,
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn lock_entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, AuthFailureEntry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn check_blocked(&self, key: &str, now: Instant) -> Option<Duration> {
+        let mut map = self.lock_entries();
+        if let Some(entry) = map.get(key) {
+            let elapsed = now.duration_since(entry.window_started);
+            if elapsed >= self.window {
+                map.remove(key);
+                return None;
+            }
+            if entry.count >= self.max_failures {
+                return Some(self.window.saturating_sub(elapsed));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn record_failure(&self, key: &str, now: Instant) {
+        let mut map = self.lock_entries();
+        if let Some(entry) = map.get_mut(key) {
+            if now.duration_since(entry.window_started) >= self.window {
+                entry.count = 1;
+                entry.window_started = now;
+            } else {
+                entry.count = entry.count.saturating_add(1);
+            }
+            return;
+        }
+
+        if map.len() >= self.max_entries {
+            map.retain(|_, entry| now.duration_since(entry.window_started) < self.window);
+        }
+        if map.len() >= self.max_entries {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.window_started)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+
+        map.insert(
+            key.to_string(),
+            AuthFailureEntry {
+                count: 1,
+                window_started: now,
+            },
+        );
+    }
+
+    pub(crate) fn reset(&self, key: &str) {
+        let mut map = self.lock_entries();
+        map.remove(key);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SecurityGuardState {
+    pub server: ServerState,
+    pub auth_limiter: Arc<AuthRateLimiter>,
+    pub request_timeout: Duration,
+    pub upload_request_timeout: Duration,
 }
 
 #[derive(Clone)]
@@ -60,6 +165,13 @@ impl ApiError {
         }
     }
 
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            message: msg.into(),
+        }
+    }
+
     pub fn internal(msg: impl Into<String>) -> Self {
         let detail = msg.into();
         eprintln!("[localats-server] Internal error: {detail}");
@@ -72,7 +184,13 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(ErrorBody { error: self.message })).into_response()
+        (
+            self.status,
+            Json(ErrorBody {
+                error: self.message,
+            }),
+        )
+            .into_response()
     }
 }
 
@@ -147,7 +265,7 @@ where
 pub(crate) struct UpdateNoteBody {
     pub content: String,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub job_application_id: Option<Option<i64>>,
+    pub job_application_id: Option<Option<String>>,
     pub pinned: Option<bool>,
 }
 
@@ -366,10 +484,13 @@ fn is_loopback_host(host_header: &str) -> bool {
     )
 }
 
-fn is_loopback_origin(origin: &str) -> bool {
+fn is_loopback_origin_matches_host(origin: &str, host_header: &str) -> bool {
     if origin.contains('#') {
         return false;
     }
+    let Ok(host_authority) = host_header.parse::<Authority>() else {
+        return false;
+    };
     let Ok(uri) = origin.parse::<Uri>() else {
         return false;
     };
@@ -382,10 +503,29 @@ fn is_loopback_origin(origin: &str) -> bool {
     if uri.query().is_some() || !matches!(uri.path(), "" | "/") {
         return false;
     }
-    let Some(authority) = uri.authority() else {
+    let Some(origin_authority) = uri.authority() else {
         return false;
     };
-    is_loopback_host(authority.as_str())
+    if !is_loopback_host(origin_authority.as_str()) {
+        return false;
+    }
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let origin_port = origin_authority.port_u16().unwrap_or(default_port);
+    let host_port = host_authority.port_u16().unwrap_or(default_port);
+    origin_authority
+        .host()
+        .eq_ignore_ascii_case(host_authority.host())
+        && origin_port == host_port
+}
+
+fn apply_api_security_headers(res: &mut Response) {
+    let headers = res.headers_mut();
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert_with(|| HeaderValue::from_static("no-store"));
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
 }
 
 fn auth_error_response(status: StatusCode, msg: &str, www_authenticate: bool) -> Response {
@@ -397,11 +537,10 @@ fn auth_error_response(status: StatusCode, msg: &str, www_authenticate: bool) ->
     )
         .into_response();
     if www_authenticate {
-        res.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            HeaderValue::from_static("Bearer"),
-        );
+        res.headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     }
+    apply_api_security_headers(&mut res);
     res
 }
 
@@ -414,11 +553,54 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+fn retry_after_seconds(remaining: Duration) -> u64 {
+    let secs = remaining.as_secs();
+    if remaining.subsec_nanos() > 0 {
+        secs.saturating_add(1)
+    } else {
+        secs.max(1)
+    }
+}
+
+fn rate_limited_response(retry_after: Duration) -> Response {
+    let mut res = auth_error_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many failed authentication attempts",
+        false,
+    );
+    if let Ok(val) = HeaderValue::from_str(&retry_after_seconds(retry_after).to_string()) {
+        res.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    res
+}
+
+fn is_upload_request(method: &Method, path: &str) -> bool {
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    match *method {
+        Method::POST => {
+            path == "/resumes/ingest"
+                || path == "/resumes/preview"
+                || path == "/sync/push"
+                || (path.starts_with("/jobs/") && path.ends_with("/attachments"))
+        }
+        Method::PUT => path.starts_with("/storage/files/"),
+        _ => false,
+    }
+}
+
+fn peer_key_from_request(req: &Request) -> String {
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 pub(crate) async fn security_guard(
-    State(state): State<ServerState>,
+    State(guard_state): State<SecurityGuardState>,
     req: Request,
     next: Next,
 ) -> Response {
+    let state = &guard_state.server;
     let headers = req.headers();
 
     if state.loopback_only {
@@ -430,18 +612,14 @@ pub(crate) async fn security_guard(
             );
         };
         if !is_loopback_host(host) {
-            return auth_error_response(
-                StatusCode::FORBIDDEN,
-                "Forbidden Host header",
-                false,
-            );
+            return auth_error_response(StatusCode::FORBIDDEN, "Forbidden Host header", false);
         }
 
         if let Some(origin_val) = headers.get(header::ORIGIN) {
             let valid = origin_val
                 .to_str()
                 .ok()
-                .map(is_loopback_origin)
+                .map(|origin| is_loopback_origin_matches_host(origin, host))
                 .unwrap_or(false);
             if !valid {
                 return auth_error_response(
@@ -454,6 +632,12 @@ pub(crate) async fn security_guard(
     }
 
     if let Some(ref expected) = state.auth_token {
+        let peer_key = peer_key_from_request(&req);
+        let now = Instant::now();
+        if let Some(retry_after) = guard_state.auth_limiter.check_blocked(&peer_key, now) {
+            return rate_limited_response(retry_after);
+        }
+
         let authorized = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -461,13 +645,256 @@ pub(crate) async fn security_guard(
             .map(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
             .unwrap_or(false);
         if !authorized {
-            return auth_error_response(
-                StatusCode::UNAUTHORIZED,
-                "Unauthorized",
-                true,
-            );
+            guard_state.auth_limiter.record_failure(&peer_key, now);
+            return auth_error_response(StatusCode::UNAUTHORIZED, "Unauthorized", true);
+        }
+
+        guard_state.auth_limiter.reset(&peer_key);
+    }
+
+    let timeout = if is_upload_request(req.method(), req.uri().path()) {
+        guard_state.upload_request_timeout
+    } else {
+        guard_state.request_timeout
+    };
+
+    match tokio::time::timeout(timeout, next.run(req)).await {
+        Ok(mut res) => {
+            apply_api_security_headers(&mut res);
+            res
+        }
+        Err(_) => auth_error_response(StatusCode::REQUEST_TIMEOUT, "Request timed out", false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+    use axum::Router;
+    use tower::ServiceExt;
+
+    fn test_guard_state(
+        auth_token: Option<&str>,
+        auth_limiter: Arc<AuthRateLimiter>,
+        request_timeout: Duration,
+    ) -> SecurityGuardState {
+        SecurityGuardState {
+            server: ServerState {
+                db: Database::open_in_memory().expect("in-memory db"),
+                auth_token: auth_token.map(str::to_string),
+                loopback_only: false,
+            },
+            auth_limiter,
+            request_timeout,
+            upload_request_timeout: request_timeout,
         }
     }
 
-    next.run(req).await
+    #[tokio::test]
+    async fn test_auth_rate_limiter_blocks_after_repeated_failures_and_isolates_peers() {
+        let limiter = Arc::new(AuthRateLimiter::with_config(3, Duration::from_secs(60), 16));
+        let guard_state = test_guard_state(
+            Some("correct-secret-token"),
+            limiter,
+            Duration::from_secs(5),
+        );
+        let app = Router::new()
+            .route("/ping", get(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn_with_state(
+                guard_state,
+                security_guard,
+            ));
+
+        let peer_a = ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 4000)));
+        let peer_b = ConnectInfo(SocketAddr::from(([192, 0, 2, 20], 4001)));
+
+        for attempt in 1..=3 {
+            let mut req = Request::builder()
+                .uri("/ping")
+                .header(header::AUTHORIZATION, "Bearer wrong-token")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(peer_a);
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "attempt {attempt}");
+        }
+
+        // Next attempt from peer A is rate-limited (even with valid token)
+        let mut req = Request::builder()
+            .uri("/ping")
+            .header(header::AUTHORIZATION, "Bearer correct-secret-token")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(peer_a);
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(res.headers().get(header::RETRY_AFTER).is_some());
+        assert_eq!(
+            res.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+
+        // Peer B is unaffected
+        let mut req = Request::builder()
+            .uri("/ping")
+            .header(header::AUTHORIZATION, "Bearer correct-secret-token")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(peer_b);
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_auth_rate_limiter_resets_on_valid_auth() {
+        let limiter = Arc::new(AuthRateLimiter::with_config(3, Duration::from_secs(60), 16));
+        let guard_state = test_guard_state(
+            Some("correct-secret-token"),
+            limiter,
+            Duration::from_secs(5),
+        );
+        let app = Router::new()
+            .route("/ping", get(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn_with_state(
+                guard_state,
+                security_guard,
+            ));
+
+        // 2 failures (below limit)
+        for _ in 0..2 {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/ping")
+                        .header(header::AUTHORIZATION, "Bearer bad")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // Valid auth resets the counter
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/ping")
+                    .header(header::AUTHORIZATION, "Bearer correct-secret-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Full 3 more failures are still 401 before the 4th hits 429
+        for attempt in 1..=3 {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/ping")
+                        .header(header::AUTHORIZATION, "Bearer bad")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::UNAUTHORIZED,
+                "post-reset attempt {attempt}"
+            );
+        }
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ping")
+                    .header(header::AUTHORIZATION, "Bearer bad")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[test]
+    fn test_auth_rate_limiter_bounds_map_size_and_expires_windows() {
+        let limiter = AuthRateLimiter::with_config(2, Duration::from_secs(10), 2);
+        let t0 = Instant::now();
+
+        limiter.record_failure("a", t0);
+        limiter.record_failure("b", t0 + Duration::from_secs(1));
+        // Triggers eviction of oldest key ("a")
+        limiter.record_failure("c", t0 + Duration::from_secs(2));
+        assert_eq!(limiter.lock_entries().len(), 2);
+        assert!(!limiter.lock_entries().contains_key("a"));
+
+        limiter.record_failure("b", t0 + Duration::from_secs(2));
+        assert!(limiter
+            .check_blocked("b", t0 + Duration::from_secs(3))
+            .is_some());
+        // Window expired -> unblocked and pruned
+        assert!(limiter
+            .check_blocked("b", t0 + Duration::from_secs(12))
+            .is_none());
+        assert!(!limiter.lock_entries().contains_key("b"));
+    }
+
+    #[tokio::test]
+    async fn test_request_timeout_returns_408() {
+        let limiter = Arc::new(AuthRateLimiter::new());
+        let guard_state = test_guard_state(None, limiter, Duration::from_millis(50));
+        let app = Router::new()
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    StatusCode::OK
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                guard_state,
+                security_guard,
+            ));
+
+        let res = app
+            .oneshot(Request::builder().uri("/slow").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(
+            res.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+    }
+
+    #[test]
+    fn test_is_upload_request() {
+        assert!(is_upload_request(&Method::POST, "/resumes/ingest"));
+        assert!(is_upload_request(&Method::POST, "/api/resumes/preview"));
+        assert!(is_upload_request(&Method::POST, "/sync/push"));
+        assert!(is_upload_request(&Method::POST, "/jobs/123/attachments"));
+        assert!(is_upload_request(&Method::PUT, "/storage/files/resume/abc"));
+        assert!(!is_upload_request(&Method::GET, "/resumes/ingest"));
+        assert!(!is_upload_request(&Method::GET, "/clients"));
+        assert!(!is_upload_request(
+            &Method::DELETE,
+            "/storage/files/resume/abc"
+        ));
+    }
 }

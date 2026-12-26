@@ -61,7 +61,10 @@ pub(super) fn cleanup_staged_file_if_managed(src_path: &Path, canonical_staging:
 
 pub(super) fn is_supported_resume_ext(path: &Path) -> bool {
     matches!(
-        path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
         Some("pdf" | "docx" | "doc" | "rtf")
     )
 }
@@ -71,7 +74,10 @@ fn stream_copy_bounded<R: Read>(mut reader: R, dest: &Path, max_bytes: u64) -> R
         .write(true)
         .create_new(true)
         .open(dest)?;
-    let copy_res = std::io::copy(&mut reader.by_ref().take(max_bytes.saturating_add(1)), &mut out);
+    let copy_res = std::io::copy(
+        &mut reader.by_ref().take(max_bytes.saturating_add(1)),
+        &mut out,
+    );
     drop(out);
     match copy_res {
         Ok(copied) if copied <= max_bytes => Ok(Some(copied)),
@@ -186,7 +192,9 @@ fn expand_inputs_to_staged_files_in(
                 let entry_name = entry.name().to_string();
                 let normalized_entry = entry_name.replace('\\', "/");
                 if normalized_entry.starts_with("__MACOSX/")
-                    || normalized_entry.split('/').any(|part| part.starts_with('.'))
+                    || normalized_entry
+                        .split('/')
+                        .any(|part| part.starts_with('.'))
                 {
                     continue;
                 }
@@ -284,7 +292,9 @@ fn expand_inputs_to_staged_files_in(
             }
             out.push((target, display_name));
         } else {
-            errors.push(format!("{raw_path}: unsupported file type (use PDF, DOCX, DOC, RTF, or ZIP)"));
+            errors.push(format!(
+                "{raw_path}: unsupported file type (use PDF, DOCX, DOC, RTF, or ZIP)"
+            ));
         }
     }
 
@@ -374,7 +384,8 @@ mod tests {
 
     #[test]
     fn test_expand_inputs_to_staged_files_rtf_and_zip() {
-        let temp_dir = std::env::temp_dir().join(format!("localats_staging_test_{}", Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("localats_staging_test_{}", Uuid::new_v4()));
         fs::create_dir_all(&temp_dir).unwrap();
 
         let rtf_path = temp_dir.join("candidate.rtf");
@@ -437,7 +448,10 @@ mod tests {
             let zip_file = fs::File::create(&zip_path).unwrap();
             let mut writer = ZipWriter::new(zip_file);
             writer
-                .start_file("..\\..\\evil folder\\traversal.pdf", SimpleFileOptions::default())
+                .start_file(
+                    "..\\..\\evil folder\\traversal.pdf",
+                    SimpleFileOptions::default(),
+                )
                 .unwrap();
             writer.write_all(b"%PDF-1.4 traversal").unwrap();
             writer
@@ -493,7 +507,8 @@ mod tests {
         {
             let zip_file = fs::File::create(&zip_path).unwrap();
             let mut writer = ZipWriter::new(zip_file);
-            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
             for i in 0..1005 {
                 writer.start_file(format!("junk_{i}.txt"), opts).unwrap();
             }

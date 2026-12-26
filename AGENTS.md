@@ -14,6 +14,9 @@
 - **Tauri dev / build**: `pnpm dev` / `pnpm build`
 - **Rust tests**: `cargo test`
 
+## UI Conventions
+- Always use `ui/src/components/Select.svelte` instead of native `<select>` elements for dropdowns.
+
 ## Verification
 - Run `cargo test` for Rust changes and `pnpm ui:check` for frontend changes.
 - Run `pnpm ui:build` (or build `ui/dist`) before `cargo test --workspace`, because `localats-server` embeds `ui/dist` via `rust-embed`.

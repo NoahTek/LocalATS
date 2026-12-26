@@ -1,0 +1,1100 @@
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use anyhow::{bail, Context, Result};
+use localats_core::db::new_uuid_v7;
+use localats_core::get_app_data_dir;
+use serde::{Deserialize, Serialize};
+
+pub const SYNC_CONFIG_FILENAME: &str = "sync_config.json";
+pub const SYNC_TOKEN_FILENAME: &str = "sync_token";
+pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
+pub const MAX_SYNC_INTERVAL_SECS: u64 = 86_400;
+
+const KEYRING_SERVICE: &str = "com.localats.desktop";
+const KEYRING_ACCOUNT: &str = "sync_auth_token";
+
+static CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn config_lock() -> &'static Mutex<()> {
+    CONFIG_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Acquire the process-wide mutex guarding `sync_config.json` and token storage operations.
+pub fn with_config_lock<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    f()
+}
+
+/// Default placement policy for newly ingested resumes and job attachments.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultStorageMode {
+    LocalOnly,
+    #[default]
+    Both,
+    ServerOnly,
+}
+
+/// Device-local sync configuration persisted at `{app_data_dir}/sync_config.json`.
+///
+/// The bearer `auth_token` is never persisted in `sync_config.json`; it is stored
+/// in the OS keychain (with a restricted `0600` sibling fallback file when the
+/// OS keychain is unavailable) and populated in memory on load.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncConfig {
+    pub enabled: bool,
+    pub server_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_token: Option<String>,
+    pub device_id: String,
+    pub sync_interval_secs: u64,
+    pub default_storage_mode: DefaultStorageMode,
+    pub last_sync_seq: i64,
+    pub last_synced_at: Option<String>,
+}
+
+impl fmt::Debug for SyncConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncConfig")
+            .field("enabled", &self.enabled)
+            .field("server_url", &self.server_url)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("device_id", &self.device_id)
+            .field("sync_interval_secs", &self.sync_interval_secs)
+            .field("default_storage_mode", &self.default_storage_mode)
+            .field("last_sync_seq", &self.last_sync_seq)
+            .field("last_synced_at", &self.last_synced_at)
+            .finish()
+    }
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: String::new(),
+            auth_token: None,
+            device_id: new_uuid_v7(),
+            sync_interval_secs: DEFAULT_SYNC_INTERVAL_SECS,
+            default_storage_mode: DefaultStorageMode::Both,
+            last_sync_seq: 0,
+            last_synced_at: None,
+        }
+    }
+}
+
+/// Resolve the default device-local sync config file path.
+pub fn sync_config_path() -> PathBuf {
+    get_app_data_dir().join(SYNC_CONFIG_FILENAME)
+}
+
+/// Resolve the restricted fallback token file path used when the OS keychain is unavailable.
+pub fn sync_token_path() -> PathBuf {
+    get_app_data_dir().join(SYNC_TOKEN_FILENAME)
+}
+
+fn token_fallback_path_for(config_path: &Path) -> PathBuf {
+    let parent = match config_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    parent.join(SYNC_TOKEN_FILENAME)
+}
+
+fn keyring_entry() -> Result<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+        .context("Failed to initialize OS keychain entry for sync auth token")
+}
+
+/// Load the stored sync bearer token from the OS keychain (or restricted fallback file).
+pub fn load_auth_token() -> Result<Option<String>> {
+    with_config_lock(|| load_token_with_backend(true, &sync_token_path()))
+}
+
+/// Load the device-local sync configuration JSON without accessing the OS keychain
+/// or token fallback file. `auth_token` is always `None`.
+pub fn load_sync_config_without_token() -> Result<SyncConfig> {
+    let path = sync_config_path();
+    with_config_lock(|| {
+        let (cfg, _, _) = load_config_json_unlocked(&path)?;
+        Ok(cfg)
+    })
+}
+
+/// Load the device-local sync configuration from `{app_data_dir}/sync_config.json`.
+///
+/// If the file does not exist yet, a default configuration with a freshly
+/// generated UUIDv7 `device_id` is created and persisted atomically.
+/// Any legacy plaintext `auth_token` in JSON is migrated into the OS keychain
+/// (or restricted fallback file) and stripped from `sync_config.json`.
+pub fn load_sync_config() -> Result<SyncConfig> {
+    let path = sync_config_path();
+    let fallback = sync_token_path();
+    with_config_lock(|| load_sync_config_with_backend(&path, true, &fallback))
+}
+
+/// Desired change to the stored sync bearer token when updating `sync_config.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenUpdate<'a> {
+    /// Leave the currently stored token untouched (migrating any unmigrated legacy JSON token).
+    Keep,
+    /// Store/replace the token in the OS keychain (or restricted fallback file).
+    /// Passing an empty/whitespace string clears the stored token.
+    Set(&'a str),
+    /// Remove the stored token from both the OS keychain and fallback file.
+    Clear,
+}
+
+/// Atomically read-modify-write `{app_data_dir}/sync_config.json` under the shared config lock.
+///
+/// Does not touch the OS keychain or token file. The closure returns `true` when changes
+/// should be written back to disk.
+pub fn update_sync_config<F>(f: F) -> Result<SyncConfig>
+where
+    F: FnOnce(&mut SyncConfig) -> bool,
+{
+    let path = sync_config_path();
+    with_config_lock(|| update_sync_config_at_path_unlocked(&path, f))
+}
+
+/// Atomically update `{app_data_dir}/sync_config.json` and the stored bearer token
+/// under the shared config lock.
+///
+/// Any legacy plaintext `auth_token` in `sync_config.json` is stripped without
+/// resurrecting it when `token_update` is `TokenUpdate::Set` or `TokenUpdate::Clear`.
+/// When `token_update` is `TokenUpdate::Keep`, an unmigrated legacy token is migrated
+/// into the token backend before stripping it from JSON.
+///
+/// Returns `(updated_config, has_auth_token)`.
+pub fn update_sync_config_and_token<F>(
+    token_update: TokenUpdate<'_>,
+    f: F,
+) -> Result<(SyncConfig, bool)>
+where
+    F: FnOnce(&mut SyncConfig) -> bool,
+{
+    let path = sync_config_path();
+    let fallback = sync_token_path();
+    with_config_lock(|| {
+        update_sync_config_and_token_with_backend(&path, true, &fallback, token_update, f)
+    })
+}
+
+/// Atomically read-modify-write an explicit sync config JSON path under the shared config lock.
+///
+/// Does not touch the OS keychain or token file. The closure returns `true` when changes
+/// should be written back to disk.
+#[cfg(test)]
+pub fn update_sync_config_at_path<F>(path: &Path, f: F) -> Result<SyncConfig>
+where
+    F: FnOnce(&mut SyncConfig) -> bool,
+{
+    with_config_lock(|| update_sync_config_at_path_unlocked(path, f))
+}
+
+/// Atomically update an explicit sync config JSON path and its sibling fallback token file
+/// under the shared config lock (never touching the global OS keychain).
+#[cfg(test)]
+pub fn update_sync_config_and_token_at_path<F>(
+    path: &Path,
+    token_update: TokenUpdate<'_>,
+    f: F,
+) -> Result<(SyncConfig, bool)>
+where
+    F: FnOnce(&mut SyncConfig) -> bool,
+{
+    let fallback = token_fallback_path_for(path);
+    with_config_lock(|| {
+        update_sync_config_and_token_with_backend(path, false, &fallback, token_update, f)
+    })
+}
+
+/// Clamp `sync_interval_secs` to the supported upper bound.
+pub fn clamp_sync_interval_secs(secs: u64) -> u64 {
+    secs.min(MAX_SYNC_INTERVAL_SECS)
+}
+
+#[cfg(unix)]
+fn tighten_config_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_file() {
+        return;
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if (mode & 0o077) != 0 {
+        eprintln!(
+            "[localats-sync] Tightening lax permissions ({mode:o}) on {:?} to 600",
+            path
+        );
+        let perms = fs::Permissions::from_mode(0o600);
+        if let Err(err) = fs::set_permissions(path, perms) {
+            eprintln!(
+                "[localats-sync] Failed to tighten permissions on {:?}: {err}",
+                path
+            );
+        }
+    }
+}
+
+fn write_file_atomic(path: &Path, bytes: &[u8], tmp_label: &str) -> Result<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent)
+        .with_context(|| format!("Failed to create directory {:?}", parent))?;
+
+    let tmp_path = parent.join(format!(".{tmp_label}.{}.tmp", new_uuid_v7()));
+
+    let write_res = (|| -> Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp_path)
+            .with_context(|| format!("Failed to create temp file {:?}", tmp_path))?;
+        file.write_all(bytes)
+            .with_context(|| format!("Failed to write temp file {:?}", tmp_path))?;
+        file.sync_all()
+            .with_context(|| format!("Failed to sync temp file {:?}", tmp_path))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "Failed to atomically replace {:?} from {:?}",
+                path, tmp_path
+            )
+        });
+    }
+
+    Ok(())
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("Failed to remove file {:?}", path)),
+    }
+}
+
+fn read_secret_file(path: &Path) -> Result<Option<String>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to stat token file {:?}", path))
+        }
+    };
+    if !meta.file_type().is_file() {
+        bail!("Refusing to read non-regular token file at {:?}", path);
+    }
+
+    #[cfg(unix)]
+    tighten_config_permissions(path);
+
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read fallback token file {:?}", path))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn read_keyring_token() -> Result<Option<String>> {
+    let entry = keyring_entry()?;
+    match entry.get_password() {
+        Ok(secret) => {
+            let trimmed = secret.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(err) => {
+            Err(anyhow::Error::new(err).context("Failed to read sync auth token from OS keychain"))
+        }
+    }
+}
+
+fn load_token_with_reader<F>(
+    read_keyring: Option<F>,
+    fallback_path: &Path,
+) -> Result<Option<String>>
+where
+    F: FnOnce() -> Result<Option<String>>,
+{
+    // Any successful keyring write removes the fallback file, and clear removes both,
+    // so a present non-empty fallback file is guaranteed to be newer than any stale
+    // keyring entry (and checking it first avoids unnecessary keyring prompts).
+    if let Some(token) = read_secret_file(fallback_path)? {
+        return Ok(Some(token));
+    }
+
+    if let Some(read) = read_keyring {
+        return Ok(read()?
+            .map(|secret| secret.trim().to_string())
+            .filter(|secret| !secret.is_empty()));
+    }
+
+    Ok(None)
+}
+
+fn load_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<Option<String>> {
+    let reader = if use_keyring {
+        Some(read_keyring_token)
+    } else {
+        None
+    };
+    load_token_with_reader(reader, fallback_path)
+}
+
+fn store_token_with_backend(token: &str, use_keyring: bool, fallback_path: &Path) -> Result<()> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return clear_token_with_backend(use_keyring, fallback_path);
+    }
+    let mut failed_entry: Option<keyring::Entry> = None;
+    if use_keyring {
+        match keyring_entry() {
+            Ok(entry) => match entry.set_password(trimmed) {
+                Ok(()) => {
+                    let _ = remove_file_if_exists(fallback_path);
+                    return Ok(());
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[localats-sync] OS keychain unavailable ({err}); storing sync auth token in restricted fallback file {:?}",
+                        fallback_path
+                    );
+                    failed_entry = Some(entry);
+                }
+            },
+            Err(err) => {
+                eprintln!(
+                    "[localats-sync] OS keychain init unavailable ({err}); storing sync auth token in restricted fallback file {:?}",
+                    fallback_path
+                );
+            }
+        }
+    }
+    write_file_atomic(fallback_path, trimmed.as_bytes(), SYNC_TOKEN_FILENAME)?;
+    if let Some(entry) = failed_entry {
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(err) => {
+                eprintln!(
+                    "[localats-sync] Best-effort OS keychain cleanup failed after fallback write ({err}); a stale keyring entry may remain"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn clear_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<()> {
+    if use_keyring {
+        if let Ok(entry) = keyring_entry() {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[localats-sync] OS keychain delete failed ({err}); continuing to clear fallback file"
+                    );
+                }
+            }
+        }
+    }
+    remove_file_if_exists(fallback_path)
+}
+
+fn load_config_json_unlocked(path: &Path) -> Result<(SyncConfig, bool, Option<String>)> {
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let cfg = SyncConfig::default();
+            save_config_json_unlocked(path, &cfg)?;
+            return Ok((cfg, true, None));
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to read sync config at {:?}", path));
+        }
+    };
+
+    #[cfg(unix)]
+    tighten_config_permissions(path);
+
+    let mut cfg: SyncConfig = serde_json::from_str(&raw)
+        .with_context(|| format!("Failed to parse sync config JSON at {:?}", path))?;
+
+    let legacy_token = cfg
+        .auth_token
+        .take()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+
+    let mut dirty = false;
+    if cfg.device_id.trim().is_empty() {
+        cfg.device_id = new_uuid_v7();
+        dirty = true;
+    }
+    let clamped_interval = clamp_sync_interval_secs(cfg.sync_interval_secs);
+    if clamped_interval != cfg.sync_interval_secs {
+        cfg.sync_interval_secs = clamped_interval;
+        dirty = true;
+    }
+    if dirty && legacy_token.is_none() {
+        save_config_json_unlocked(path, &cfg)?;
+    }
+
+    Ok((cfg, false, legacy_token))
+}
+
+fn save_config_json_unlocked(path: &Path, config: &SyncConfig) -> Result<()> {
+    let mut normalized = config.clone();
+    normalized.sync_interval_secs = clamp_sync_interval_secs(normalized.sync_interval_secs);
+    normalized.auth_token = None;
+
+    let bytes =
+        serde_json::to_vec_pretty(&normalized).context("Failed to serialize sync config")?;
+    write_file_atomic(path, &bytes, SYNC_CONFIG_FILENAME)
+}
+
+fn load_sync_config_with_backend(
+    path: &Path,
+    use_keyring: bool,
+    fallback_path: &Path,
+) -> Result<SyncConfig> {
+    let (mut cfg, created, legacy_token) = load_config_json_unlocked(path)?;
+    if !created {
+        if let Some(tok) = legacy_token {
+            store_token_with_backend(&tok, use_keyring, fallback_path)?;
+            save_config_json_unlocked(path, &cfg)?;
+        } else if raw_json_has_auth_token_key(path) {
+            save_config_json_unlocked(path, &cfg)?;
+        }
+    }
+
+    cfg.auth_token = load_token_with_backend(use_keyring, fallback_path)?;
+    Ok(cfg)
+}
+
+fn raw_json_has_auth_token_key(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.as_object().map(|m| m.contains_key("auth_token")))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+fn save_sync_config_with_backend(
+    path: &Path,
+    config: &SyncConfig,
+    use_keyring: bool,
+    fallback_path: &Path,
+) -> Result<()> {
+    match config.auth_token.as_deref().map(str::trim) {
+        Some(tok) if !tok.is_empty() => {
+            store_token_with_backend(tok, use_keyring, fallback_path)?;
+        }
+        _ => {
+            clear_token_with_backend(use_keyring, fallback_path)?;
+        }
+    }
+    save_config_json_unlocked(path, config)
+}
+
+fn update_sync_config_and_token_with_backend<F>(
+    path: &Path,
+    use_keyring: bool,
+    fallback_path: &Path,
+    token_update: TokenUpdate<'_>,
+    f: F,
+) -> Result<(SyncConfig, bool)>
+where
+    F: FnOnce(&mut SyncConfig) -> bool,
+{
+    let (mut cfg, _, legacy_token) = load_config_json_unlocked(path)?;
+    let had_legacy_key = legacy_token.is_some() || raw_json_has_auth_token_key(path);
+
+    let has_token = match token_update {
+        TokenUpdate::Keep => {
+            if let Some(tok) = legacy_token {
+                // Preserve any unmigrated legacy token before stripping it from JSON.
+                store_token_with_backend(&tok, use_keyring, fallback_path)?;
+                true
+            } else {
+                load_token_with_backend(use_keyring, fallback_path)?.is_some()
+            }
+        }
+        TokenUpdate::Set(token) => {
+            let trimmed = token.trim();
+            store_token_with_backend(trimmed, use_keyring, fallback_path)?;
+            !trimmed.is_empty()
+        }
+        TokenUpdate::Clear => {
+            clear_token_with_backend(use_keyring, fallback_path)?;
+            false
+        }
+    };
+
+    let changed = f(&mut cfg);
+    if changed || had_legacy_key {
+        cfg.sync_interval_secs = clamp_sync_interval_secs(cfg.sync_interval_secs);
+        save_config_json_unlocked(path, &cfg)?;
+    }
+
+    Ok((cfg, has_token))
+}
+
+fn update_sync_config_at_path_unlocked<F>(path: &Path, f: F) -> Result<SyncConfig>
+where
+    F: FnOnce(&mut SyncConfig) -> bool,
+{
+    let (mut cfg, _, legacy_token) = load_config_json_unlocked(path)?;
+    if let Some(tok) = legacy_token {
+        // Preserve any unmigrated legacy token in the sibling fallback file rather than dropping it.
+        let fallback = token_fallback_path_for(path);
+        store_token_with_backend(&tok, false, &fallback)?;
+        save_config_json_unlocked(path, &cfg)?;
+    }
+    if f(&mut cfg) {
+        cfg.sync_interval_secs = clamp_sync_interval_secs(cfg.sync_interval_secs);
+        save_config_json_unlocked(path, &cfg)?;
+    }
+    Ok(cfg)
+}
+
+/// Load a `SyncConfig` from an explicit path, creating and saving defaults on first access.
+///
+/// Uses a restricted sibling `sync_token` file (never the global OS keychain) so callers
+/// and tests operating on temporary paths stay isolated.
+#[cfg(test)]
+pub fn load_sync_config_from_path(path: &Path) -> Result<SyncConfig> {
+    let fallback = token_fallback_path_for(path);
+    with_config_lock(|| load_sync_config_with_backend(path, false, &fallback))
+}
+
+/// Save a `SyncConfig` to an explicit path atomically via a sibling temp file + rename.
+///
+/// Stores/clears `auth_token` in a restricted sibling `sync_token` file (never the global
+/// OS keychain) and omits `auth_token` from `sync_config.json`.
+#[cfg(test)]
+pub fn save_sync_config_to_path(path: &Path, config: &SyncConfig) -> Result<()> {
+    let fallback = token_fallback_path_for(path);
+    with_config_lock(|| save_sync_config_with_backend(path, config, false, &fallback))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_creates_default_config_with_stable_device_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join(SYNC_CONFIG_FILENAME);
+
+        assert!(!path.exists());
+        let first = load_sync_config_from_path(&path).expect("first load");
+        assert!(path.exists());
+        assert!(!first.enabled);
+        assert_eq!(first.server_url, "");
+        assert_eq!(first.auth_token, None);
+        assert!(!first.device_id.is_empty());
+        assert_eq!(first.sync_interval_secs, DEFAULT_SYNC_INTERVAL_SECS);
+        assert_eq!(first.default_storage_mode, DefaultStorageMode::Both);
+        assert_eq!(first.last_sync_seq, 0);
+        assert_eq!(first.last_synced_at, None);
+
+        let second = load_sync_config_from_path(&path).expect("second load");
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn save_and_load_round_trip_keeps_token_out_of_json_and_no_leftover_tmp_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+        let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        let expected = SyncConfig {
+            enabled: true,
+            server_url: "https://ats.example.com".to_string(),
+            auth_token: Some("secret-token".to_string()),
+            device_id: "01950000-0000-7000-8000-000000000001".to_string(),
+            sync_interval_secs: 120,
+            default_storage_mode: DefaultStorageMode::ServerOnly,
+            last_sync_seq: 42,
+            last_synced_at: Some("2026-12-24T10:00:00Z".to_string()),
+        };
+
+        save_sync_config_to_path(&path, &expected).expect("save");
+        let loaded = load_sync_config_from_path(&path).expect("load");
+        assert_eq!(loaded, expected);
+
+        let raw = fs::read_to_string(&path).expect("read raw");
+        assert!(raw.contains("\"server_only\""));
+        assert!(!raw.contains("secret-token"), "token leaked to JSON: {raw}");
+        assert!(!raw.contains("auth_token"), "auth_token key in JSON: {raw}");
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("read token"),
+            "secret-token"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&token_path)
+                .expect("token meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let mut entries: Vec<_> = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![
+                SYNC_CONFIG_FILENAME.to_string(),
+                SYNC_TOKEN_FILENAME.to_string()
+            ]
+        );
+
+        // Overwrite with LocalOnly and clear token to verify atomic replacement & cleanup.
+        let mut updated = expected;
+        updated.default_storage_mode = DefaultStorageMode::LocalOnly;
+        updated.last_sync_seq = 99;
+        updated.auth_token = None;
+        save_sync_config_to_path(&path, &updated).expect("overwrite");
+        let reloaded = load_sync_config_from_path(&path).expect("reload");
+        assert_eq!(reloaded, updated);
+        assert!(!token_path.exists());
+    }
+
+    #[test]
+    fn migrates_legacy_plaintext_auth_token_out_of_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+        let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        fs::write(
+            &path,
+            r#"{ "enabled": true, "server_url": "https://ats.example.com", "auth_token": "legacy-secret", "device_id": "dev-1" }"#,
+        )
+        .expect("write legacy json");
+
+        let loaded = load_sync_config_from_path(&path).expect("load legacy");
+        assert_eq!(loaded.auth_token.as_deref(), Some("legacy-secret"));
+
+        let raw = fs::read_to_string(&path).expect("read migrated json");
+        assert!(
+            !raw.contains("legacy-secret"),
+            "legacy secret still in JSON: {raw}"
+        );
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("read token"),
+            "legacy-secret"
+        );
+    }
+
+    #[test]
+    fn update_sync_config_preserves_other_fields_and_stored_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+
+        let initial = SyncConfig {
+            enabled: true,
+            server_url: "https://ats.example.com".to_string(),
+            auth_token: Some("keep-me".to_string()),
+            device_id: "dev-1".to_string(),
+            sync_interval_secs: 90,
+            default_storage_mode: DefaultStorageMode::Both,
+            last_sync_seq: 10,
+            last_synced_at: None,
+        };
+        save_sync_config_to_path(&path, &initial).expect("save initial");
+
+        // Concurrent cursor updates and settings changes serialize under the shared lock.
+        std::thread::scope(|s| {
+            let p1 = &path;
+            let p2 = &path;
+            s.spawn(move || {
+                update_sync_config_at_path(p1, |cfg| {
+                    cfg.last_sync_seq = 55;
+                    cfg.last_synced_at = Some("2026-12-26T00:00:00Z".to_string());
+                    true
+                })
+                .expect("cursor update");
+            });
+            s.spawn(move || {
+                update_sync_config_at_path(p2, |cfg| {
+                    cfg.default_storage_mode = DefaultStorageMode::ServerOnly;
+                    true
+                })
+                .expect("mode update");
+            });
+        });
+
+        let loaded = load_sync_config_from_path(&path).expect("reload");
+        assert_eq!(loaded.last_sync_seq, 55);
+        assert_eq!(
+            loaded.last_synced_at.as_deref(),
+            Some("2026-12-26T00:00:00Z")
+        );
+        assert_eq!(loaded.default_storage_mode, DefaultStorageMode::ServerOnly);
+        assert_eq!(loaded.auth_token.as_deref(), Some("keep-me"));
+    }
+
+    #[test]
+    fn token_backend_store_load_and_clear_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        assert_eq!(
+            load_token_with_backend(false, &fallback).expect("load empty"),
+            None
+        );
+
+        store_token_with_backend("  tok-abc  ", false, &fallback).expect("store");
+        assert_eq!(
+            load_token_with_backend(false, &fallback).expect("load stored"),
+            Some("tok-abc".to_string())
+        );
+
+        // Storing whitespace clears the token.
+        store_token_with_backend("   ", false, &fallback).expect("store empty");
+        assert_eq!(
+            load_token_with_backend(false, &fallback).expect("load cleared"),
+            None
+        );
+        assert!(!fallback.exists());
+
+        store_token_with_backend("tok-xyz", false, &fallback).expect("store again");
+        clear_token_with_backend(false, &fallback).expect("clear");
+        assert_eq!(
+            load_token_with_backend(false, &fallback).expect("load after clear"),
+            None
+        );
+    }
+
+    #[test]
+    fn partial_json_fills_defaults_and_persists_missing_device_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+
+        fs::write(
+            &path,
+            r#"{ "enabled": true, "server_url": "http://localhost:3131" }"#,
+        )
+        .expect("write partial json");
+
+        let cfg = load_sync_config_from_path(&path).expect("load partial");
+        assert!(cfg.enabled);
+        assert_eq!(cfg.server_url, "http://localhost:3131");
+        assert_eq!(cfg.sync_interval_secs, DEFAULT_SYNC_INTERVAL_SECS);
+        assert_eq!(cfg.default_storage_mode, DefaultStorageMode::Both);
+        assert!(!cfg.device_id.is_empty());
+    }
+
+    #[test]
+    fn empty_device_id_is_regenerated_and_persisted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+
+        fs::write(
+            &path,
+            r#"{ "enabled": false, "device_id": "   ", "default_storage_mode": "local_only" }"#,
+        )
+        .expect("write empty device_id");
+
+        let first = load_sync_config_from_path(&path).expect("first load");
+        assert!(!first.device_id.trim().is_empty());
+        assert_eq!(first.default_storage_mode, DefaultStorageMode::LocalOnly);
+
+        let second = load_sync_config_from_path(&path).expect("second load");
+        assert_eq!(second.device_id, first.device_id);
+    }
+
+    #[test]
+    fn debug_redacts_auth_token() {
+        let cfg = SyncConfig {
+            auth_token: Some("super-secret-token".to_string()),
+            ..SyncConfig::default()
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("super-secret-token"), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+
+        let empty = SyncConfig {
+            auth_token: None,
+            ..SyncConfig::default()
+        };
+        assert!(format!("{empty:?}").contains("auth_token: None"));
+    }
+
+    #[test]
+    fn sync_interval_secs_is_clamped_to_max() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+
+        let cfg = SyncConfig {
+            sync_interval_secs: MAX_SYNC_INTERVAL_SECS + 500,
+            ..SyncConfig::default()
+        };
+        save_sync_config_to_path(&path, &cfg).expect("save");
+        let loaded = load_sync_config_from_path(&path).expect("load");
+        assert_eq!(loaded.sync_interval_secs, MAX_SYNC_INTERVAL_SECS);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_tightens_lax_unix_permissions_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+
+        fs::write(&path, r#"{ "enabled": false, "device_id": "dev-1" }"#).expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+
+        let _ = load_sync_config_from_path(&path).expect("load");
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn update_sync_config_and_token_clear_does_not_resurrect_legacy_json_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+        let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        fs::write(
+            &path,
+            r#"{ "enabled": true, "server_url": "https://ats.example.com", "auth_token": "legacy-secret", "device_id": "dev-1" }"#,
+        )
+        .expect("write legacy json");
+
+        let (updated, has_token) =
+            update_sync_config_and_token_at_path(&path, TokenUpdate::Clear, |cfg| {
+                cfg.enabled = false;
+                true
+            })
+            .expect("clear with legacy json");
+
+        assert!(!has_token);
+        assert!(!updated.enabled);
+        assert!(
+            !token_path.exists(),
+            "legacy token resurrected in fallback file"
+        );
+
+        let raw = fs::read_to_string(&path).expect("read json");
+        assert!(
+            !raw.contains("legacy-secret"),
+            "legacy secret still in JSON: {raw}"
+        );
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
+
+        let reloaded = load_sync_config_from_path(&path).expect("reload");
+        assert_eq!(reloaded.auth_token, None);
+    }
+
+    #[test]
+    fn update_sync_config_and_token_replace_does_not_resurrect_legacy_json_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+        let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        fs::write(
+            &path,
+            r#"{ "enabled": true, "server_url": "https://old.example.com", "auth_token": "legacy-secret", "device_id": "dev-1" }"#,
+        )
+        .expect("write legacy json");
+
+        let (updated, has_token) =
+            update_sync_config_and_token_at_path(&path, TokenUpdate::Set("new-secret"), |cfg| {
+                cfg.server_url = "https://new.example.com".to_string();
+                true
+            })
+            .expect("replace with legacy json");
+
+        assert!(has_token);
+        assert_eq!(updated.server_url, "https://new.example.com");
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("read token"),
+            "new-secret"
+        );
+
+        let raw = fs::read_to_string(&path).expect("read json");
+        assert!(
+            !raw.contains("legacy-secret"),
+            "legacy secret still in JSON: {raw}"
+        );
+        assert!(
+            !raw.contains("new-secret"),
+            "new secret leaked to JSON: {raw}"
+        );
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
+
+        let reloaded = load_sync_config_from_path(&path).expect("reload");
+        assert_eq!(reloaded.auth_token.as_deref(), Some("new-secret"));
+    }
+
+    #[test]
+    fn update_sync_config_and_token_whitespace_set_clears_legacy_json_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+        let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        fs::write(
+            &path,
+            r#"{ "enabled": true, "auth_token": "legacy-secret", "device_id": "dev-1" }"#,
+        )
+        .expect("write legacy json");
+
+        let (_, has_token) =
+            update_sync_config_and_token_at_path(&path, TokenUpdate::Set("   "), |_| false)
+                .expect("whitespace set");
+
+        assert!(!has_token);
+        assert!(!token_path.exists());
+
+        let raw = fs::read_to_string(&path).expect("read json");
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
+    }
+
+    #[test]
+    fn update_sync_config_and_token_keep_migrates_legacy_json_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+        let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        fs::write(
+            &path,
+            r#"{ "enabled": false, "auth_token": "legacy-secret", "device_id": "dev-1" }"#,
+        )
+        .expect("write legacy json");
+
+        let (updated, has_token) =
+            update_sync_config_and_token_at_path(&path, TokenUpdate::Keep, |cfg| {
+                cfg.enabled = true;
+                true
+            })
+            .expect("keep with legacy json");
+
+        assert!(has_token);
+        assert!(updated.enabled);
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("read token"),
+            "legacy-secret"
+        );
+
+        let raw = fs::read_to_string(&path).expect("read json");
+        assert!(
+            !raw.contains("auth_token"),
+            "auth_token key still in JSON: {raw}"
+        );
+    }
+
+    #[test]
+    fn fresh_config_creation_still_loads_existing_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+        let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        assert!(!path.exists());
+        fs::write(&token_path, "preexisting-token").expect("write token");
+
+        let loaded = load_sync_config_from_path(&path).expect("load fresh config");
+        assert!(path.exists());
+        assert_eq!(loaded.auth_token.as_deref(), Some("preexisting-token"));
+    }
+
+    #[test]
+    fn load_token_with_reader_distinguishes_no_entry_from_keyring_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        // NoEntry with no fallback file -> Ok(None)
+        assert_eq!(
+            load_token_with_reader(Some(|| Ok(None)), &fallback).expect("no entry"),
+            None
+        );
+
+        // Transient keyring error with no fallback file -> Err(...)
+        let err =
+            load_token_with_reader(Some(|| Err(anyhow::anyhow!("keyring locked"))), &fallback)
+                .expect_err("keyring error must propagate when no fallback exists");
+        assert!(err.to_string().contains("keyring locked"));
+
+        // Transient keyring error WITH fallback file -> Ok(Some(fallback))
+        fs::write(&fallback, "fallback-tok").expect("write fallback");
+        assert_eq!(
+            load_token_with_reader(Some(|| Err(anyhow::anyhow!("keyring locked"))), &fallback,)
+                .expect("fallback rescues keyring error"),
+            Some("fallback-tok".to_string())
+        );
+
+        // Fallback file takes precedence over a stale keyring entry without reading it
+        assert_eq!(
+            load_token_with_reader(
+                Some(|| {
+                    panic!("keyring reader should not be called when fallback file has a token")
+                }),
+                &fallback,
+            )
+            .expect("fallback takes precedence over stale keyring entry"),
+            Some("fallback-tok".to_string())
+        );
+    }
+}

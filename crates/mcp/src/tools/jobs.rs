@@ -4,10 +4,10 @@ use localats_core::models::NewJob;
 use localats_core::services::ats::{self, PatchJob};
 
 use crate::dto::{
-    CreateJobRequest, CreateJobResponse, DEFAULT_LIST_LIMIT, DeleteJobRequest, DeleteJobResponse,
-    GetJobRequest, GetJobResponse, GetOverviewRequest, GetOverviewResponse, JobDto, JobSummaryDto,
-    ListJobsRequest, ListJobsResponse, MAX_LIST_LIMIT, OverviewBoardDto, OverviewStageDto,
-    UpdateJobRequest, paginate_vec, require_delete_confirmation, validate_limit,
+    paginate_vec, require_delete_confirmation, validate_limit, CreateJobRequest, CreateJobResponse,
+    DeleteJobRequest, DeleteJobResponse, GetJobRequest, GetJobResponse, GetOverviewRequest,
+    GetOverviewResponse, JobDto, JobSummaryDto, ListJobsRequest, ListJobsResponse,
+    OverviewBoardDto, OverviewStageDto, UpdateJobRequest, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -26,33 +26,33 @@ pub async fn get_overview(
             let overview = ats::get_overview_data(&db)?;
 
             let mut jobs = overview.jobs;
-            if let Some(cid) = client_id_filter {
-                jobs.retain(|j| j.client_id == cid);
+            if let Some(ref cid) = client_id_filter {
+                jobs.retain(|j| &j.client_id == cid);
             }
             if include_archived {
-                let archived = ats::list_jobs(&db, client_id_filter, Some("archived"))?;
+                let archived = ats::list_jobs(&db, client_id_filter.as_deref(), Some("archived"))?;
                 jobs.extend(archived);
             }
 
-            let visible_job_ids: HashSet<i64> = jobs.iter().map(|j| j.id).collect();
+            let visible_job_ids: HashSet<String> = jobs.iter().map(|j| j.id.clone()).collect();
             let mut boards = BTreeMap::new();
             for (job_id, board) in overview.boards {
                 if !visible_job_ids.contains(&job_id) {
                     continue;
                 }
-                let mut counts: HashMap<i64, usize> = HashMap::new();
+                let mut counts: HashMap<String, usize> = HashMap::new();
                 for card in &board.cards {
-                    *counts.entry(card.stage_id).or_insert(0) += 1;
+                    *counts.entry(card.stage_id.clone()).or_insert(0) += 1;
                 }
                 let stages = board
                     .stages
                     .into_iter()
                     .map(|s| OverviewStageDto {
+                        candidate_count: counts.get(&s.id).copied().unwrap_or(0),
                         id: s.id,
                         name: s.name,
                         position: s.position,
                         stage_type: s.stage_type.into(),
-                        candidate_count: counts.get(&s.id).copied().unwrap_or(0),
                     })
                     .collect();
                 let cards = if include_cards {
@@ -90,7 +90,7 @@ pub async fn list_jobs(
 
     state
         .run_blocking(move |db| {
-            let jobs = ats::list_jobs(&db, client_id, Some(&status_filter))?;
+            let jobs = ats::list_jobs(&db, client_id.as_deref(), Some(&status_filter))?;
             let (page, has_more) = paginate_vec(jobs, limit, offset);
             let total_returned = page.len();
             let summaries = page
@@ -106,20 +106,17 @@ pub async fn list_jobs(
         .await
 }
 
-pub async fn get_job(
-    state: &McpState,
-    req: GetJobRequest,
-) -> Result<GetJobResponse, McpAppError> {
+pub async fn get_job(state: &McpState, req: GetJobRequest) -> Result<GetJobResponse, McpAppError> {
     let job_id = req.job_id;
     let include_stages = req.include_stages.unwrap_or(true);
     let include_notes = req.include_notes.unwrap_or(true);
 
     state
         .run_blocking(move |db| {
-            let job = ats::get_job(&db, job_id)?;
+            let job = ats::get_job(&db, &job_id)?;
             let stages = if include_stages {
                 Some(
-                    db.list_stages_for_job(job_id)
+                    db.list_stages_for_job(&job_id)
                         .map_err(ats::map_db_err)?
                         .into_iter()
                         .map(Into::into)
@@ -130,7 +127,7 @@ pub async fn get_job(
             };
             let notes = if include_notes {
                 Some(
-                    ats::list_job_notes(&db, job_id)?
+                    ats::list_job_notes(&db, &job_id)?
                         .into_iter()
                         .map(Into::into)
                         .collect(),
@@ -158,7 +155,7 @@ pub async fn create_job(
         .run_blocking(move |db| {
             let job = ats::create_job(&db, new_job)?;
             let stages = db
-                .list_stages_for_job(job.id)
+                .list_stages_for_job(&job.id)
                 .map_err(ats::map_db_err)?
                 .into_iter()
                 .map(Into::into)
@@ -171,16 +168,13 @@ pub async fn create_job(
         .await
 }
 
-pub async fn update_job(
-    state: &McpState,
-    req: UpdateJobRequest,
-) -> Result<JobDto, McpAppError> {
+pub async fn update_job(state: &McpState, req: UpdateJobRequest) -> Result<JobDto, McpAppError> {
     state.ensure_writable()?;
-    let job_id = req.job_id;
+    let job_id = req.job_id.clone();
     let patch: PatchJob = req.into();
 
     state
-        .run_blocking(move |db| Ok(ats::patch_job(&db, job_id, patch)?.into()))
+        .run_blocking(move |db| Ok(ats::patch_job(&db, &job_id, patch)?.into()))
         .await
 }
 
@@ -198,7 +192,7 @@ pub async fn delete_job(
 
     state
         .run_blocking(move |db| {
-            ats::delete_job(&db, job_id)?;
+            ats::delete_job(&db, &job_id)?;
             Ok(DeleteJobResponse {
                 deleted_job_id: job_id,
                 status: "deleted".to_string(),

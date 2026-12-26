@@ -27,7 +27,7 @@
   import TalentCvEditor from "./TalentCvEditor.svelte";
 
   interface Props {
-    candidateId: number;
+    candidateId: string;
     resumes: CandidateResume[];
   }
 
@@ -36,7 +36,7 @@
   let selectedResumeIndex = $state(0);
   let copiedCv = $state(false);
   let copiedCvTimer: ReturnType<typeof setTimeout> | null = null;
-  let confirmDeleteResumeId = $state<number | null>(null);
+  let confirmDeleteResumeId = $state<string | null>(null);
   let cvSearchOverride = $state<string | null>(null);
   let activeMatchIdx = $state(0);
   let cvContainerRef = $state<HTMLDivElement | null>(null);

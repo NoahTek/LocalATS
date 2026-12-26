@@ -42,7 +42,7 @@ export async function createSource(ctx: AtsStoreContext, label: string) {
   );
 }
 
-export async function updateSource(ctx: AtsStoreContext, sourceId: number, label: string) {
+export async function updateSource(ctx: AtsStoreContext, sourceId: string, label: string) {
   return ctx.runAction(
     "Failed to update source",
     async () => {
@@ -54,7 +54,7 @@ export async function updateSource(ctx: AtsStoreContext, sourceId: number, label
   );
 }
 
-export async function deleteSource(ctx: AtsStoreContext, sourceId: number) {
+export async function deleteSource(ctx: AtsStoreContext, sourceId: string) {
   await ctx.runAction(
     "Failed to delete source",
     async () => {
@@ -81,7 +81,7 @@ export async function createTag(ctx: AtsStoreContext, name: string) {
   );
 }
 
-export async function updateTag(ctx: AtsStoreContext, tagId: number, name: string) {
+export async function updateTag(ctx: AtsStoreContext, tagId: string, name: string) {
   return ctx.runAction(
     "Failed to rename tag",
     async () => {
@@ -93,7 +93,7 @@ export async function updateTag(ctx: AtsStoreContext, tagId: number, name: strin
   );
 }
 
-export async function deleteTag(ctx: AtsStoreContext, tagId: number) {
+export async function deleteTag(ctx: AtsStoreContext, tagId: string) {
   await ctx.runAction(
     "Failed to delete tag",
     async () => {
@@ -109,7 +109,7 @@ export async function setSourceFilter(ctx: AtsStoreContext, source: string | nul
   await ctx.refreshTalentPool();
 }
 
-export async function deleteResume(ctx: AtsStoreContext, resumeId: number, candidateId: number) {
+export async function deleteResume(ctx: AtsStoreContext, resumeId: string, candidateId: string) {
   await ctx.runAction(
     "Failed to delete CV",
     async () => {
@@ -120,7 +120,7 @@ export async function deleteResume(ctx: AtsStoreContext, resumeId: number, candi
   );
 }
 
-async function refreshAfterCandidateNote(ctx: AtsStoreContext, candidateId: number) {
+async function refreshAfterCandidateNote(ctx: AtsStoreContext, candidateId: string) {
   await ctx.refreshCachedCandidate(candidateId);
   if (ctx.selectedJobId != null) {
     await ctx.refreshBoard();
@@ -129,9 +129,9 @@ async function refreshAfterCandidateNote(ctx: AtsStoreContext, candidateId: numb
 
 export async function addQuickNote(
   ctx: AtsStoreContext,
-  candidateId: number,
+  candidateId: string,
   content: string,
-  jobApplicationId?: number | null,
+  jobApplicationId?: string | null,
   pinned = false
 ) {
   await ctx.runAction(
@@ -146,10 +146,10 @@ export async function addQuickNote(
 
 export async function updateNote(
   ctx: AtsStoreContext,
-  candidateId: number,
-  noteId: number,
+  candidateId: string,
+  noteId: string,
   content: string,
-  jobApplicationId?: number | null,
+  jobApplicationId?: string | null,
   pinned = false
 ) {
   await ctx.runAction(
@@ -162,7 +162,7 @@ export async function updateNote(
   );
 }
 
-export async function deleteNote(ctx: AtsStoreContext, candidateId: number, noteId: number) {
+export async function deleteNote(ctx: AtsStoreContext, candidateId: string, noteId: string) {
   await ctx.runAction(
     "Failed to delete note",
     async () => {
@@ -192,7 +192,7 @@ export async function createCandidate(ctx: AtsStoreContext, payload: NewCandidat
 
 export async function updateCandidate(
   ctx: AtsStoreContext,
-  candidateId: number,
+  candidateId: string,
   payload: UpdateCandidateProfile
 ) {
   await ctx.runAction(
@@ -212,7 +212,7 @@ export async function updateCandidate(
 
 export async function setCandidateStatus(
   ctx: AtsStoreContext,
-  candidateId: number,
+  candidateId: string,
   status: "active" | "archived"
 ) {
   const existing =
@@ -236,7 +236,7 @@ export async function setCandidateStatus(
   );
 }
 
-export async function deleteCandidate(ctx: AtsStoreContext, candidateId: number) {
+export async function deleteCandidate(ctx: AtsStoreContext, candidateId: string) {
   await ctx.runAction(
     "Failed to delete candidate",
     async () => {
@@ -250,8 +250,8 @@ export async function deleteCandidate(ctx: AtsStoreContext, candidateId: number)
 
 export async function reparseCandidateResume(
   ctx: AtsStoreContext,
-  candidateId: number,
-  resumeId: number,
+  candidateId: string,
+  resumeId: string,
   ocrEngine: string
 ) {
   return ctx.runAction(
@@ -271,8 +271,8 @@ export async function reparseCandidateResume(
 
 export async function updateCandidateResumeText(
   ctx: AtsStoreContext,
-  candidateId: number,
-  resumeId: number,
+  candidateId: string,
+  resumeId: string,
   rawText: string
 ) {
   return ctx.runAction(

@@ -15,8 +15,8 @@ const MAX_ZIP_ENTRIES: usize = 2_000;
 
 /// Extract clean text from a DOCX file (document body + headers/footers)
 pub fn extract_text_from_docx(path: &Path) -> Result<String> {
-    let file = fs::File::open(path)
-        .with_context(|| format!("Failed to open DOCX at {:?}", path))?;
+    let file =
+        fs::File::open(path).with_context(|| format!("Failed to open DOCX at {:?}", path))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("Invalid DOCX archive at {:?}", path))?;
 
@@ -61,7 +61,11 @@ pub fn extract_text_from_docx(path: &Path) -> Result<String> {
     for xml_name in xml_names {
         let entry = archive.by_name(&xml_name)?;
         if entry.size() > MAX_XML_BYTES {
-            anyhow::bail!("DOCX XML entry {} exceeds {} byte limit", xml_name, MAX_XML_BYTES);
+            anyhow::bail!(
+                "DOCX XML entry {} exceeds {} byte limit",
+                xml_name,
+                MAX_XML_BYTES
+            );
         }
         let remaining = MAX_TOTAL_XML_BYTES.saturating_sub(total_xml_bytes);
         if remaining == 0 || entry.size() > remaining {
@@ -74,7 +78,11 @@ pub fn extract_text_from_docx(path: &Path) -> Result<String> {
         let mut xml_bytes = Vec::with_capacity(entry.size().min(limit) as usize);
         entry.take(limit + 1).read_to_end(&mut xml_bytes)?;
         if xml_bytes.len() as u64 > MAX_XML_BYTES {
-            anyhow::bail!("DOCX XML entry {} exceeds {} byte limit", xml_name, MAX_XML_BYTES);
+            anyhow::bail!(
+                "DOCX XML entry {} exceeds {} byte limit",
+                xml_name,
+                MAX_XML_BYTES
+            );
         }
         if xml_bytes.len() as u64 > remaining {
             anyhow::bail!(
@@ -462,8 +470,11 @@ pub(super) fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
                                         2 => "## ",
                                         _ => "### ",
                                     };
-                                    let single_line =
-                                        trimmed.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
+                                    let single_line = trimmed
+                                        .split('\n')
+                                        .map(str::trim)
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
                                     push_word_block(
                                         &mut out,
                                         &mut prev_block,
@@ -471,8 +482,11 @@ pub(super) fn extract_text_from_word_xml(xml_bytes: &[u8]) -> Result<String> {
                                         &format!("{prefix}{single_line}"),
                                     );
                                 } else if para.is_list_item {
-                                    let single_line =
-                                        trimmed.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
+                                    let single_line = trimmed
+                                        .split('\n')
+                                        .map(str::trim)
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
                                     push_word_block(
                                         &mut out,
                                         &mut prev_block,
@@ -600,7 +614,9 @@ fn resolve_xml_entity(entity: &str) -> Option<char> {
         "quot" => Some('"'),
         "apos" => Some('\''),
         _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-            u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
+            u32::from_str_radix(&entity[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
         }
         _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
         _ => None,

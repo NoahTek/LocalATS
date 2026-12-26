@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Building2, FileUp, UserPlus } from "@lucide/svelte";
+  import { FileUp } from "@lucide/svelte";
   import {
     api,
     type CandidatePoolEntry,
@@ -25,7 +25,7 @@
   };
 
   let allJobs = $state<Job[]>([]);
-  let boardsByJobId = $state<Record<number, JobBoardData>>({});
+  let boardsByJobId = $state<Record<string, JobBoardData>>({});
   let overviewTalent = $state<CandidatePoolEntry[]>([]);
   let hasOverviewTalent = $state(false);
   let loadingBoards = $state(false);
@@ -161,33 +161,15 @@
       </p>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        disabled={ats.ingesting}
-        onclick={() => void ats.openResumeDialog()}
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
-      >
-        <FileUp class="size-3.5" />
-        <span>{ats.ingesting ? "Ingesting..." : "Ingest CVs"}</span>
-      </button>
-      <button
-        type="button"
-        onclick={() => ats.openCandidateModal()}
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface-1"
-      >
-        <UserPlus class="size-3.5" />
-        <span>Add Candidate</span>
-      </button>
-      <button
-        type="button"
-        onclick={() => (ats.currentTab = "clients")}
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-surface-0 px-3 py-1.5 text-xs font-medium text-text transition hover:bg-surface-1"
-      >
-        <Building2 class="size-3.5" />
-        <span>Clients &amp; Jobs</span>
-      </button>
-    </div>
+    <button
+      type="button"
+      disabled={ats.ingesting}
+      onclick={() => void ats.openResumeDialog()}
+      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+    >
+      <FileUp class="size-3.5" />
+      <span>{ats.ingesting ? "Ingesting..." : "Ingest CVs"}</span>
+    </button>
   </div>
 
   <div class="flex flex-col gap-5 p-6">

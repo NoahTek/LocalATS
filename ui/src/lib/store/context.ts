@@ -37,9 +37,9 @@ export interface AtsStoreContext {
   currentTab: AppTab;
   inspectorEntity: InspectorEntity;
   inspectorTab: InspectorTab;
-  pendingScrollToNoteId: number | null;
-  pendingFocusCandidateId: number | null;
-  pendingFocusStageId: number | null;
+  pendingScrollToNoteId: string | null;
+  pendingFocusCandidateId: string | null;
+  pendingFocusStageId: string | null;
   loading: boolean;
   ingesting: boolean;
   ingestingMessage: string | null;
@@ -53,30 +53,30 @@ export interface AtsStoreContext {
   sources: CandidateSource[];
   tags: TagRecord[];
 
-  selectedClientId: number | null;
-  selectedJobId: number | null;
+  selectedClientId: string | null;
+  selectedJobId: string | null;
   pendingFocusNote: boolean;
-  pendingEditPipelineJobId: number | null;
-  selectedCandidateId: number | null;
+  pendingEditPipelineJobId: string | null;
+  selectedCandidateId: string | null;
 
-  openTalentIds: number[];
-  openJobIds: number[];
-  openClientIds: number[];
-  openEventIds: number[];
+  openTalentIds: string[];
+  openJobIds: string[];
+  openClientIds: string[];
+  openEventIds: string[];
 
-  inspectedJobId: number | null;
-  inspectedClientId: number | null;
-  inspectedEventId: number | null;
+  inspectedJobId: string | null;
+  inspectedClientId: string | null;
+  inspectedEventId: string | null;
 
-  candidateDetailsCache: Record<number, CandidateDetails>;
-  allJobsCache: Record<number, Job>;
-  jobBoardsCache: Record<number, JobBoardData>;
-  jobNotesCache: Record<number, JobNote[]>;
-  jobAttachmentsCache: Record<number, JobAttachment[]>;
-  clientJobsCache: Record<number, Job[]>;
-  clientNotesCache: Record<number, ClientNote[]>;
-  eventCache: Record<number, CalendarEventItem>;
-  eventNotesCache: Record<number, EventNote[]>;
+  candidateDetailsCache: Record<string, CandidateDetails>;
+  allJobsCache: Record<string, Job>;
+  jobBoardsCache: Record<string, JobBoardData>;
+  jobNotesCache: Record<string, JobNote[]>;
+  jobAttachmentsCache: Record<string, JobAttachment[]>;
+  clientJobsCache: Record<string, Job[]>;
+  clientNotesCache: Record<string, ClientNote[]>;
+  eventCache: Record<string, CalendarEventItem>;
+  eventNotesCache: Record<string, EventNote[]>;
 
   readonly selectedDetails: CandidateDetails | null;
   readonly inspectedJob: Job | null;
@@ -91,8 +91,9 @@ export interface AtsStoreContext {
   submitModal: SubmitModalState | null;
   candidateModal: { candidate?: CandidateProfile } | null;
   clientModal: { client?: Client } | null;
-  jobModal: { job?: Job; defaultClientId?: number } | null;
+  jobModal: { job?: Job; defaultClientId?: string } | null;
   reviewModal: ReviewModalState | null;
+  pendingReview: ReviewModalState | null;
   calendarModal: CalendarModalState | null;
   calendarRefreshTick: number;
   skipReviewOnMultiIngest: boolean;
@@ -101,6 +102,7 @@ export interface AtsStoreContext {
   inspectorMaximized: boolean;
   showCollapsedInspectorTabs: boolean;
   clientsPanelCollapsed: boolean;
+  unscheduledPanelCollapsed: boolean;
   fileInputEl: HTMLInputElement | null;
 
   setShowCollapsedInspectorTabs(value: boolean): void;
@@ -108,6 +110,7 @@ export interface AtsStoreContext {
   toggleInspector(): void;
   toggleInspectorMaximized(): void;
   toggleClientsPanel(): void;
+  toggleUnscheduledPanel(): void;
   selectTab(tab: AppTab): void;
   registerFileInput(el: HTMLInputElement | null): void;
   showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number): void;
@@ -122,8 +125,8 @@ export interface AtsStoreContext {
     fn: () => Promise<T>,
     opts?: { successMessage?: string | ((result: T) => string); rethrow?: false }
   ): Promise<T | null>;
-  refreshCachedCandidate(candidateId: number): Promise<void>;
-  refreshCachedJob(jobId: number): Promise<void>;
+  refreshCachedCandidate(candidateId: string): Promise<void>;
+  refreshCachedJob(jobId: string): Promise<void>;
   openResumeExternal(
     resume: Pick<CandidateResume, "id" | "file_path" | "file_name">
   ): Promise<void>;
@@ -131,67 +134,67 @@ export interface AtsStoreContext {
 
   // tabs
   openCandidateTab(
-    candidateId: number,
+    candidateId: string,
     opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
   ): Promise<void>;
-  closeCandidateTab(candidateId: number): void;
+  closeCandidateTab(candidateId: string): void;
   openJobTab(
-    jobId: number,
+    jobId: string,
     opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
   ): Promise<void>;
-  closeJobTab(jobId: number): void;
+  closeJobTab(jobId: string): void;
   openClientTab(
-    clientId: number,
+    clientId: string,
     opts?: { focus?: boolean; expand?: boolean; focusNote?: boolean }
   ): Promise<void>;
-  closeClientTab(clientId: number): void;
+  closeClientTab(clientId: string): void;
   closeAllTabs(entity: InspectorEntity): void;
   openEventTab(event: CalendarEventItem, opts?: { focus?: boolean }): void;
-  closeEventTab(eventId: number): void;
+  closeEventTab(eventId: string): void;
 
   // clients
   refreshClients(autoSelectFirst?: boolean): Promise<void>;
-  selectClient(clientId: number | null): Promise<void>;
-  archiveClient(clientId: number): Promise<void>;
+  selectClient(clientId: string | null): Promise<void>;
+  archiveClient(clientId: string): Promise<void>;
   createClient(payload: NewClient): Promise<Client>;
-  updateClient(clientId: number, payload: UpdateClient): Promise<Client>;
-  deleteClient(clientId: number): Promise<void>;
-  addClientNote(clientId: number, content: string, pinned?: boolean): Promise<void>;
+  updateClient(clientId: string, payload: UpdateClient): Promise<Client>;
+  deleteClient(clientId: string): Promise<void>;
+  addClientNote(clientId: string, content: string, pinned?: boolean): Promise<void>;
   updateClientNote(
-    clientId: number,
-    noteId: number,
+    clientId: string,
+    noteId: string,
     content: string,
     pinned?: boolean
   ): Promise<void>;
-  deleteClientNote(clientId: number, noteId: number): Promise<void>;
+  deleteClientNote(clientId: string, noteId: string): Promise<void>;
 
   // jobs
   refreshJobs(): Promise<void>;
-  selectJob(jobId: number): Promise<void>;
+  selectJob(jobId: string): Promise<void>;
   jumpToBoard(
-    clientId: number,
-    jobId: number,
-    candidateId?: number,
-    stageId?: number
+    clientId: string,
+    jobId: string,
+    candidateId?: string,
+    stageId?: string
   ): Promise<void>;
   refreshBoard(): Promise<void>;
-  moveCardToStage(applicationId: number, targetStageId: number, position?: number): Promise<void>;
-  submitCandidate(candidateId: number, jobId: number, rating?: number | null): Promise<void>;
-  submitCandidates(candidateIds: number[], jobId: number, rating?: number | null): Promise<void>;
-  deleteSubmission(applicationId: number, candidateId: number, jobId: number): Promise<void>;
-  updateApplicationRating(applicationId: number, rating: number | null): Promise<void>;
-  updateApplicationStatus(applicationId: number, status: string): Promise<void>;
+  moveCardToStage(applicationId: string, targetStageId: string, position?: number): Promise<void>;
+  submitCandidate(candidateId: string, jobId: string, rating?: number | null): Promise<void>;
+  submitCandidates(candidateIds: string[], jobId: string, rating?: number | null): Promise<void>;
+  deleteSubmission(applicationId: string, candidateId: string, jobId: string): Promise<void>;
+  updateApplicationRating(applicationId: string, rating: number | null): Promise<void>;
+  updateApplicationStatus(applicationId: string, status: string): Promise<void>;
   createJob(payload: NewJob): Promise<Job>;
-  updateJob(jobId: number, payload: UpdateJob): Promise<Job>;
-  archiveJob(jobId: number): Promise<void>;
-  deleteJob(jobId: number): Promise<void>;
-  addJobNote(jobId: number, content: string, pinned?: boolean): Promise<void>;
-  updateJobNote(jobId: number, noteId: number, content: string, pinned?: boolean): Promise<void>;
-  deleteJobNote(jobId: number, noteId: number): Promise<void>;
-  refreshJobAttachments(jobId: number): Promise<void>;
-  attachJobFilePaths(jobId: number, paths: string[]): Promise<void>;
-  uploadJobAttachmentFiles(jobId: number, files: File[]): Promise<void>;
-  deleteJobAttachment(jobId: number, attachmentId: number): Promise<void>;
+  updateJob(jobId: string, payload: UpdateJob): Promise<Job>;
+  archiveJob(jobId: string): Promise<void>;
+  deleteJob(jobId: string): Promise<void>;
+  addJobNote(jobId: string, content: string, pinned?: boolean): Promise<void>;
+  updateJobNote(jobId: string, noteId: string, content: string, pinned?: boolean): Promise<void>;
+  deleteJobNote(jobId: string, noteId: string): Promise<void>;
+  refreshJobAttachments(jobId: string): Promise<void>;
+  attachJobFilePaths(jobId: string, paths: string[]): Promise<void>;
+  uploadJobAttachmentFiles(jobId: string, files: File[]): Promise<void>;
+  deleteJobAttachment(jobId: string, attachmentId: string): Promise<void>;
   openJobAttachment(
     attachment: Pick<JobAttachment, "id" | "file_path" | "file_name">
   ): Promise<void>;
@@ -204,46 +207,46 @@ export interface AtsStoreContext {
   setTalentStatusFilter(status: "active" | "archived"): Promise<void>;
   refreshSources(): Promise<void>;
   createSource(label: string): Promise<CandidateSource | null>;
-  updateSource(sourceId: number, label: string): Promise<CandidateSource | null>;
-  deleteSource(sourceId: number): Promise<void>;
+  updateSource(sourceId: string, label: string): Promise<CandidateSource | null>;
+  deleteSource(sourceId: string): Promise<void>;
   refreshTags(): Promise<void>;
   createTag(name: string): Promise<TagRecord | null>;
-  updateTag(tagId: number, name: string): Promise<TagRecord | null>;
-  deleteTag(tagId: number): Promise<void>;
+  updateTag(tagId: string, name: string): Promise<TagRecord | null>;
+  deleteTag(tagId: string): Promise<void>;
   setSourceFilter(source: string | null): Promise<void>;
-  deleteResume(resumeId: number, candidateId: number): Promise<void>;
+  deleteResume(resumeId: string, candidateId: string): Promise<void>;
   addQuickNote(
-    candidateId: number,
+    candidateId: string,
     content: string,
-    jobApplicationId?: number | null,
+    jobApplicationId?: string | null,
     pinned?: boolean
   ): Promise<void>;
   updateNote(
-    candidateId: number,
-    noteId: number,
+    candidateId: string,
+    noteId: string,
     content: string,
-    jobApplicationId?: number | null,
+    jobApplicationId?: string | null,
     pinned?: boolean
   ): Promise<void>;
-  deleteNote(candidateId: number, noteId: number): Promise<void>;
+  deleteNote(candidateId: string, noteId: string): Promise<void>;
   createCandidate(payload: NewCandidateProfile): Promise<CandidateProfile>;
-  updateCandidate(candidateId: number, payload: UpdateCandidateProfile): Promise<void>;
-  setCandidateStatus(candidateId: number, status: "active" | "archived"): Promise<void>;
-  deleteCandidate(candidateId: number): Promise<void>;
+  updateCandidate(candidateId: string, payload: UpdateCandidateProfile): Promise<void>;
+  setCandidateStatus(candidateId: string, status: "active" | "archived"): Promise<void>;
+  deleteCandidate(candidateId: string): Promise<void>;
   reparseCandidateResume(
-    candidateId: number,
-    resumeId: number,
+    candidateId: string,
+    resumeId: string,
     ocrEngine: string
   ): Promise<CandidateDetails>;
   updateCandidateResumeText(
-    candidateId: number,
-    resumeId: number,
+    candidateId: string,
+    resumeId: string,
     rawText: string
   ): Promise<CandidateDetails>;
 
   // bulk
   bulkUpdateCandidates(
-    candidateIds: number[],
+    candidateIds: string[],
     patch: {
       source?: string;
       current_company?: string | null;
@@ -252,8 +255,8 @@ export interface AtsStoreContext {
       tagMode?: "append" | "replace";
     }
   ): Promise<void>;
-  bulkSetCandidateStatus(candidateIds: number[], status: "active" | "archived"): Promise<void>;
-  bulkDeleteCandidates(candidateIds: number[]): Promise<void>;
+  bulkSetCandidateStatus(candidateIds: string[], status: "active" | "archived"): Promise<void>;
+  bulkDeleteCandidates(candidateIds: string[]): Promise<void>;
 
   // ingest
   handleResumeFiles(paths: string[]): Promise<void>;
@@ -261,34 +264,36 @@ export interface AtsStoreContext {
   commitReviewedIngest(
     items: CommitResumeItem[],
     source: string | null,
-    jobId: number | null
+    jobId: string | null
   ): Promise<void>;
   openResumeDialog(): Promise<void>;
+  openPendingReview(): void;
+  dismissPendingReview(): void;
 
   // modals
   openCandidateModal(candidate?: CandidateProfile): void;
-  openCandidateEditModal(candidateId: number): Promise<void>;
+  openCandidateEditModal(candidateId: string): Promise<void>;
   closeCandidateModal(): void;
   openClientModal(client?: Client): void;
   closeClientModal(): void;
-  openJobModal(opts?: { job?: Job; defaultClientId?: number }): void;
+  openJobModal(opts?: { job?: Job; defaultClientId?: string }): void;
   closeJobModal(): void;
   openCalendarEventModal(initial?: CalendarModalState): void;
   closeCalendarEventModal(): void;
 
   // calendar
-  loadEventNotes(eventId: number): Promise<void>;
-  addEventNote(eventId: number, content: string, pinned?: boolean): Promise<void>;
+  loadEventNotes(eventId: string): Promise<void>;
+  addEventNote(eventId: string, content: string, pinned?: boolean): Promise<void>;
   updateEventNote(
-    eventId: number,
-    noteId: number,
+    eventId: string,
+    noteId: string,
     content: string,
     pinned?: boolean
   ): Promise<void>;
-  deleteEventNote(eventId: number, noteId: number): Promise<void>;
+  deleteEventNote(eventId: string, noteId: string): Promise<void>;
 
   // store-level helpers
-  selectCandidate(candidateId: number, opts?: { focus?: boolean; expand?: boolean }): Promise<void>;
+  selectCandidate(candidateId: string, opts?: { focus?: boolean; expand?: boolean }): Promise<void>;
   init(): Promise<void>;
 }
 

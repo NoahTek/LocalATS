@@ -143,7 +143,10 @@ mod tests {
 
     #[test]
     fn sanitize_filename_strict_mode() {
-        assert_eq!(sanitize_filename("../../etc/passwd", "resume", false), "passwd");
+        assert_eq!(
+            sanitize_filename("../../etc/passwd", "resume", false),
+            "passwd"
+        );
         assert_eq!(
             sanitize_filename(r"C:\Users\alice\cv.pdf", "resume", false),
             "cv.pdf"
@@ -152,7 +155,10 @@ mod tests {
             sanitize_filename("/tmp/sub/Jane Doe (2025).pdf", "resume", false),
             "Jane_Doe__2025_.pdf"
         );
-        assert_eq!(sanitize_filename("foo..bar.pdf", "resume", false), "foobar.pdf");
+        assert_eq!(
+            sanitize_filename("foo..bar.pdf", "resume", false),
+            "foobar.pdf"
+        );
         assert_eq!(sanitize_filename("a\0b\nc.pdf", "resume", false), "abc.pdf");
         assert_eq!(sanitize_filename("..", "resume", false), "resume");
         assert_eq!(sanitize_filename(".", "resume", false), "resume");
@@ -163,21 +169,29 @@ mod tests {
     #[test]
     fn sanitize_filename_spaces_parens_mode() {
         assert_eq!(
-            sanitize_filename(
-                r"C:\jobs\Senior  Eng (2025)!?.pdf",
-                "job_description",
-                true
-            ),
+            sanitize_filename(r"C:\jobs\Senior  Eng (2025)!?.pdf", "job_description", true),
             "Senior Eng (2025).pdf"
         );
         assert_eq!(
             sanitize_filename("..  .JD\x07 Final. .", "job_description", true),
             "JD Final"
         );
-        assert_eq!(sanitize_filename("..", "job_description", true), "job_description");
-        assert_eq!(sanitize_filename("...", "job_description", true), "job_description");
-        assert_eq!(sanitize_filename("", "job_description", true), "job_description");
-        assert_eq!(sanitize_filename("\\", "job_description", true), "job_description");
+        assert_eq!(
+            sanitize_filename("..", "job_description", true),
+            "job_description"
+        );
+        assert_eq!(
+            sanitize_filename("...", "job_description", true),
+            "job_description"
+        );
+        assert_eq!(
+            sanitize_filename("", "job_description", true),
+            "job_description"
+        );
+        assert_eq!(
+            sanitize_filename("\\", "job_description", true),
+            "job_description"
+        );
     }
 
     #[test]

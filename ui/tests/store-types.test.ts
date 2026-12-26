@@ -14,11 +14,11 @@ test("resume filename predicates recognize supported formats", () => {
 });
 
 test("removeTabId removes target and picks adjacent active tab", () => {
-  assert.deepEqual(removeTabId([1, 2, 3], 2, 2), { nextIds: [1, 3], nextActive: 3 });
-  assert.deepEqual(removeTabId([1, 2], 2, 2), { nextIds: [1], nextActive: 1 });
-  assert.deepEqual(removeTabId([1], 1, 1), { nextIds: [], nextActive: null });
-  assert.deepEqual(removeTabId([1, 2, 3], 2, 1), { nextIds: [1, 3], nextActive: 1 });
-  assert.deepEqual(removeTabId([1, 2], 99, 1), { nextIds: [1, 2], nextActive: 1 });
+  assert.deepEqual(removeTabId(["1", "2", "3"], "2", "2"), { nextIds: ["1", "3"], nextActive: "3" });
+  assert.deepEqual(removeTabId(["1", "2"], "2", "2"), { nextIds: ["1"], nextActive: "1" });
+  assert.deepEqual(removeTabId(["1"], "1", "1"), { nextIds: [], nextActive: null });
+  assert.deepEqual(removeTabId(["1", "2", "3"], "2", "1"), { nextIds: ["1", "3"], nextActive: "1" });
+  assert.deepEqual(removeTabId(["1", "2"], "99", "1"), { nextIds: ["1", "2"], nextActive: "1" });
 });
 
 test("toEditablePreviewItems and toAutoCommitItems filter errors and normalize fields", () => {

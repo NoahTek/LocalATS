@@ -3,7 +3,7 @@
     const raw = localStorage.getItem("localats-theme");
     if (!raw) return;
     const cfg = JSON.parse(raw);
-    const presets = ["everforest", "gruvbox", "catppuccin", "rose-pine", "tokyo-night", "nord", "dracula"];
+    const presets = ["everforest", "gruvbox", "catppuccin", "rose-pine", "tokyo-night", "nord", "dracula", "zenwritten"];
     const preset = presets.includes(cfg?.preset) ? cfg.preset : "catppuccin";
     const variants = {
       everforest: ["medium", "hard", "soft"],
@@ -13,6 +13,7 @@
       "tokyo-night": ["night", "storm"],
       nord: ["polar", "aurora"],
       dracula: ["classic", "soft"],
+      zenwritten: ["zero", "soft"],
     };
     const presetVariants = variants[preset];
     const variant = presetVariants.includes(cfg?.variant) ? cfg.variant : presetVariants[0];

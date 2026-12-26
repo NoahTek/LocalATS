@@ -43,20 +43,20 @@
     let dragDepth = 0;
 
     const onDragEnter = (e: DragEvent) => {
-      if (!hasDroppedFiles(e)) return;
+      if (isTauri || !hasDroppedFiles(e)) return;
       e.preventDefault();
       dragDepth++;
       fileDropActive = true;
     };
 
     const onDragOver = (e: DragEvent) => {
-      if (!hasDroppedFiles(e)) return;
+      if (isTauri || !hasDroppedFiles(e)) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
     };
 
     const onDragLeave = (e: DragEvent) => {
-      if (!hasDroppedFiles(e)) return;
+      if (isTauri || !hasDroppedFiles(e)) return;
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) {
         fileDropActive = false;
@@ -64,7 +64,7 @@
     };
 
     const onDrop = (e: DragEvent) => {
-      if (!hasDroppedFiles(e)) return;
+      if (isTauri || !hasDroppedFiles(e)) return;
       e.preventDefault();
       dragDepth = 0;
       fileDropActive = false;

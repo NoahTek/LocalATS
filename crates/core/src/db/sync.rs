@@ -273,7 +273,9 @@ fn compare_lww(incoming: &SyncChange, existing: &SyncChange) -> LwwDecision {
         parse_sync_timestamp(&existing.updated_at),
     ) {
         (Some(inc_dt), Some(ex_dt)) => inc_dt.cmp(&ex_dt),
-        _ => incoming.updated_at.trim().cmp(existing.updated_at.trim()),
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => incoming.updated_at.trim().cmp(existing.updated_at.trim()),
     };
 
     if ts_cmp.is_gt() {
@@ -308,7 +310,8 @@ fn lww_existing_won_reason(incoming: &SyncChange, existing: &SyncChange) -> &'st
         parse_sync_timestamp(&existing.updated_at),
     ) {
         (Some(inc_dt), Some(ex_dt)) if inc_dt == ex_dt => "lww_tie_break_existing_won",
-        _ if incoming.updated_at.trim() == existing.updated_at.trim() => {
+        (None, Some(_)) => "lww_invalid_timestamp",
+        (None, None) if incoming.updated_at.trim() == existing.updated_at.trim() => {
             "lww_tie_break_existing_won"
         }
         _ => "lww_stale_timestamp",
@@ -374,6 +377,24 @@ fn prepare_write_columns(
         }
         if col == "sync_seq" {
             out.push((col, SqlValue::Integer(assigned_seq)));
+            continue;
+        }
+        if table == SyncTable::CandidateProfiles && col == "email" {
+            if let Some(val) = change.payload.get(col) {
+                let v = match val {
+                    Value::String(s) => {
+                        let trimmed = s.trim().to_lowercase();
+                        if trimmed.is_empty() {
+                            SqlValue::Null
+                        } else {
+                            SqlValue::Text(trimmed)
+                        }
+                    }
+                    Value::Null => SqlValue::Null,
+                    other => json_to_sql_value(other),
+                };
+                out.push((col, v));
+            }
             continue;
         }
 
@@ -3885,6 +3906,73 @@ mod tests {
         let pull2 = server.pull_sync_changes(pull.next_seq, 100)?;
         let pulled_ct = pull2.changes.iter().find(|c| c.id == ct_id).unwrap();
         assert_eq!(pulled_ct.origin_device_id.as_deref(), Some("mobile-c"));
+        Ok(())
+    }
+
+    #[test]
+    fn compare_lww_valid_timestamp_beats_malformed_timestamp() {
+        let valid = make_change(
+            SyncTable::Tags,
+            "01950000-0000-7000-8000-000000008801",
+            obj(json!({"id": "01950000-0000-7000-8000-000000008801", "name": "valid"})),
+            "2026-01-01T00:00:00Z",
+            None,
+        );
+        let malformed = make_change(
+            SyncTable::Tags,
+            "01950000-0000-7000-8000-000000008801",
+            obj(json!({"id": "01950000-0000-7000-8000-000000008801", "name": "bad"})),
+            "zzzz-not-a-timestamp",
+            None,
+        );
+        assert!(matches!(compare_lww(&malformed, &valid), LwwDecision::ExistingWins));
+        assert!(matches!(compare_lww(&valid, &malformed), LwwDecision::IncomingWins));
+        assert_eq!(lww_existing_won_reason(&malformed, &valid), "lww_invalid_timestamp");
+    }
+
+    #[test]
+    fn sync_push_normalizes_candidate_email() -> Result<()> {
+        let server = Database::open_in_memory()?;
+        let id1 = "01950000-0000-7000-8000-000000008802";
+        let id2 = "01950000-0000-7000-8000-000000008803";
+        let id3 = "01950000-0000-7000-8000-000000008804";
+
+        let res = server.apply_sync_push(&SyncPushRequest {
+            device_id: Some("dev-1".into()),
+            changes: vec![
+                make_change(
+                    SyncTable::CandidateProfiles,
+                    id1,
+                    obj(json!({"id": id1, "first_name": "A", "last_name": "B", "email": ""})),
+                    "2030-01-01T10:00:00Z",
+                    None,
+                ),
+                make_change(
+                    SyncTable::CandidateProfiles,
+                    id2,
+                    obj(json!({"id": id2, "first_name": "C", "last_name": "D", "email": "   "})),
+                    "2030-01-01T10:00:00Z",
+                    None,
+                ),
+                make_change(
+                    SyncTable::CandidateProfiles,
+                    id3,
+                    obj(json!({"id": id3, "first_name": "E", "last_name": "F", "email": "  Alice@Example.COM "})),
+                    "2030-01-01T10:00:00Z",
+                    None,
+                ),
+            ],
+        })?;
+        assert_eq!(res.accepted, 3);
+        assert!(res.conflicts.is_empty());
+
+        let pull = server.pull_sync_changes(0, 100)?;
+        let c1 = pull.changes.iter().find(|c| c.id == id1).unwrap();
+        let c2 = pull.changes.iter().find(|c| c.id == id2).unwrap();
+        let c3 = pull.changes.iter().find(|c| c.id == id3).unwrap();
+        assert_eq!(c1.payload.get("email"), Some(&Value::Null));
+        assert_eq!(c2.payload.get("email"), Some(&Value::Null));
+        assert_eq!(c3.payload.get("email").and_then(Value::as_str), Some("alice@example.com"));
         Ok(())
     }
 }

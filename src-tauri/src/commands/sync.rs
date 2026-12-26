@@ -17,12 +17,11 @@ use tauri::{AppHandle, State};
 
 use crate::sync::client::SyncClient;
 use crate::sync::config::{
-    load_auth_token, load_sync_config, update_sync_config_and_token, DefaultStorageMode,
-    SyncConfig, TokenUpdate,
+    load_sync_config, update_sync_config_and_token, DefaultStorageMode, SyncConfig, TokenUpdate,
 };
 use crate::sync::worker::{
-    managed_download_path, remove_local_file_if_exists, resolve_local_file_record, run_sync_cycle,
-    SyncManager,
+    managed_download_path, normalize_server_url, remove_local_file_if_exists,
+    resolve_local_file_record, run_sync_cycle, SyncManager,
 };
 use crate::sync::SyncRuntimeStatus;
 
@@ -214,6 +213,17 @@ pub async fn save_sync_config(
     Ok(saved)
 }
 
+fn should_reuse_stored_token(saved_url: Option<&str>, target_url: &str) -> bool {
+    let target = normalize_server_url(target_url);
+    if target.is_empty() {
+        return false;
+    }
+    saved_url
+        .map(normalize_server_url)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|saved| saved == target)
+}
+
 #[tauri::command]
 pub async fn test_server_connection(
     server_url: String,
@@ -224,9 +234,22 @@ pub async fn test_server_connection(
         .filter(|t| !t.is_empty())
     {
         Some(token) => Some(token),
-        None => tauri::async_runtime::spawn_blocking(|| load_auth_token().map_err(err_str))
+        None => {
+            let target_url = server_url.clone();
+            tauri::async_runtime::spawn_blocking(move || -> Result<Option<String>, String> {
+                let cfg = load_sync_config().map_err(err_str)?;
+                if should_reuse_stored_token(Some(cfg.server_url.as_str()), &target_url) {
+                    Ok(cfg
+                        .auth_token
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty()))
+                } else {
+                    Ok(None)
+                }
+            })
             .await
-            .map_err(|e| e.to_string())??,
+            .map_err(|e| e.to_string())??
+        }
     };
     let client = SyncClient::new(&server_url, resolved_token).map_err(err_str)?;
     client.health_check().await.map_err(err_str)?;
@@ -1873,5 +1896,37 @@ mod tests {
         assert_eq!(report_del.repaired[0].file_name, "stray_orphan.pdf");
         assert!(report_del.skipped.is_empty());
         assert!(!orphan_path.exists());
+    }
+
+    #[test]
+    fn should_reuse_stored_token_only_on_matching_normalized_url() {
+        assert!(should_reuse_stored_token(
+            Some("https://ats.example.com"),
+            "https://ats.example.com"
+        ));
+        assert!(should_reuse_stored_token(
+            Some("https://ats.example.com/"),
+            "  https://ats.example.com///  "
+        ));
+        assert!(!should_reuse_stored_token(
+            Some("https://ats.example.com"),
+            "https://evil.example.com"
+        ));
+        assert!(!should_reuse_stored_token(
+            Some("https://ats.example.com"),
+            "https://ats.example.com:8443"
+        ));
+        assert!(!should_reuse_stored_token(
+            Some("https://ats.example.com"),
+            ""
+        ));
+        assert!(!should_reuse_stored_token(
+            Some(""),
+            ""
+        ));
+        assert!(!should_reuse_stored_token(
+            None,
+            "https://ats.example.com"
+        ));
     }
 }

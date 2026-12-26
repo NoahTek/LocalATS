@@ -114,13 +114,17 @@
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") open = false;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        open = false;
+      }
     };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   });
 

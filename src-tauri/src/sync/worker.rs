@@ -220,7 +220,7 @@ fn make_status(
     }
 }
 
-fn normalize_server_url(url: &str) -> String {
+pub(crate) fn normalize_server_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
 }
 

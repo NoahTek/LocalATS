@@ -1,7 +1,7 @@
 import type { CandidatePoolEntry } from "./api";
-import { saveTextFile } from "./download";
+import { saveTextFile } from "./download.ts";
 
-function csvEscape(value: string | number | null | undefined): string {
+export function csvEscape(value: string | number | null | undefined): string {
   const raw = value === null || value === undefined ? "" : String(value);
   const str =
     /^[=+\-@\t\r]/.test(raw) || /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;

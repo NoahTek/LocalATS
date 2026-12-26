@@ -408,6 +408,15 @@ fn extract_text_from_ole2_doc(bytes: &[u8]) -> Result<String> {
 }
 
 fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<String> {
+    parse_msdoc_clx_bounded(word_doc, clx, ccp_text, MAX_OLE2_STREAM_BYTES as usize)
+}
+
+fn parse_msdoc_clx_bounded(
+    word_doc: &[u8],
+    clx: &[u8],
+    ccp_text: usize,
+    max_bytes: usize,
+) -> Option<String> {
     let mut pos = 0;
     // Skip any Prc (clxt == 0x01) records
     while pos < clx.len() && clx[pos] == 0x01 {
@@ -437,6 +446,9 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
     let mut out = String::new();
 
     for i in 0..n {
+        if out.len() >= max_bytes {
+            break;
+        }
         let cp_start = u32::from_le_bytes([
             plc_pcd[i * 4],
             plc_pcd[i * 4 + 1],
@@ -478,7 +490,11 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
             let end_off = byte_off.saturating_add(char_count).min(word_doc.len());
             if byte_off < word_doc.len() {
                 for &b in &word_doc[byte_off..end_off] {
-                    out.push(cp1252_char(b));
+                    let ch = cp1252_char(b);
+                    if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+                        break;
+                    }
+                    out.push(ch);
                 }
             }
         } else {
@@ -486,12 +502,18 @@ fn parse_msdoc_clx(word_doc: &[u8], clx: &[u8], ccp_text: usize) -> Option<Strin
             let end_off = byte_off
                 .saturating_add(char_count.saturating_mul(2))
                 .min(word_doc.len());
-            if byte_off + 1 < word_doc.len() {
-                let u16s: Vec<u16> = word_doc[byte_off..end_off]
-                    .as_chunks::<2>().0.iter()
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                    .collect();
-                out.push_str(&String::from_utf16_lossy(&u16s));
+            if byte_off.saturating_add(1) < word_doc.len() {
+                let u16_iter = word_doc[byte_off..end_off]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]));
+                for ch in std::char::decode_utf16(u16_iter).map(|r| r.unwrap_or('\u{FFFD}')) {
+                    if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+                        break;
+                    }
+                    out.push(ch);
+                }
             }
         }
     }
@@ -704,5 +726,34 @@ mod tests {
         let _ = fs::remove_file(&doc_path);
         let _ = fs::remove_file(&docx_path);
         assert_eq!(text, "# Converted Resume");
+    }
+
+    #[test]
+    fn parse_msdoc_clx_bounded_caps_overlapping_pieces() {
+        let word_doc = vec![b'A'; 64];
+        // Build a Pcdt with 10 overlapping compressed pieces each pointing at offset 0..64.
+        let n = 10u32;
+        let lcb = 4 + 12 * n;
+        let mut clx = Vec::new();
+        clx.push(0x02); // Pcdt
+        clx.extend_from_slice(&lcb.to_le_bytes());
+        for i in 0..=n {
+            clx.extend_from_slice(&(i * 64).to_le_bytes());
+        }
+        for _ in 0..n {
+            clx.extend_from_slice(&[0u8; 2]); // flags
+            let fc_raw: u32 = 0x4000_0000; // fCompressed = 1, offset = 0
+            clx.extend_from_slice(&fc_raw.to_le_bytes());
+            clx.extend_from_slice(&[0u8; 2]); // prm
+        }
+
+        let max_bytes = 128;
+        let out = parse_msdoc_clx_bounded(&word_doc, &clx, (n * 64) as usize, max_bytes).unwrap();
+        assert!(
+            out.len() <= max_bytes,
+            "expected output len <= {max_bytes}, got {}",
+            out.len()
+        );
+        assert_eq!(out.len(), max_bytes);
     }
 }

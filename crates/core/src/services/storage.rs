@@ -405,8 +405,8 @@ pub fn compute_file_sha256(path: &Path) -> Result<String> {
 
 fn normalize_sha256(sha256: &str) -> Result<String> {
     let normalized = sha256.trim().to_ascii_lowercase();
-    if normalized.is_empty() {
-        anyhow::bail!("SHA-256 digest must not be empty");
+    if normalized.len() != 64 || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
+        anyhow::bail!("SHA-256 digest must be 64 ASCII hex digits");
     }
     Ok(normalized)
 }
@@ -794,7 +794,9 @@ impl Database {
                 id
             );
         }
-        let has_valid_sha = sha256.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+        let has_valid_sha = sha256
+            .as_deref()
+            .is_some_and(|s| normalize_sha256(s).is_ok());
         let is_verified = remote_verified_at
             .as_deref()
             .map(|s| !s.trim().is_empty())
@@ -1096,13 +1098,53 @@ impl Database {
                 FileKind::Resume => resume_dir,
                 FileKind::JobAttachment => job_attachment_dir,
             };
-            let resolved = resolve_stored_blob_path(
-                dir,
-                row.kind,
-                &row.id,
-                &row.file_name,
-                Path::new(&row.file_path),
-            );
+            let canonical_dir = fs::canonicalize(dir).ok();
+            let resolved = canonical_dir.as_deref().and_then(|cdir| {
+                let managed_path = storage_blob_path(cdir, row.kind, &row.id, &row.file_name);
+                if managed_path.parent() == Some(cdir) && managed_path.exists() {
+                    return fs::canonicalize(&managed_path)
+                        .ok()
+                        .filter(|cp| cp.parent() == Some(cdir));
+                }
+                if row.file_path.is_empty() {
+                    return None;
+                }
+                let record_path = Path::new(&row.file_path);
+                let parent = record_path.parent()?;
+                if parent != cdir && parent != dir {
+                    return None;
+                }
+                let fname = record_path.file_name()?;
+                let candidate = cdir.join(fname);
+                if candidate.parent() != Some(cdir) {
+                    return None;
+                }
+                let meta = fs::symlink_metadata(&candidate).ok()?;
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return None;
+                }
+                fs::canonicalize(&candidate)
+                    .ok()
+                    .filter(|cp| cp.parent() == Some(cdir))
+            });
+
+            let Some(resolved) = resolved else {
+                missing_count += 1;
+                entries.push(StorageAuditEntry {
+                    id: row.id,
+                    kind: row.kind,
+                    file_name: row.file_name,
+                    parent_id: row.parent_id,
+                    parent_label: row.parent_label,
+                    status: StorageAuditStatus::Missing,
+                    expected_size: row.file_size,
+                    actual_size: None,
+                    expected_sha256: row.sha256,
+                    actual_sha256: None,
+                    resolved_path: row.file_path,
+                });
+                continue;
+            };
             record_known_path(&mut known_paths, &resolved);
             let resolved_str = resolved.to_string_lossy().into_owned();
 
@@ -1533,7 +1575,8 @@ impl Database {
                 }
             };
 
-            let managed_path = storage_blob_path(&canonical_dir, row.kind, &row.id, &row.file_name);
+            let mut managed_path =
+                storage_blob_path(&canonical_dir, row.kind, &row.id, &row.file_name);
             if managed_path.parent() != Some(canonical_dir.as_path()) {
                 failed_count += 1;
                 push_entry(
@@ -1548,28 +1591,59 @@ impl Database {
             let symlink_meta = match fs::symlink_metadata(&managed_path) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if !dry_run {
-                        if let Err(db_err) =
-                            self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
-                        {
-                            failed_count += 1;
-                            push_entry(
-                                &mut entries,
-                                StorageRepairOutcome::Failed,
-                                Some("Failed to update tombstone storage flags".to_string()),
-                                Some(db_err.to_string()),
-                            );
-                            continue;
+                    let fallback_candidate = (!row.file_path.is_empty()).then(|| {
+                        let raw = Path::new(&row.file_path);
+                        let parent = raw.parent()?;
+                        if parent != canonical_dir.as_path() && parent != dir {
+                            return None;
                         }
+                        let candidate = canonical_dir.join(raw.file_name()?);
+                        (candidate.parent() == Some(canonical_dir.as_path())).then_some(candidate)
+                    }).flatten();
+                    let found = match fallback_candidate {
+                        Some(fb_path) => match fs::symlink_metadata(&fb_path) {
+                            Ok(m) => Some((fb_path, m)),
+                            Err(fb_err) if fb_err.kind() == std::io::ErrorKind::NotFound => None,
+                            Err(fb_err) => {
+                                failed_count += 1;
+                                push_entry(
+                                    &mut entries,
+                                    StorageRepairOutcome::Failed,
+                                    Some("Failed to inspect tombstone blob metadata".to_string()),
+                                    Some(fb_err.to_string()),
+                                );
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
+                    if let Some((fb_path, m)) = found {
+                        managed_path = fb_path;
+                        m
+                    } else {
+                        if !dry_run {
+                            if let Err(db_err) =
+                                self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
+                            {
+                                failed_count += 1;
+                                push_entry(
+                                    &mut entries,
+                                    StorageRepairOutcome::Failed,
+                                    Some("Failed to update tombstone storage flags".to_string()),
+                                    Some(db_err.to_string()),
+                                );
+                                continue;
+                            }
+                        }
+                        skipped_count += 1;
+                        push_entry(
+                            &mut entries,
+                            StorageRepairOutcome::Skipped,
+                            Some("Blob already absent on disk; flags marked clean".to_string()),
+                            None,
+                        );
+                        continue;
                     }
-                    skipped_count += 1;
-                    push_entry(
-                        &mut entries,
-                        StorageRepairOutcome::Skipped,
-                        Some("Blob already absent on disk; flags marked clean".to_string()),
-                        None,
-                    );
-                    continue;
                 }
                 Err(e) => {
                     failed_count += 1;
@@ -2846,5 +2920,172 @@ mod tests {
         assert_eq!(item.file_size, 4321);
         assert_eq!(item.sha256.as_deref(), Some(hash.as_str()));
         assert!(item.has_remote);
+    }
+
+    #[test]
+    fn normalize_sha256_rejects_non_hex() {
+        assert!(normalize_sha256("").is_err());
+        assert!(normalize_sha256("not-a-sha256").is_err());
+        assert!(normalize_sha256(&"g".repeat(64)).is_err());
+        assert!(normalize_sha256(&"a".repeat(63)).is_err());
+        let valid = "A".repeat(64);
+        assert_eq!(normalize_sha256(&valid).unwrap(), "a".repeat(64));
+
+        // Last-copy safety guard rejects non-hex sha256 strings in DB.
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, resume_id, _) = seed_fixture(&db);
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET has_remote = 1, sha256 = 'garbage', remote_verified_at = '2026-01-01T00:00:00Z' WHERE id = ?1",
+                params![&resume_id],
+            )
+            .unwrap();
+        assert!(db
+            .mark_file_local_removed(FileKind::Resume, &resume_id)
+            .is_err());
+    }
+
+    #[test]
+    fn audit_storage_marks_external_file_path_as_missing() {
+        let db = Database::open_in_memory().unwrap();
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+        let external_dir = tempfile::tempdir().unwrap();
+
+        let (cand_id, _, _, _) = seed_fixture(&db);
+        let ext_path = external_dir.path().join("secret.pdf");
+        fs::write(&ext_path, b"external secret bytes").unwrap();
+        let ext_sha = compute_bytes_sha256(b"external secret bytes");
+
+        let ext_resume = db
+            .add_resume(
+                &cand_id,
+                "secret.pdf",
+                &ext_path.to_string_lossy(),
+                Some(21),
+                None,
+            )
+            .unwrap();
+        db.mark_file_local_present(
+            FileKind::Resume,
+            &ext_resume.id,
+            &ext_path.to_string_lossy(),
+            21,
+            &ext_sha,
+        )
+        .unwrap();
+
+        let report = db
+            .audit_storage(StorageAuditScope::Local, resume_dir.path(), att_dir.path())
+            .unwrap();
+        let entry = report
+            .entries
+            .iter()
+            .find(|e| e.id == ext_resume.id)
+            .unwrap();
+        assert_eq!(entry.status, StorageAuditStatus::Missing);
+        assert_eq!(entry.actual_size, None);
+        assert_eq!(entry.actual_sha256, None);
+    }
+
+    #[test]
+    fn gc_expired_tombstone_deletes_uuid_prefixed_blob_in_managed_dir() {
+        let db = Database::open_in_memory().unwrap();
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+
+        let (cand_id, _, _, _) = seed_fixture(&db);
+        let uuid_name = format!("{}_uploaded.pdf", uuid::Uuid::new_v4());
+        let blob_path = resume_dir.path().join(&uuid_name);
+        fs::write(&blob_path, b"0123456789").unwrap();
+
+        let expired_resume = db
+            .add_resume(
+                &cand_id,
+                "uploaded.pdf",
+                &blob_path.to_string_lossy(),
+                Some(10),
+                None,
+            )
+            .unwrap();
+        let expired_at = "2020-01-01T00:00:00Z";
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET has_local = 1, has_remote = 0, pending_upload = 0, deleted_at = ?1 WHERE id = ?2",
+                params![expired_at, &expired_resume.id],
+            )
+            .unwrap();
+
+        let report = db
+            .gc_expired_tombstone_blobs(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                TOMBSTONE_BLOB_RETENTION_DAYS,
+                false,
+            )
+            .unwrap();
+        assert_eq!(report.deleted_count, 1);
+        assert_eq!(report.failed_count, 0);
+        assert_eq!(report.bytes_freed, 10);
+        assert!(!blob_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gc_expired_tombstone_ignores_external_and_symlink_fallback() {
+        use std::os::unix::fs::symlink;
+
+        let db = Database::open_in_memory().unwrap();
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+        let external_dir = tempfile::tempdir().unwrap();
+
+        let (cand_id, _, _, _) = seed_fixture(&db);
+        let expired_at = "2020-01-01T00:00:00Z";
+
+        // External file must never be deleted.
+        let ext_path = external_dir.path().join("ext.pdf");
+        fs::write(&ext_path, b"keep me").unwrap();
+        let ext_resume = db
+            .add_resume(&cand_id, "ext.pdf", &ext_path.to_string_lossy(), Some(7), None)
+            .unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET has_local = 1, has_remote = 0, pending_upload = 0, deleted_at = ?1 WHERE id = ?2",
+                params![expired_at, &ext_resume.id],
+            )
+            .unwrap();
+
+        // Symlink inside managed dir pointing to another file inside managed dir must be rejected.
+        let target_path = resume_dir.path().join("target.pdf");
+        fs::write(&target_path, b"victim").unwrap();
+        let link_path = resume_dir.path().join(format!("{}_link.pdf", uuid::Uuid::new_v4()));
+        symlink(&target_path, &link_path).unwrap();
+        let link_resume = db
+            .add_resume(&cand_id, "link.pdf", &link_path.to_string_lossy(), Some(6), None)
+            .unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET has_local = 1, has_remote = 0, pending_upload = 0, deleted_at = ?1 WHERE id = ?2",
+                params![expired_at, &link_resume.id],
+            )
+            .unwrap();
+
+        let report = db
+            .gc_expired_tombstone_blobs(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                TOMBSTONE_BLOB_RETENTION_DAYS,
+                false,
+            )
+            .unwrap();
+        assert_eq!(report.deleted_count, 0);
+        assert_eq!(report.skipped_count, 1);
+        assert_eq!(report.failed_count, 1);
+        assert!(ext_path.exists());
+        assert!(target_path.exists());
+        assert!(link_path.exists());
     }
 }

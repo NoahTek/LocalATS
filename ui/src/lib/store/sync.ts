@@ -78,7 +78,7 @@ export async function initSyncStore(ctx: SyncStoreContext): Promise<void> {
       isTauri ? loadSyncConflicts(ctx) : Promise.resolve([]),
     ]);
 
-    initialized = config !== null && statusOk;
+    initialized = isTauri ? config !== null && statusOk : statusOk;
   })();
 
   initPromiseByContext.set(ctx, task);

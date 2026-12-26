@@ -16,6 +16,7 @@
 
 ## UI Conventions
 - Always use `ui/src/components/Select.svelte` instead of native `<select>` elements for dropdowns.
+- Always use `ui/src/components/DataTable.svelte` (along with `DataTableCheckbox.svelte` and `dataTableRowClass` from `ui/src/components/dataTable.ts`) for data tables to keep headers, row hover/selection states, and checkboxes consistent.
 
 ## Verification
 - Run `cargo test` for Rust changes and `pnpm ui:check` for frontend changes.

@@ -15,7 +15,9 @@
     Loader2,
     Paperclip,
     RefreshCw,
+    Search,
     Server,
+    ShieldCheck,
     Trash2,
     User,
     X,
@@ -25,6 +27,8 @@
     type BulkFileAction,
     type BulkFileRef,
     type FileKind,
+    type StorageAuditReport,
+    type StorageAuditStatus,
     type StorageItem,
     type StorageLocation,
   } from "../lib/api";
@@ -32,7 +36,7 @@
   import { ats, syncStore } from "../lib/state.svelte";
   import Select from "./Select.svelte";
 
-  type LocationFilter = "all" | StorageLocation;
+  type LocationFilter = "all" | "has_local" | "has_remote" | StorageLocation;
   type KindFilter = "all" | FileKind;
   type SortKey = "uploaded_at" | "file_size" | "location";
 
@@ -76,11 +80,30 @@
 
   const LOCATION_FILTERS: { value: LocationFilter; label: string }[] = [
     { value: "all", label: "All" },
-    { value: "local", label: "Local" },
-    { value: "server", label: "Server" },
+    { value: "has_local", label: "Local" },
+    { value: "has_remote", label: "Server" },
     { value: "both", label: "Both" },
     { value: "pending", label: "Pending" },
   ];
+
+  const AUDIT_STATUS_LABELS: Record<StorageAuditStatus, { label: string; badgeClass: string }> = {
+    present: {
+      label: "OK",
+      badgeClass: "bg-green/15 text-green border border-green/30",
+    },
+    missing: {
+      label: "Missing",
+      badgeClass: "bg-red/15 text-red border border-red/30",
+    },
+    size_mismatch: {
+      label: "Size mismatch",
+      badgeClass: "bg-yellow/15 text-yellow border border-yellow/30",
+    },
+    sha256_mismatch: {
+      label: "Hash mismatch",
+      badgeClass: "bg-red/15 text-red border border-red/30",
+    },
+  };
 
   const KIND_FILTERS: { value: KindFilter; label: string }[] = [
     { value: "all", label: "All types" },
@@ -96,6 +119,7 @@
 
   let locationFilter = $state<LocationFilter>("all");
   let kindFilter = $state<KindFilter>("all");
+  let searchQuery = $state("");
   let sortKey = $state<SortKey>("uploaded_at");
   let sortDir = $state<"asc" | "desc">("desc");
   let selectedKeys = $state<Set<string>>(new Set());
@@ -125,9 +149,26 @@
   });
 
   const filteredItems = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
     const items = syncStore.storageItems.filter((item) => {
-      if (locationFilter !== "all" && item.location !== locationFilter) return false;
+      if (locationFilter === "has_local" && !item.has_local) return false;
+      if (locationFilter === "has_remote" && !item.has_remote) return false;
+      if (
+        locationFilter !== "all" &&
+        locationFilter !== "has_local" &&
+        locationFilter !== "has_remote" &&
+        item.location !== locationFilter
+      ) {
+        return false;
+      }
       if (kindFilter !== "all" && item.kind !== kindFilter) return false;
+      if (
+        q &&
+        !item.file_name.toLowerCase().includes(q) &&
+        !item.parent_label.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
       return true;
     });
 
@@ -196,6 +237,41 @@
   );
 
   const bulkResult = $derived(showResultBanner ? syncStore.lastBulkResult : null);
+
+  const fileNameByKey = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const item of syncStore.storageItems) {
+      map.set(itemKey(item), item.file_name);
+    }
+    return map;
+  });
+
+  function resolveFileName(kind: FileKind, id: string): string {
+    return fileNameByKey.get(`${kind}:${id}`) ?? id;
+  }
+
+  const auditReports = $derived.by(() => {
+    const reports: { scope: "local" | "server"; label: string; report: StorageAuditReport }[] = [];
+    if (syncStore.localAudit) {
+      reports.push({ scope: "local", label: "Local", report: syncStore.localAudit });
+    }
+    if (syncStore.serverAudit) {
+      reports.push({ scope: "server", label: "Server", report: syncStore.serverAudit });
+    }
+    return reports;
+  });
+
+  const auditHasIssues = $derived(
+    auditReports.some(
+      ({ report }) =>
+        report.missing_count > 0 || report.mismatch_count > 0 || report.orphaned_count > 0
+    )
+  );
+
+  function clearAuditReports() {
+    syncStore.localAudit = null;
+    syncStore.serverAudit = null;
+  }
 
   $effect(() => {
     if (selectAllEl) {
@@ -283,44 +359,86 @@
     <div>
       <h1 class="text-base font-bold text-text">Storage</h1>
       <p class="mt-0.5 text-xs text-subtext-0">
-        Inspect where resumes and job attachments live across this device and your server.
+        {#if isTauri}
+          Inspect where resumes and job attachments live across this device and your server.
+        {:else}
+          Inspect resumes and job attachments stored on your server and desktop copies.
+        {/if}
       </p>
     </div>
 
-    <button
-      type="button"
-      disabled={syncStore.loadingStorage || syncStore.syncBusy}
-      onclick={() => void syncStore.loadStorage()}
-      class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
-    >
-      <RefreshCw class={`size-3.5 ${syncStore.loadingStorage ? "animate-spin" : ""}`} />
-      <span>Refresh</span>
-    </button>
+    <div class="flex shrink-0 items-center gap-2">
+      <button
+        type="button"
+        disabled={syncStore.auditingStorage || syncStore.syncBusy}
+        onclick={() => void syncStore.runStorageAudit(isTauri ? "both" : "server")}
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {#if syncStore.auditingStorage}
+          <Loader2 class="size-3.5 animate-spin" />
+        {:else}
+          <ShieldCheck class="size-3.5" />
+        {/if}
+        <span>Verify Disk</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={syncStore.loadingStorage || syncStore.syncBusy}
+        onclick={() => void syncStore.loadStorage()}
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <RefreshCw class={`size-3.5 ${syncStore.loadingStorage ? "animate-spin" : ""}`} />
+        <span>Refresh</span>
+      </button>
+    </div>
   </div>
 
   <!-- Body -->
   <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
     <!-- Summary Bar -->
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-6">
-      <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-blue/15 text-blue">
-          <HardDrive class="size-4" />
+      {#if isTauri}
+        <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
+          <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-blue/15 text-blue">
+            <HardDrive class="size-4" />
+          </div>
+          <div class="min-w-0">
+            <div class="truncate text-[0.6875rem] font-medium text-overlay-0">Local disk used</div>
+            <div class="text-sm font-bold text-text">{formatBytes(summary.local_bytes)}</div>
+          </div>
         </div>
-        <div class="min-w-0">
-          <div class="truncate text-[0.6875rem] font-medium text-overlay-0">Local disk used</div>
-          <div class="text-sm font-bold text-text">{formatBytes(summary.local_bytes)}</div>
-        </div>
-      </div>
 
-      <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-mauve/15 text-mauve">
-          <Server class="size-4" />
+        <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
+          <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-mauve/15 text-mauve">
+            <Server class="size-4" />
+          </div>
+          <div class="min-w-0">
+            <div class="truncate text-[0.6875rem] font-medium text-overlay-0">Server used</div>
+            <div class="text-sm font-bold text-text">{formatBytes(summary.server_bytes)}</div>
+          </div>
         </div>
-        <div class="min-w-0">
-          <div class="truncate text-[0.6875rem] font-medium text-overlay-0">Server used</div>
-          <div class="text-sm font-bold text-text">{formatBytes(summary.server_bytes)}</div>
+      {:else}
+        <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
+          <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-mauve/15 text-mauve">
+            <Server class="size-4" />
+          </div>
+          <div class="min-w-0">
+            <div class="truncate text-[0.6875rem] font-medium text-overlay-0">Server used</div>
+            <div class="text-sm font-bold text-text">{formatBytes(summary.server_bytes)}</div>
+          </div>
         </div>
-      </div>
+
+        <div class="flex items-center gap-3 rounded-lg border border-surface-0 bg-mantle px-3.5 py-3">
+          <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-blue/15 text-blue">
+            <HardDrive class="size-4" />
+          </div>
+          <div class="min-w-0">
+            <div class="truncate text-[0.6875rem] font-medium text-overlay-0">Desktop copies</div>
+            <div class="text-sm font-bold text-text">{formatBytes(summary.local_bytes)}</div>
+          </div>
+        </div>
+      {/if}
 
       <button
         type="button"
@@ -400,6 +518,27 @@
           options={KIND_FILTERS}
           class="w-36"
         />
+
+        <div class="relative flex items-center">
+          <Search class="pointer-events-none absolute left-2.5 size-3.5 text-overlay-0" />
+          <input
+            type="text"
+            bind:value={searchQuery}
+            placeholder="Search files or parent..."
+            aria-label="Search files by name or parent"
+            class="h-[30px] w-48 rounded-md border border-surface-0 bg-mantle pl-8 pr-7 text-xs text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none sm:w-56"
+          />
+          {#if searchQuery}
+            <button
+              type="button"
+              aria-label="Clear search"
+              onclick={() => (searchQuery = "")}
+              class="absolute right-2 cursor-pointer text-overlay-0 hover:text-text"
+            >
+              <X class="size-3" />
+            </button>
+          {/if}
+        </div>
       </div>
 
       <div class="flex items-center gap-2">
@@ -570,13 +709,133 @@
         {#if bulkResult.skipped.length > 0 || bulkResult.failed.length > 0}
           <ul class="mt-2 space-y-1 text-[0.6875rem] text-subtext-1">
             {#each bulkResult.skipped as skip (`skip:${skip.kind}:${skip.id}`)}
-              <li>Skipped <span class="font-mono">{skip.id}</span>: {skip.reason}</li>
+              <li>
+                Skipped <span class="font-medium text-text">{resolveFileName(skip.kind, skip.id)}</span>: {skip.reason}
+              </li>
             {/each}
             {#each bulkResult.failed as fail (`fail:${fail.kind}:${fail.id}`)}
-              <li class="text-red">Failed <span class="font-mono">{fail.id}</span>: {fail.error}</li>
+              <li class="text-red">
+                Failed <span class="font-medium">{resolveFileName(fail.kind, fail.id)}</span>: {fail.error}
+              </li>
             {/each}
           </ul>
         {/if}
+      </div>
+    {/if}
+
+    <!-- Disk Audit Results -->
+    {#if auditReports.length > 0}
+      <div
+        class={`rounded-lg border px-4 py-3 text-xs ${
+          auditHasIssues
+            ? "border-yellow/40 bg-yellow/8"
+            : "border-green/40 bg-green/8"
+        }`}
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-medium text-text">
+            {#if auditHasIssues}
+              <AlertTriangle class="size-4 shrink-0 text-yellow" />
+              <span>Disk verification found issues</span>
+            {:else}
+              <CheckCircle2 class="size-4 shrink-0 text-green" />
+              <span>Disk verification passed</span>
+            {/if}
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss audit results"
+            onclick={clearAuditReports}
+            class="cursor-pointer rounded p-0.5 text-subtext-0 hover:text-text"
+          >
+            <X class="size-3.5" />
+          </button>
+        </div>
+
+        <div class="mt-2.5 space-y-3">
+          {#each auditReports as { scope, label, report } (scope)}
+            {@const problemEntries = report.entries.filter((e) => e.status !== "present")}
+            <div class="rounded-md border border-surface-0 bg-mantle/80 px-3 py-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[0.6875rem] font-semibold tracking-wide text-text uppercase">
+                  {label}
+                </span>
+                <div class="flex flex-wrap items-center gap-3 text-[0.6875rem]">
+                  <span class="text-green">{report.present_count} verified</span>
+                  <span class={report.missing_count > 0 ? "font-medium text-red" : "text-overlay-0"}>
+                    {report.missing_count} missing
+                  </span>
+                  <span class={report.mismatch_count > 0 ? "font-medium text-yellow" : "text-overlay-0"}>
+                    {report.mismatch_count} mismatched
+                  </span>
+                  <span class={report.orphaned_count > 0 ? "font-medium text-yellow" : "text-overlay-0"}>
+                    {report.orphaned_count} orphaned
+                  </span>
+                </div>
+              </div>
+
+              {#if problemEntries.length > 0}
+                <ul class="mt-2 divide-y divide-surface-0 border-t border-surface-0 pt-1 text-[0.6875rem]">
+                  {#each problemEntries as entry (`${scope}:${entry.kind}:${entry.id}`)}
+                    {@const statusMeta = AUDIT_STATUS_LABELS[entry.status]}
+                    <li class="flex flex-wrap items-center justify-between gap-2 py-1">
+                      <div class="flex min-w-0 items-center gap-2">
+                        <span
+                          class={`inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[0.625rem] font-semibold tracking-wide uppercase ${statusMeta.badgeClass}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+                        <span class="truncate font-medium text-text" title={entry.file_name}>
+                          {entry.file_name}
+                        </span>
+                        {#if entry.parent_label}
+                          <span class="truncate text-overlay-0">({entry.parent_label})</span>
+                        {/if}
+                      </div>
+                      {#if entry.status === "size_mismatch" && entry.actual_size !== null}
+                        <span class="shrink-0 font-mono text-overlay-0">
+                          {formatBytes(entry.actual_size)} / {formatBytes(entry.expected_size)}
+                        </span>
+                      {:else if entry.status === "sha256_mismatch"}
+                        <span class="shrink-0 font-mono text-overlay-0">
+                          SHA-256 mismatch
+                        </span>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+
+              {#if report.orphaned_files.length > 0}
+                <div class="mt-2 border-t border-surface-0 pt-2">
+                  <div class="mb-1 text-[0.625rem] font-semibold tracking-wide text-overlay-0 uppercase">
+                    Orphaned files
+                  </div>
+                  <ul class="space-y-1 text-[0.6875rem]">
+                    {#each report.orphaned_files as orphan (`${scope}:orphan:${orphan.kind}:${orphan.path}`)}
+                      <li class="flex items-center justify-between gap-2">
+                        <div class="flex min-w-0 items-center gap-2">
+                          <span class="inline-flex shrink-0 items-center rounded border border-yellow/30 bg-yellow/15 px-1.5 py-0.5 text-[0.625rem] font-semibold tracking-wide text-yellow uppercase">
+                            Orphaned
+                          </span>
+                          <span class="truncate font-medium text-text" title={orphan.path}>
+                            {orphan.file_name}
+                          </span>
+                          <span class="truncate font-mono text-overlay-0" title={orphan.path}>
+                            {orphan.path}
+                          </span>
+                        </div>
+                        <span class="shrink-0 font-mono text-overlay-0">
+                          {formatBytes(orphan.file_size)}
+                        </span>
+                      </li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
       </div>
     {/if}
 
@@ -595,7 +854,7 @@
             {#if syncStore.storageItems.length === 0}
               Resumes and job attachments will appear here once added.
             {:else}
-              Try clearing the location or file type filter.
+              Try clearing the search, location, or file type filter.
             {/if}
           </div>
         </div>

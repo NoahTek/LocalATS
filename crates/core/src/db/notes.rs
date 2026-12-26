@@ -53,10 +53,11 @@ impl Database {
         job_application_id: Option<&str>,
         pinned: bool,
     ) -> Result<CandidateNote> {
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
         let affected = conn.execute(
-            "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4",
-            params![content, job_application_id, pinned as i64, note_id],
+            "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3, updated_at = ?4, sync_seq = 0 WHERE id = ?5 AND deleted_at IS NULL",
+            params![content, job_application_id, pinned as i64, &now, note_id],
         )?;
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
@@ -65,7 +66,7 @@ impl Database {
         let mut stmt = conn.prepare(
             r#"
             SELECT id, candidate_profile_id, job_application_id, content, pinned, created_at
-            FROM candidate_notes WHERE id = ?1
+            FROM candidate_notes WHERE id = ?1 AND deleted_at IS NULL
             "#,
         )?;
         let note = stmt.query_row(params![note_id], |row| {
@@ -82,8 +83,12 @@ impl Database {
     }
 
     pub fn delete_note(&self, note_id: &str) -> Result<()> {
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
-        let affected = conn.execute("DELETE FROM candidate_notes WHERE id = ?1", params![note_id])?;
+        let affected = conn.execute(
+            "UPDATE candidate_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, note_id],
+        )?;
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
         }
@@ -96,7 +101,7 @@ impl Database {
             r#"
             SELECT id, candidate_profile_id, job_application_id, content, pinned, created_at
             FROM candidate_notes
-            WHERE candidate_profile_id = ?1
+            WHERE candidate_profile_id = ?1 AND deleted_at IS NULL
             ORDER BY pinned DESC, created_at DESC
             "#,
         )?;
@@ -127,7 +132,7 @@ impl Database {
         let conn = self.write_conn();
         let insert_sql = format!("INSERT INTO {table} (id, {fk_col}, content, pinned) VALUES (?1, ?2, ?3, ?4)");
         conn.execute(&insert_sql, params![&id, entity_id, content, pinned as i64])?;
-        let select_sql = format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1");
+        let select_sql = format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&select_sql)?;
         let row = stmt.query_row(params![&id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?))
@@ -143,13 +148,14 @@ impl Database {
         content: &str,
         pinned: bool,
     ) -> Result<EntityNoteRow> {
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
-        let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3");
-        let affected = conn.execute(&update_sql, params![content, pinned as i64, note_id])?;
+        let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL");
+        let affected = conn.execute(&update_sql, params![content, pinned as i64, &now, note_id])?;
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
         }
-        let select_sql = format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1");
+        let select_sql = format!("SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&select_sql)?;
         let row = stmt.query_row(params![note_id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?))
@@ -158,9 +164,10 @@ impl Database {
     }
 
     fn delete_entity_note(&self, table: &str, note_id: &str) -> Result<()> {
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
-        let delete_sql = format!("DELETE FROM {table} WHERE id = ?1");
-        let affected = conn.execute(&delete_sql, params![note_id])?;
+        let delete_sql = format!("UPDATE {table} SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL");
+        let affected = conn.execute(&delete_sql, params![&now, note_id])?;
         if affected == 0 {
             anyhow::bail!("Note {} not found", note_id);
         }
@@ -175,7 +182,7 @@ impl Database {
     ) -> Result<Vec<EntityNoteRow>> {
         let conn = self.read_conn();
         let select_sql = format!(
-            "SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE {fk_col} = ?1 ORDER BY pinned DESC, created_at DESC, id DESC"
+            "SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE {fk_col} = ?1 AND deleted_at IS NULL ORDER BY pinned DESC, created_at DESC, id DESC"
         );
         let mut stmt = conn.prepare(&select_sql)?;
         let rows = stmt

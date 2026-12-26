@@ -1,18 +1,17 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Multipart, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap};
 use axum::response::Response;
 use axum::Json;
-use localats_core::services::files::sanitize_filename;
+use localats_core::db::now_sync_timestamp;
 use localats_core::services::job_attachments;
 use localats_core::services::resume;
 use localats_core::services::storage::{
-    compute_bytes_sha256, FileKind, StorageItem, StorageLocation, StorageSummary,
+    compute_bytes_sha256, resolve_stored_blob_path, safe_name_for_kind, storage_blob_path,
+    FileKind, StorageAuditReport, StorageAuditScope, StorageItem, StorageLocation, StorageSummary,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -24,6 +23,11 @@ use crate::common::{map_db_err, run_blocking, serve_managed_file, ApiError, Serv
 pub(crate) struct ListStorageItemsQuery {
     kind: Option<String>,
     location: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct DeleteStorageFileQuery {
+    force: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -43,34 +47,6 @@ pub(crate) struct StorageDeleteResponse {
 struct StoredRecordInfo {
     file_name: String,
     file_path: PathBuf,
-}
-
-fn utc_now_rfc3339() -> String {
-    let dur = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = dur.as_secs() as i64;
-    let micros = dur.subsec_micros();
-
-    let days = secs.div_euclid(86_400);
-    let secs_of_day = secs.rem_euclid(86_400);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-
-    // Howard Hinnant's civil_from_days algorithm (UTC proleptic Gregorian calendar).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{micros:06}Z")
 }
 
 fn parse_file_kind(raw: &str) -> Result<FileKind, ApiError> {
@@ -99,18 +75,6 @@ fn storage_dir_for_kind(kind: FileKind) -> anyhow::Result<PathBuf> {
         FileKind::Resume => resume::get_resume_storage_dir(),
         FileKind::JobAttachment => job_attachments::get_job_description_storage_dir(),
     }
-}
-
-fn safe_name_for_kind(kind: FileKind, file_name: &str) -> String {
-    match kind {
-        FileKind::Resume => sanitize_filename(file_name, "resume.pdf", false),
-        FileKind::JobAttachment => job_attachments::sanitize_job_filename(file_name),
-    }
-}
-
-fn storage_blob_path(storage_dir: &Path, kind: FileKind, id: &str, file_name: &str) -> PathBuf {
-    let safe_name = safe_name_for_kind(kind, file_name);
-    storage_dir.join(format!("{id}_{safe_name}"))
 }
 
 fn content_disposition_for_kind(kind: FileKind, file_name: &str) -> (&'static str, &'static str) {
@@ -225,6 +189,21 @@ pub(crate) async fn get_storage_summary(
     Ok(Json(summary))
 }
 
+pub(crate) async fn audit_storage_files(
+    State(state): State<ServerState>,
+) -> Result<Json<StorageAuditReport>, ApiError> {
+    let report = run_blocking(&state.db, |db| {
+        let resume_dir =
+            resume::get_resume_storage_dir().map_err(|e| ApiError::internal(e.to_string()))?;
+        let job_attachment_dir = job_attachments::get_job_description_storage_dir()
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        db.audit_storage(StorageAuditScope::Server, &resume_dir, &job_attachment_dir)
+            .map_err(map_db_err)
+    })
+    .await?;
+    Ok(Json(report))
+}
+
 pub(crate) async fn upload_storage_file(
     State(state): State<ServerState>,
     AxumPath((kind_raw, id_raw)): AxumPath<(String, String)>,
@@ -241,7 +220,7 @@ pub(crate) async fn upload_storage_file(
 
     let file_size = bytes.len() as i64;
     let sha256 = compute_bytes_sha256(&bytes);
-    let verified_at = utc_now_rfc3339();
+    let verified_at = now_sync_timestamp();
 
     let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
     let canonical_storage = tokio::fs::canonicalize(&storage_dir)
@@ -303,12 +282,8 @@ pub(crate) async fn download_storage_file(
     let record = lookup_record(&state, kind, &id).await?;
 
     let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
-    let managed_path = storage_blob_path(&storage_dir, kind, &id, &record.file_name);
-    let raw_path = if tokio::fs::try_exists(&managed_path).await.unwrap_or(false) {
-        managed_path
-    } else {
-        record.file_path
-    };
+    let raw_path =
+        resolve_stored_blob_path(&storage_dir, kind, &id, &record.file_name, &record.file_path);
 
     let (content_type, disposition_type) = content_disposition_for_kind(kind, &record.file_name);
     let safe_name = safe_name_for_kind(kind, &record.file_name);
@@ -328,13 +303,59 @@ pub(crate) async fn download_storage_file(
 pub(crate) async fn delete_storage_file(
     State(state): State<ServerState>,
     AxumPath((kind_raw, id_raw)): AxumPath<(String, String)>,
+    Query(query): Query<DeleteStorageFileQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<StorageDeleteResponse>, ApiError> {
     let kind = parse_file_kind(&kind_raw)?;
     let id = validate_file_id(&id_raw)?.to_string();
     let record = lookup_record(&state, kind, &id).await?;
 
+    let force = query.force.unwrap_or(false);
+    let local_sha_header = headers
+        .get("x-localats-local-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
     let id_for_db = id.clone();
+    let record_path_for_db = record.file_path.to_string_lossy().into_owned();
     run_blocking(&state.db, move |db| {
+        let items = db
+            .list_storage_items(Some(kind), None)
+            .map_err(map_db_err)?;
+        let item = items
+            .into_iter()
+            .find(|i| i.id == id_for_db)
+            .ok_or_else(|| ApiError::not_found(format!("{kind} '{id_for_db}' not found")))?;
+
+        let sha_matches = match (&local_sha_header, &item.sha256) {
+            (Some(provided), Some(stored)) => provided == &stored.trim().to_ascii_lowercase(),
+            _ => false,
+        };
+
+        if !item.has_local && sha_matches {
+            if let Some(ref stored_sha) = item.sha256 {
+                db.mark_file_local_present(
+                    kind,
+                    &id_for_db,
+                    &record_path_for_db,
+                    item.file_size,
+                    stored_sha,
+                )
+                .map_err(map_db_err)?;
+            }
+            db.mark_file_remote_removed(kind, &id_for_db)
+                .map_err(map_db_err)?;
+            return Ok(());
+        }
+
+        if !item.has_local && force {
+            // Forced deletion skips the stale has_local == 0 conflict guard.
+            // Note: crates/core does not yet expose mark_file_remote_removed_force,
+            // so we avoid falsely setting has_local = 1 here and only proceed to remove the blob.
+            return Ok(());
+        }
+
         db.mark_file_remote_removed(kind, &id_for_db).map_err(|err| {
             let msg = err.to_string();
             let lower = msg.to_ascii_lowercase();

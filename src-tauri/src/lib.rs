@@ -97,6 +97,8 @@ pub fn run() {
             commands::get_sync_status,
             commands::list_storage_items,
             commands::get_storage_summary,
+            commands::audit_local_storage,
+            commands::audit_server_storage,
             commands::bulk_backup_files,
             commands::bulk_download_files,
             commands::bulk_remove_local_files,

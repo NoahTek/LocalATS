@@ -29,13 +29,13 @@ SELECT
     e.job_application_id,
     e.client_id,
     cl.name AS client_name,
-    (SELECT COUNT(*) FROM event_notes en WHERE en.calendar_event_id = e.id) AS note_count,
+    (SELECT COUNT(*) FROM event_notes en WHERE en.calendar_event_id = e.id AND en.deleted_at IS NULL) AS note_count,
     e.created_at,
     e.updated_at
 FROM calendar_events e
-LEFT JOIN candidate_profiles cp ON cp.id = e.candidate_profile_id
-LEFT JOIN jobs j ON j.id = e.job_id
-LEFT JOIN clients cl ON cl.id = e.client_id
+LEFT JOIN candidate_profiles cp ON cp.id = e.candidate_profile_id AND cp.deleted_at IS NULL
+LEFT JOIN jobs j ON j.id = e.job_id AND j.deleted_at IS NULL
+LEFT JOIN clients cl ON cl.id = e.client_id AND cl.deleted_at IS NULL
 "#;
 
 fn map_calendar_event_row(row: &Row<'_>) -> rusqlite::Result<CalendarEventItem> {
@@ -89,7 +89,7 @@ fn map_event_note_row(row: &Row<'_>) -> rusqlite::Result<EventNote> {
 
 impl Database {
     fn get_calendar_event_conn(conn: &Connection, id: &str) -> Result<CalendarEventItem> {
-        let sql = format!("{SELECT_CALENDAR_EVENT_SQL} WHERE e.id = ?1");
+        let sql = format!("{SELECT_CALENDAR_EVENT_SQL} WHERE e.id = ?1 AND e.deleted_at IS NULL");
         conn.query_row(&sql, params![id], map_calendar_event_row)
             .with_context(|| format!("Calendar event {} not found", id))
     }
@@ -102,7 +102,7 @@ impl Database {
     pub fn list_calendar_events(&self, filter: &CalendarEventFilter) -> Result<Vec<CalendarEventItem>> {
         let conn = self.read_conn();
         let mut sql = String::from(SELECT_CALENDAR_EVENT_SQL);
-        let mut conditions: Vec<String> = Vec::new();
+        let mut conditions: Vec<String> = vec!["e.deleted_at IS NULL".to_string()];
         let mut values: Vec<Value> = Vec::new();
 
         if let Some(start) = filter.start {
@@ -309,6 +309,7 @@ impl Database {
             None => existing.client_id,
         };
 
+        let now = super::now_sync_timestamp();
         let affected = tx.execute(
             r#"
             UPDATE calendar_events
@@ -324,8 +325,9 @@ impl Database {
                 job_id = ?10,
                 job_application_id = ?11,
                 client_id = ?12,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?13
+                updated_at = ?13,
+                sync_seq = 0
+            WHERE id = ?14 AND deleted_at IS NULL
             "#,
             params![
                 title,
@@ -340,6 +342,7 @@ impl Database {
                 job_id,
                 job_application_id,
                 client_id,
+                &now,
                 id,
             ],
         )?;
@@ -353,18 +356,28 @@ impl Database {
     }
 
     pub fn delete_calendar_event(&self, id: &str) -> Result<()> {
-        let conn = self.write_conn();
-        let affected = conn.execute("DELETE FROM calendar_events WHERE id = ?1", params![id])?;
+        let now = super::now_sync_timestamp();
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let affected = tx.execute(
+            "UPDATE calendar_events SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
         if affected == 0 {
             anyhow::bail!("Calendar event {} not found", id);
         }
+        tx.execute(
+            "UPDATE event_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE calendar_event_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn list_event_notes(&self, calendar_event_id: &str) -> Result<Vec<EventNote>> {
         let conn = self.read_conn();
         let sql = format!(
-            "SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE calendar_event_id = ?1 ORDER BY pinned DESC, created_at DESC, id DESC"
+            "SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE calendar_event_id = ?1 AND deleted_at IS NULL ORDER BY pinned DESC, created_at DESC, id DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![calendar_event_id], map_event_note_row)?;
@@ -386,7 +399,7 @@ impl Database {
             "INSERT INTO event_notes (id, calendar_event_id, content, pinned) VALUES (?1, ?2, ?3, ?4)",
             params![&id, calendar_event_id, trimmed, pinned as i64],
         )?;
-        let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1");
+        let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1 AND deleted_at IS NULL");
         let note = conn.query_row(&sql, params![&id], map_event_note_row)?;
         Ok(note)
     }
@@ -396,22 +409,27 @@ impl Database {
         if trimmed.is_empty() {
             anyhow::bail!("Note content cannot be empty");
         }
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
         let affected = conn.execute(
-            "UPDATE event_notes SET content = ?1, pinned = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
-            params![trimmed, pinned as i64, note_id],
+            "UPDATE event_notes SET content = ?1, pinned = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
+            params![trimmed, pinned as i64, &now, note_id],
         )?;
         if affected == 0 {
             anyhow::bail!("Event note {} not found", note_id);
         }
-        let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1");
+        let sql = format!("SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE id = ?1 AND deleted_at IS NULL");
         let note = conn.query_row(&sql, params![note_id], map_event_note_row)?;
         Ok(note)
     }
 
     pub fn delete_event_note(&self, note_id: &str) -> Result<()> {
+        let now = super::now_sync_timestamp();
         let conn = self.write_conn();
-        let affected = conn.execute("DELETE FROM event_notes WHERE id = ?1", params![note_id])?;
+        let affected = conn.execute(
+            "UPDATE event_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, note_id],
+        )?;
         if affected == 0 {
             anyhow::bail!("Event note {} not found", note_id);
         }

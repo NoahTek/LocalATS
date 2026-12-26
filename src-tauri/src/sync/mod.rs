@@ -24,4 +24,6 @@ pub struct SyncRuntimeStatus {
     pub pending_changes: usize,
     pub pending_uploads: usize,
     pub server_seq: i64,
+    #[serde(default)]
+    pub last_conflict_count: usize,
 }

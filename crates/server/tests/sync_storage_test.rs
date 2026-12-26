@@ -1063,3 +1063,242 @@ async fn test_e2e_rest_client_create_pulled_via_sync() {
         Some("Browser REST Corp")
     );
 }
+
+#[tokio::test]
+async fn test_storage_files_audit_server_scope_missing_orphaned_and_present() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let candidates = db.list_candidate_profiles(None).expect("list candidates");
+
+    let raw_bytes = b"%PDF-1.4\naudit-present-resume\n%%EOF\n".to_vec();
+    let present_record = db
+        .add_resume(
+            &candidates[0].id,
+            "present_audit_resume.pdf",
+            "/Users/fake-desktop/resumes/present_audit_resume.pdf",
+            Some(raw_bytes.len() as i64),
+            Some("present resume text"),
+        )
+        .expect("add present resume record");
+    let upload_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/files/resume/{}", present_record.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(raw_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upload_res.status(), StatusCode::OK);
+
+    // Mark a second resume (with a non-existent file_path) as uploaded on server without a blob on disk.
+    let missing_record = db
+        .add_resume(
+            &candidates[0].id,
+            "missing_audit_resume.pdf",
+            "/nonexistent/missing_audit_resume.pdf",
+            Some(64),
+            Some("missing resume text"),
+        )
+        .expect("add missing resume record");
+    let fake_sha = compute_bytes_sha256(b"missing-blob-bytes");
+    db.mark_file_uploaded(
+        FileKind::Resume,
+        &missing_record.id,
+        &fake_sha,
+        "2026-08-01T00:00:00.000000Z",
+    )
+    .expect("mark missing resume uploaded");
+
+    // Place one orphaned file and one dotfile in the managed resume storage dir.
+    let resume_dir =
+        localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
+    std::fs::write(resume_dir.join("orphan_test.pdf"), b"orphan bytes")
+        .expect("write orphan file");
+    std::fs::write(resume_dir.join(".ignored_tmp"), b"temp dotfile")
+        .expect("write dotfile");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/storage/files/audit")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let report: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(report["scope"], json!("server"));
+    assert_eq!(report["present_count"], json!(1));
+    assert_eq!(report["missing_count"], json!(1));
+    assert_eq!(report["orphaned_count"], json!(1));
+
+    let orphans = report["orphaned_files"].as_array().expect("orphaned_files array");
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0]["file_name"], json!("orphan_test.pdf"));
+}
+
+#[tokio::test]
+async fn test_desktop_synced_blobs_served_via_resource_file_endpoints() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+
+    let candidates = db.list_candidate_profiles(None).expect("list candidates");
+    let candidate_id = candidates[0].id.clone();
+
+    let resume_record = db
+        .add_resume(
+            &candidate_id,
+            "synced_resume.pdf",
+            "/Users/fake-desktop/LocalATS/resumes/synced_resume.pdf",
+            Some(128),
+            Some("synced resume text"),
+        )
+        .expect("create resume record with fake desktop path");
+
+    let clients = db.list_clients().expect("list clients");
+    let job = db
+        .create_job(&localats_core::models::NewJob {
+            client_id: clients[0].id.clone(),
+            title: "Synced Blob Test Role".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: Some("INR".into()),
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })
+        .expect("create job");
+
+    let attachment_record = db
+        .add_job_attachment(
+            &job.id,
+            "synced_jd.pdf",
+            "/Users/fake-desktop/LocalATS/job_descriptions/synced_jd.pdf",
+            Some(256),
+            Some("application/pdf"),
+        )
+        .expect("create job attachment with fake desktop path");
+
+    let resume_bytes = b"%PDF-1.4\ndesktop-synced-resume-content\n%%EOF\n".to_vec();
+    let attachment_bytes = b"%PDF-1.4\ndesktop-synced-attachment-content\n%%EOF\n".to_vec();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/files/resume/{}", resume_record.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(resume_bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!(
+                    "/api/storage/files/job_attachment/{}",
+                    attachment_record.id
+                ))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(attachment_bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Both resource file endpoints must resolve and serve the managed server blob.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/resumes/{}/file", resume_record.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let served_resume = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(served_resume.as_ref(), resume_bytes.as_slice());
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/job-attachments/{}/file", attachment_record.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let served_attachment = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(served_attachment.as_ref(), attachment_bytes.as_slice());
+}
+
+#[tokio::test]
+async fn test_sync_push_accepts_payload_larger_than_2mb() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+
+    let mut change = client_change(
+        "sync-large-payload-client",
+        "Large Payload Client",
+        "2026-08-01T12:00:00.000000Z",
+        None,
+    );
+    change
+        .payload
+        .insert("notes".to_string(), Value::String("x".repeat(2_600_000)));
+
+    let req = SyncPushRequest {
+        device_id: Some("desktop-large".to_string()),
+        changes: vec![change],
+    };
+    let body_bytes = serde_json::to_vec(&req).unwrap();
+    assert!(
+        body_bytes.len() > 2 * 1024 * 1024,
+        "expected payload > 2 MB, got {} bytes",
+        body_bytes.len()
+    );
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/sync/push")
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let push_res: SyncPushResult = serde_json::from_slice(&body).unwrap();
+    assert_eq!(push_res.accepted, 1);
+    assert_eq!(push_res.skipped, 0);
+}

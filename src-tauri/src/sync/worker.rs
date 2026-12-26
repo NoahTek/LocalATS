@@ -20,6 +20,7 @@ use super::client::{emit_sync_status, SyncClient};
 use super::config::{load_sync_config, save_sync_config, DefaultStorageMode, SyncConfig};
 use super::{SyncConnectionState, SyncRuntimeStatus};
 
+pub(crate) const PUSH_BATCH_SIZE: usize = 100;
 const PULL_PAGE_LIMIT: usize = 200;
 const MIN_SYNC_INTERVAL_SECS: u64 = 5;
 
@@ -144,6 +145,7 @@ fn make_status(
     server_seq: i64,
     last_synced_at: Option<String>,
     last_error: Option<String>,
+    last_conflict_count: usize,
 ) -> SyncRuntimeStatus {
     let (pending_changes, pending_uploads) = read_pending_counts(db);
     let _ = config;
@@ -154,6 +156,7 @@ fn make_status(
         pending_changes,
         pending_uploads,
         server_seq,
+        last_conflict_count,
     }
 }
 
@@ -192,6 +195,7 @@ pub async fn run_sync_cycle(
             initial_seq,
             config.last_synced_at.clone(),
             None,
+            0,
         );
         manager.set_status(app, status.clone());
         return status;
@@ -204,6 +208,7 @@ pub async fn run_sync_cycle(
         initial_seq,
         config.last_synced_at.clone(),
         None,
+        0,
     );
     manager.set_status(app, syncing);
 
@@ -217,6 +222,7 @@ pub async fn run_sync_cycle(
                 initial_seq,
                 config.last_synced_at.clone(),
                 Some(err.to_string()),
+                0,
             );
             manager.set_status(app, status.clone());
             return status;
@@ -224,7 +230,10 @@ pub async fn run_sync_cycle(
     };
 
     match execute_sync_phases(db, config, &client, initial_seq).await {
-        Ok((new_seq, synced_at, upload_errors)) => {
+        Ok((new_seq, synced_at, conflict_count, upload_errors)) => {
+            if conflict_count > 0 {
+                eprintln!("[localats-sync] Sync cycle resolved {conflict_count} conflict(s)");
+            }
             let last_error = if upload_errors.is_empty() {
                 None
             } else {
@@ -235,7 +244,15 @@ pub async fn run_sync_cycle(
             } else {
                 SyncConnectionState::Synced
             };
-            let status = make_status(state, config, db, new_seq, Some(synced_at), last_error);
+            let status = make_status(
+                state,
+                config,
+                db,
+                new_seq,
+                Some(synced_at),
+                last_error,
+                conflict_count,
+            );
             manager.set_status(app, status.clone());
             status
         }
@@ -253,6 +270,7 @@ pub async fn run_sync_cycle(
                 initial_seq,
                 config.last_synced_at.clone(),
                 Some(msg),
+                0,
             );
             manager.set_status(app, status.clone());
             status
@@ -260,28 +278,44 @@ pub async fn run_sync_cycle(
     }
 }
 
-async fn execute_sync_phases(
+async fn push_dirty_changes_batched(
     db: &Database,
     config: &SyncConfig,
     client: &SyncClient,
-    initial_seq: i64,
-) -> Result<(i64, String, Vec<String>)> {
-    // 1. Collect and push dirty local rows.
+    mut observed_server_seq: i64,
+) -> Result<(i64, usize)> {
+    // Collect once with no limit because rows stay `sync_seq = 0` until pulled back.
     let db_for_push = db.clone();
     let dirty_changes =
         tauri::async_runtime::spawn_blocking(move || db_for_push.collect_dirty_changes(None))
             .await
             .context("Failed to join collect_dirty_changes task")??;
 
-    let mut observed_server_seq = initial_seq;
+    let mut conflicts = 0usize;
     if !dirty_changes.is_empty() {
-        let push_req = SyncPushRequest {
-            device_id: Some(config.device_id.clone()),
-            changes: dirty_changes,
-        };
-        let push_res = client.push_changes(&push_req).await?;
-        observed_server_seq = observed_server_seq.max(push_res.server_seq);
+        for chunk in dirty_changes.chunks(PUSH_BATCH_SIZE) {
+            let push_req = SyncPushRequest {
+                device_id: Some(config.device_id.clone()),
+                changes: chunk.to_vec(),
+            };
+            let push_res = client.push_changes(&push_req).await?;
+            observed_server_seq = observed_server_seq.max(push_res.server_seq);
+            conflicts += push_res.conflicts.len();
+        }
     }
+
+    Ok((observed_server_seq, conflicts))
+}
+
+async fn execute_sync_phases(
+    db: &Database,
+    config: &SyncConfig,
+    client: &SyncClient,
+    initial_seq: i64,
+) -> Result<(i64, String, usize, Vec<String>)> {
+    // 1. Collect and push dirty local rows in bounded batches.
+    let (mut observed_server_seq, mut conflict_count) =
+        push_dirty_changes_batched(db, config, client, initial_seq).await?;
 
     // 2. Pull remote changes in pages of 200 and apply locally.
     let mut cursor = initial_seq;
@@ -300,6 +334,7 @@ async fn execute_sync_phases(
                 .await
                 .context("Failed to join apply_sync_pull task")??;
 
+        conflict_count += applied.conflicts.len();
         let new_cursor = applied.cursor_seq.max(next_seq);
         let progressed = new_cursor > cursor;
         cursor = new_cursor;
@@ -318,16 +353,34 @@ async fn execute_sync_phases(
     let _ = save_sync_config(&updated_cfg);
 
     // 3. Drain pending_upload queue with SHA-256 verification and optional server_only cleanup.
-    let upload_errors = drain_pending_uploads(db, config, client).await;
+    let (uploaded_count, mut upload_errors) = drain_pending_uploads(db, config, client).await;
 
-    Ok((observed_server_seq.max(cursor), synced_at, upload_errors))
+    // Push updated `has_remote = 1` / storage metadata immediately when any upload succeeded.
+    if uploaded_count > 0 {
+        match push_dirty_changes_batched(db, config, client, observed_server_seq).await {
+            Ok((seq, follow_up_conflicts)) => {
+                observed_server_seq = seq;
+                conflict_count += follow_up_conflicts;
+            }
+            Err(err) => {
+                upload_errors.push(format!("Post-upload metadata push failed: {err}"));
+            }
+        }
+    }
+
+    Ok((
+        observed_server_seq.max(cursor),
+        synced_at,
+        conflict_count,
+        upload_errors,
+    ))
 }
 
 async fn drain_pending_uploads(
     db: &Database,
     config: &SyncConfig,
     client: &SyncClient,
-) -> Vec<String> {
+) -> (usize, Vec<String>) {
     let db_for_list = db.clone();
     let pending = match tauri::async_runtime::spawn_blocking(move || {
         db_for_list.list_storage_items(None, Some(StorageLocation::Pending))
@@ -335,13 +388,14 @@ async fn drain_pending_uploads(
     .await
     {
         Ok(Ok(items)) => items,
-        Ok(Err(err)) => return vec![format!("Failed to list pending uploads: {err}")],
-        Err(err) => return vec![format!("Pending upload list task failed: {err}")],
+        Ok(Err(err)) => return (0, vec![format!("Failed to list pending uploads: {err}")]),
+        Err(err) => return (0, vec![format!("Pending upload list task failed: {err}")]),
     };
 
+    let mut succeeded = 0usize;
     let mut errors = Vec::new();
     for item in pending {
-        if let Err(err) = upload_single_pending_item(
+        match upload_single_pending_item(
             db,
             client,
             item.kind,
@@ -351,10 +405,11 @@ async fn drain_pending_uploads(
         )
         .await
         {
-            errors.push(format!("{} '{}': {err}", item.kind, item.id));
+            Ok(()) => succeeded += 1,
+            Err(err) => errors.push(format!("{} '{}': {err}", item.kind, item.id)),
         }
     }
-    errors
+    (succeeded, errors)
 }
 
 async fn upload_single_pending_item(
@@ -440,6 +495,7 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                         0,
                         None,
                         Some(format!("Failed to load sync config: {err}")),
+                        0,
                     );
                     manager.set_status(&app_handle, status);
                     tokio::select! {
@@ -464,6 +520,7 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                     seq,
                     cfg.last_synced_at.clone(),
                     None,
+                    0,
                 );
                 manager.set_status(&app_handle, status);
             }

@@ -58,7 +58,7 @@
   let serverUrl = $state("");
   let authToken = $state("");
   let syncIntervalSecs = $state(60);
-  let defaultStorageMode = $state<DefaultStorageMode>("local_only");
+  let defaultStorageMode = $state<DefaultStorageMode>("both");
 
   function hydrateForm(config: SyncConfig) {
     enabled = config.enabled;
@@ -372,6 +372,16 @@
                 <div class="mt-0.5 font-medium text-text">{syncStore.syncStatus.pending_uploads}</div>
               </div>
             </div>
+
+            {#if (syncStore.syncStatus.last_conflict_count ?? 0) > 0}
+              {@const conflictCount = syncStore.syncStatus.last_conflict_count ?? 0}
+              <div class="mt-2.5 flex items-center gap-1.5 rounded-md border border-yellow/30 bg-yellow/10 px-2.5 py-1.5 text-xs text-yellow">
+                <AlertCircle class="size-3.5 shrink-0" />
+                <span>
+                  {conflictCount} sync {conflictCount === 1 ? "conflict" : "conflicts"} resolved by LWW on last sync.
+                </span>
+              </div>
+            {/if}
 
             {#if syncStore.syncStatus.last_error}
               <div class="mt-2.5 flex items-start gap-2 rounded-md border border-red/30 bg-red/10 px-2.5 py-2 text-xs text-red">

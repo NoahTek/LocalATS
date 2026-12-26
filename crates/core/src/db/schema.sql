@@ -367,6 +367,40 @@ CREATE INDEX IF NOT EXISTS idx_calendar_events_sync_seq
 CREATE INDEX IF NOT EXISTS idx_event_notes_sync_seq
     ON event_notes(sync_seq);
 
+-- Unsynced local mutation indexes (partial: only rows awaiting push)
+CREATE INDEX IF NOT EXISTS idx_clients_unsynced
+    ON clients(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_jobs_unsynced
+    ON jobs(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_pipeline_stages_unsynced
+    ON pipeline_stages(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_candidate_profiles_unsynced
+    ON candidate_profiles(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_job_applications_unsynced
+    ON job_applications(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_candidate_resumes_unsynced
+    ON candidate_resumes(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_candidate_notes_unsynced
+    ON candidate_notes(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_client_notes_unsynced
+    ON client_notes(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_job_notes_unsynced
+    ON job_notes(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_job_attachments_unsynced
+    ON job_attachments(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_skill_aliases_unsynced
+    ON skill_aliases(surface_form) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_candidate_sources_unsynced
+    ON candidate_sources(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_tags_unsynced
+    ON tags(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_candidate_tags_unsynced
+    ON candidate_tags(candidate_profile_id, tag_id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_calendar_events_unsynced
+    ON calendar_events(id) WHERE sync_seq = 0;
+CREATE INDEX IF NOT EXISTS idx_event_notes_unsynced
+    ON event_notes(id) WHERE sync_seq = 0;
+
 -- Soft-delete tombstone sweep indexes (partial: only tombstoned rows)
 CREATE INDEX IF NOT EXISTS idx_clients_deleted_at
     ON clients(deleted_at) WHERE deleted_at IS NOT NULL;

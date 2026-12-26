@@ -3,8 +3,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use localats_core::db::Database;
+use localats_core::services::job_attachments::get_job_description_storage_dir;
+use localats_core::services::resume::get_resume_storage_dir;
 use localats_core::services::storage::{
-    compute_file_sha256, FileKind, StorageItem, StorageLocation, StorageSummary,
+    compute_file_sha256, FileKind, StorageAuditReport, StorageAuditScope, StorageItem,
+    StorageLocation, StorageSummary,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -146,6 +149,23 @@ pub async fn get_storage_summary(db: State<'_, Database>) -> Result<StorageSumma
     run_db(db, |db| db.get_storage_summary().map_err(err_str)).await
 }
 
+#[tauri::command]
+pub async fn audit_local_storage(db: State<'_, Database>) -> Result<StorageAuditReport, String> {
+    run_db(db, |db| {
+        let resume_dir = get_resume_storage_dir().map_err(err_str)?;
+        let att_dir = get_job_description_storage_dir().map_err(err_str)?;
+        db.audit_storage(StorageAuditScope::Local, &resume_dir, &att_dir)
+            .map_err(err_str)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn audit_server_storage() -> Result<StorageAuditReport, String> {
+    let client = build_sync_client_from_config()?;
+    client.audit_remote_storage().await.map_err(err_str)
+}
+
 /// Core implementation for `bulk_backup_files`, testable with any `SyncClient`.
 pub(crate) async fn run_bulk_backup(
     db: &Database,
@@ -254,8 +274,10 @@ pub(crate) async fn run_bulk_backup(
 #[tauri::command]
 pub async fn bulk_backup_files(
     db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
     items: Vec<BulkFileRef>,
 ) -> Result<BulkFileResult, String> {
+    let _guard = manager.cycle_lock().lock().await;
     let client = build_sync_client_from_config()?;
     run_bulk_backup(db.inner(), &client, &items).await
 }
@@ -386,8 +408,10 @@ pub(crate) async fn run_bulk_download(
 #[tauri::command]
 pub async fn bulk_download_files(
     db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
     items: Vec<BulkFileRef>,
 ) -> Result<BulkFileResult, String> {
+    let _guard = manager.cycle_lock().lock().await;
     let client = build_sync_client_from_config()?;
     run_bulk_download(db.inner(), &client, &items, None).await
 }
@@ -447,7 +471,10 @@ pub(crate) fn run_bulk_remove_local(
             result.failed.push(BulkError {
                 kind: file_ref.kind,
                 id: file_ref.id.clone(),
-                error: err.to_string(),
+                error: format!(
+                    "Database record marked local copy removed, but deleting {:?} failed ({err}). Run a storage audit to reconcile.",
+                    local_path
+                ),
             });
             continue;
         }
@@ -461,8 +488,10 @@ pub(crate) fn run_bulk_remove_local(
 #[tauri::command]
 pub async fn bulk_remove_local_files(
     db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
     items: Vec<BulkFileRef>,
 ) -> Result<BulkFileResult, String> {
+    let _guard = manager.cycle_lock().lock().await;
     run_db(db, move |db| run_bulk_remove_local(db, &items)).await
 }
 
@@ -545,8 +574,10 @@ pub(crate) async fn run_bulk_remove_remote(
 #[tauri::command]
 pub async fn bulk_remove_remote_files(
     db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
     items: Vec<BulkFileRef>,
 ) -> Result<BulkFileResult, String> {
+    let _guard = manager.cycle_lock().lock().await;
     let client = build_sync_client_from_config()?;
     run_bulk_remove_remote(db.inner(), &client, &items).await
 }

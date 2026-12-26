@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
@@ -9,8 +10,9 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::db::Database;
-use crate::services::job_attachments::mime_type_for_extension;
+use crate::db::{now_sync_timestamp, Database};
+use crate::services::files::sanitize_filename;
+use crate::services::job_attachments::{mime_type_for_extension, sanitize_job_filename};
 
 /// Managed file category tracked by LocalATS storage state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -136,6 +138,91 @@ pub struct StorageSummary {
     pub both_count: usize,
     pub pending_count: usize,
     pub total_count: usize,
+}
+
+/// Which side of storage a filesystem audit checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageAuditScope {
+    Local,
+    Server,
+}
+
+/// Integrity status of an audited file blob on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageAuditStatus {
+    Present,
+    Missing,
+    SizeMismatch,
+    Sha256Mismatch,
+}
+
+/// Non-present finding produced by `Database::audit_storage`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageAuditEntry {
+    pub id: String,
+    pub kind: FileKind,
+    pub file_name: String,
+    pub parent_id: String,
+    pub parent_label: String,
+    pub status: StorageAuditStatus,
+    pub expected_size: i64,
+    pub actual_size: Option<i64>,
+    pub expected_sha256: Option<String>,
+    pub actual_sha256: Option<String>,
+    pub resolved_path: String,
+}
+
+/// Top-level regular file found on disk that is not referenced by any active audited record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrphanedFileEntry {
+    pub kind: FileKind,
+    pub file_name: String,
+    pub path: String,
+    pub file_size: i64,
+}
+
+/// Summary and findings returned by `Database::audit_storage`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageAuditReport {
+    pub scope: StorageAuditScope,
+    pub present_count: usize,
+    pub missing_count: usize,
+    pub mismatch_count: usize,
+    pub orphaned_count: usize,
+    pub entries: Vec<StorageAuditEntry>,
+    pub orphaned_files: Vec<OrphanedFileEntry>,
+}
+
+/// Sanitize a file name according to its managed [`FileKind`].
+pub fn safe_name_for_kind(kind: FileKind, file_name: &str) -> String {
+    match kind {
+        FileKind::Resume => sanitize_filename(file_name, "resume.pdf", false),
+        FileKind::JobAttachment => sanitize_job_filename(file_name),
+    }
+}
+
+/// Compute the managed blob path (`<storage_dir>/<id>_<safe_name>`) for a file record.
+pub fn storage_blob_path(storage_dir: &Path, kind: FileKind, id: &str, file_name: &str) -> PathBuf {
+    let safe_name = safe_name_for_kind(kind, file_name);
+    storage_dir.join(format!("{id}_{safe_name}"))
+}
+
+/// Resolve the on-disk path for a stored blob, preferring the managed path if it exists.
+pub fn resolve_stored_blob_path(
+    storage_dir: &Path,
+    kind: FileKind,
+    id: &str,
+    file_name: &str,
+    record_file_path: &Path,
+) -> PathBuf {
+    let managed_path = storage_blob_path(storage_dir, kind, id, file_name);
+    if managed_path.exists() {
+        managed_path
+    } else {
+        record_file_path.to_path_buf()
+    }
 }
 
 fn bytes_to_hex(bytes: &[u8]) -> String {
@@ -383,12 +470,39 @@ impl Database {
         if verified.is_empty() {
             anyhow::bail!("remote verification timestamp must not be empty");
         }
+        let now = now_sync_timestamp();
         let sql = format!(
-            "UPDATE {} SET sha256 = ?1, has_remote = 1, pending_upload = 0, remote_verified_at = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3 AND deleted_at IS NULL",
+            "UPDATE {} SET sha256 = ?1, has_remote = 1, pending_upload = 0, remote_verified_at = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
             kind.table_name()
         );
         let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![sha, verified, id])?;
+        let affected = conn.execute(&sql, params![sha, verified, now, id])?;
+        if affected == 0 {
+            anyhow::bail!("{} '{}' not found", kind, id);
+        }
+        Ok(())
+    }
+
+    /// Mark a file as stored directly on the server (e.g. server web-UI upload).
+    pub fn mark_file_server_stored(
+        &self,
+        kind: FileKind,
+        id: &str,
+        sha256: &str,
+        verified_at: &str,
+    ) -> Result<()> {
+        let sha = normalize_sha256(sha256)?;
+        let verified = verified_at.trim();
+        if verified.is_empty() {
+            anyhow::bail!("remote verification timestamp must not be empty");
+        }
+        let now = now_sync_timestamp();
+        let sql = format!(
+            "UPDATE {} SET has_remote = 1, has_local = 0, pending_upload = 0, sha256 = ?1, remote_verified_at = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
+            kind.table_name()
+        );
+        let conn = self.write_conn();
+        let affected = conn.execute(&sql, params![sha, verified, now, id])?;
         if affected == 0 {
             anyhow::bail!("{} '{}' not found", kind, id);
         }
@@ -467,8 +581,9 @@ impl Database {
             "SELECT has_local FROM {} WHERE id = ?1 AND deleted_at IS NULL",
             table
         );
+        let now = now_sync_timestamp();
         let update_sql = format!(
-            "UPDATE {} SET has_remote = 0, remote_verified_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND deleted_at IS NULL",
+            "UPDATE {} SET has_remote = 0, remote_verified_at = NULL, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             table
         );
 
@@ -486,7 +601,7 @@ impl Database {
             );
         }
 
-        tx.execute(&update_sql, params![id])?;
+        tx.execute(&update_sql, params![now, id])?;
         tx.commit()?;
         Ok(())
     }
@@ -511,6 +626,264 @@ impl Database {
             anyhow::bail!("{} '{}' not found", kind, id);
         }
         Ok(())
+    }
+
+    /// Audit on-disk blobs for the given storage scope against database metadata.
+    ///
+    /// Status priority: missing -> size mismatch -> sha256 mismatch -> present.
+    /// Present files are counted in `present_count` and omitted from `entries`.
+    /// Orphaned files are top-level regular files in `resume_dir` and `job_attachment_dir`
+    /// not referenced by any audited record (dotfiles and subdirectories are ignored).
+    pub fn audit_storage(
+        &self,
+        scope: StorageAuditScope,
+        resume_dir: &Path,
+        job_attachment_dir: &Path,
+    ) -> Result<StorageAuditReport> {
+        struct AuditRow {
+            id: String,
+            kind: FileKind,
+            file_name: String,
+            file_path: String,
+            file_size: i64,
+            sha256: Option<String>,
+            parent_id: String,
+            parent_label: String,
+        }
+
+        let flag_col = match scope {
+            StorageAuditScope::Local => "has_local",
+            StorageAuditScope::Server => "has_remote",
+        };
+
+        let mut rows_to_audit = Vec::new();
+        {
+            let conn = self.read_conn();
+
+            let resume_sql = format!(
+                r#"
+                SELECT
+                    cr.id,
+                    cr.file_name,
+                    cr.file_path,
+                    COALESCE(cr.file_size, 0),
+                    cr.sha256,
+                    cr.candidate_profile_id,
+                    TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, ''))
+                FROM candidate_resumes cr
+                LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id
+                WHERE cr.deleted_at IS NULL AND cr.{flag_col} = 1
+                ORDER BY cr.uploaded_at DESC, cr.id DESC
+                "#
+            );
+            let mut stmt = conn.prepare(&resume_sql)?;
+            let mapped = stmt.query_map([], |row| {
+                let parent_id: String = row.get(5)?;
+                let raw_label: String = row.get(6)?;
+                let parent_label = if raw_label.is_empty() {
+                    parent_id.clone()
+                } else {
+                    raw_label
+                };
+                Ok(AuditRow {
+                    id: row.get(0)?,
+                    kind: FileKind::Resume,
+                    file_name: row.get(1)?,
+                    file_path: row.get(2)?,
+                    file_size: row.get::<_, i64>(3)?.max(0),
+                    sha256: row.get(4)?,
+                    parent_id,
+                    parent_label,
+                })
+            })?;
+            for r in mapped {
+                rows_to_audit.push(r?);
+            }
+
+            let attachment_sql = format!(
+                r#"
+                SELECT
+                    ja.id,
+                    ja.file_name,
+                    ja.file_path,
+                    COALESCE(ja.file_size, 0),
+                    ja.sha256,
+                    ja.job_id,
+                    COALESCE(j.title, '')
+                FROM job_attachments ja
+                LEFT JOIN jobs j ON ja.job_id = j.id
+                WHERE ja.deleted_at IS NULL AND ja.{flag_col} = 1
+                ORDER BY ja.uploaded_at DESC, ja.id DESC
+                "#
+            );
+            let mut stmt = conn.prepare(&attachment_sql)?;
+            let mapped = stmt.query_map([], |row| {
+                let parent_id: String = row.get(5)?;
+                let raw_label: String = row.get(6)?;
+                let parent_label = if raw_label.is_empty() {
+                    parent_id.clone()
+                } else {
+                    raw_label
+                };
+                Ok(AuditRow {
+                    id: row.get(0)?,
+                    kind: FileKind::JobAttachment,
+                    file_name: row.get(1)?,
+                    file_path: row.get(2)?,
+                    file_size: row.get::<_, i64>(3)?.max(0),
+                    sha256: row.get(4)?,
+                    parent_id,
+                    parent_label,
+                })
+            })?;
+            for r in mapped {
+                rows_to_audit.push(r?);
+            }
+        }
+
+        let mut known_paths: HashSet<PathBuf> = HashSet::new();
+        let mut present_count = 0usize;
+        let mut missing_count = 0usize;
+        let mut mismatch_count = 0usize;
+        let mut entries = Vec::new();
+
+        for row in rows_to_audit {
+            let dir = match row.kind {
+                FileKind::Resume => resume_dir,
+                FileKind::JobAttachment => job_attachment_dir,
+            };
+            let resolved = resolve_stored_blob_path(
+                dir,
+                row.kind,
+                &row.id,
+                &row.file_name,
+                Path::new(&row.file_path),
+            );
+            known_paths.insert(resolved.clone());
+            if let Ok(canonical) = fs::canonicalize(&resolved) {
+                known_paths.insert(canonical);
+            }
+            let resolved_str = resolved.to_string_lossy().into_owned();
+
+            let meta = match fs::metadata(&resolved) {
+                Ok(m) if m.is_file() => m,
+                _ => {
+                    missing_count += 1;
+                    entries.push(StorageAuditEntry {
+                        id: row.id,
+                        kind: row.kind,
+                        file_name: row.file_name,
+                        parent_id: row.parent_id,
+                        parent_label: row.parent_label,
+                        status: StorageAuditStatus::Missing,
+                        expected_size: row.file_size,
+                        actual_size: None,
+                        expected_sha256: row.sha256,
+                        actual_sha256: None,
+                        resolved_path: resolved_str,
+                    });
+                    continue;
+                }
+            };
+
+            let actual_size = meta.len() as i64;
+            if row.file_size > 0 && actual_size != row.file_size {
+                mismatch_count += 1;
+                entries.push(StorageAuditEntry {
+                    id: row.id,
+                    kind: row.kind,
+                    file_name: row.file_name,
+                    parent_id: row.parent_id,
+                    parent_label: row.parent_label,
+                    status: StorageAuditStatus::SizeMismatch,
+                    expected_size: row.file_size,
+                    actual_size: Some(actual_size),
+                    expected_sha256: row.sha256,
+                    actual_sha256: None,
+                    resolved_path: resolved_str,
+                });
+                continue;
+            }
+
+            if let Some(ref expected) = row.sha256 {
+                let expected_norm = expected.trim().to_ascii_lowercase();
+                if !expected_norm.is_empty() {
+                    let actual_sha = compute_file_sha256(&resolved)?;
+                    if actual_sha != expected_norm {
+                        mismatch_count += 1;
+                        entries.push(StorageAuditEntry {
+                            id: row.id,
+                            kind: row.kind,
+                            file_name: row.file_name,
+                            parent_id: row.parent_id,
+                            parent_label: row.parent_label,
+                            status: StorageAuditStatus::Sha256Mismatch,
+                            expected_size: row.file_size,
+                            actual_size: Some(actual_size),
+                            expected_sha256: row.sha256,
+                            actual_sha256: Some(actual_sha),
+                            resolved_path: resolved_str,
+                        });
+                        continue;
+                    }
+                }
+            }
+
+            present_count += 1;
+        }
+
+        let mut orphaned_files = Vec::new();
+        for (kind, dir) in [
+            (FileKind::Resume, resume_dir),
+            (FileKind::JobAttachment, job_attachment_dir),
+        ] {
+            if !dir.is_dir() {
+                continue;
+            }
+            for entry_res in fs::read_dir(dir)
+                .with_context(|| format!("Failed to read storage directory {:?}", dir))?
+            {
+                let entry = entry_res?;
+                let file_name = entry.file_name().to_string_lossy().into_owned();
+                if file_name.starts_with('.') {
+                    continue;
+                }
+                let file_type = entry.file_type()?;
+                if !file_type.is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                let is_known = known_paths.contains(&path)
+                    || fs::canonicalize(&path)
+                        .map(|c| known_paths.contains(&c))
+                        .unwrap_or(false);
+                if !is_known {
+                    let file_size = entry.metadata()?.len() as i64;
+                    orphaned_files.push(OrphanedFileEntry {
+                        kind,
+                        file_name,
+                        path: path.to_string_lossy().into_owned(),
+                        file_size,
+                    });
+                }
+            }
+        }
+        orphaned_files.sort_by(|a, b| {
+            a.kind
+                .as_str()
+                .cmp(b.kind.as_str())
+                .then_with(|| a.file_name.cmp(&b.file_name))
+        });
+
+        Ok(StorageAuditReport {
+            scope,
+            present_count,
+            missing_count,
+            mismatch_count,
+            orphaned_count: orphaned_files.len(),
+            entries,
+            orphaned_files,
+        })
     }
 }
 
@@ -763,5 +1136,235 @@ mod tests {
         assert_eq!(item.len(), 1);
         assert!(!item[0].has_remote);
         assert!(item[0].remote_verified_at.is_none());
+    }
+
+    #[test]
+    fn sync_seq_reset_only_for_remote_availability_changes() {
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, resume_id, _) = seed_fixture(&db);
+        let hash = compute_bytes_sha256(b"resume");
+
+        let read_seq = |db: &Database, id: &str| -> i64 {
+            db.read_conn()
+                .query_row(
+                    "SELECT sync_seq FROM candidate_resumes WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+
+        // Pretend row is already synced at seq 42.
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET sync_seq = 42 WHERE id = ?1",
+                params![&resume_id],
+            )
+            .unwrap();
+
+        // mark_file_pending_upload is device-local -> sync_seq stays 42.
+        db.mark_file_pending_upload(FileKind::Resume, &resume_id, &hash)
+            .unwrap();
+        assert_eq!(read_seq(&db, &resume_id), 42);
+
+        // mark_file_uploaded updates remote availability -> sync_seq resets to 0.
+        db.mark_file_uploaded(FileKind::Resume, &resume_id, &hash, "2026-12-26T00:00:00Z")
+            .unwrap();
+        assert_eq!(read_seq(&db, &resume_id), 0);
+
+        // Bump seq again and verify mark_file_local_removed stays device-local.
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET sync_seq = 50 WHERE id = ?1",
+                params![&resume_id],
+            )
+            .unwrap();
+        db.mark_file_local_removed(FileKind::Resume, &resume_id)
+            .unwrap();
+        assert_eq!(read_seq(&db, &resume_id), 50);
+
+        // mark_file_local_present stays device-local.
+        db.mark_file_local_present(FileKind::Resume, &resume_id, "/tmp/ada_cv.pdf", 1024, &hash)
+            .unwrap();
+        assert_eq!(read_seq(&db, &resume_id), 50);
+
+        // mark_file_remote_removed updates remote availability -> sync_seq resets to 0.
+        db.mark_file_remote_removed(FileKind::Resume, &resume_id)
+            .unwrap();
+        assert_eq!(read_seq(&db, &resume_id), 0);
+
+        // Bump seq and verify mark_file_server_stored sets flags & resets sync_seq to 0.
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET sync_seq = 77 WHERE id = ?1",
+                params![&resume_id],
+            )
+            .unwrap();
+        db.mark_file_server_stored(FileKind::Resume, &resume_id, &hash, "2026-12-26T01:00:00Z")
+            .unwrap();
+        assert_eq!(read_seq(&db, &resume_id), 0);
+        let items = db
+            .list_storage_items(Some(FileKind::Resume), Some(StorageLocation::Server))
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].has_local);
+        assert!(items[0].has_remote);
+        assert!(!items[0].pending_upload);
+    }
+
+    #[test]
+    fn storage_blob_path_and_resolve_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let resume_path =
+            storage_blob_path(dir.path(), FileKind::Resume, "abc-123", "../Jane Doe.pdf");
+        assert_eq!(resume_path, dir.path().join("abc-123_Jane_Doe.pdf"));
+
+        let att_path = storage_blob_path(
+            dir.path(),
+            FileKind::JobAttachment,
+            "def-456",
+            "../Backend (v2).docx",
+        );
+        assert_eq!(att_path, dir.path().join("def-456_Backend (v2).docx"));
+
+        let fallback = dir.path().join("legacy.pdf");
+        assert_eq!(
+            resolve_stored_blob_path(dir.path(), FileKind::Resume, "abc-123", "../Jane Doe.pdf", &fallback),
+            fallback
+        );
+
+        fs::write(&resume_path, b"pdf-bytes").unwrap();
+        assert_eq!(
+            resolve_stored_blob_path(dir.path(), FileKind::Resume, "abc-123", "../Jane Doe.pdf", &fallback),
+            resume_path
+        );
+    }
+
+    #[test]
+    fn audit_storage_reports_present_missing_mismatches_orphans_and_ignores_dotfiles() {
+        let db = Database::open_in_memory().unwrap();
+        let (candidate_id, job_id, resume_present_id, att_missing_id) = seed_fixture(&db);
+
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+
+        // 1. Present resume (valid size & sha256)
+        let present_bytes = b"valid resume bytes";
+        let present_sha = compute_bytes_sha256(present_bytes);
+        let present_path = storage_blob_path(
+            resume_dir.path(),
+            FileKind::Resume,
+            &resume_present_id,
+            "ada_cv.pdf",
+        );
+        fs::write(&present_path, present_bytes).unwrap();
+        db.mark_file_local_present(
+            FileKind::Resume,
+            &resume_present_id,
+            &present_path.to_string_lossy(),
+            present_bytes.len() as i64,
+            &present_sha,
+        )
+        .unwrap();
+
+        // 2. Missing job attachment (att_missing_id points to nonexistent /tmp/jd.docx)
+
+        // 3. Size mismatch resume
+        let resume_size_bad = db
+            .add_resume(&candidate_id, "size_bad.pdf", "/tmp/size_bad.pdf", Some(50), None)
+            .unwrap();
+        let size_bad_bytes = b"short";
+        let size_bad_path = storage_blob_path(
+            resume_dir.path(),
+            FileKind::Resume,
+            &resume_size_bad.id,
+            "size_bad.pdf",
+        );
+        fs::write(&size_bad_path, size_bad_bytes).unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_resumes SET file_path = ?1, file_size = 50, sha256 = ?2 WHERE id = ?3",
+                params![
+                    size_bad_path.to_string_lossy().as_ref(),
+                    compute_bytes_sha256(size_bad_bytes),
+                    &resume_size_bad.id
+                ],
+            )
+            .unwrap();
+
+        // 4. SHA-256 mismatch job attachment (matching size, wrong hash)
+        let att_sha_bad = db
+            .add_job_attachment(&job_id, "sha_bad.pdf", "/tmp/sha_bad.pdf", Some(10), None)
+            .unwrap();
+        let sha_bad_bytes = b"0123456789";
+        let wrong_sha = compute_bytes_sha256(b"abcdefghij");
+        let sha_bad_path = storage_blob_path(
+            att_dir.path(),
+            FileKind::JobAttachment,
+            &att_sha_bad.id,
+            "sha_bad.pdf",
+        );
+        fs::write(&sha_bad_path, sha_bad_bytes).unwrap();
+        db.mark_file_local_present(
+            FileKind::JobAttachment,
+            &att_sha_bad.id,
+            &sha_bad_path.to_string_lossy(),
+            sha_bad_bytes.len() as i64,
+            &wrong_sha,
+        )
+        .unwrap();
+
+        // 5. Orphaned regular files + dotfiles & subdirectories to ignore
+        fs::write(resume_dir.path().join("orphan_cv.pdf"), b"orphan").unwrap();
+        fs::write(att_dir.path().join("orphan_jd.pdf"), b"orphan2").unwrap();
+        fs::write(resume_dir.path().join(".upload-123.tmp"), b"tmp").unwrap();
+        fs::write(att_dir.path().join(".download-456.tmp"), b"tmp").unwrap();
+        fs::create_dir(resume_dir.path().join("subdir")).unwrap();
+        fs::write(resume_dir.path().join("subdir").join("nested.pdf"), b"nested").unwrap();
+
+        let report = db
+            .audit_storage(StorageAuditScope::Local, resume_dir.path(), att_dir.path())
+            .unwrap();
+
+        assert_eq!(report.scope, StorageAuditScope::Local);
+        assert_eq!(report.present_count, 1);
+        assert_eq!(report.missing_count, 1);
+        assert_eq!(report.mismatch_count, 2);
+        assert_eq!(report.orphaned_count, 2);
+        assert_eq!(report.entries.len(), 3);
+
+        let missing = report.entries.iter().find(|e| e.id == att_missing_id).unwrap();
+        assert_eq!(missing.status, StorageAuditStatus::Missing);
+        assert_eq!(missing.actual_size, None);
+
+        let size_bad = report
+            .entries
+            .iter()
+            .find(|e| e.id == resume_size_bad.id)
+            .unwrap();
+        assert_eq!(size_bad.status, StorageAuditStatus::SizeMismatch);
+        assert_eq!(size_bad.expected_size, 50);
+        assert_eq!(size_bad.actual_size, Some(5));
+        assert_eq!(size_bad.actual_sha256, None);
+
+        let sha_bad = report
+            .entries
+            .iter()
+            .find(|e| e.id == att_sha_bad.id)
+            .unwrap();
+        assert_eq!(sha_bad.status, StorageAuditStatus::Sha256Mismatch);
+        assert_eq!(sha_bad.expected_size, 10);
+        assert_eq!(sha_bad.actual_size, Some(10));
+        assert_eq!(
+            sha_bad.actual_sha256.as_deref(),
+            Some(compute_bytes_sha256(sha_bad_bytes).as_str())
+        );
+
+        let orphan_names: Vec<&str> = report
+            .orphaned_files
+            .iter()
+            .map(|o| o.file_name.as_str())
+            .collect();
+        assert_eq!(orphan_names, vec!["orphan_jd.pdf", "orphan_cv.pdf"]);
     }
 }

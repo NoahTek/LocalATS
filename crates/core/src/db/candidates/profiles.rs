@@ -17,23 +17,36 @@ impl Database {
     fn resolve_or_create_source_id_conn(conn: &Connection, source: &str) -> Result<String> {
         let trimmed = source.trim();
         let key = if trimmed.is_empty() { "direct" } else { trimmed };
+        let existing: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT id, deleted_at FROM candidate_sources WHERE key = ?1",
+                params![key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, deleted_at)) = existing {
+            if deleted_at.is_some() {
+                let now = crate::db::now_sync_timestamp();
+                conn.execute(
+                    "UPDATE candidate_sources SET deleted_at = NULL, updated_at = ?1, sync_seq = 0 WHERE id = ?2",
+                    params![&now, &id],
+                )?;
+            }
+            return Ok(id);
+        }
+        let id = crate::db::new_uuid_v7();
         conn.execute(
-            "INSERT OR IGNORE INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
-            params![crate::db::new_uuid_v7(), key, key],
+            "INSERT INTO candidate_sources (id, key, label, is_default) VALUES (?1, ?2, ?3, 0)",
+            params![&id, key, key],
         )?;
-        let source_id: String = conn.query_row(
-            "SELECT id FROM candidate_sources WHERE key = ?1",
-            params![key],
-            |row| row.get(0),
-        )?;
-        Ok(source_id)
+        Ok(id)
     }
 
     pub(in crate::db) fn get_candidate_profile_conn(
         conn: &Connection,
         id: &str,
     ) -> Result<Option<CandidateProfile>> {
-        let sql = format!("SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE id = ?1");
+        let sql = format!("SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
         let profile = stmt.query_row(params![id], map_candidate_profile_row).optional()?;
         Ok(profile)
@@ -95,6 +108,7 @@ impl Database {
         id: &str,
         patch: &UpdateCandidateProfile,
     ) -> Result<CandidateProfile> {
+        let now = crate::db::now_sync_timestamp();
         let source = patch
             .source
             .as_deref()
@@ -136,8 +150,9 @@ impl Database {
                 tags = ?18,
                 notes = ?19,
                 status = COALESCE(?20, status),
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?21
+                updated_at = ?21,
+                sync_seq = 0
+            WHERE id = ?22 AND deleted_at IS NULL
             "#,
             params![
                 patch.first_name.trim(),
@@ -160,6 +175,7 @@ impl Database {
                 patch.tags,
                 patch.notes,
                 status,
+                &now,
                 id,
             ],
         )?;
@@ -186,11 +202,12 @@ impl Database {
     }
 
     pub fn delete_candidate_profile(&self, id: &str) -> Result<Vec<String>> {
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let resume_paths = {
             let mut stmt = tx.prepare(
-                "SELECT file_path FROM candidate_resumes WHERE candidate_profile_id = ?1",
+                "SELECT file_path FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL",
             )?;
             let paths = stmt
                 .query_map(params![id], |row| row.get::<_, String>(0))?
@@ -198,10 +215,42 @@ impl Database {
             paths
         };
 
-        let affected = tx.execute("DELETE FROM candidate_profiles WHERE id = ?1", params![id])?;
+        let affected = tx.execute(
+            "UPDATE candidate_profiles SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
         if affected == 0 {
             anyhow::bail!("Candidate profile {} not found", id);
         }
+
+        // Soft-delete cascade for child records belonging to this candidate
+        tx.execute(
+            "UPDATE candidate_resumes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE candidate_profile_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE candidate_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE candidate_profile_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE candidate_tags SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE candidate_profile_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE job_applications SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE candidate_profile_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE event_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE calendar_event_id IN (SELECT id FROM calendar_events WHERE candidate_profile_id = ?2) AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+        tx.execute(
+            "UPDATE calendar_events SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE candidate_profile_id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
+
+        // trg_candidate_profiles_delete only fires on hard DELETE, so remove from FTS explicitly.
+        Self::sync_candidate_fts_conn(&tx, id)?;
 
         tx.commit()?;
         Ok(resume_paths)
@@ -215,7 +264,7 @@ impl Database {
     pub fn get_candidate_by_email(&self, email: &str) -> Result<Option<CandidateProfile>> {
         let conn = self.read_conn();
         let sql = format!(
-            "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE lower(email) = lower(?1)"
+            "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE lower(email) = lower(?1) AND deleted_at IS NULL"
         );
         let mut stmt = conn.prepare(&sql)?;
 
@@ -231,7 +280,7 @@ impl Database {
 
         if let Some(src) = source_filter {
             let sql = format!(
-                "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE source = ?1 AND status = 'active' ORDER BY created_at DESC"
+                "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE source = ?1 AND status = 'active' AND deleted_at IS NULL ORDER BY created_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![src], map_candidate_profile_row)?;
@@ -240,7 +289,7 @@ impl Database {
             }
         } else {
             let sql = format!(
-                "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE status = 'active' ORDER BY created_at DESC"
+                "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE status = 'active' AND deleted_at IS NULL ORDER BY created_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], map_candidate_profile_row)?;

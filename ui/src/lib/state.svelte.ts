@@ -21,6 +21,7 @@ import {
   type JobBoardData,
   type JobNote,
   type PipelineStage,
+  type StorageAuditReport,
   type StorageItem,
   type StorageLocation,
   type StorageSummary,
@@ -373,6 +374,9 @@ class SyncStoreState implements syncActions.SyncStoreContext {
   loadingStorage = $state(false);
   syncBusy = $state(false);
   lastBulkResult = $state<BulkFileResult | null>(null);
+  localAudit = $state<StorageAuditReport | null>(null);
+  serverAudit = $state<StorageAuditReport | null>(null);
+  auditingStorage = $state(false);
 
   showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number) {
     ats.showNotice(kind, message, autoHideMs);
@@ -414,6 +418,9 @@ export function createSyncStore() {
       items: BulkFileRef[]
     ): Promise<BulkFileResult | null> {
       return syncActions.runBulkFileAction(state, action, items);
+    },
+    runStorageAudit(target?: "local" | "server" | "both"): Promise<void> {
+      return syncActions.runStorageAudit(state, target);
     },
   });
 }

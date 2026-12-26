@@ -8,7 +8,7 @@ use localats_core::db::new_uuid_v7;
 use localats_core::models::sync::{
     SyncPullResponse, SyncPushRequest, SyncPushResult, SyncStatusInfo,
 };
-use localats_core::services::storage::FileKind;
+use localats_core::services::storage::{FileKind, StorageAuditReport};
 use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -246,6 +246,20 @@ impl SyncClient {
 
         ensure_success(resp, "Delete remote storage file").await?;
         Ok(())
+    }
+
+    /// Audit remote file storage via `GET /api/storage/files/audit`.
+    pub async fn audit_remote_storage(&self) -> Result<StorageAuditReport> {
+        let url = format!("{}/api/storage/files/audit", self.base_url);
+        let resp = self
+            .apply_auth(self.http.get(&url).timeout(DEFAULT_FILE_TRANSFER_TIMEOUT))
+            .send()
+            .await
+            .with_context(|| format!("Failed to audit remote storage at {url}"))?;
+        let resp = ensure_success(resp, "Audit remote storage").await?;
+        resp.json::<StorageAuditReport>()
+            .await
+            .context("Failed to decode StorageAuditReport response")
     }
 
     fn apply_auth(&self, req: RequestBuilder) -> RequestBuilder {
@@ -584,6 +598,34 @@ mod tests {
         assert!(err.to_string().contains("no local copy exists"), "{err}");
         let raw_req = handle.join().expect("server thread");
         assert!(raw_req.starts_with("DELETE /api/storage/files/job_attachment/att-1 HTTP/1.1"));
+    }
+
+    #[test]
+    fn audit_remote_storage_decodes_report() {
+        let report_json = r#"{
+            "scope": "server",
+            "present_count": 3,
+            "missing_count": 1,
+            "mismatch_count": 0,
+            "orphaned_count": 0,
+            "entries": [],
+            "orphaned_files": []
+        }"#;
+        let (url, handle) = spawn_single_response_server(
+            "200 OK",
+            "application/json",
+            report_json.as_bytes().to_vec(),
+        );
+        let client = SyncClient::new(&url, Some("tok-audit".to_string())).expect("client");
+        let report =
+            tauri::async_runtime::block_on(client.audit_remote_storage()).expect("audit report");
+        assert_eq!(report.present_count, 3);
+        assert_eq!(report.missing_count, 1);
+        let raw_req = handle.join().expect("server thread");
+        assert!(raw_req.starts_with("GET /api/storage/files/audit HTTP/1.1"));
+        assert!(raw_req
+            .to_ascii_lowercase()
+            .contains("authorization: bearer tok-audit"));
     }
 
     #[test]

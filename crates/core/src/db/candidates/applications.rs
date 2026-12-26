@@ -19,6 +19,7 @@ fn validate_rating(rating: Option<i32>) -> Result<()> {
 
 impl Database {
     pub fn delete_job_application(&self, id: &str) -> Result<()> {
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let submission_label: Option<String> = tx
@@ -28,7 +29,7 @@ impl Database {
                 FROM job_applications ja
                 JOIN jobs j ON j.id = ja.job_id
                 JOIN clients c ON c.id = j.client_id
-                WHERE ja.id = ?1
+                WHERE ja.id = ?1 AND ja.deleted_at IS NULL
                 "#,
                 params![id],
                 |row| row.get(0),
@@ -38,12 +39,15 @@ impl Database {
         if let Some(label) = submission_label {
             let prefix = format!("[Deleted submission: {}]\n", label);
             tx.execute(
-                "UPDATE candidate_notes SET content = ?1 || content WHERE job_application_id = ?2",
-                params![prefix, id],
+                "UPDATE candidate_notes SET content = ?1 || content, updated_at = ?2, sync_seq = 0 WHERE job_application_id = ?3 AND deleted_at IS NULL",
+                params![prefix, &now, id],
             )?;
         }
 
-        let affected = tx.execute("DELETE FROM job_applications WHERE id = ?1", params![id])?;
+        let affected = tx.execute(
+            "UPDATE job_applications SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
         if affected == 0 {
             anyhow::bail!("Job application {} not found", id);
         }
@@ -62,8 +66,11 @@ impl Database {
             FROM job_applications a
             JOIN jobs j ON a.job_id = j.id
             JOIN clients c ON j.client_id = c.id
-            LEFT JOIN pipeline_stages s ON a.current_stage_id = s.id
+            LEFT JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
             WHERE a.candidate_profile_id = ?1
+              AND a.deleted_at IS NULL
+              AND j.deleted_at IS NULL
+              AND c.deleted_at IS NULL
             ORDER BY a.applied_at DESC
             "#,
         )?;
@@ -98,7 +105,7 @@ impl Database {
             Some(id) => {
                 let stage_job_id: String = tx
                     .query_row(
-                        "SELECT job_id FROM pipeline_stages WHERE id = ?1",
+                        "SELECT job_id FROM pipeline_stages WHERE id = ?1 AND deleted_at IS NULL",
                         params![id],
                         |row| row.get(0),
                     )
@@ -115,7 +122,7 @@ impl Database {
             }
             None => {
                 tx.query_row(
-                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 ORDER BY position ASC LIMIT 1",
+                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC LIMIT 1",
                     params![app.job_id],
                     |row| row.get(0),
                 ).optional()?
@@ -124,23 +131,53 @@ impl Database {
 
         let status = app.status.clone().unwrap_or_else(|| "active".to_string());
         let stage_position = app.stage_position.unwrap_or(0);
-        let id = crate::db::new_uuid_v7();
+        let now = crate::db::now_sync_timestamp();
 
-        tx.execute(
-            r#"
-            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            "#,
-            params![
-                &id,
-                app.job_id,
-                app.candidate_profile_id,
-                stage_id,
-                stage_position,
-                app.rating,
-                status,
-            ],
-        )?;
+        // Resurrect tombstoned row if UNIQUE(job_id, candidate_profile_id) already exists
+        let existing_tombstone: Option<String> = tx
+            .query_row(
+                "SELECT id FROM job_applications WHERE job_id = ?1 AND candidate_profile_id = ?2 AND deleted_at IS NOT NULL",
+                params![app.job_id, app.candidate_profile_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let id = if let Some(tombstone_id) = existing_tombstone {
+            tx.execute(
+                r#"
+                UPDATE job_applications
+                SET current_stage_id = ?1,
+                    stage_position = ?2,
+                    rating = ?3,
+                    status = ?4,
+                    applied_at = ?5,
+                    updated_at = ?5,
+                    deleted_at = NULL,
+                    sync_seq = 0
+                WHERE id = ?6
+                "#,
+                params![stage_id, stage_position, app.rating, status, &now, &tombstone_id],
+            )?;
+            tombstone_id
+        } else {
+            let new_id = crate::db::new_uuid_v7();
+            tx.execute(
+                r#"
+                INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "#,
+                params![
+                    &new_id,
+                    app.job_id,
+                    app.candidate_profile_id,
+                    stage_id,
+                    stage_position,
+                    app.rating,
+                    status,
+                ],
+            )?;
+            new_id
+        };
 
         let application = {
             let mut stmt = tx.prepare(
@@ -170,12 +207,13 @@ impl Database {
     }
 
     pub fn move_candidate_stage(&self, application_id: &str, target_stage_id: &str, new_position: i32) -> Result<()> {
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
         let (job_id, old_stage_id, current_status): (String, Option<String>, String) = tx
             .query_row(
-                "SELECT job_id, current_stage_id, status FROM job_applications WHERE id = ?1",
+                "SELECT job_id, current_stage_id, status FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
                 params![application_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -183,7 +221,7 @@ impl Database {
 
         let (target_stage_job_id, target_stage_type): (String, String) = tx
             .query_row(
-                "SELECT job_id, stage_type FROM pipeline_stages WHERE id = ?1",
+                "SELECT job_id, stage_type FROM pipeline_stages WHERE id = ?1 AND deleted_at IS NULL",
                 params![target_stage_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -216,6 +254,7 @@ impl Database {
                   AND current_stage_id = ?2
                   AND status != 'withdrawn'
                   AND id != ?3
+                  AND deleted_at IS NULL
                 ORDER BY stage_position ASC, updated_at DESC
                 "#,
             )?;
@@ -238,20 +277,23 @@ impl Database {
                     SET current_stage_id = ?1,
                         stage_position = ?2,
                         status = ?3,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ?4
+                        updated_at = ?4,
+                        sync_seq = 0
+                    WHERE id = ?5 AND deleted_at IS NULL
                     "#,
-                    params![target_stage_id, idx as i32, synced_status, id],
+                    params![target_stage_id, idx as i32, synced_status, &now, id],
                 )?;
             } else {
                 tx.execute(
                     r#"
                     UPDATE job_applications
                     SET current_stage_id = ?1,
-                        stage_position = ?2
-                    WHERE id = ?3
+                        stage_position = ?2,
+                        updated_at = ?3,
+                        sync_seq = 0
+                    WHERE id = ?4 AND deleted_at IS NULL
                     "#,
-                    params![target_stage_id, idx as i32, id],
+                    params![target_stage_id, idx as i32, &now, id],
                 )?;
             }
         }
@@ -264,6 +306,7 @@ impl Database {
                     WHERE job_id = ?1
                       AND current_stage_id = ?2
                       AND status != 'withdrawn'
+                      AND deleted_at IS NULL
                     ORDER BY stage_position ASC, updated_at DESC
                     "#,
                 )?;
@@ -273,8 +316,8 @@ impl Database {
 
             for (idx, id) in old_ids.iter().enumerate() {
                 tx.execute(
-                    "UPDATE job_applications SET stage_position = ?1 WHERE id = ?2",
-                    params![idx as i32, id],
+                    "UPDATE job_applications SET stage_position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+                    params![idx as i32, &now, id],
                 )?;
             }
         }
@@ -285,15 +328,17 @@ impl Database {
 
     pub fn update_application_rating(&self, application_id: &str, rating: Option<i32>) -> Result<()> {
         validate_rating(rating)?;
+        let now = crate::db::now_sync_timestamp();
         let conn = self.write_conn();
         let affected = conn.execute(
             r#"
             UPDATE job_applications
             SET rating = ?1,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?2
+                updated_at = ?2,
+                sync_seq = 0
+            WHERE id = ?3 AND deleted_at IS NULL
             "#,
-            params![rating, application_id],
+            params![rating, &now, application_id],
         )?;
         if affected == 0 {
             anyhow::bail!("Job application {} not found", application_id);
@@ -306,12 +351,13 @@ impl Database {
             "active" | "hired" | "rejected" | "withdrawn" => {}
             _ => anyhow::bail!("Invalid application status: {}", status),
         }
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
         let (job_id, current_stage_id): (String, Option<String>) = tx
             .query_row(
-                "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1",
+                "SELECT job_id, current_stage_id FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
                 params![application_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -320,7 +366,7 @@ impl Database {
         let new_stage_id: Option<String> = match status {
             "hired" | "rejected" => tx
                 .query_row(
-                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type = ?2 ORDER BY position ASC LIMIT 1",
+                    "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type = ?2 AND deleted_at IS NULL ORDER BY position ASC LIMIT 1",
                     params![job_id, status],
                     |row| row.get(0),
                 )
@@ -330,7 +376,7 @@ impl Database {
                     .as_deref()
                     .and_then(|sid| {
                         tx.query_row(
-                            "SELECT stage_type FROM pipeline_stages WHERE id = ?1",
+                            "SELECT stage_type FROM pipeline_stages WHERE id = ?1 AND deleted_at IS NULL",
                             params![sid],
                             |row| row.get::<_, String>(0),
                         )
@@ -339,7 +385,7 @@ impl Database {
                     .is_some_and(|st| st == "hired" || st == "rejected");
                 if is_terminal {
                     tx.query_row(
-                        "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type NOT IN ('hired', 'rejected') ORDER BY position ASC LIMIT 1",
+                        "SELECT id FROM pipeline_stages WHERE job_id = ?1 AND stage_type NOT IN ('hired', 'rejected') AND deleted_at IS NULL ORDER BY position ASC LIMIT 1",
                         params![job_id],
                         |row| row.get(0),
                     )
@@ -357,20 +403,22 @@ impl Database {
                 UPDATE job_applications
                 SET status = ?1,
                     current_stage_id = ?2,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?3
+                    updated_at = ?3,
+                    sync_seq = 0
+                WHERE id = ?4 AND deleted_at IS NULL
                 "#,
-                params![status, stage_id, application_id],
+                params![status, stage_id, &now, application_id],
             )?;
         } else {
             tx.execute(
                 r#"
                 UPDATE job_applications
                 SET status = ?1,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?2
+                    updated_at = ?2,
+                    sync_seq = 0
+                WHERE id = ?3 AND deleted_at IS NULL
                 "#,
-                params![status, application_id],
+                params![status, &now, application_id],
             )?;
         }
 
@@ -444,7 +492,11 @@ impl Database {
                    CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
-            WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
+            WHERE a.job_id = ?1
+              AND a.status != 'withdrawn'
+              AND a.current_stage_id IS NOT NULL
+              AND a.deleted_at IS NULL
+              AND p.deleted_at IS NULL
             ORDER BY a.stage_position ASC, a.updated_at DESC
             "#,
         )?;
@@ -458,17 +510,24 @@ impl Database {
                 r#"
                 SELECT n.id, n.candidate_profile_id, n.job_application_id, n.content, n.pinned, n.created_at
                 FROM candidate_notes n
-                WHERE n.candidate_profile_id IN (
+                WHERE n.deleted_at IS NULL
+                AND n.candidate_profile_id IN (
                     SELECT a.candidate_profile_id
                     FROM job_applications a
-                    WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
+                    WHERE a.job_id = ?1
+                      AND a.status != 'withdrawn'
+                      AND a.current_stage_id IS NOT NULL
+                      AND a.deleted_at IS NULL
                 )
                 AND (
                     n.pinned = 1
                     OR n.job_application_id IN (
                         SELECT a.id
                         FROM job_applications a
-                        WHERE a.job_id = ?1 AND a.status != 'withdrawn' AND a.current_stage_id IS NOT NULL
+                        WHERE a.job_id = ?1
+                          AND a.status != 'withdrawn'
+                          AND a.current_stage_id IS NOT NULL
+                          AND a.deleted_at IS NULL
                     )
                 )
                 ORDER BY n.pinned DESC, n.created_at DESC
@@ -512,6 +571,8 @@ impl Database {
             WHERE a.job_id IN ({placeholders})
               AND a.status != 'withdrawn'
               AND a.current_stage_id IS NOT NULL
+              AND a.deleted_at IS NULL
+              AND p.deleted_at IS NULL
             ORDER BY a.stage_position ASC, a.updated_at DESC
             "#
         );
@@ -533,10 +594,12 @@ impl Database {
                     WHERE a.job_id IN ({placeholders})
                       AND a.status != 'withdrawn'
                       AND a.current_stage_id IS NOT NULL
+                      AND a.deleted_at IS NULL
                 )
                 SELECT n.id, n.candidate_profile_id, n.job_application_id, n.content, n.pinned, n.created_at
                 FROM candidate_notes n
-                WHERE n.candidate_profile_id IN (SELECT candidate_profile_id FROM active_apps)
+                WHERE n.deleted_at IS NULL
+                  AND n.candidate_profile_id IN (SELECT candidate_profile_id FROM active_apps)
                   AND (
                       n.pinned = 1
                       OR n.job_application_id IN (SELECT id FROM active_apps)

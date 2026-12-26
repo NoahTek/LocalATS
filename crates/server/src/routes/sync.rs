@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::common::{map_db_err, run_blocking, ApiError, ServerState};
 
+pub(crate) const MAX_SYNC_PUSH_BODY_BYTES: usize = 32 * 1024 * 1024;
 const DEFAULT_PULL_LIMIT: usize = 200;
 const MAX_PULL_LIMIT: usize = 1000;
 

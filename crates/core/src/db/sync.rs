@@ -317,7 +317,7 @@ fn prepare_write_columns(
         .as_deref()
         .map(normalize_sync_timestamp);
 
-    let same_blob_sha = if is_client_pull && table.is_file_backed() {
+    let same_blob_sha = if table.is_file_backed() {
         match (
             existing,
             existing
@@ -394,6 +394,42 @@ fn prepare_write_columns(
                     }
                 }
                 _ => {}
+            }
+        }
+
+        // On server push, preserve verified remote blob state and server file_path
+        // when the row already exists with the same sha256 and has_remote = 1.
+        if !is_client_pull && table.is_file_backed() && same_blob_sha {
+            let server_has_remote = existing
+                .and_then(|e| e.payload.get("has_remote"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                != 0;
+            if server_has_remote {
+                match col {
+                    "has_remote" => {
+                        out.push((col, SqlValue::Integer(1)));
+                        continue;
+                    }
+                    "remote_verified_at" => {
+                        let preserved = existing
+                            .and_then(|e| e.payload.get(col))
+                            .map(json_to_sql_value)
+                            .unwrap_or(SqlValue::Null);
+                        out.push((col, preserved));
+                        continue;
+                    }
+                    "file_path" => {
+                        if let Some(ex_path) = existing
+                            .and_then(|e| e.payload.get("file_path"))
+                            .and_then(Value::as_str)
+                        {
+                            out.push((col, SqlValue::Text(ex_path.to_string())));
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -1636,6 +1672,88 @@ mod tests {
         assert_eq!(has_remote, 0);
         assert_eq!(file_path, "/local/legacy.pdf");
         assert!(sync_seq > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn server_push_preserves_remote_state_when_sha_matches() -> Result<()> {
+        let server = Database::open_in_memory()?;
+
+        let client = server.create_client(&NewClient {
+            name: "Remote Co".into(),
+            website: None,
+            contact_name: None,
+            contact_email: None,
+            contact_phone: None,
+            fee_percentage: None,
+            notes: None,
+        })?;
+        let job = server.create_job(&NewJob {
+            client_id: client.id.clone(),
+            title: "Backend Eng".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })?;
+
+        let att_id = "01950000-0000-7000-8000-000000000503";
+        let verified_at = "2030-01-01T10:05:00.000000Z";
+        server.write_conn().execute(
+            "INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, sha256, has_local, has_remote, pending_upload, remote_verified_at, uploaded_at, updated_at, deleted_at, sync_seq)
+             VALUES (?1, ?2, 'jd.pdf', '/server/blobs/jd.pdf', 1234, 'abc123sha', 1, 1, 0, ?3, '2030-01-01T10:00:00Z', '2030-01-01T10:00:00Z', NULL, 1)",
+            params![att_id, job.id, verified_at],
+        )?;
+
+        // Desktop pushes a newer metadata update with stale has_remote = 0, null remote_verified_at,
+        // and a local file_path for the same sha256.
+        let stale_push = make_change(
+            SyncTable::JobAttachments,
+            att_id,
+            obj(json!({
+                "id": att_id,
+                "job_id": job.id,
+                "file_name": "jd_renamed.pdf",
+                "file_path": "/desktop/local/jd.pdf",
+                "file_size": 1234,
+                "sha256": "abc123sha",
+                "has_local": 1,
+                "has_remote": 0,
+                "pending_upload": 1,
+                "remote_verified_at": null,
+                "uploaded_at": "2030-01-01T10:00:00Z",
+            })),
+            "2030-01-01T11:00:00Z",
+            None,
+        );
+        let res = server.apply_sync_push(&SyncPushRequest {
+            device_id: Some("desktop".into()),
+            changes: vec![stale_push],
+        })?;
+        assert_eq!(res.accepted, 1);
+
+        let (file_name, file_path, has_remote, remote_verified_at): (
+            String,
+            String,
+            i64,
+            Option<String>,
+        ) = server.read_conn().query_row(
+            "SELECT file_name, file_path, has_remote, remote_verified_at FROM job_attachments WHERE id = ?1",
+            params![att_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        assert_eq!(file_name, "jd_renamed.pdf");
+        assert_eq!(file_path, "/server/blobs/jd.pdf");
+        assert_eq!(has_remote, 1);
+        assert_eq!(remote_verified_at.as_deref(), Some(verified_at));
         Ok(())
     }
 }

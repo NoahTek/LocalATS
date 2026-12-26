@@ -1,14 +1,18 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::extract::{Multipart, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Json;
+use localats_core::db::now_sync_timestamp;
 use localats_core::models::{
     Job, JobAttachment, JobNote, NewJob, PipelineStage, UpdateJob, UpdateJobPipeline,
 };
 use localats_core::services::ats::{self, JobBoardData};
 use localats_core::services::job_attachments;
+use localats_core::services::storage::{
+    compute_file_sha256, resolve_stored_blob_path, FileKind,
+};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
@@ -229,7 +233,33 @@ pub(crate) async fn upload_job_attachments(
     }
 
     let attachments = run_blocking(&state.db, move |db| {
-        job_attachments::attach_job_files_from_paths(&db, &job_id, &staged).map_err(map_db_err)
+        let out = job_attachments::attach_job_files_from_paths(&db, &job_id, &staged)
+            .map_err(map_db_err)?;
+        let verified_at = now_sync_timestamp();
+        for att in &out {
+            match compute_file_sha256(Path::new(&att.file_path)) {
+                Ok(sha) => {
+                    if let Err(e) = db.mark_file_server_stored(
+                        FileKind::JobAttachment,
+                        &att.id,
+                        &sha,
+                        &verified_at,
+                    ) {
+                        eprintln!(
+                            "[localats-server] Failed to mark job attachment {} as server-stored: {e}",
+                            att.id
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[localats-server] Failed to hash job attachment {} at {}: {e}",
+                        att.id, att.file_path
+                    );
+                }
+            }
+        }
+        Ok(out)
     })
     .await?;
 
@@ -248,13 +278,21 @@ pub(crate) async fn serve_job_attachment_file(
     .await?
     .ok_or_else(|| ApiError::not_found(format!("Job attachment #{attachment_id} not found")))?;
 
-    let raw_path = PathBuf::from(&record.file_path);
+    let storage_dir = job_attachments::get_job_description_storage_dir()
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let resolved_path = resolve_stored_blob_path(
+        &storage_dir,
+        FileKind::JobAttachment,
+        &record.id,
+        &record.file_name,
+        Path::new(&record.file_path),
+    );
     let (content_type, disposition_type) =
         job_attachments::content_disposition_for_job_attachment(&record.file_name);
     let safe_name = job_attachments::sanitize_job_filename(&record.file_name);
 
     serve_managed_file(
-        raw_path,
+        resolved_path,
         job_attachments::get_job_description_storage_dir,
         "Job attachment file is missing from disk",
         "Job attachment file is outside managed storage",

@@ -22,6 +22,7 @@ export interface SyncRuntimeStatus {
   pending_changes: number;
   pending_uploads: number;
   server_seq: number;
+  last_conflict_count?: number;
 }
 
 /** Response from `GET /api/sync/status` and `test_server_connection`. */
@@ -86,6 +87,41 @@ export interface BulkFileResult {
 
 export type BulkFileAction = "backup" | "download" | "remove_local" | "remove_remote";
 
+export type StorageAuditScope = "local" | "server";
+
+export type StorageAuditStatus = "present" | "missing" | "size_mismatch" | "sha256_mismatch";
+
+export interface StorageAuditEntry {
+  id: string;
+  kind: FileKind;
+  file_name: string;
+  parent_id: string;
+  parent_label: string;
+  status: StorageAuditStatus;
+  expected_size: number;
+  actual_size: number | null;
+  expected_sha256: string | null;
+  actual_sha256: string | null;
+  resolved_path: string;
+}
+
+export interface OrphanedFileEntry {
+  kind: FileKind;
+  file_name: string;
+  path: string;
+  file_size: number;
+}
+
+export interface StorageAuditReport {
+  scope: StorageAuditScope;
+  present_count: number;
+  missing_count: number;
+  mismatch_count: number;
+  orphaned_count: number;
+  entries: StorageAuditEntry[];
+  orphaned_files: OrphanedFileEntry[];
+}
+
 export const DEFAULT_SYNC_RUNTIME_STATUS: SyncRuntimeStatus = {
   state: "offline",
   last_synced_at: null,
@@ -93,6 +129,7 @@ export const DEFAULT_SYNC_RUNTIME_STATUS: SyncRuntimeStatus = {
   pending_changes: 0,
   pending_uploads: 0,
   server_seq: 0,
+  last_conflict_count: 0,
 };
 
 function buildStorageItemsQuery(
@@ -145,6 +182,7 @@ export const syncApi = {
       pending_changes: info.pending_local_changes,
       pending_uploads: 0,
       server_seq: info.server_seq,
+      last_conflict_count: 0,
     };
   },
 
@@ -210,5 +248,19 @@ export const syncApi = {
       }
     }
     return result;
+  },
+
+  auditLocalStorage: async (): Promise<StorageAuditReport> => {
+    if (!isTauri) {
+      throw new Error("Local storage audit is only available in the desktop app.");
+    }
+    return tauriInvoke<StorageAuditReport>("audit_local_storage");
+  },
+
+  auditServerStorage: async (): Promise<StorageAuditReport> => {
+    if (isTauri) {
+      return tauriInvoke<StorageAuditReport>("audit_server_storage");
+    }
+    return apiFetch<StorageAuditReport>("/api/storage/files/audit");
   },
 };

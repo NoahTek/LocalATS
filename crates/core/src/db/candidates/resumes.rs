@@ -11,17 +11,21 @@ const CANDIDATE_RESUME_COLS: &str =
 
 impl Database {
     pub fn delete_candidate_resume(&self, id: &str) -> Result<String> {
+        let now = crate::db::now_sync_timestamp();
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
         let (candidate_profile_id, file_path): (String, String) = tx
             .query_row(
-                "SELECT candidate_profile_id, file_path FROM candidate_resumes WHERE id = ?1",
+                "SELECT candidate_profile_id, file_path FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|_| anyhow::anyhow!("Candidate resume {} not found", id))?;
 
-        tx.execute("DELETE FROM candidate_resumes WHERE id = ?1", params![id])?;
+        tx.execute(
+            "UPDATE candidate_resumes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
+            params![&now, id],
+        )?;
         Self::sync_candidate_fts_conn(&tx, &candidate_profile_id)?;
         tx.commit()?;
         Ok(file_path)
@@ -48,7 +52,7 @@ impl Database {
 
         Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;
         let resume = {
-            let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1");
+            let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL");
             let mut stmt = tx.prepare(&sql)?;
             stmt.query_row(params![&id], map_candidate_resume_row)?
         };
@@ -59,7 +63,7 @@ impl Database {
     pub fn list_resumes_for_candidate(&self, candidate_profile_id: &str) -> Result<Vec<CandidateResume>> {
         let conn = self.read_conn();
         let sql = format!(
-            "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 ORDER BY uploaded_at DESC, id DESC"
+            "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
 
@@ -74,7 +78,7 @@ impl Database {
     pub fn get_latest_resume_for_candidate(&self, candidate_profile_id: &str) -> Result<Option<CandidateResume>> {
         let conn = self.read_conn();
         let sql = format!(
-            "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 ORDER BY uploaded_at DESC, id DESC LIMIT 1"
+            "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC LIMIT 1"
         );
         let mut stmt = conn.prepare(&sql)?;
 
@@ -86,7 +90,7 @@ impl Database {
 
     pub fn get_resume_by_id(&self, resume_id: &str) -> Result<Option<CandidateResume>> {
         let conn = self.read_conn();
-        let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1");
+        let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
 
         let resume = stmt

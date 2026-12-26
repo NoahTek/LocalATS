@@ -107,9 +107,14 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/sync/status", get(sync::get_sync_status))
         .route("/sync/pull", get(sync::pull_sync_changes))
-        .route("/sync/push", post(sync::push_sync_changes))
+        .route(
+            "/sync/push",
+            post(sync::push_sync_changes)
+                .layer(DefaultBodyLimit::max(sync::MAX_SYNC_PUSH_BODY_BYTES)),
+        )
         .route("/storage/items", get(storage::list_storage_items))
         .route("/storage/summary", get(storage::get_storage_summary))
+        .route("/storage/files/audit", get(storage::audit_storage_files))
         .route(
             "/storage/files/{kind}/{id}",
             put(storage::upload_storage_file)

@@ -5,6 +5,7 @@ import {
   type BulkFileRef,
   type BulkFileResult,
   type FileKind,
+  type StorageAuditReport,
   type StorageItem,
   type StorageLocation,
   type StorageSummary,
@@ -23,6 +24,9 @@ export interface SyncStoreContext {
   loadingStorage: boolean;
   syncBusy: boolean;
   lastBulkResult: BulkFileResult | null;
+  localAudit?: StorageAuditReport | null;
+  serverAudit?: StorageAuditReport | null;
+  auditingStorage?: boolean;
   showNotice(kind: NoticeState["kind"], message: string, autoHideMs?: number): void;
 }
 
@@ -233,5 +237,63 @@ export async function runBulkFileAction(
     return null;
   } finally {
     ctx.syncBusy = false;
+  }
+}
+
+function summarizeAuditReport(label: string, report: StorageAuditReport): string {
+  const issues: string[] = [];
+  if (report.missing_count > 0) issues.push(`${report.missing_count} missing`);
+  if (report.mismatch_count > 0) issues.push(`${report.mismatch_count} mismatched`);
+  if (report.orphaned_count > 0) issues.push(`${report.orphaned_count} orphaned`);
+  return issues.length === 0
+    ? `${label}: OK (${report.present_count} verified)`
+    : `${label}: ${issues.join(", ")}`;
+}
+
+export async function runStorageAudit(
+  ctx: SyncStoreContext,
+  target: "local" | "server" | "both" = "both"
+): Promise<void> {
+  const effectiveTarget: "local" | "server" | "both" = isTauri ? target : "server";
+  const checkLocal = effectiveTarget === "local" || effectiveTarget === "both";
+  const checkServer = effectiveTarget === "server" || effectiveTarget === "both";
+
+  ctx.auditingStorage = true;
+  try {
+    const tasks: Array<{ scope: "local" | "server"; promise: Promise<StorageAuditReport> }> = [];
+    if (checkLocal) {
+      tasks.push({ scope: "local", promise: api.auditLocalStorage() });
+    }
+    if (checkServer) {
+      tasks.push({ scope: "server", promise: api.auditServerStorage() });
+    }
+
+    const settled = await Promise.allSettled(tasks.map((t) => t.promise));
+    const parts: string[] = [];
+    let hasError = false;
+    let hasIssues = false;
+
+    for (let i = 0; i < tasks.length; i++) {
+      const { scope } = tasks[i];
+      const label = scope === "local" ? "Local" : "Server";
+      const outcome = settled[i];
+      if (outcome.status === "fulfilled") {
+        const report = outcome.value;
+        if (scope === "local") ctx.localAudit = report;
+        else ctx.serverAudit = report;
+        if (report.missing_count > 0 || report.mismatch_count > 0 || report.orphaned_count > 0) {
+          hasIssues = true;
+        }
+        parts.push(summarizeAuditReport(label, report));
+      } else {
+        hasError = true;
+        parts.push(`${label} audit failed: ${formatError(outcome.reason)}`);
+      }
+    }
+
+    const summary = `Storage audit — ${parts.join("; ")}.`;
+    ctx.showNotice(hasError || hasIssues ? "error" : "success", summary);
+  } finally {
+    ctx.auditingStorage = false;
   }
 }

@@ -9,8 +9,8 @@ pub(crate) mod sync;
 mod tags_sources;
 
 pub use sync::{
-    normalize_sync_timestamp, now_sync_timestamp, parse_sync_timestamp, SYNC_LAST_PULL_SEQ_KEY,
-    SYNC_SERVER_SEQ_KEY,
+    is_terminal_conflict_reason, normalize_sync_timestamp, now_sync_timestamp,
+    parse_sync_timestamp, SYNC_LAST_PULL_SEQ_KEY, SYNC_SERVER_SEQ_KEY,
 };
 
 use std::collections::{hash_map::Entry, HashMap, HashSet};
@@ -58,8 +58,7 @@ pub fn new_uuid_v7() -> String {
 //      on IDs across devices without conflicting on `UNIQUE(key)`.
 //
 // 2. Transactional v4 -> v5 Migration Strategy (to implement in 1B)
-//    - Run `PRAGMA foreign_keys = OFF;` OUTSIDE the transaction (same pattern
-//      as `ensure_calendar_events_nullable_starts_at`).
+//    - Run `PRAGMA foreign_keys = OFF;` OUTSIDE the transaction.
 //    - Inside a single transaction:
 //      a. Rename existing v4 tables to `<table>_v4_legacy` (drop legacy triggers
 //         and `candidate_search_fts` first, then recreate v5 tables from
@@ -487,105 +486,6 @@ impl Database {
             }
         }
         Ok(())
-    }
-
-    #[allow(dead_code)]
-    fn ensure_calendar_events_nullable_starts_at(conn: &mut Connection) -> Result<()> {
-        let mut starts_at_notnull = false;
-        {
-            let mut stmt = conn.prepare("PRAGMA table_info(calendar_events)")?;
-            let rows = stmt.query_map([], |row| {
-                let name: String = row.get(1)?;
-                let notnull: i64 = row.get(3)?;
-                Ok((name, notnull))
-            })?;
-            for row in rows {
-                let (name, notnull) = row?;
-                if name.eq_ignore_ascii_case("starts_at") && notnull != 0 {
-                    starts_at_notnull = true;
-                    break;
-                }
-            }
-        }
-        if !starts_at_notnull {
-            return Ok(());
-        }
-
-        // Disable foreign key checks outside the transaction so event_notes cascade doesn't fire
-        // when swapping calendar_events.
-        conn.execute("PRAGMA foreign_keys = OFF", [])
-            .context("Failed to disable foreign keys for calendar_events migration")?;
-
-        let result = (|| -> Result<()> {
-            let tx = conn
-                .transaction()
-                .context("Failed to begin calendar_events nullable starts_at migration")?;
-            let existing_cols = Self::get_table_columns(&tx, "calendar_events")?;
-            let all_cols = [
-                "id",
-                "title",
-                "event_type",
-                "status",
-                "starts_at",
-                "ends_at",
-                "all_day",
-                "location",
-                "description",
-                "candidate_profile_id",
-                "job_id",
-                "job_application_id",
-                "client_id",
-                "created_at",
-                "updated_at",
-            ];
-            let copy_cols: Vec<&str> = all_cols
-                .into_iter()
-                .filter(|col| existing_cols.contains(&col.to_ascii_lowercase()))
-                .collect();
-            let col_list = copy_cols.join(", ");
-
-            let rebuild_sql = format!(
-                r#"
-                CREATE TABLE calendar_events_new (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    title TEXT NOT NULL,
-                    event_type TEXT NOT NULL DEFAULT 'interview',
-                    status TEXT NOT NULL DEFAULT 'scheduled',
-                    starts_at DATETIME,
-                    ends_at DATETIME,
-                    all_day INTEGER NOT NULL DEFAULT 0,
-                    location TEXT,
-                    description TEXT,
-                    candidate_profile_id INTEGER REFERENCES candidate_profiles(id) ON DELETE CASCADE,
-                    job_id INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
-                    job_application_id INTEGER REFERENCES job_applications(id) ON DELETE SET NULL,
-                    client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
-                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                INSERT INTO calendar_events_new ({col_list})
-                SELECT {col_list}
-                FROM calendar_events;
-                DROP TABLE calendar_events;
-                ALTER TABLE calendar_events_new RENAME TO calendar_events;
-                CREATE INDEX IF NOT EXISTS idx_calendar_events_starts_at
-                    ON calendar_events(starts_at);
-                CREATE INDEX IF NOT EXISTS idx_calendar_events_candidate
-                    ON calendar_events(candidate_profile_id);
-                CREATE INDEX IF NOT EXISTS idx_calendar_events_job
-                    ON calendar_events(job_id);
-                "#
-            );
-            tx.execute_batch(&rebuild_sql)
-                .context("Failed to rebuild calendar_events with nullable starts_at")?;
-            Self::ensure_schema_indexes(&tx)?;
-            tx.commit()
-                .context("Failed to commit calendar_events nullable starts_at migration")?;
-            Ok(())
-        })();
-
-        let _ = conn.execute("PRAGMA foreign_keys = ON", []);
-        result
     }
 
     pub fn init_schema(&self) -> Result<()> {

@@ -670,7 +670,7 @@ fn upsert_sync_conflict_conn(
     Ok(())
 }
 
-fn is_terminal_conflict_reason(reason: &str) -> bool {
+pub fn is_terminal_conflict_reason(reason: &str) -> bool {
     matches!(
         reason,
         "unique_constraint_conflict" | "foreign_key_constraint_conflict"
@@ -1309,7 +1309,7 @@ impl Database {
             )?;
             if ok {
                 *current_seq = next_seq;
-                if matches!(existing, None)
+                if existing.is_none()
                     || existing
                         .map(|ex| compare_lww(change, ex) == LwwDecision::IncomingWins)
                         .unwrap_or(false)

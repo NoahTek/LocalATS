@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use localats_core::db::{now_sync_timestamp, parse_sync_timestamp, Database};
+use localats_core::db::{
+    is_terminal_conflict_reason, now_sync_timestamp, parse_sync_timestamp, Database,
+};
 use localats_core::models::sync::{SyncChange, SyncConflict, SyncPushRequest};
 use localats_core::services::files;
 use localats_core::services::job_attachments::{
@@ -222,13 +224,6 @@ fn normalize_server_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
 }
 
-fn is_terminal_conflict_reason(reason: &str) -> bool {
-    matches!(
-        reason,
-        "unique_constraint_conflict" | "foreign_key_constraint_conflict"
-    )
-}
-
 fn is_auth_error(err_msg: &str) -> bool {
     let lower = err_msg.to_ascii_lowercase();
     lower.contains("401 unauthorized")
@@ -275,7 +270,7 @@ fn compute_retry_delay_secs(
     raw.saturating_add(jitter).min(MAX_BACKOFF_SECS)
 }
 
-fn split_push_batches<'a>(changes: &'a [SyncChange]) -> Vec<&'a [SyncChange]> {
+fn split_push_batches(changes: &[SyncChange]) -> Vec<&[SyncChange]> {
     let mut batches = Vec::new();
     let mut start = 0usize;
     let mut current_bytes = 0usize;
@@ -1011,13 +1006,13 @@ mod tests {
     fn retry_delay_applies_exponential_and_auth_backoff() {
         assert_eq!(compute_retry_delay_secs(10, 0, false), 10);
         let first_err = compute_retry_delay_secs(10, 1, false);
-        assert!(first_err >= 10 && first_err <= 12, "got {first_err}");
+        assert!((10..=12).contains(&first_err), "got {first_err}");
         let second_err = compute_retry_delay_secs(10, 2, false);
-        assert!(second_err >= 20 && second_err <= 24, "got {second_err}");
+        assert!((20..=24).contains(&second_err), "got {second_err}");
 
         let auth_err = compute_retry_delay_secs(5, 1, true);
         assert!(
-            auth_err >= AUTH_BACKOFF_MIN_SECS && auth_err <= MAX_BACKOFF_SECS,
+            (AUTH_BACKOFF_MIN_SECS..=MAX_BACKOFF_SECS).contains(&auth_err),
             "got {auth_err}"
         );
     }
@@ -1156,7 +1151,7 @@ mod tests {
     #[test]
     fn detect_and_reset_cursor_persists_server_url_and_resets_pull_seq() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = Database::open(&dir.path().join("test.db")).expect("open db");
+        let db = Database::open(dir.path().join("test.db")).expect("open db");
 
         // First observation records URL and preserves any existing cursor.
         db.set_last_pull_seq(42).expect("set initial seq");
@@ -1191,7 +1186,7 @@ mod tests {
     #[test]
     fn maybe_run_local_tombstone_gc_only_persists_timestamp_when_no_failures() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = Database::open(&dir.path().join("gc.db")).expect("open db");
+        let db = Database::open(dir.path().join("gc.db")).expect("open db");
         let resume_dir = dir.path().join("resumes");
         let att_dir = dir.path().join("attachments");
         fs::create_dir_all(&resume_dir).expect("resume dir");

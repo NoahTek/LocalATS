@@ -1333,7 +1333,7 @@ async fn test_patch_note_endpoints_preserve_pinned_when_omitted() {
 
     let cases = [
         (
-            format!("/api/clients/{}/notes", &client_id),
+            format!("/api/clients/{}/notes", client_id),
             "/api/client-notes".to_string(),
         ),
         (

@@ -209,9 +209,8 @@ pub fn reparse_candidate_resume(
                 }
             };
             let file_size = std::fs::metadata(&staged_docx).map(|m| m.len() as i64).ok();
-            let new_sha256 = compute_file_sha256(&staged_docx).map_err(|err| {
+            let new_sha256 = compute_file_sha256(&staged_docx).inspect_err(|_| {
                 let _ = std::fs::remove_file(&staged_docx);
-                err
             })?;
             let docx_path_str = docx_target
                 .to_str()

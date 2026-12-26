@@ -576,7 +576,7 @@ impl Database {
             let rows = stmt.query_map([], map_resume_storage_item)?;
             for row in rows {
                 let item = row?;
-                if location_filter.map_or(true, |loc| item.location == loc) {
+                if location_filter.is_none_or(|loc| item.location == loc) {
                     items.push(item);
                 }
             }
@@ -590,7 +590,7 @@ impl Database {
             let rows = stmt.query_map([], map_job_attachment_storage_item)?;
             for row in rows {
                 let item = row?;
-                if location_filter.map_or(true, |loc| item.location == loc) {
+                if location_filter.is_none_or(|loc| item.location == loc) {
                     items.push(item);
                 }
             }
@@ -890,190 +890,145 @@ impl Database {
         Ok(())
     }
 
+    fn query_storage_audit_rows(
+        &self,
+        kind: FileKind,
+        where_clause: &str,
+        join_parents: bool,
+        order_by_deleted: bool,
+        sql_params: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<StorageAuditRow>> {
+        let (table, alias, parent_col, join_sql, label_expr) = match kind {
+            FileKind::Resume => (
+                "candidate_resumes",
+                "cr",
+                "candidate_profile_id",
+                if join_parents {
+                    "LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id AND cp.deleted_at IS NULL"
+                } else {
+                    ""
+                },
+                if join_parents {
+                    "TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, ''))"
+                } else {
+                    "''"
+                },
+            ),
+            FileKind::JobAttachment => (
+                "job_attachments",
+                "ja",
+                "job_id",
+                if join_parents {
+                    "LEFT JOIN jobs j ON ja.job_id = j.id AND j.deleted_at IS NULL"
+                } else {
+                    ""
+                },
+                if join_parents {
+                    "COALESCE(j.title, '')"
+                } else {
+                    "''"
+                },
+            ),
+        };
+        let order_sql = if order_by_deleted {
+            format!("{alias}.deleted_at ASC, {alias}.id ASC")
+        } else {
+            format!("{alias}.uploaded_at DESC, {alias}.id DESC")
+        };
+        let sql = format!(
+            r#"
+            SELECT
+                {alias}.id,
+                {alias}.file_name,
+                {alias}.file_path,
+                COALESCE({alias}.file_size, 0),
+                {alias}.sha256,
+                {alias}.{parent_col},
+                {label_expr}
+            FROM {table} {alias}
+            {join_sql}
+            WHERE {where_clause}
+            ORDER BY {order_sql}
+            "#
+        );
+
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let mapped = stmt.query_map(sql_params, |row| {
+            let parent_id: String = row.get(5)?;
+            let raw_label: String = row.get(6)?;
+            let parent_label = if raw_label.is_empty() {
+                parent_id.clone()
+            } else {
+                raw_label
+            };
+            Ok(StorageAuditRow {
+                id: row.get(0)?,
+                kind,
+                file_name: row.get(1)?,
+                file_path: row.get(2)?,
+                file_size: row.get::<_, i64>(3)?.max(0),
+                sha256: row.get(4)?,
+                parent_id,
+                parent_label,
+            })
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    fn load_storage_audit_rows(
+        &self,
+        resume_where: &str,
+        attachment_where: &str,
+        join_parents: bool,
+        order_by_deleted: bool,
+        sql_params: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<StorageAuditRow>> {
+        let mut rows = self.query_storage_audit_rows(
+            FileKind::Resume,
+            resume_where,
+            join_parents,
+            order_by_deleted,
+            sql_params,
+        )?;
+        rows.extend(self.query_storage_audit_rows(
+            FileKind::JobAttachment,
+            attachment_where,
+            join_parents,
+            order_by_deleted,
+            sql_params,
+        )?);
+        Ok(rows)
+    }
+
+    fn scope_extra_sql(alias: &str, scope_filter: Option<StorageAuditScope>) -> String {
+        match scope_filter {
+            Some(StorageAuditScope::Local) => format!(" AND {alias}.has_local = 1"),
+            Some(StorageAuditScope::Server) => format!(" AND {alias}.has_remote = 1"),
+            None => String::new(),
+        }
+    }
+
     fn load_storage_rows(
         &self,
         scope_filter: Option<StorageAuditScope>,
     ) -> Result<Vec<StorageAuditRow>> {
-        let resume_extra = match scope_filter {
-            Some(StorageAuditScope::Local) => " AND cr.has_local = 1",
-            Some(StorageAuditScope::Server) => " AND cr.has_remote = 1",
-            None => "",
-        };
-        let attachment_extra = match scope_filter {
-            Some(StorageAuditScope::Local) => " AND ja.has_local = 1",
-            Some(StorageAuditScope::Server) => " AND ja.has_remote = 1",
-            None => "",
-        };
-
-        let mut rows = Vec::new();
-        let conn = self.read_conn();
-
-        let resume_sql = format!(
-            r#"
-            SELECT
-                cr.id,
-                cr.file_name,
-                cr.file_path,
-                COALESCE(cr.file_size, 0),
-                cr.sha256,
-                cr.candidate_profile_id,
-                TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, ''))
-            FROM candidate_resumes cr
-            LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id AND cp.deleted_at IS NULL
-            WHERE cr.deleted_at IS NULL{resume_extra}
-            ORDER BY cr.uploaded_at DESC, cr.id DESC
-            "#
-        );
-        let mut stmt = conn.prepare(&resume_sql)?;
-        let mapped = stmt.query_map([], |row| {
-            let parent_id: String = row.get(5)?;
-            let raw_label: String = row.get(6)?;
-            let parent_label = if raw_label.is_empty() {
-                parent_id.clone()
-            } else {
-                raw_label
-            };
-            Ok(StorageAuditRow {
-                id: row.get(0)?,
-                kind: FileKind::Resume,
-                file_name: row.get(1)?,
-                file_path: row.get(2)?,
-                file_size: row.get::<_, i64>(3)?.max(0),
-                sha256: row.get(4)?,
-                parent_id,
-                parent_label,
-            })
-        })?;
-        for r in mapped {
-            rows.push(r?);
-        }
-
-        let attachment_sql = format!(
-            r#"
-            SELECT
-                ja.id,
-                ja.file_name,
-                ja.file_path,
-                COALESCE(ja.file_size, 0),
-                ja.sha256,
-                ja.job_id,
-                COALESCE(j.title, '')
-            FROM job_attachments ja
-            LEFT JOIN jobs j ON ja.job_id = j.id AND j.deleted_at IS NULL
-            WHERE ja.deleted_at IS NULL{attachment_extra}
-            ORDER BY ja.uploaded_at DESC, ja.id DESC
-            "#
-        );
-        let mut stmt = conn.prepare(&attachment_sql)?;
-        let mapped = stmt.query_map([], |row| {
-            let parent_id: String = row.get(5)?;
-            let raw_label: String = row.get(6)?;
-            let parent_label = if raw_label.is_empty() {
-                parent_id.clone()
-            } else {
-                raw_label
-            };
-            Ok(StorageAuditRow {
-                id: row.get(0)?,
-                kind: FileKind::JobAttachment,
-                file_name: row.get(1)?,
-                file_path: row.get(2)?,
-                file_size: row.get::<_, i64>(3)?.max(0),
-                sha256: row.get(4)?,
-                parent_id,
-                parent_label,
-            })
-        })?;
-        for r in mapped {
-            rows.push(r?);
-        }
-
-        Ok(rows)
+        let resume_where = format!("cr.deleted_at IS NULL{}", Self::scope_extra_sql("cr", scope_filter));
+        let attachment_where =
+            format!("ja.deleted_at IS NULL{}", Self::scope_extra_sql("ja", scope_filter));
+        self.load_storage_audit_rows(&resume_where, &attachment_where, true, false, &[])
     }
 
     /// Load all active rows AND retained tombstones (`deleted_at IS NULL OR deleted_at >= cutoff`)
     /// regardless of `has_local`/`has_remote` flags, used to protect blobs from orphan detection/GC.
     fn load_protected_storage_rows(&self, cutoff: &str) -> Result<Vec<StorageAuditRow>> {
-        let mut rows = Vec::new();
-        let conn = self.read_conn();
-
-        let resume_sql = r#"
-            SELECT
-                cr.id,
-                cr.file_name,
-                cr.file_path,
-                COALESCE(cr.file_size, 0),
-                cr.sha256,
-                cr.candidate_profile_id,
-                TRIM(COALESCE(cp.first_name, '') || ' ' || COALESCE(cp.last_name, ''))
-            FROM candidate_resumes cr
-            LEFT JOIN candidate_profiles cp ON cr.candidate_profile_id = cp.id AND cp.deleted_at IS NULL
-            WHERE cr.deleted_at IS NULL OR cr.deleted_at >= ?1
-            ORDER BY cr.uploaded_at DESC, cr.id DESC
-            "#;
-        let mut stmt = conn.prepare(resume_sql)?;
-        let mapped = stmt.query_map(params![cutoff], |row| {
-            let parent_id: String = row.get(5)?;
-            let raw_label: String = row.get(6)?;
-            let parent_label = if raw_label.is_empty() {
-                parent_id.clone()
-            } else {
-                raw_label
-            };
-            Ok(StorageAuditRow {
-                id: row.get(0)?,
-                kind: FileKind::Resume,
-                file_name: row.get(1)?,
-                file_path: row.get(2)?,
-                file_size: row.get::<_, i64>(3)?.max(0),
-                sha256: row.get(4)?,
-                parent_id,
-                parent_label,
-            })
-        })?;
-        for r in mapped {
-            rows.push(r?);
-        }
-
-        let attachment_sql = r#"
-            SELECT
-                ja.id,
-                ja.file_name,
-                ja.file_path,
-                COALESCE(ja.file_size, 0),
-                ja.sha256,
-                ja.job_id,
-                COALESCE(j.title, '')
-            FROM job_attachments ja
-            LEFT JOIN jobs j ON ja.job_id = j.id AND j.deleted_at IS NULL
-            WHERE ja.deleted_at IS NULL OR ja.deleted_at >= ?1
-            ORDER BY ja.uploaded_at DESC, ja.id DESC
-            "#;
-        let mut stmt = conn.prepare(attachment_sql)?;
-        let mapped = stmt.query_map(params![cutoff], |row| {
-            let parent_id: String = row.get(5)?;
-            let raw_label: String = row.get(6)?;
-            let parent_label = if raw_label.is_empty() {
-                parent_id.clone()
-            } else {
-                raw_label
-            };
-            Ok(StorageAuditRow {
-                id: row.get(0)?,
-                kind: FileKind::JobAttachment,
-                file_name: row.get(1)?,
-                file_path: row.get(2)?,
-                file_size: row.get::<_, i64>(3)?.max(0),
-                sha256: row.get(4)?,
-                parent_id,
-                parent_label,
-            })
-        })?;
-        for r in mapped {
-            rows.push(r?);
-        }
-
-        Ok(rows)
+        self.load_storage_audit_rows(
+            "cr.deleted_at IS NULL OR cr.deleted_at >= ?1",
+            "ja.deleted_at IS NULL OR ja.deleted_at >= ?1",
+            true,
+            false,
+            &[&cutoff],
+        )
     }
 
     fn load_expired_tombstone_rows(
@@ -1081,85 +1036,15 @@ impl Database {
         scope: StorageAuditScope,
         cutoff: &str,
     ) -> Result<Vec<StorageAuditRow>> {
-        let resume_extra = match scope {
-            StorageAuditScope::Local => " AND cr.has_local = 1",
-            StorageAuditScope::Server => " AND cr.has_remote = 1",
-        };
-        let attachment_extra = match scope {
-            StorageAuditScope::Local => " AND ja.has_local = 1",
-            StorageAuditScope::Server => " AND ja.has_remote = 1",
-        };
-
-        let mut rows = Vec::new();
-        let conn = self.read_conn();
-
-        let resume_sql = format!(
-            r#"
-            SELECT
-                cr.id,
-                cr.file_name,
-                cr.file_path,
-                COALESCE(cr.file_size, 0),
-                cr.sha256,
-                cr.candidate_profile_id,
-                ''
-            FROM candidate_resumes cr
-            WHERE cr.deleted_at IS NOT NULL AND cr.deleted_at < ?1{resume_extra}
-            ORDER BY cr.deleted_at ASC, cr.id ASC
-            "#
+        let resume_where = format!(
+            "cr.deleted_at IS NOT NULL AND cr.deleted_at < ?1{}",
+            Self::scope_extra_sql("cr", Some(scope))
         );
-        let mut stmt = conn.prepare(&resume_sql)?;
-        let mapped = stmt.query_map(params![cutoff], |row| {
-            let parent_id: String = row.get(5)?;
-            Ok(StorageAuditRow {
-                id: row.get(0)?,
-                kind: FileKind::Resume,
-                file_name: row.get(1)?,
-                file_path: row.get(2)?,
-                file_size: row.get::<_, i64>(3)?.max(0),
-                sha256: row.get(4)?,
-                parent_id: parent_id.clone(),
-                parent_label: parent_id,
-            })
-        })?;
-        for r in mapped {
-            rows.push(r?);
-        }
-
-        let attachment_sql = format!(
-            r#"
-            SELECT
-                ja.id,
-                ja.file_name,
-                ja.file_path,
-                COALESCE(ja.file_size, 0),
-                ja.sha256,
-                ja.job_id,
-                ''
-            FROM job_attachments ja
-            WHERE ja.deleted_at IS NOT NULL AND ja.deleted_at < ?1{attachment_extra}
-            ORDER BY ja.deleted_at ASC, ja.id ASC
-            "#
+        let attachment_where = format!(
+            "ja.deleted_at IS NOT NULL AND ja.deleted_at < ?1{}",
+            Self::scope_extra_sql("ja", Some(scope))
         );
-        let mut stmt = conn.prepare(&attachment_sql)?;
-        let mapped = stmt.query_map(params![cutoff], |row| {
-            let parent_id: String = row.get(5)?;
-            Ok(StorageAuditRow {
-                id: row.get(0)?,
-                kind: FileKind::JobAttachment,
-                file_name: row.get(1)?,
-                file_path: row.get(2)?,
-                file_size: row.get::<_, i64>(3)?.max(0),
-                sha256: row.get(4)?,
-                parent_id: parent_id.clone(),
-                parent_label: parent_id,
-            })
-        })?;
-        for r in mapped {
-            rows.push(r?);
-        }
-
-        Ok(rows)
+        self.load_storage_audit_rows(&resume_where, &attachment_where, false, true, &[&cutoff])
     }
 
     fn clear_tombstone_storage_flags_local(
@@ -2014,8 +1899,8 @@ mod tests {
             .list_storage_items(Some(FileKind::JobAttachment), Some(StorageLocation::Both))
             .unwrap();
         assert_eq!(restored.len(), 1);
-        assert_eq!(restored[0].has_local, true);
-        assert_eq!(restored[0].has_remote, true);
+        assert!(restored[0].has_local);
+        assert!(restored[0].has_remote);
     }
 
     #[test]

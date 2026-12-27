@@ -1,5 +1,5 @@
 mod commands;
-mod sync;
+pub mod sync;
 
 use localats_core::db::Database;
 use localats_core::run_startup_maintenance;

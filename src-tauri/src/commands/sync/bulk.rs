@@ -1,0 +1,462 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use localats_core::db::Database;
+use localats_core::services::storage::{compute_file_sha256, FileKind, StorageItem};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::sync::client::SyncClient;
+use crate::sync::worker::{
+    managed_download_path, remove_local_file_if_exists, resolve_local_file_record, SyncManager,
+};
+
+use super::super::{err_str, run_db};
+use super::{build_sync_client_from_config, normalize_expected_sha};
+
+/// Reference to a single managed file (resume or job attachment) for bulk actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkFileRef {
+    pub kind: FileKind,
+    pub id: String,
+}
+
+/// Entry skipped during a bulk file action (already in desired state or not eligible).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkSkip {
+    pub kind: FileKind,
+    pub id: String,
+    pub reason: String,
+}
+
+/// Entry that failed during a bulk file action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkError {
+    pub kind: FileKind,
+    pub id: String,
+    pub error: String,
+}
+
+/// Per-item summary returned by bulk storage commands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkFileResult {
+    pub succeeded: Vec<String>,
+    pub skipped: Vec<BulkSkip>,
+    pub failed: Vec<BulkError>,
+}
+
+impl BulkFileResult {
+    fn skip(&mut self, file_ref: &BulkFileRef, reason: impl Into<String>) {
+        self.skipped.push(BulkSkip {
+            kind: file_ref.kind,
+            id: file_ref.id.clone(),
+            reason: reason.into(),
+        });
+    }
+
+    fn fail(&mut self, file_ref: &BulkFileRef, error: impl Into<String>) {
+        self.failed.push(BulkError {
+            kind: file_ref.kind,
+            id: file_ref.id.clone(),
+            error: error.into(),
+        });
+    }
+}
+
+type DestOverrideFn = dyn Fn(FileKind, &str, &str) -> anyhow::Result<PathBuf> + Send + Sync;
+
+fn index_storage_items(db: &Database) -> Result<HashMap<(FileKind, String), StorageItem>, String> {
+    let items = db.list_storage_items(None, None).map_err(err_str)?;
+    Ok(items
+        .into_iter()
+        .map(|item| ((item.kind, item.id.clone()), item))
+        .collect())
+}
+
+/// Core implementation for `bulk_backup_files`, testable with any `SyncClient`.
+pub(crate) async fn run_bulk_backup(
+    db: &Database,
+    client: &SyncClient,
+    items: &[BulkFileRef],
+) -> Result<BulkFileResult, String> {
+    let db_idx = db.clone();
+    let index = tauri::async_runtime::spawn_blocking(move || index_storage_items(&db_idx))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let mut result = BulkFileResult::default();
+    for file_ref in items {
+        let key = (file_ref.kind, file_ref.id.clone());
+        let Some(meta) = index.get(&key) else {
+            result.fail(
+                file_ref,
+                format!("{} '{}' not found", file_ref.kind, file_ref.id),
+            );
+            continue;
+        };
+
+        if meta.has_remote {
+            result.skip(file_ref, "Already backed up on server");
+            continue;
+        }
+        if !meta.has_local {
+            result.skip(file_ref, "No local copy available to upload");
+            continue;
+        }
+
+        let db_path = db.clone();
+        let kind = file_ref.kind;
+        let id = file_ref.id.clone();
+        let prep =
+            tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<(PathBuf, String)> {
+                let (_, path) = resolve_local_file_record(&db_path, kind, &id)?;
+                if !path.exists() {
+                    anyhow::bail!("Local file not found at {:?}", path);
+                }
+                let sha = compute_file_sha256(&path)?;
+                db_path.mark_file_pending_upload(kind, &id, &sha)?;
+                Ok((path, sha))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let (file_path, local_sha) = match prep {
+            Ok(pair) => pair,
+            Err(err) => {
+                result.fail(file_ref, err.to_string());
+                continue;
+            }
+        };
+
+        let uploaded = match client
+            .upload_file(file_ref.kind, &file_ref.id, &file_path, &local_sha)
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                result.fail(file_ref, err.to_string());
+                continue;
+            }
+        };
+
+        let db_mark = db.clone();
+        let id_mark = file_ref.id.clone();
+        let sha_mark = uploaded.sha256;
+        let verified_at = uploaded.verified_at;
+        let mark_res = tauri::async_runtime::spawn_blocking(move || {
+            db_mark.mark_file_uploaded(kind, &id_mark, &sha_mark, &verified_at)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        match mark_res {
+            Ok(()) => result.succeeded.push(file_ref.id.clone()),
+            Err(err) => result.fail(file_ref, err.to_string()),
+        }
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn bulk_backup_files(
+    db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
+    items: Vec<BulkFileRef>,
+) -> Result<BulkFileResult, String> {
+    let _guard = manager.cycle_lock().lock().await;
+    let client = build_sync_client_from_config().await?;
+    run_bulk_backup(db.inner(), &client, &items).await
+}
+
+/// Core implementation for `bulk_download_files`, testable with any `SyncClient`.
+pub(crate) async fn run_bulk_download(
+    db: &Database,
+    client: &SyncClient,
+    items: &[BulkFileRef],
+    dest_override_fn: Option<&DestOverrideFn>,
+) -> Result<BulkFileResult, String> {
+    let db_idx = db.clone();
+    let index = tauri::async_runtime::spawn_blocking(move || index_storage_items(&db_idx))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let mut result = BulkFileResult::default();
+    for file_ref in items {
+        let key = (file_ref.kind, file_ref.id.clone());
+        let Some(meta) = index.get(&key) else {
+            result.fail(
+                file_ref,
+                format!("{} '{}' not found", file_ref.kind, file_ref.id),
+            );
+            continue;
+        };
+
+        if !meta.has_remote {
+            result.skip(file_ref, "No remote copy available to download");
+            continue;
+        }
+
+        if meta.has_local {
+            let db_chk = db.clone();
+            let kind = file_ref.kind;
+            let id = file_ref.id.clone();
+            let exists = tauri::async_runtime::spawn_blocking(move || {
+                resolve_local_file_record(&db_chk, kind, &id)
+                    .map(|(_, p)| p.exists())
+                    .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false);
+            if exists {
+                result.skip(file_ref, "Local copy already exists");
+                continue;
+            }
+        }
+
+        let dest = match dest_override_fn {
+            Some(f) => f(file_ref.kind, &file_ref.id, &meta.file_name),
+            None => {
+                let kind = file_ref.kind;
+                let id = file_ref.id.clone();
+                let name = meta.file_name.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    managed_download_path(kind, &id, &name)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
+        };
+        let dest_path = match dest {
+            Ok(p) => p,
+            Err(err) => {
+                result.fail(file_ref, err.to_string());
+                continue;
+            }
+        };
+
+        let bytes_len = match client
+            .download_file(file_ref.kind, &file_ref.id, &dest_path)
+            .await
+        {
+            Ok(n) => n,
+            Err(err) => {
+                result.fail(file_ref, err.to_string());
+                continue;
+            }
+        };
+
+        let expected_sha = normalize_expected_sha(meta.sha256.as_deref());
+        let db_mark = db.clone();
+        let kind = file_ref.kind;
+        let id = file_ref.id.clone();
+        let dest_for_hash = dest_path.clone();
+        let mark_res = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+            let actual_sha = compute_file_sha256(&dest_for_hash)?;
+            if let Some(expected) = expected_sha {
+                if actual_sha != expected {
+                    let _ = fs::remove_file(&dest_for_hash);
+                    anyhow::bail!(
+                        "SHA-256 mismatch after download: expected {expected}, got {actual_sha}"
+                    );
+                }
+            }
+            let path_str = dest_for_hash.to_string_lossy().into_owned();
+            db_mark.mark_file_local_present(kind, &id, &path_str, bytes_len as i64, &actual_sha)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        match mark_res {
+            Ok(()) => result.succeeded.push(file_ref.id.clone()),
+            Err(err) => result.fail(file_ref, err.to_string()),
+        }
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn bulk_download_files(
+    db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
+    items: Vec<BulkFileRef>,
+) -> Result<BulkFileResult, String> {
+    let _guard = manager.cycle_lock().lock().await;
+    let client = build_sync_client_from_config().await?;
+    run_bulk_download(db.inner(), &client, &items, None).await
+}
+
+/// Core implementation for `bulk_remove_local_files`, enforcing the last-copy guard
+/// via `Database::mark_file_local_removed` before deleting the file on disk.
+pub(crate) fn run_bulk_remove_local(
+    db: &Database,
+    items: &[BulkFileRef],
+) -> Result<BulkFileResult, String> {
+    let index = index_storage_items(db)?;
+    let mut result = BulkFileResult::default();
+
+    for file_ref in items {
+        let key = (file_ref.kind, file_ref.id.clone());
+        let Some(meta) = index.get(&key) else {
+            result.fail(
+                file_ref,
+                format!("{} '{}' not found", file_ref.kind, file_ref.id),
+            );
+            continue;
+        };
+
+        if !meta.has_local {
+            result.skip(file_ref, "Local copy already removed");
+            continue;
+        }
+
+        let (_, local_path) = match resolve_local_file_record(db, file_ref.kind, &file_ref.id) {
+            Ok(rec) => rec,
+            Err(err) => {
+                result.fail(file_ref, err.to_string());
+                continue;
+            }
+        };
+
+        // Enforce last-copy guard in SQLite BEFORE removing the disk file.
+        if let Err(err) = db.mark_file_local_removed(file_ref.kind, &file_ref.id) {
+            result.fail(file_ref, err.to_string());
+            continue;
+        }
+
+        if let Err(err) = remove_local_file_if_exists(&local_path) {
+            result.fail(
+                file_ref,
+                format!(
+                    "Database record marked local copy removed, but deleting {:?} failed ({err}). Run a storage audit to reconcile.",
+                    local_path
+                ),
+            );
+            continue;
+        }
+
+        result.succeeded.push(file_ref.id.clone());
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn bulk_remove_local_files(
+    db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
+    items: Vec<BulkFileRef>,
+) -> Result<BulkFileResult, String> {
+    let _guard = manager.cycle_lock().lock().await;
+    run_db(db, move |db| run_bulk_remove_local(db, &items)).await
+}
+
+/// Core implementation for `bulk_remove_remote_files`, enforcing the last-copy guard
+/// both locally and via the server's `DELETE /api/storage/files/{kind}/{id}` endpoint.
+pub(crate) async fn run_bulk_remove_remote(
+    db: &Database,
+    client: &SyncClient,
+    items: &[BulkFileRef],
+) -> Result<BulkFileResult, String> {
+    let db_idx = db.clone();
+    let index = tauri::async_runtime::spawn_blocking(move || index_storage_items(&db_idx))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let mut result = BulkFileResult::default();
+    for file_ref in items {
+        let key = (file_ref.kind, file_ref.id.clone());
+        let Some(meta) = index.get(&key) else {
+            result.fail(
+                file_ref,
+                format!("{} '{}' not found", file_ref.kind, file_ref.id),
+            );
+            continue;
+        };
+
+        if !meta.has_remote {
+            result.skip(file_ref, "No remote copy exists");
+            continue;
+        }
+
+        if !meta.has_local {
+            result.fail(
+                file_ref,
+                format!(
+                    "Cannot remove remote copy of {} '{}': no local copy exists",
+                    file_ref.kind, file_ref.id
+                ),
+            );
+            continue;
+        }
+
+        let db_sha = db.clone();
+        let kind = file_ref.kind;
+        let id = file_ref.id.clone();
+        let local_sha =
+            tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Option<String>> {
+                let (_, path) = resolve_local_file_record(&db_sha, kind, &id)?;
+                if !path.exists() {
+                    return Ok(None);
+                }
+                Ok(Some(compute_file_sha256(&path)?))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let local_sha = match local_sha {
+            Ok(Some(sha)) => sha,
+            Ok(None) => {
+                result.fail(
+                    file_ref,
+                    format!(
+                        "Cannot remove remote copy of {} '{}': local file is missing on disk",
+                        file_ref.kind, file_ref.id
+                    ),
+                );
+                continue;
+            }
+            Err(err) => {
+                result.fail(file_ref, err.to_string());
+                continue;
+            }
+        };
+
+        if let Err(err) = client
+            .delete_remote_file(file_ref.kind, &file_ref.id, Some(local_sha.as_str()), true)
+            .await
+        {
+            result.fail(file_ref, err.to_string());
+            continue;
+        }
+
+        let db_mark = db.clone();
+        let kind = file_ref.kind;
+        let id = file_ref.id.clone();
+        let mark_res = tauri::async_runtime::spawn_blocking(move || {
+            db_mark.mark_file_remote_removed(kind, &id)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        match mark_res {
+            Ok(()) => result.succeeded.push(file_ref.id.clone()),
+            Err(err) => result.fail(file_ref, err.to_string()),
+        }
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn bulk_remove_remote_files(
+    db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
+    items: Vec<BulkFileRef>,
+) -> Result<BulkFileResult, String> {
+    let _guard = manager.cycle_lock().lock().await;
+    let client = build_sync_client_from_config().await?;
+    run_bulk_remove_remote(db.inner(), &client, &items).await
+}

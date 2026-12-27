@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use localats_core::models::{CalendarEventFilter, JobStatus};
 use localats_core::services::ats;
@@ -8,12 +8,11 @@ use rmcp::ErrorData as McpProtocolError;
 use serde::Serialize;
 
 use crate::dto::{
-    paginate_vec, truncate_chars, CandidateBoardCardDto, CandidateDetailsResponse,
-    CustomSkillAliasDto, GetClientResponse, GetJobBoardResponse, GetJobResponse,
-    GetOverviewResponse, JobSummaryDto, ListCalendarEventsResponse, ListClientsResponse,
-    ListJobsResponse, ListSourcesResponse, ListTagsResponse, OverviewBoardDto, OverviewStageDto,
-    SkillCategoryDto, DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS,
-    MAX_LIST_LIMIT,
+    paginate_vec, truncate_chars, CandidateDetailsResponse, CustomSkillAliasDto, GetClientResponse,
+    GetJobBoardResponse, GetJobResponse, GetOverviewResponse, JobSummaryDto,
+    ListCalendarEventsResponse, ListClientsResponse, ListJobsResponse, ListSourcesResponse,
+    ListTagsResponse, OverviewBoardDto, SkillCategoryDto, DEFAULT_GET_RESUME_TEXT_CHARS,
+    DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS, MAX_LIST_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -232,30 +231,7 @@ async fn read_overview(state: &McpState, uri: &str) -> Result<ReadResourceResult
 
             let mut boards = BTreeMap::new();
             for (job_id, board) in overview.boards {
-                let mut counts_by_stage: HashMap<String, usize> = HashMap::new();
-                for card in &board.cards {
-                    *counts_by_stage.entry(card.stage_id.clone()).or_insert(0) += 1;
-                }
-                let stages = board
-                    .stages
-                    .into_iter()
-                    .map(|s| OverviewStageDto {
-                        candidate_count: counts_by_stage.get(&s.id).copied().unwrap_or(0),
-                        id: s.id,
-                        name: s.name,
-                        position: s.position,
-                        stage_type: s.stage_type.into(),
-                    })
-                    .collect();
-                let cards: Vec<CandidateBoardCardDto> =
-                    board.cards.into_iter().map(Into::into).collect();
-                boards.insert(
-                    job_id.to_string(),
-                    OverviewBoardDto {
-                        stages,
-                        cards: Some(cards),
-                    },
-                );
+                boards.insert(job_id.to_string(), OverviewBoardDto::from_core(board, true));
             }
 
             Ok(GetOverviewResponse {
@@ -274,17 +250,12 @@ async fn read_jobs(state: &McpState, uri: &str) -> Result<ReadResourceResult, Mc
     let response = state
         .run_blocking(|db| {
             let jobs = ats::list_jobs(&db, None, Some("active"))?;
-            let (page, has_more) = paginate_vec(jobs, DEFAULT_LIST_LIMIT, 0);
-            let projected: Vec<JobSummaryDto> = page
-                .iter()
-                .map(|j| JobSummaryDto::from_job(j, false))
-                .collect();
-            let total_returned = projected.len();
-            Ok(ListJobsResponse {
-                jobs: projected,
-                total_returned,
-                has_more,
-            })
+            Ok(ListJobsResponse::from_page(
+                jobs,
+                false,
+                DEFAULT_LIST_LIMIT,
+                0,
+            ))
         })
         .await?;
 
@@ -295,14 +266,11 @@ async fn read_clients(state: &McpState, uri: &str) -> Result<ReadResourceResult,
     let response = state
         .run_blocking(|db| {
             let clients = ats::list_clients(&db, Some("active"))?;
-            let (page, has_more) = paginate_vec(clients, DEFAULT_LIST_LIMIT, 0);
-            let projected: Vec<_> = page.into_iter().map(Into::into).collect();
-            let total_returned = projected.len();
-            Ok(ListClientsResponse {
-                clients: projected,
-                total_returned,
-                has_more,
-            })
+            Ok(ListClientsResponse::from_page(
+                clients,
+                DEFAULT_LIST_LIMIT,
+                0,
+            ))
         })
         .await?;
 
@@ -316,14 +284,11 @@ async fn read_calendar_events(
     let response = state
         .run_blocking(|db| {
             let events = ats::list_calendar_events(&db, &CalendarEventFilter::default())?;
-            let (page, has_more) = paginate_vec(events, DEFAULT_LIST_LIMIT, 0);
-            let projected: Vec<_> = page.into_iter().map(Into::into).collect();
-            let total_returned = projected.len();
-            Ok(ListCalendarEventsResponse {
-                events: projected,
-                total_returned,
-                has_more,
-            })
+            Ok(ListCalendarEventsResponse::from_page(
+                events,
+                DEFAULT_LIST_LIMIT,
+                0,
+            ))
         })
         .await?;
 
@@ -419,11 +384,7 @@ async fn read_job_board(
         .run_blocking(move |db| {
             let job = ats::get_job(&db, &job_id)?;
             let board = ats::get_job_board(&db, &job_id)?;
-            Ok(GetJobBoardResponse {
-                job: JobSummaryDto::from_job(&job, false),
-                stages: board.stages.into_iter().map(Into::into).collect(),
-                cards: board.cards.into_iter().map(Into::into).collect(),
-            })
+            Ok(GetJobBoardResponse::from_core(&job, board))
         })
         .await?;
 

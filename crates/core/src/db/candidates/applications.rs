@@ -224,11 +224,16 @@ impl Database {
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
 
-        let (job_id, old_stage_id, current_status): (String, Option<String>, String) = tx
+        let (job_id, old_stage_id, old_stage_position, current_status): (
+            String,
+            Option<String>,
+            i32,
+            String,
+        ) = tx
             .query_row(
-                "SELECT job_id, current_stage_id, status FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
+                "SELECT job_id, current_stage_id, stage_position, status FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
                 params![application_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .with_context(|| format!("Job application {} not found", application_id))?;
 
@@ -259,10 +264,10 @@ impl Database {
             }
         };
 
-        let mut target_ids: Vec<String> = {
+        let mut target_rows: Vec<(String, i32)> = {
             let mut stmt = tx.prepare(
                 r#"
-                SELECT id FROM job_applications
+                SELECT id, stage_position FROM job_applications
                 WHERE job_id = ?1
                   AND current_stage_id = ?2
                   AND status != 'withdrawn'
@@ -272,31 +277,52 @@ impl Database {
                 "#,
             )?;
             let rows = stmt.query_map(params![job_id, target_stage_id, application_id], |r| {
-                r.get::<_, String>(0)
+                Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
-        let insert_idx = (new_position.max(0) as usize).min(target_ids.len());
-        target_ids.insert(insert_idx, application_id.to_string());
+        let insert_idx = (new_position.max(0) as usize).min(target_rows.len());
+        target_rows.insert(insert_idx, (application_id.to_string(), old_stage_position));
 
         let stage_changed = old_stage_id.as_deref() != Some(target_stage_id);
 
-        for (idx, id) in target_ids.iter().enumerate() {
-            if id == application_id && stage_changed {
-                tx.execute(
-                    r#"
-                    UPDATE job_applications
-                    SET current_stage_id = ?1,
-                        stage_position = ?2,
-                        status = ?3,
-                        updated_at = ?4,
-                        sync_seq = 0
-                    WHERE id = ?5 AND deleted_at IS NULL
-                    "#,
-                    params![target_stage_id, idx as i32, synced_status, &now, id],
-                )?;
+        for (idx, (id, cur_pos)) in target_rows.iter().enumerate() {
+            let new_pos = idx as i32;
+            if id == application_id {
+                if !stage_changed && *cur_pos == new_pos {
+                    continue;
+                }
+                if stage_changed {
+                    tx.execute(
+                        r#"
+                        UPDATE job_applications
+                        SET current_stage_id = ?1,
+                            stage_position = ?2,
+                            status = ?3,
+                            updated_at = ?4,
+                            sync_seq = 0
+                        WHERE id = ?5 AND deleted_at IS NULL
+                        "#,
+                        params![target_stage_id, new_pos, synced_status, &now, id],
+                    )?;
+                } else {
+                    tx.execute(
+                        r#"
+                        UPDATE job_applications
+                        SET current_stage_id = ?1,
+                            stage_position = ?2,
+                            updated_at = ?3,
+                            sync_seq = 0
+                        WHERE id = ?4 AND deleted_at IS NULL
+                        "#,
+                        params![target_stage_id, new_pos, &now, id],
+                    )?;
+                }
             } else {
+                if *cur_pos == new_pos {
+                    continue;
+                }
                 tx.execute(
                     r#"
                     UPDATE job_applications
@@ -306,7 +332,7 @@ impl Database {
                         sync_seq = 0
                     WHERE id = ?4 AND deleted_at IS NULL
                     "#,
-                    params![target_stage_id, idx as i32, &now, id],
+                    params![target_stage_id, new_pos, &now, id],
                 )?;
             }
             crate::db::sync::clear_sync_conflict_for_row(
@@ -320,10 +346,10 @@ impl Database {
             .as_deref()
             .filter(|&sid| sid != target_stage_id)
         {
-            let old_ids: Vec<String> = {
+            let old_rows: Vec<(String, i32)> = {
                 let mut stmt = tx.prepare(
                     r#"
-                    SELECT id FROM job_applications
+                    SELECT id, stage_position FROM job_applications
                     WHERE job_id = ?1
                       AND current_stage_id = ?2
                       AND status != 'withdrawn'
@@ -331,15 +357,20 @@ impl Database {
                     ORDER BY stage_position ASC, updated_at DESC
                     "#,
                 )?;
-                let rows =
-                    stmt.query_map(params![job_id, prev_stage_id], |r| r.get::<_, String>(0))?;
+                let rows = stmt.query_map(params![job_id, prev_stage_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?))
+                })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
 
-            for (idx, id) in old_ids.iter().enumerate() {
+            for (idx, (id, cur_pos)) in old_rows.iter().enumerate() {
+                let new_pos = idx as i32;
+                if *cur_pos == new_pos {
+                    continue;
+                }
                 tx.execute(
                     "UPDATE job_applications SET stage_position = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
-                    params![idx as i32, &now, id],
+                    params![new_pos, &now, id],
                 )?;
                 crate::db::sync::clear_sync_conflict_for_row(
                     &tx,

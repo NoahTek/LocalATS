@@ -129,6 +129,15 @@ pub(super) fn no_window(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+#[cfg(unix)]
+fn send_sigkill(pid: i32) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    unsafe { kill(pid, SIGKILL) };
+}
+
 pub(super) fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
@@ -173,13 +182,12 @@ fn run_command_with_timeout_and_drain(
             {
                 extern "C" {
                     fn getpgid(pid: i32) -> i32;
-                    fn kill(pid: i32, sig: i32) -> i32;
                 }
                 if let Ok(child_pid) = i32::try_from(child.id()) {
                     // Only signal the process group when the child is its own group leader.
                     let pgid = unsafe { getpgid(child_pid) };
                     if pgid == child_pid && pgid > 1 {
-                        unsafe { kill(-pgid, 9) };
+                        send_sigkill(-pgid);
                     }
                 }
                 let _ = child.kill();
@@ -244,10 +252,11 @@ mod tests {
         .unwrap();
         let elapsed = start.elapsed();
 
-        if let Ok(pid) = std::fs::read_to_string(&pid_file) {
-            let pid = pid.trim();
-            if !pid.is_empty() {
-                let _ = Command::new("kill").args(["-KILL", pid]).status();
+        if let Ok(pid_str) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_str.trim().parse::<i32>() {
+                if pid > 1 {
+                    send_sigkill(pid);
+                }
             }
         }
 

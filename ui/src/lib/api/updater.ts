@@ -152,18 +152,23 @@ export const updaterApi = {
     let downloadedBytes = 0;
     let totalBytes: number | null = null;
 
-    await pendingUpdate.downloadAndInstall((event) => {
-      if (event.event === "Started") {
-        totalBytes = event.data.contentLength ?? null;
-        downloadedBytes = 0;
-        onProgress?.({ phase: "downloading", downloadedBytes, totalBytes });
-      } else if (event.event === "Progress") {
-        downloadedBytes += event.data.chunkLength;
-        onProgress?.({ phase: "downloading", downloadedBytes, totalBytes });
-      } else if (event.event === "Finished") {
-        onProgress?.({ phase: "installing", downloadedBytes, totalBytes });
-      }
-    });
+    const update = pendingUpdate;
+    try {
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          totalBytes = event.data.contentLength ?? null;
+          downloadedBytes = 0;
+          onProgress?.({ phase: "downloading", downloadedBytes, totalBytes });
+        } else if (event.event === "Progress") {
+          downloadedBytes += event.data.chunkLength;
+          onProgress?.({ phase: "downloading", downloadedBytes, totalBytes });
+        } else if (event.event === "Finished") {
+          onProgress?.({ phase: "installing", downloadedBytes, totalBytes });
+        }
+      });
+    } finally {
+      pendingUpdate = null;
+    }
 
     const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();

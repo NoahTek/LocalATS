@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-bookworm-slim AS ui-builder
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS ui-builder
 WORKDIR /app
 
-RUN npm install -g pnpm@10
+RUN npm install -g pnpm@10.34.10
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY ui/package.json ./ui/package.json
@@ -13,7 +13,7 @@ RUN pnpm install --frozen-lockfile --filter localats-ui...
 COPY ui ./ui
 RUN pnpm ui:build
 
-FROM rust:1.99-bookworm AS rust-builder
+FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS rust-builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
@@ -37,7 +37,7 @@ COPY --from=ui-builder /app/ui/dist ./ui/dist
 
 RUN cargo build -p localats-server --release --locked
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \

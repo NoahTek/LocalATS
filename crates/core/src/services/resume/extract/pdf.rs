@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::ocr::run_ocr_fallback_with_method;
-use super::process::run_command_with_timeout;
+use super::process::{find_cli_binary, run_command_with_timeout};
 use super::quality::{clean_extracted_text, is_text_quality_sufficient};
 use crate::services::resume::{strip_markdown, OcrEngine};
 
@@ -52,14 +52,18 @@ pub(super) fn extract_digital_pdf_text(path: &Path) -> (String, Option<anyhow::E
     }
 
     if digital_text.is_empty() {
-        let mut pdftotext_cmd = std::process::Command::new("pdftotext");
-        pdftotext_cmd.arg("-layout").arg("--").arg(path).arg("-");
-        if let Ok(output) = run_command_with_timeout(&mut pdftotext_cmd, Duration::from_secs(30)) {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                let cleaned = clean_extracted_text(&text);
-                if !cleaned.trim().is_empty() {
-                    digital_text = cleaned;
+        if let Some(pdftotext_bin) = find_cli_binary("pdftotext") {
+            let mut pdftotext_cmd = std::process::Command::new(pdftotext_bin);
+            pdftotext_cmd.arg("-layout").arg("--").arg(path).arg("-");
+            if let Ok(output) =
+                run_command_with_timeout(&mut pdftotext_cmd, Duration::from_secs(30))
+            {
+                if output.status.success() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    let cleaned = clean_extracted_text(&text);
+                    if !cleaned.trim().is_empty() {
+                        digital_text = cleaned;
+                    }
                 }
             }
         }

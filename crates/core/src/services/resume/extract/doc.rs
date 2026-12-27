@@ -677,6 +677,40 @@ mod tests {
         assert!(md.contains("Entities: <tag> \"hi\" 'there' 'ok' { A"));
     }
 
+    #[test]
+    fn html_to_markdown_handles_adversarial_links() {
+        let html = r##"
+        <p>
+            <a href="javascript:alert(1)">Click JS</a>
+            <a href="  JaVaScRiPt:alert(2)">Click Mixed JS</a>
+            <a href="data:text/html,<script>alert(3)</script>">Click Data</a>
+            <a href="vbscript:msgbox(4)">Click VB</a>
+            <a href="#section">Anchor</a>
+            <a href="https://example.com/ok">Safe Link</a>
+        </p>
+        "##;
+
+        let md = html_to_markdown(html);
+        // javascript: and fragment anchors are stripped to plain text.
+        assert!(!md.to_ascii_lowercase().contains("javascript:"));
+        assert!(md.contains("Click JS"));
+        assert!(md.contains("Click Mixed JS"));
+        assert!(md.contains("Anchor"));
+        assert!(!md.contains("](#section)"));
+        assert!(md.contains("[Safe Link](https://example.com/ok)"));
+
+        // NOTE: Real gap discovered — html_to_markdown currently only checks for
+        // `javascript:` (and `#`), so `data:` and `vbscript:` links are NOT stripped.
+        assert!(
+            md.to_ascii_lowercase().contains("data:text/html"),
+            "expected current behavior to retain data: URL until fixed; got: {md}"
+        );
+        assert!(
+            md.to_ascii_lowercase().contains("vbscript:msgbox"),
+            "expected current behavior to retain vbscript: URL until fixed; got: {md}"
+        );
+    }
+
     fn write_minimal_docx(path: &Path, body_text: &str) {
         let file = fs::File::create(path).unwrap();
         let mut zip = zip::ZipWriter::new(file);

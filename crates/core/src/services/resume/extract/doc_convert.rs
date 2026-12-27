@@ -102,7 +102,9 @@ fn convert_staged_batch(
 
     if let Some(soffice) = find_soffice_binary() {
         let profile_dir = temp_dir.path().join("lo_profile");
-        if fs::create_dir_all(&profile_dir).is_ok() {
+        if fs::create_dir_all(&profile_dir).is_ok()
+            && write_hardened_lo_profile(&profile_dir).is_ok()
+        {
             let staged_inputs: Vec<&Path> = staged.iter().map(|s| s.in_path.as_path()).collect();
             run_soffice_convert(&soffice, &profile_dir, &out_dir, &staged_inputs);
             for item in &staged {
@@ -349,6 +351,32 @@ fn find_soffice_binary() -> Option<PathBuf> {
 
 const SOFFICE_CHUNK_SIZE: usize = 25;
 
+const DANGEROUS_LO_ENV_VARS: &[&str] = &["LD_PRELOAD", "LD_LIBRARY_PATH", "UNO_PATH"];
+
+const HARDENED_REGISTRY_MODIFICATIONS_XCU: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
+  <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+  <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
+  <item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>1</value></prop></item>
+</oor:items>
+"#;
+
+fn sanitize_soffice_env(cmd: &mut Command) {
+    for key in DANGEROUS_LO_ENV_VARS {
+        cmd.env_remove(key);
+    }
+}
+
+fn write_hardened_lo_profile(profile_dir: &Path) -> std::io::Result<()> {
+    let user_dir = profile_dir.join("user");
+    fs::create_dir_all(&user_dir)?;
+    fs::write(
+        user_dir.join("registrymodifications.xcu"),
+        HARDENED_REGISTRY_MODIFICATIONS_XCU,
+    )
+}
+
 #[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -397,6 +425,7 @@ fn run_soffice_convert(
     let profile_uri = path_to_file_uri(profile_dir);
     for chunk in staged_inputs.chunks(SOFFICE_CHUNK_SIZE) {
         let mut cmd = Command::new(soffice);
+        sanitize_soffice_env(&mut cmd);
         cmd.arg(format!("-env:UserInstallation={profile_uri}"))
             .args([
                 "--headless",
@@ -591,5 +620,49 @@ mod tests {
         assert!(!out_dir.exists());
         assert_eq!(entries[0].0, src);
         assert_eq!(entries[0].1, "html_resume.doc");
+    }
+
+    #[test]
+    fn write_hardened_lo_profile_disables_macros_and_external_links() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let profile_dir = dir.path().join("lo_profile");
+        write_hardened_lo_profile(&profile_dir).expect("write hardened profile");
+
+        let xcu_path = profile_dir.join("user").join("registrymodifications.xcu");
+        let xml = fs::read_to_string(&xcu_path).expect("read registrymodifications.xcu");
+        assert!(xml.contains("DisableMacrosExecution"));
+        assert!(xml.contains("<value>true</value>"));
+        assert!(xml.contains("MacroSecurityLevel"));
+        assert!(xml.contains("<value>3</value>"));
+        assert!(xml.contains("BlockUntrustedRefererLinks"));
+        assert!(xml.contains("/org.openoffice.Office.Writer/Content/Update"));
+        assert!(xml.contains("oor:name=\"Link\""));
+        assert!(xml.contains("<value>1</value>"));
+    }
+
+    #[test]
+    fn sanitize_soffice_env_removes_dangerous_vars() {
+        use std::ffi::OsStr;
+
+        let mut cmd = Command::new("soffice");
+        cmd.env("LD_PRELOAD", "/tmp/evil.so")
+            .env("LD_LIBRARY_PATH", "/tmp/evil")
+            .env("UNO_PATH", "/tmp/uno")
+            .env("SAFE_LO_VAR", "keep");
+
+        sanitize_soffice_env(&mut cmd);
+
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+        for key in DANGEROUS_LO_ENV_VARS {
+            assert_eq!(
+                envs.iter().find(|(k, _)| *k == OsStr::new(key)),
+                Some(&(OsStr::new(key), None)),
+                "expected {key} to be explicitly removed"
+            );
+        }
+        assert_eq!(
+            envs.iter().find(|(k, _)| *k == OsStr::new("SAFE_LO_VAR")),
+            Some(&(OsStr::new("SAFE_LO_VAR"), Some(OsStr::new("keep"))))
+        );
     }
 }

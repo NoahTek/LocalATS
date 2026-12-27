@@ -97,7 +97,11 @@
       window.removeEventListener("keydown", onKeyDown);
       const idx = modalStack.lastIndexOf(modalId);
       if (idx !== -1) modalStack.splice(idx, 1);
-      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+      if (
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        typeof previouslyFocused.focus === "function"
+      ) {
         previouslyFocused.focus();
       }
     };

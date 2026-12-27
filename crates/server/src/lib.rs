@@ -9,9 +9,11 @@ use axum::middleware;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 
+use localats_core::services::storage::MAX_STORAGE_UPLOAD_BYTES;
+
 pub use common::ServerState;
 use common::{
-    security_guard, AuthRateLimiter, SecurityGuardState, DEFAULT_REQUEST_TIMEOUT,
+    host_guard, security_guard, AuthRateLimiter, SecurityGuardState, DEFAULT_REQUEST_TIMEOUT,
     UPLOAD_REQUEST_TIMEOUT,
 };
 use routes::{assets, calendar, candidates, clients, jobs, resumes, storage, sync};
@@ -188,7 +190,7 @@ pub fn build_router(state: ServerState) -> Router {
             "/storage/files/{kind}/{id}",
             put(storage::upload_storage_file)
                 .layer(DefaultBodyLimit::max(
-                    storage::MAX_STORAGE_UPLOAD_BYTES + 1024 * 1024,
+                    MAX_STORAGE_UPLOAD_BYTES + 1024 * 1024,
                 ))
                 .get(storage::download_storage_file)
                 .delete(storage::delete_storage_file),
@@ -207,5 +209,6 @@ pub fn build_router(state: ServerState) -> Router {
     Router::new()
         .nest("/api", api_routes)
         .fallback(assets::serve_spa)
+        .layer(middleware::from_fn_with_state(state.clone(), host_guard))
         .with_state(state)
 }

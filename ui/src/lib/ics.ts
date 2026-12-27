@@ -2,8 +2,12 @@ import { isTauri, type CalendarEventItem } from "./api.ts";
 import { saveTextFile } from "./download.ts";
 import { isSafeHttpUrl } from "./format.ts";
 
-function formatIcsUtc(iso: string): string {
+function parseValidDate(iso: string): Date | null {
   const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatIcsUtc(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return (
     `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
@@ -11,8 +15,7 @@ function formatIcsUtc(iso: string): string {
   );
 }
 
-function formatIcsDate(iso: string): string {
-  const d = new Date(iso);
+function formatIcsDate(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
 }
@@ -20,23 +23,28 @@ function formatIcsDate(iso: string): string {
 function escapeIcsText(text: string): string {
   return text
     .replace(/\\/g, "\\\\")
-    .replace(/\r?\n/g, "\\n")
+    .replace(/\r\n|\r|\n/g, "\\n")
     .replace(/,/g, "\\,")
     .replace(/;/g, "\\;");
 }
 
 function getEventDateRange(event: CalendarEventItem): { start: string; end: string } | null {
   if (!event.starts_at) return null;
+  const startDate = parseValidDate(event.starts_at);
+  if (!startDate) return null;
   if (event.all_day) {
-    const start = formatIcsDate(event.starts_at);
-    const endDate = event.ends_at ? new Date(event.ends_at) : new Date(event.starts_at);
+    const start = formatIcsDate(startDate);
+    const endDate = event.ends_at ? parseValidDate(event.ends_at) : new Date(startDate.getTime());
+    if (!endDate) return null;
     endDate.setDate(endDate.getDate() + 1);
-    return { start, end: formatIcsDate(endDate.toISOString()) };
+    return { start, end: formatIcsDate(endDate) };
   }
-  const start = formatIcsUtc(event.starts_at);
-  const endIso =
-    event.ends_at ?? new Date(new Date(event.starts_at).getTime() + 45 * 60 * 1000).toISOString();
-  return { start, end: formatIcsUtc(endIso) };
+  const start = formatIcsUtc(startDate);
+  const endDate = event.ends_at
+    ? parseValidDate(event.ends_at)
+    : new Date(startDate.getTime() + 45 * 60 * 1000);
+  if (!endDate) return null;
+  return { start, end: formatIcsUtc(endDate) };
 }
 
 function buildEventDescription(event: CalendarEventItem): string {
@@ -55,7 +63,7 @@ function buildVEventLines(event: CalendarEventItem): string[] {
   const lines = [
     "BEGIN:VEVENT",
     `UID:localats-event-${event.id}@localats.local`,
-    `DTSTAMP:${formatIcsUtc(new Date().toISOString())}`,
+    `DTSTAMP:${formatIcsUtc(new Date())}`,
     ...(event.all_day
       ? [`DTSTART;VALUE=DATE:${start}`, `DTEND;VALUE=DATE:${end}`]
       : [`DTSTART:${start}`, `DTEND:${end}`]),

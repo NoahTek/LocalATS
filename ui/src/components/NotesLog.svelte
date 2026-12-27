@@ -65,6 +65,8 @@
   let highlightedNoteId = $state<string | null>(null);
   let noteTextareaEl: HTMLTextAreaElement | undefined = $state();
 
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
   $effect(() => {
     const targetId = ats.pendingScrollToNoteId;
     if (targetId !== null && notes.some((n) => n.id === targetId)) {
@@ -76,10 +78,18 @@
           block: "center",
         });
       });
-      setTimeout(() => {
+      if (highlightTimer !== null) clearTimeout(highlightTimer);
+      highlightTimer = setTimeout(() => {
+        highlightTimer = null;
         if (highlightedNoteId === targetId) highlightedNoteId = null;
       }, 1800);
     }
+    return () => {
+      if (highlightTimer !== null) {
+        clearTimeout(highlightTimer);
+        highlightTimer = null;
+      }
+    };
   });
 
   $effect(() => {

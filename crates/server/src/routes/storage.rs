@@ -12,9 +12,10 @@ use localats_core::db::now_sync_timestamp;
 use localats_core::services::job_attachments;
 use localats_core::services::resume;
 use localats_core::services::storage::{
-    compute_file_sha256, resolve_stored_blob_path, safe_name_for_kind, storage_blob_path, FileKind,
-    StorageAuditReport, StorageAuditScope, StorageItem, StorageLocation,
-    StorageOrphanCleanupReport, StorageOrphanCleanupRequest, StorageSummary,
+    compute_file_sha256, resolve_stored_blob_path, safe_name_for_kind, storage_blob_path,
+    validate_file_id, FileKind, StorageAuditReport, StorageAuditScope, StorageItem,
+    StorageLocation, StorageOrphanCleanupReport, StorageOrphanCleanupRequest, StorageSummary,
+    StorageUploadResponse, MAX_STORAGE_UPLOAD_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -22,9 +23,6 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::common::{map_db_err, run_blocking, serve_managed_file, ApiError, ServerState};
-
-/// Maximum allowed size for a single managed storage file upload (25 MiB).
-pub(crate) const MAX_STORAGE_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
 type StorageLockKey = (FileKind, String);
 
@@ -67,15 +65,6 @@ pub(crate) struct DeleteStorageFileQuery {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct StorageUploadResponse {
-    id: String,
-    kind: FileKind,
-    sha256: String,
-    file_size: i64,
-    verified_at: String,
-}
-
-#[derive(Debug, Serialize)]
 pub(crate) struct StorageDeleteResponse {
     ok: bool,
 }
@@ -91,19 +80,6 @@ fn parse_file_kind(raw: &str) -> Result<FileKind, ApiError> {
 
 fn parse_storage_location(raw: &str) -> Result<StorageLocation, ApiError> {
     StorageLocation::from_str(raw).map_err(|e| ApiError::bad_request(e.to_string()))
-}
-
-fn validate_file_id(id: &str) -> Result<&str, ApiError> {
-    let trimmed = id.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains('\0')
-        || trimmed.contains("..")
-    {
-        return Err(ApiError::bad_request("Invalid file id"));
-    }
-    Ok(trimmed)
 }
 
 fn storage_dir_for_kind(kind: FileKind) -> anyhow::Result<PathBuf> {
@@ -516,7 +492,9 @@ pub(crate) async fn upload_storage_file(
     req: Request,
 ) -> Result<Json<StorageUploadResponse>, ApiError> {
     let kind = parse_file_kind(&kind_raw)?;
-    let id = validate_file_id(&id_raw)?.to_string();
+    let id = validate_file_id(&id_raw)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+        .to_string();
     let record = lookup_record(&state, kind, &id).await?;
 
     let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
@@ -592,7 +570,9 @@ pub(crate) async fn download_storage_file(
     AxumPath((kind_raw, id_raw)): AxumPath<(String, String)>,
 ) -> Result<Response, ApiError> {
     let kind = parse_file_kind(&kind_raw)?;
-    let id = validate_file_id(&id_raw)?.to_string();
+    let id = validate_file_id(&id_raw)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+        .to_string();
     let record = lookup_record(&state, kind, &id).await?;
 
     let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
@@ -626,7 +606,9 @@ pub(crate) async fn delete_storage_file(
     headers: HeaderMap,
 ) -> Result<Json<StorageDeleteResponse>, ApiError> {
     let kind = parse_file_kind(&kind_raw)?;
-    let id = validate_file_id(&id_raw)?.to_string();
+    let id = validate_file_id(&id_raw)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+        .to_string();
     let local_sha_header = parse_local_sha256_header(&headers)?;
 
     // Serialize mark + re-check + unlink with concurrent PUT/DELETE operations for this (kind, id).

@@ -20,6 +20,9 @@ use crate::services::job_attachments::{mime_type_for_extension, sanitize_job_fil
 /// Number of days to retain on-disk blobs for soft-deleted rows before GC may unlink them.
 pub const TOMBSTONE_BLOB_RETENTION_DAYS: u32 = 30;
 
+/// Maximum allowed size for a single managed storage file upload (25 MiB).
+pub const MAX_STORAGE_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
+
 /// Managed file category tracked by LocalATS storage state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +211,16 @@ pub struct StorageAuditReport {
     pub orphaned_files: Vec<OrphanedFileEntry>,
 }
 
+/// Server response returned by `PUT /api/storage/files/{kind}/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageUploadResponse {
+    pub id: String,
+    pub kind: FileKind,
+    pub sha256: String,
+    pub file_size: i64,
+    pub verified_at: String,
+}
+
 /// Outcome classification for an attempted storage repair or orphan cleanup entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -327,6 +340,21 @@ fn collect_known_paths(
         record_known_path(&mut known_paths, &resolved);
     }
     known_paths
+}
+
+/// Validate a managed storage file ID, trimming surrounding whitespace and
+/// rejecting empty values, path separators, traversal sequences (`..`), and control characters.
+pub fn validate_file_id(id: &str) -> Result<&str> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        anyhow::bail!("Invalid file id: '{id}'");
+    }
+    Ok(trimmed)
 }
 
 fn is_safe_orphan_file_name(file_name: &str) -> bool {
@@ -3159,5 +3187,21 @@ mod tests {
         assert!(ext_path.exists());
         assert!(target_path.exists());
         assert!(link_path.exists());
+    }
+
+    #[test]
+    fn validate_file_id_accepts_valid_and_rejects_invalid() {
+        assert_eq!(validate_file_id("res-1").unwrap(), "res-1");
+        assert_eq!(validate_file_id("  abc_123.4  ").unwrap(), "abc_123.4");
+        assert!(validate_file_id("").is_err());
+        assert!(validate_file_id("   ").is_err());
+        assert!(validate_file_id("../secret").is_err());
+        assert!(validate_file_id("a..b").is_err());
+        assert!(validate_file_id("a/b").is_err());
+        assert!(validate_file_id("a\\b").is_err());
+        assert!(validate_file_id("a\0b").is_err());
+        assert!(validate_file_id("a\nb").is_err());
+        assert!(validate_file_id("a\rb").is_err());
+        assert!(validate_file_id("a\tb").is_err());
     }
 }

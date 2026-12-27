@@ -571,10 +571,42 @@ fn parse_clean_authority(raw: &str) -> Option<NormalizedAuthority> {
     Some(NormalizedAuthority { host, port })
 }
 
-fn host_matches_allowed(host_header: &str, allowed_hosts: &[NormalizedAuthority]) -> bool {
-    let Some(host) = parse_clean_authority(host_header) else {
-        return false;
-    };
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedOrigin {
+    authority: NormalizedAuthority,
+    default_port: u16,
+}
+
+impl ParsedOrigin {
+    fn effective_port(&self) -> u16 {
+        self.authority.port.unwrap_or(self.default_port)
+    }
+
+    fn matches_request_host(&self, host: &NormalizedAuthority) -> bool {
+        if self.authority.host != host.host {
+            return false;
+        }
+        match host.port {
+            Some(host_port) => self.effective_port() == host_port,
+            None => self.effective_port() == self.default_port,
+        }
+    }
+
+    fn matches_allowed_entry(&self, allowed: &NormalizedAuthority) -> bool {
+        if self.authority.host != allowed.host {
+            return false;
+        }
+        match allowed.port {
+            Some(allowed_port) => self.effective_port() == allowed_port,
+            None => true,
+        }
+    }
+}
+
+fn host_matches_allowed_auth(
+    host: &NormalizedAuthority,
+    allowed_hosts: &[NormalizedAuthority],
+) -> bool {
     allowed_hosts.iter().any(|allowed| {
         allowed.host == host.host
             && match allowed.port {
@@ -584,17 +616,7 @@ fn host_matches_allowed(host_header: &str, allowed_hosts: &[NormalizedAuthority]
     })
 }
 
-fn origin_matches_host(origin_host: &str, host_header: &str) -> bool {
-    let (Some(origin_auth), Some(host_auth)) = (
-        parse_clean_authority(origin_host),
-        parse_clean_authority(host_header),
-    ) else {
-        return false;
-    };
-    origin_auth.host == host_auth.host && origin_auth.port == host_auth.port
-}
-
-fn extract_origin_host(origin: &str) -> Option<String> {
+fn extract_origin_authority(origin: &str) -> Option<ParsedOrigin> {
     if origin.is_empty()
         || origin.chars().any(|c| c.is_whitespace() || c.is_control())
         || origin.eq_ignore_ascii_case("null")
@@ -607,9 +629,13 @@ fn extract_origin_host(origin: &str) -> Option<String> {
 
     let uri = Uri::try_from(origin).ok()?;
     let scheme = uri.scheme_str()?;
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+    let default_port = if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
         return None;
-    }
+    };
     if uri.query().is_some() {
         return None;
     }
@@ -622,7 +648,11 @@ fn extract_origin_host(origin: &str) -> Option<String> {
     if authority.as_str().contains('@') {
         return None;
     }
-    Some(authority.as_str().to_string())
+    let parsed_authority = parse_clean_authority(authority.as_str())?;
+    Some(ParsedOrigin {
+        authority: parsed_authority,
+        default_port,
+    })
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -671,7 +701,10 @@ async fn security_guard(
             Ok(Some(h)) => h,
             Ok(None) | Err(_) => return StatusCode::FORBIDDEN.into_response(),
         };
-        if !host_matches_allowed(host, &state.effective_allowed_hosts) {
+        let Some(host_auth) = parse_clean_authority(host) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        if !host_matches_allowed_auth(&host_auth, &state.effective_allowed_hosts) {
             return StatusCode::FORBIDDEN.into_response();
         }
 
@@ -680,13 +713,18 @@ async fn security_guard(
             Err(status) => return status.into_response(),
         };
         if let Some(origin) = origin {
-            let valid = extract_origin_host(origin)
-                .as_deref()
-                .map(|origin_host| {
-                    host_matches_allowed(origin_host, &state.effective_allowed_hosts)
-                })
-                .unwrap_or(false);
-            if !valid {
+            let Some(parsed_origin) = extract_origin_authority(origin) else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            let origin_allowed = state
+                .effective_allowed_hosts
+                .iter()
+                .any(|allowed| parsed_origin.matches_allowed_entry(allowed));
+            let matches_host_or_explicit_allowed = parsed_origin.matches_request_host(&host_auth)
+                || state.effective_allowed_hosts.iter().any(|allowed| {
+                    allowed.port.is_some() && parsed_origin.matches_allowed_entry(allowed)
+                });
+            if !origin_allowed || !matches_host_or_explicit_allowed {
                 return StatusCode::FORBIDDEN.into_response();
             }
         }
@@ -696,14 +734,17 @@ async fn security_guard(
             Err(status) => return status.into_response(),
         };
         if let Some(origin) = origin {
-            let Some(origin_host) = extract_origin_host(origin) else {
+            let Some(parsed_origin) = extract_origin_authority(origin) else {
                 return StatusCode::FORBIDDEN.into_response();
             };
             let host = match extract_singleton_header(headers, header::HOST) {
                 Ok(Some(h)) => h,
                 Ok(None) | Err(_) => return StatusCode::FORBIDDEN.into_response(),
             };
-            if !origin_matches_host(&origin_host, host) {
+            let Some(host_auth) = parse_clean_authority(host) else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            if !parsed_origin.matches_request_host(&host_auth) {
                 return StatusCode::FORBIDDEN.into_response();
             }
         }
@@ -859,6 +900,108 @@ mod tests {
         )
         .await;
         assert_ne!(status, 403);
+    }
+
+    #[tokio::test]
+    async fn security_guard_rejects_cross_port_and_cross_host_origins() {
+        // Loopback mode: effective_allowed_hosts is [localhost, 127.0.0.1, ::1] (no ports).
+        let loopback_addr = spawn_test_server(None, true).await;
+
+        for (host, origin) in [
+            ("localhost:3001", "http://localhost:9999"),
+            ("localhost:3001", "http://127.0.0.1:3001"),
+            ("127.0.0.1:3001", "http://localhost:3001"),
+            ("127.0.0.1:3001", "http://[::1]:3001"),
+            ("localhost", "http://localhost:8080"),
+            ("localhost", "http://localhost:443"),
+            ("localhost", "https://localhost:80"),
+            ("localhost:80", "https://localhost"),
+            ("localhost:8443", "https://localhost"),
+            ("localhost:3001", "ftp://localhost:3001"),
+            ("localhost:3001", "javascript:alert(1)"),
+            ("localhost:3001", "http://localhost:3001/path"),
+            ("localhost:3001", "http://localhost:3001?q=1"),
+        ] {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+            let (status, _) = send_raw_http(loopback_addr, &req).await;
+            assert_eq!(
+                status, 403,
+                "Expected 403 for Host '{host}' + Origin '{origin}'"
+            );
+        }
+
+        for (host, origin) in [
+            ("localhost:3001", "http://localhost:3001"),
+            ("localhost", "http://localhost:80"),
+            ("localhost:80", "http://localhost"),
+            ("localhost", "https://localhost:443"),
+            ("localhost:443", "https://localhost"),
+            ("localhost", "https://localhost"),
+        ] {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+            let (status, _) = send_raw_http(loopback_addr, &req).await;
+            assert_ne!(
+                status, 403,
+                "Expected non-403 for Host '{host}' + Origin '{origin}'"
+            );
+        }
+
+        // Explicit allowed_hosts with one host-only entry and one host:port entry.
+        let app = build_http_router_with_allowed_hosts(
+            test_state(),
+            None,
+            false,
+            vec![
+                "api.example.com".to_string(),
+                "internal.local:8443".to_string(),
+                "other.example.com".to_string(),
+            ],
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Cross-port and cross-host (without explicit host:port entry) rejected.
+        for (host, origin) in [
+            ("api.example.com", "https://api.example.com:8443"),
+            ("api.example.com", "https://other.example.com"),
+            ("internal.local:8443", "https://api.example.com"),
+            ("api.example.com", "https://internal.local:9999"),
+        ] {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+            let (status, _) = send_raw_http(addr, &req).await;
+            assert_eq!(
+                status, 403,
+                "Expected 403 for allowed_hosts Host '{host}' + Origin '{origin}'"
+            );
+        }
+
+        // Matching request Host (normalized default port) and explicit host:port entry accepted.
+        for (host, origin) in [
+            ("api.example.com", "https://api.example.com:443"),
+            ("api.example.com:443", "https://api.example.com"),
+            ("internal.local:8443", "https://internal.local:8443"),
+            ("api.example.com", "https://internal.local:8443"),
+        ] {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+            let (status, _) = send_raw_http(addr, &req).await;
+            assert_ne!(
+                status, 403,
+                "Expected non-403 for allowed_hosts Host '{host}' + Origin '{origin}'"
+            );
+        }
     }
 
     #[tokio::test]

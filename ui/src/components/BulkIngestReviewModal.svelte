@@ -64,7 +64,7 @@
   }
 
   function getRowEngine(id: string): string {
-    return rowOcrEngine[id] ?? "indra-ocr";
+    return rowOcrEngine[id] ?? "ocria-nano";
   }
 
   async function reparseRow(item: EditablePreviewItem, engine?: string) {

@@ -82,7 +82,13 @@ async fn test_spa_and_crud_endpoints() {
     // 1. Static SPA index
     let res = app
         .clone()
-        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -1282,6 +1288,97 @@ async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_trav
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_spa_fallback_host_validation() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+
+    // Missing Host header rejected
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Disallowed non-loopback Host rejected
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::HOST, "evil.example:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Valid loopback Host allowed without bearer auth
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn serve_resume_file_sets_sandbox_csp_header() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let candidate = db
+        .create_candidate_profile(&localats_core::models::NewCandidateProfile {
+            first_name: "Alice".to_string(),
+            last_name: "Sandbox".to_string(),
+            email: Some("alice.sandbox@example.com".to_string()),
+            ..Default::default()
+        })
+        .expect("create candidate");
+
+    let storage_dir =
+        localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
+    std::fs::create_dir_all(&storage_dir).expect("create storage dir");
+    let file_name = format!("sandbox_csp_{}.pdf", uuid::Uuid::new_v4());
+    let file_path = storage_dir.join(&file_name);
+    std::fs::write(&file_path, b"%PDF-1.4 ok").expect("write valid pdf");
+
+    let resume = db
+        .add_resume(
+            &candidate.id,
+            &file_name,
+            file_path.to_str().unwrap(),
+            Some(11),
+            Some("ok text"),
+        )
+        .expect("create resume");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/resumes/{}/file", resume.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let _ = std::fs::remove_file(&file_path);
+
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("sandbox"),
+        "expected sandbox CSP header on inline resume file response"
+    );
 }
 
 #[tokio::test]

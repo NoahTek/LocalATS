@@ -1076,12 +1076,19 @@ impl Database {
 
         type RetagCandidateRow = (
             String,
+            String,
             Option<String>,
             Option<String>,
             Option<String>,
             Option<String>,
         );
-        type RetagCandidateDiff = (String, Option<String>, Option<String>, Option<String>);
+        type RetagCandidateDiff = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
 
         let mut last_id: Option<String> = None;
         let mut updated = 0_usize;
@@ -1092,7 +1099,7 @@ impl Database {
                 if let Some(after_id) = last_id.as_deref() {
                     let mut stmt = conn.prepare(
                         r#"
-                        SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (
+                        SELECT cp.id, cp.updated_at, cp.tags, cp.current_title, cp.current_company, (
                             SELECT cr.raw_text FROM candidate_resumes cr
                             WHERE cr.candidate_profile_id = cp.id
                               AND cr.deleted_at IS NULL
@@ -1106,15 +1113,22 @@ impl Database {
                         LIMIT ?2
                         "#,
                     )?;
-                    let mapped = stmt
-                        .query_map(params![after_id, RETAG_BATCH_SIZE as i64], |r| {
-                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    let mapped =
+                        stmt.query_map(params![after_id, RETAG_BATCH_SIZE as i64], |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
                         })?;
                     mapped.collect::<rusqlite::Result<Vec<_>>>()?
                 } else {
                     let mut stmt = conn.prepare(
                         r#"
-                        SELECT cp.id, cp.tags, cp.current_title, cp.current_company, (
+                        SELECT cp.id, cp.updated_at, cp.tags, cp.current_title, cp.current_company, (
                             SELECT cr.raw_text FROM candidate_resumes cr
                             WHERE cr.candidate_profile_id = cp.id
                               AND cr.deleted_at IS NULL
@@ -1128,7 +1142,14 @@ impl Database {
                         "#,
                     )?;
                     let mapped = stmt.query_map(params![RETAG_BATCH_SIZE as i64], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
                     })?;
                     mapped.collect::<rusqlite::Result<Vec<_>>>()?
                 }
@@ -1142,7 +1163,15 @@ impl Database {
 
             // Compute diffs outside any database lock
             let mut diffs: Vec<RetagCandidateDiff> = Vec::new();
-            for (cid, existing_tags, existing_title, existing_company, raw_text) in rows {
+            for (
+                cid,
+                expected_updated_at,
+                existing_tags,
+                existing_title,
+                existing_company,
+                raw_text,
+            ) in rows
+            {
                 let mut merged = Vec::new();
                 let mut seen = HashSet::new();
                 let mut new_title = existing_title.clone();
@@ -1191,29 +1220,38 @@ impl Database {
                     || new_title != existing_title
                     || new_company != existing_company
                 {
-                    diffs.push((cid, new_tags, new_title, new_company));
+                    diffs.push((cid, expected_updated_at, new_tags, new_title, new_company));
                 }
             }
 
             if !diffs.is_empty() {
-                updated += diffs.len();
                 let mut conn = self.write_conn();
                 let tx = conn.transaction()?;
 
-                for (cid, new_tags, new_title, new_company) in diffs {
-                    tx.execute(
+                for (cid, expected_updated_at, new_tags, new_title, new_company) in diffs {
+                    let rows_affected = tx.execute(
                         "UPDATE candidate_profiles
                          SET tags = ?1, current_title = ?2, current_company = ?3, updated_at = ?4, sync_seq = 0
-                         WHERE id = ?5 AND deleted_at IS NULL",
-                        params![new_tags, new_title, new_company, &now, &cid],
+                         WHERE id = ?5 AND deleted_at IS NULL AND updated_at = ?6",
+                        params![
+                            new_tags,
+                            new_title,
+                            new_company,
+                            &now,
+                            &cid,
+                            &expected_updated_at
+                        ],
                     )?;
-                    sync::clear_sync_conflict_for_row(
-                        &tx,
-                        crate::models::SyncTable::CandidateProfiles,
-                        &cid,
-                    )?;
-                    Self::sync_candidate_tags_from_profile_conn(&tx, &cid)?;
-                    Self::sync_candidate_fts_conn(&tx, &cid)?;
+                    if rows_affected == 1 {
+                        updated += 1;
+                        sync::clear_sync_conflict_for_row(
+                            &tx,
+                            crate::models::SyncTable::CandidateProfiles,
+                            &cid,
+                        )?;
+                        Self::sync_candidate_tags_from_profile_conn(&tx, &cid)?;
+                        Self::sync_candidate_fts_conn(&tx, &cid)?;
+                    }
                 }
 
                 tx.commit()?;
@@ -2436,6 +2474,119 @@ mod tests {
     }
 
     #[test]
+    fn move_candidate_stage_preserves_untouched_sibling_timestamps_and_sync_seq() -> Result<()> {
+        use crate::models::{NewClient, NewJob, NewJobApplication};
+
+        let db = Database::open_in_memory()?;
+        let client = db.create_client(&NewClient {
+            name: "Sibling Co".into(),
+            website: None,
+            contact_name: None,
+            contact_email: None,
+            contact_phone: None,
+            fee_percentage: None,
+            notes: None,
+        })?;
+        let job = db.create_job(&NewJob {
+            client_id: client.id.clone(),
+            title: "Engineer".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })?;
+        let stages = db.list_stages_for_job(&job.id)?;
+        let stage_a = &stages[0];
+        let stage_b = &stages[1];
+
+        let mk_app = |email: &str, pos: i32| -> Result<String> {
+            let c = db.create_candidate_profile(&NewCandidateProfile {
+                first_name: "Cand".into(),
+                last_name: "Test".into(),
+                email: Some(email.into()),
+                ..Default::default()
+            })?;
+            Ok(db
+                .submit_candidate_to_job(&NewJobApplication {
+                    job_id: job.id.clone(),
+                    candidate_profile_id: c.id,
+                    current_stage_id: Some(stage_a.id.clone()),
+                    stage_position: Some(pos),
+                    rating: None,
+                    status: Some("active".into()),
+                })?
+                .id)
+        };
+
+        let a1 = mk_app("s1@example.com", 0)?;
+        let a2 = mk_app("s2@example.com", 1)?;
+        let a3 = mk_app("s3@example.com", 2)?;
+
+        let old_ts = "2025-01-01T00:00:00.000000Z";
+        {
+            let conn = db.write_conn();
+            for (id, seq) in [(&a1, 41_i64), (&a2, 42), (&a3, 43)] {
+                conn.execute(
+                    "UPDATE job_applications SET updated_at = ?1, sync_seq = ?2 WHERE id = ?3",
+                    params![old_ts, seq, id],
+                )?;
+            }
+        }
+
+        // Reorder within same stage: move a3 from pos 2 to pos 1 (a1 stays untouched at pos 0).
+        db.move_candidate_stage(&a3, &stage_a.id, 1)?;
+
+        let row_state = |id: &str| -> Result<(i32, String, i64)> {
+            Ok(db.read_conn().query_row(
+                "SELECT stage_position, updated_at, sync_seq FROM job_applications WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        };
+
+        let (p1, ts1, seq1) = row_state(&a1)?;
+        assert_eq!((p1, ts1.as_str(), seq1), (0, old_ts, 41));
+
+        let (p3, ts3, seq3) = row_state(&a3)?;
+        assert_eq!(p3, 1);
+        assert_ne!(ts3, old_ts);
+        assert_eq!(seq3, 0);
+
+        let (p2, ts2, seq2) = row_state(&a2)?;
+        assert_eq!(p2, 2);
+        assert_ne!(ts2, old_ts);
+        assert_eq!(seq2, 0);
+
+        // Move a3 to stage_b: a1 stays at pos 0 untouched; a2 shifts from 2 to 1 and is updated.
+        {
+            let conn = db.write_conn();
+            conn.execute(
+                "UPDATE job_applications SET updated_at = ?1, sync_seq = 52 WHERE id = ?2",
+                params![old_ts, &a2],
+            )?;
+        }
+        db.move_candidate_stage(&a3, &stage_b.id, 0)?;
+
+        let (p1, ts1, seq1) = row_state(&a1)?;
+        assert_eq!((p1, ts1.as_str(), seq1), (0, old_ts, 41));
+
+        let (p2, ts2, seq2) = row_state(&a2)?;
+        assert_eq!(p2, 1);
+        assert_ne!(ts2, old_ts);
+        assert_eq!(seq2, 0);
+
+        Ok(())
+    }
+
+    #[test]
     fn candidate_create_and_update_populate_source_id() -> Result<()> {
         let db = Database::open_in_memory()?;
         let created = db.create_candidate_profile(&NewCandidateProfile {
@@ -2647,6 +2798,55 @@ mod tests {
             last_tags.as_deref().unwrap_or("").contains("Kubernetes"),
             "expected normalized Kubernetes tag in final batch, got {last_tags:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn retag_all_candidates_skips_concurrently_modified_candidate() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        let cid = "01950000-0000-7000-8000-000000090001";
+        let initial_ts = "2025-01-01T00:00:00.000000Z";
+        let concurrent_ts = "2026-01-01T00:00:00.000000Z";
+
+        {
+            let conn = db.write_conn();
+            conn.execute(
+                "INSERT INTO candidate_profiles (id, first_name, last_name, tags, source, updated_at, sync_seq)
+                 VALUES (?1, 'Race', 'Candidate', 'k8s', 'manual', ?2, 7)",
+                params![cid, initial_ts],
+            )?;
+        }
+
+        let updated = std::thread::scope(|s| -> Result<usize> {
+            // Hold write_conn so retag_all_candidates reads the snapshot via read_conn,
+            // computes its diff, and blocks before writing.
+            let write_guard = db.write_conn();
+            let handle = s.spawn(|| db.retag_all_candidates());
+
+            // Give the worker thread time to snapshot the row and block on write_conn.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+
+            write_guard.execute(
+                "UPDATE candidate_profiles SET tags = 'manual-edit', updated_at = ?1, sync_seq = 9 WHERE id = ?2",
+                params![concurrent_ts, cid],
+            )?;
+            drop(write_guard);
+
+            handle.join().expect("retag thread panicked")
+        })?;
+
+        assert_eq!(updated, 0);
+
+        let (tags, updated_at, sync_seq): (Option<String>, String, i64) =
+            db.read_conn().query_row(
+                "SELECT tags, updated_at, sync_seq FROM candidate_profiles WHERE id = ?1",
+                params![cid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+        assert_eq!(tags.as_deref(), Some("manual-edit"));
+        assert_eq!(updated_at, concurrent_ts);
+        assert_eq!(sync_seq, 9);
+
         Ok(())
     }
 }

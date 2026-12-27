@@ -106,22 +106,47 @@ pub fn attach_job_files_from_paths(
     job_id: &str,
     files: &[(PathBuf, String)],
 ) -> Result<Vec<JobAttachment>> {
+    let storage_dir = get_job_description_storage_dir()?;
+    attach_job_files_from_paths_in_dir(db, job_id, files, &storage_dir)
+}
+
+fn attach_job_files_from_paths_in_dir(
+    db: &Database,
+    job_id: &str,
+    files: &[(PathBuf, String)],
+    storage_dir: &Path,
+) -> Result<Vec<JobAttachment>> {
     if db.get_job(job_id)?.is_none() {
         anyhow::bail!("Job {} not found", job_id);
     }
 
     let mut attached = Vec::with_capacity(files.len());
     for (src_path, original_name) in files {
-        match attach_job_file_from_path_inner(db, job_id, src_path, Some(original_name.as_str())) {
+        match attach_job_file_from_path_inner_in_dir(
+            db,
+            job_id,
+            src_path,
+            Some(original_name.as_str()),
+            storage_dir,
+        ) {
             Ok(attachment) => attached.push(attachment),
             Err(err) => {
-                let mut rollback_paths = Vec::with_capacity(attached.len());
+                let mut rollback_ids_and_paths = Vec::with_capacity(attached.len());
                 for inserted in attached {
                     if let Ok(path) = db.delete_job_attachment(&inserted.id) {
-                        rollback_paths.push(path);
+                        rollback_ids_and_paths.push((inserted.id, path));
                     }
                 }
-                delete_stored_job_files(&rollback_paths);
+                let rollback_paths: Vec<String> = rollback_ids_and_paths
+                    .iter()
+                    .map(|(_, path)| path.clone())
+                    .collect();
+                delete_stored_job_files_in_dir(storage_dir, &rollback_paths);
+                for (id, path) in rollback_ids_and_paths {
+                    if fs::symlink_metadata(&path).is_err() {
+                        clear_rolled_back_attachment_local_flags(db, &id);
+                    }
+                }
                 return Err(err);
             }
         }
@@ -130,11 +155,30 @@ pub fn attach_job_files_from_paths(
     Ok(attached)
 }
 
+fn clear_rolled_back_attachment_local_flags(db: &Database, attachment_id: &str) {
+    let conn = db.write_conn();
+    let _ = conn.execute(
+        "UPDATE job_attachments SET has_local = 0, pending_upload = 0 WHERE id = ?1 AND deleted_at IS NOT NULL",
+        rusqlite::params![attachment_id],
+    );
+}
+
 fn attach_job_file_from_path_inner(
     db: &Database,
     job_id: &str,
     src_path: &Path,
     original_name: Option<&str>,
+) -> Result<JobAttachment> {
+    let storage_dir = get_job_description_storage_dir()?;
+    attach_job_file_from_path_inner_in_dir(db, job_id, src_path, original_name, &storage_dir)
+}
+
+fn attach_job_file_from_path_inner_in_dir(
+    db: &Database,
+    job_id: &str,
+    src_path: &Path,
+    original_name: Option<&str>,
+    storage_dir: &Path,
 ) -> Result<JobAttachment> {
     let lmeta = fs::symlink_metadata(src_path)
         .with_context(|| format!("Failed to inspect source file at {:?}", src_path))?;
@@ -182,7 +226,6 @@ fn attach_job_file_from_path_inner(
     let ext = validate_job_attachment_extension(&safe_name)?;
     let mime_type = mime_type_for_extension(&ext);
 
-    let storage_dir = get_job_description_storage_dir()?;
     let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_name);
     let target_path = storage_dir.join(&unique_filename);
     // Stage to a dot-prefixed temp file so storage audit/orphan cleanup never races an in-flight upload.
@@ -251,6 +294,7 @@ fn attach_job_file_from_path_inner(
     if let Err(err) = fs::rename(&tmp_path, &target_path) {
         let _ = fs::remove_file(&tmp_path);
         let _ = db.delete_job_attachment(&attachment.id);
+        clear_rolled_back_attachment_local_flags(db, &attachment.id);
         return Err(err).with_context(|| {
             format!(
                 "Failed to finalize job attachment rename from {:?} to {:?}",
@@ -441,5 +485,115 @@ mod tests {
         );
         assert!(outside_target.exists(), "outside target must remain");
         assert!(!regular.exists(), "regular managed file should be deleted");
+    }
+
+    #[test]
+    fn attach_job_files_from_paths_rollback_clears_has_local_on_tombstones() {
+        let db = Database::open_in_memory().unwrap();
+        let client = db
+            .create_client(&crate::models::NewClient {
+                name: "Rollback Co".to_string(),
+                website: None,
+                contact_name: None,
+                contact_email: None,
+                contact_phone: None,
+                notes: None,
+                fee_percentage: None,
+            })
+            .unwrap();
+        let job = db
+            .create_job(&crate::models::NewJob {
+                client_id: client.id,
+                title: "Backend Engineer".to_string(),
+                department: None,
+                location: None,
+                employment_type: None,
+                salary_min: None,
+                salary_max: None,
+                currency: None,
+                fee_percentage: None,
+                save_fee_as_client_default: None,
+                status: None,
+                description: None,
+                pipeline_stages: None,
+                save_as_client_default: None,
+            })
+            .unwrap();
+
+        let src_dir = tempfile::tempdir().unwrap();
+        let storage_dir = tempfile::tempdir().unwrap();
+
+        let first = src_dir.path().join("first.txt");
+        let second_bad = src_dir.path().join("second.exe");
+        fs::write(&first, b"first attachment").unwrap();
+        fs::write(&second_bad, b"disallowed extension").unwrap();
+
+        let err = attach_job_files_from_paths_in_dir(
+            &db,
+            &job.id,
+            &[
+                (first, "first.txt".to_string()),
+                (second_bad, "second.exe".to_string()),
+            ],
+            storage_dir.path(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Unsupported job attachment extension"),
+            "unexpected error: {err}"
+        );
+
+        assert!(
+            db.list_job_attachments(&job.id).unwrap().is_empty(),
+            "no active attachments should remain after rollback"
+        );
+
+        let entries: Vec<_> = fs::read_dir(storage_dir.path())
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            entries.is_empty(),
+            "all stored files should be removed from disk after rollback, found: {:?}",
+            entries.iter().map(|e| e.path()).collect::<Vec<_>>()
+        );
+
+        let conn = db.read_conn();
+        let tombstones_with_local: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NOT NULL AND has_local = 1",
+                rusqlite::params![&job.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            tombstones_with_local, 0,
+            "rolled-back tombstones must not have has_local = 1"
+        );
+
+        let tombstones_pending_upload: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NOT NULL AND pending_upload = 1",
+                rusqlite::params![&job.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            tombstones_pending_upload, 0,
+            "rolled-back tombstones must not have pending_upload = 1"
+        );
+
+        let total_tombstones: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NOT NULL",
+                rusqlite::params![&job.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            total_tombstones, 1,
+            "expected 1 tombstone for the rolled-back file"
+        );
     }
 }

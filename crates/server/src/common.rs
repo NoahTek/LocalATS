@@ -595,6 +595,37 @@ fn peer_key_from_request(req: &Request) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+fn validate_loopback_host<'a>(headers: &'a HeaderMap) -> Result<&'a str, Response> {
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return Err(auth_error_response(
+            StatusCode::FORBIDDEN,
+            "Missing or invalid Host header",
+            false,
+        ));
+    };
+    if !is_loopback_host(host) {
+        return Err(auth_error_response(
+            StatusCode::FORBIDDEN,
+            "Forbidden Host header",
+            false,
+        ));
+    }
+    Ok(host)
+}
+
+pub(crate) async fn host_guard(
+    State(state): State<ServerState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if state.loopback_only {
+        if let Err(res) = validate_loopback_host(req.headers()) {
+            return res;
+        }
+    }
+    next.run(req).await
+}
+
 pub(crate) async fn security_guard(
     State(guard_state): State<SecurityGuardState>,
     req: Request,
@@ -604,16 +635,10 @@ pub(crate) async fn security_guard(
     let headers = req.headers();
 
     if state.loopback_only {
-        let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
-            return auth_error_response(
-                StatusCode::FORBIDDEN,
-                "Missing or invalid Host header",
-                false,
-            );
+        let host = match validate_loopback_host(headers) {
+            Ok(host) => host,
+            Err(res) => return res,
         };
-        if !is_loopback_host(host) {
-            return auth_error_response(StatusCode::FORBIDDEN, "Forbidden Host header", false);
-        }
 
         if let Some(origin_val) = headers.get(header::ORIGIN) {
             let valid = origin_val

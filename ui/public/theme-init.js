@@ -1,5 +1,14 @@
 (() => {
   try {
+    const fontSizeMap = { compact: 14, default: 16, comfortable: 18, large: 20 };
+    const savedFontSize = localStorage.getItem("localats.fontSize");
+    if (savedFontSize && Object.prototype.hasOwnProperty.call(fontSizeMap, savedFontSize)) {
+      document.documentElement.style.fontSize = `${fontSizeMap[savedFontSize]}px`;
+    }
+  } catch {
+    // Ignore malformed fontSize storage
+  }
+  try {
     const raw = localStorage.getItem("localats-theme");
     if (!raw) return;
     const cfg = JSON.parse(raw);

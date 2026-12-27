@@ -39,6 +39,34 @@ fn markdown_fence_for(content: &str) -> String {
     "`".repeat(max_run.max(2) + 1)
 }
 
+fn write_fenced_block(out: &mut String, lang: &str, content: &str) {
+    let trimmed = content.trim();
+    let fence = markdown_fence_for(trimmed);
+    let _ = writeln!(out, "{fence}{lang}\n{trimmed}\n{fence}");
+}
+
+fn inline_untrusted(content: &str) -> String {
+    let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut max_run = 0usize;
+    let mut current_run = 0usize;
+    for ch in normalized.chars() {
+        if ch == '`' {
+            current_run += 1;
+            if current_run > max_run {
+                max_run = current_run;
+            }
+        } else {
+            current_run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    if normalized.starts_with('`') || normalized.ends_with('`') {
+        format!("{fence} {normalized} {fence}")
+    } else {
+        format!("{fence}{normalized}{fence}")
+    }
+}
+
 /// Grounded recruiting workflow prompts advertised by `prompts/list`.
 pub fn list_prompts() -> Vec<Prompt> {
     vec![
@@ -260,45 +288,48 @@ fn format_salary(job: &Job) -> String {
 }
 
 fn format_job_section(out: &mut String, job: &Job, client: Option<&Client>, notes: &[JobNote]) {
-    let _ = writeln!(out, "## Job Requisition: {} (ID: {})", job.title, job.id);
+    let _ = writeln!(
+        out,
+        "## Job Requisition: {} (ID: {})",
+        inline_untrusted(&job.title),
+        job.id
+    );
     if let Some(c) = client {
         let fee = job
             .fee_percentage
             .or(c.fee_percentage)
             .map(|f| format!("{f:.1}%"))
             .unwrap_or_else(|| "Unspecified".to_string());
-        let _ = writeln!(out, "- **Client:** {} (ID: {}, Fee: {})", c.name, c.id, fee);
+        let _ = writeln!(
+            out,
+            "- **Client:** {} (ID: {}, Fee: {})",
+            inline_untrusted(&c.name),
+            c.id,
+            fee
+        );
     }
     let _ = writeln!(out, "- **Status:** {}", job.status);
     let _ = writeln!(out, "- **Employment Type:** {}", job.employment_type);
     if let Some(dept) = &job.department {
-        let _ = writeln!(out, "- **Department:** {dept}");
+        let _ = writeln!(out, "- **Department:** {}", inline_untrusted(dept));
     }
     if let Some(loc) = &job.location {
-        let _ = writeln!(out, "- **Location:** {loc}");
+        let _ = writeln!(out, "- **Location:** {}", inline_untrusted(loc));
     }
     let _ = writeln!(out, "- **Compensation:** {}", format_salary(job));
     if let Some(desc) = &job.description {
         let trimmed = desc.trim();
         if !trimmed.is_empty() {
-            let fence = markdown_fence_for(trimmed);
-            let _ = writeln!(
-                out,
-                "\n### Job Description\n{fence}text\n{trimmed}\n{fence}"
-            );
+            let _ = writeln!(out, "\n### Job Description");
+            write_fenced_block(out, "text", trimmed);
         }
     }
     if !notes.is_empty() {
         let _ = writeln!(out, "\n### Job Notes");
         for note in notes {
             let pin = if note.pinned { "[PINNED] " } else { "" };
-            let _ = writeln!(
-                out,
-                "- {}{} ({})",
-                pin,
-                note.content.trim(),
-                note.created_at.format("%Y-%m-%d")
-            );
+            let _ = writeln!(out, "- {pin}({})", note.created_at.format("%Y-%m-%d"));
+            write_fenced_block(out, "text", &note.content);
         }
     }
 }
@@ -410,27 +441,31 @@ async fn prompt_screen_candidates(
         let _ = writeln!(
             text,
             "\n### Stage: {} (type: {}, ID: {}, count: {})",
-            stage.name,
+            inline_untrusted(&stage.name),
             stage.stage_type,
             stage.id,
             stage_cards.len()
         );
         for card in stage_cards {
             let role = match (&card.current_title, &card.current_company) {
-                (Some(t), Some(c)) => format!("{t} @ {c}"),
-                (Some(t), None) => t.clone(),
-                (None, Some(c)) => c.clone(),
+                (Some(t), Some(c)) => format!("{} @ {}", inline_untrusted(t), inline_untrusted(c)),
+                (Some(t), None) => inline_untrusted(t),
+                (None, Some(c)) => inline_untrusted(c),
                 (None, None) => "Title/Company unspecified".to_string(),
             };
             let rating = card
                 .rating
                 .map(|r| format!("{r}/5"))
                 .unwrap_or_else(|| "Unrated".to_string());
-            let tags = card.tags.as_deref().unwrap_or("None");
+            let tags = card
+                .tags
+                .as_deref()
+                .map(inline_untrusted)
+                .unwrap_or_else(|| "None".to_string());
             let _ = writeln!(
                 text,
                 "- **{}** (Candidate ID: {}, Application ID: {}, Role: {}, Rating: {}, Days in stage: {}, Tags: {})",
-                card.full_name,
+                inline_untrusted(&card.full_name),
                 card.candidate_profile_id,
                 card.application_id,
                 role,
@@ -440,7 +475,8 @@ async fn prompt_screen_candidates(
             );
             for note in card.notes.iter().take(3) {
                 let pin = if note.pinned { "[PINNED] " } else { "" };
-                let _ = writeln!(text, "  - Note: {}{}", pin, note.content.trim());
+                let _ = writeln!(text, "  - {pin}Note:");
+                write_fenced_block(&mut text, "text", &note.content);
             }
         }
     }
@@ -448,9 +484,11 @@ async fn prompt_screen_candidates(
     if let Some(query) = search_query {
         let _ = writeln!(
             text,
-            "\n## Talent Pool Search Matches for \"{query}\" ({} unsubmitted matches)",
+            "\n## Talent Pool Search Matches ({} unsubmitted matches)",
             ctx.pool_matches.len()
         );
+        let _ = writeln!(text, "Search Query:");
+        write_fenced_block(&mut text, "text", &query);
         if ctx.pool_matches.is_empty() {
             let _ = writeln!(text, "No additional unsubmitted active candidates matched.");
         } else {
@@ -463,15 +501,25 @@ async fn prompt_screen_candidates(
                 let _ = writeln!(
                     text,
                     "- **{}** (Candidate ID: {}, Title: {}, Company: {}, Experience: {}, Tags: {})",
-                    p.full_name(),
+                    inline_untrusted(&p.full_name()),
                     p.id,
-                    p.current_title.as_deref().unwrap_or("N/A"),
-                    p.current_company.as_deref().unwrap_or("N/A"),
+                    p.current_title
+                        .as_deref()
+                        .map(inline_untrusted)
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    p.current_company
+                        .as_deref()
+                        .map(inline_untrusted)
+                        .unwrap_or_else(|| "N/A".to_string()),
                     exp,
-                    p.tags.as_deref().unwrap_or("None")
+                    p.tags
+                        .as_deref()
+                        .map(inline_untrusted)
+                        .unwrap_or_else(|| "None".to_string())
                 );
                 if let Some(snippet) = &entry.cv_snippet {
-                    let _ = writeln!(text, "  - CV Snippet: {}", snippet.trim());
+                    let _ = writeln!(text, "  - CV Snippet:");
+                    write_fenced_block(&mut text, "text", snippet);
                 }
             }
         }
@@ -607,35 +655,44 @@ async fn prompt_interview_prep(
     let _ = writeln!(
         text,
         "## Candidate Profile: {} (ID: {})",
-        p.full_name(),
+        inline_untrusted(&p.full_name()),
         p.id
     );
     let _ = writeln!(
         text,
         "- **Current Role:** {} @ {}",
-        p.current_title.as_deref().unwrap_or("Unspecified"),
-        p.current_company.as_deref().unwrap_or("Unspecified")
+        p.current_title
+            .as_deref()
+            .map(inline_untrusted)
+            .unwrap_or_else(|| "Unspecified".to_string()),
+        p.current_company
+            .as_deref()
+            .map(inline_untrusted)
+            .unwrap_or_else(|| "Unspecified".to_string())
     );
     if let Some(loc) = &p.location {
-        let _ = writeln!(text, "- **Location:** {loc}");
+        let _ = writeln!(text, "- **Location:** {}", inline_untrusted(loc));
     }
     if let Some(exp) = p.total_experience_years {
         let _ = writeln!(text, "- **Total Experience:** {exp:.1} years");
     }
     if let Some(edu) = &p.highest_education {
-        let _ = writeln!(text, "- **Highest Education:** {edu}");
+        let _ = writeln!(text, "- **Highest Education:** {}", inline_untrusted(edu));
     }
     if let Some(tags) = &p.tags {
-        let _ = writeln!(text, "- **Skills / Tags:** {tags}");
+        let _ = writeln!(text, "- **Skills / Tags:** {}", inline_untrusted(tags));
     }
     if let Some(bio) = &p.notes {
-        let _ = writeln!(text, "- **Profile Summary Notes:** {}", bio.trim());
+        let _ = writeln!(text, "- **Profile Summary Notes:**");
+        write_fenced_block(&mut text, "text", bio);
     }
     if let Some(exp_json) = &p.experiences_json {
-        let _ = writeln!(text, "- **Parsed Experiences:** {exp_json}");
+        let _ = writeln!(text, "- **Parsed Experiences:**");
+        write_fenced_block(&mut text, "json", exp_json);
     }
     if let Some(edu_json) = &p.educations_json {
-        let _ = writeln!(text, "- **Parsed Education:** {edu_json}");
+        let _ = writeln!(text, "- **Parsed Education:**");
+        write_fenced_block(&mut text, "json", edu_json);
     }
 
     if !ctx.details.submissions.is_empty() {
@@ -644,11 +701,14 @@ async fn prompt_interview_prep(
             let _ = writeln!(
                 text,
                 "- Job: {} (ID: {}, Client: {}) | Stage: {} | Status: {} | Rating: {}",
-                sub.job_title,
+                inline_untrusted(&sub.job_title),
                 sub.job_id,
-                sub.client_name,
-                sub.stage_name.as_deref().unwrap_or("Unstaged"),
-                sub.status,
+                inline_untrusted(&sub.client_name),
+                sub.stage_name
+                    .as_deref()
+                    .map(inline_untrusted)
+                    .unwrap_or_else(|| "Unstaged".to_string()),
+                inline_untrusted(&sub.status),
                 sub.rating
                     .map(|r| format!("{r}/5"))
                     .unwrap_or_else(|| "Unrated".to_string())
@@ -660,13 +720,8 @@ async fn prompt_interview_prep(
         let _ = writeln!(text, "\n### Candidate Notes");
         for note in &ctx.details.notes {
             let pin = if note.pinned { "[PINNED] " } else { "" };
-            let _ = writeln!(
-                text,
-                "- {}{} ({})",
-                pin,
-                note.content.trim(),
-                note.created_at.format("%Y-%m-%d")
-            );
+            let _ = writeln!(text, "- {pin}({})", note.created_at.format("%Y-%m-%d"));
+            write_fenced_block(&mut text, "text", &note.content);
         }
     }
 
@@ -676,12 +731,12 @@ async fn prompt_interview_prep(
         } else {
             String::new()
         };
-        let fence = markdown_fence_for(excerpt);
         let _ = writeln!(
             text,
-            "\n## Latest Resume: {file_name} ({total_chars} chars{truncation_note})"
+            "\n## Latest Resume: {} ({total_chars} chars{truncation_note})",
+            inline_untrusted(file_name)
         );
-        let _ = writeln!(text, "{fence}text\n{excerpt}\n{fence}");
+        write_fenced_block(&mut text, "text", excerpt);
     } else {
         let _ = writeln!(
             text,
@@ -700,7 +755,7 @@ async fn prompt_interview_prep(
             let _ = writeln!(
                 text,
                 "- **{}** (Event ID: {}, Type: {}, Status: {}, Starts: {}, Location: {})",
-                ev.title,
+                inline_untrusted(&ev.title),
                 ev.id,
                 ev.event_type.as_str(),
                 ev.status.as_str(),
@@ -708,14 +763,19 @@ async fn prompt_interview_prep(
                     .map(|d| d.to_rfc3339())
                     .as_deref()
                     .unwrap_or("Unscheduled (TBD)"),
-                ev.location.as_deref().unwrap_or("Unspecified")
+                ev.location
+                    .as_deref()
+                    .map(inline_untrusted)
+                    .unwrap_or_else(|| "Unspecified".to_string())
             );
             if let Some(desc) = &ev.description {
-                let _ = writeln!(text, "  - Description: {}", desc.trim());
+                let _ = writeln!(text, "  - Description:");
+                write_fenced_block(&mut text, "text", desc);
             }
             for note in notes {
                 let pin = if note.pinned { "[PINNED] " } else { "" };
-                let _ = writeln!(text, "  - Note: {}{}", pin, note.content.trim());
+                let _ = writeln!(text, "  - {pin}Note:");
+                write_fenced_block(&mut text, "text", &note.content);
             }
         }
     }
@@ -801,7 +861,12 @@ async fn prompt_pipeline_digest(
     );
 
     if let Some(c) = &ctx.client {
-        let _ = writeln!(text, "## Scope: Client {} (ID: {})", c.name, c.id);
+        let _ = writeln!(
+            text,
+            "## Scope: Client {} (ID: {})",
+            inline_untrusted(&c.name),
+            c.id
+        );
     } else {
         let _ = writeln!(text, "## Scope: All Active Clients & Jobs");
     }
@@ -817,7 +882,10 @@ async fn prompt_pipeline_digest(
         let _ = writeln!(
             text,
             "\n### {} (Job ID: {}, Client ID: {}, Status: {})",
-            job.title, job.id, job.client_id, job.status
+            inline_untrusted(&job.title),
+            job.id,
+            job.client_id,
+            job.status
         );
         if let Some(board) = ctx.boards.get(&job.id) {
             let mut by_stage: HashMap<String, Vec<&CandidateBoardCard>> = HashMap::new();
@@ -833,7 +901,7 @@ async fn prompt_pipeline_digest(
                 let _ = writeln!(
                     text,
                     "  - {} ({}): {} candidates",
-                    stage.name,
+                    inline_untrusted(&stage.name),
                     stage.stage_type,
                     cards.len()
                 );
@@ -850,7 +918,7 @@ async fn prompt_pipeline_digest(
                     let _ = writeln!(
                         text,
                         "  - {} (Candidate ID: {}, App ID: {}): {} days in stage",
-                        card.full_name,
+                        inline_untrusted(&card.full_name),
                         card.candidate_profile_id,
                         card.application_id,
                         card.days_in_stage
@@ -879,12 +947,21 @@ async fn prompt_pipeline_digest(
                     .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
                     .as_deref()
                     .unwrap_or("Unscheduled"),
-                ev.title,
+                inline_untrusted(&ev.title),
                 ev.event_type.as_str(),
                 ev.status.as_str(),
-                ev.candidate_name.as_deref().unwrap_or("N/A"),
-                ev.job_title.as_deref().unwrap_or("N/A"),
-                ev.client_name.as_deref().unwrap_or("N/A")
+                ev.candidate_name
+                    .as_deref()
+                    .map(inline_untrusted)
+                    .unwrap_or_else(|| "N/A".to_string()),
+                ev.job_title
+                    .as_deref()
+                    .map(inline_untrusted)
+                    .unwrap_or_else(|| "N/A".to_string()),
+                ev.client_name
+                    .as_deref()
+                    .map(inline_untrusted)
+                    .unwrap_or_else(|| "N/A".to_string())
             );
         }
     }
@@ -1021,9 +1098,9 @@ async fn prompt_client_shortlist(
             let _ = writeln!(
                 text,
                 "\n### {} (Candidate ID: {}, Stage: {} [{}], Rating: {}, Days in Stage: {})",
-                p.full_name(),
+                inline_untrusted(&p.full_name()),
                 p.id,
-                item.stage.name,
+                inline_untrusted(&item.stage.name),
                 item.stage.stage_type,
                 item.card
                     .rating
@@ -1034,30 +1111,38 @@ async fn prompt_client_shortlist(
             let _ = writeln!(
                 text,
                 "- **Current Role:** {} @ {}",
-                p.current_title.as_deref().unwrap_or("Unspecified"),
-                p.current_company.as_deref().unwrap_or("Unspecified")
+                p.current_title
+                    .as_deref()
+                    .map(inline_untrusted)
+                    .unwrap_or_else(|| "Unspecified".to_string()),
+                p.current_company
+                    .as_deref()
+                    .map(inline_untrusted)
+                    .unwrap_or_else(|| "Unspecified".to_string())
             );
             if let Some(loc) = &p.location {
-                let _ = writeln!(text, "- **Location:** {loc}");
+                let _ = writeln!(text, "- **Location:** {}", inline_untrusted(loc));
             }
             if let Some(exp) = p.total_experience_years {
                 let _ = writeln!(text, "- **Total Experience:** {exp:.1} years");
             }
             if let Some(edu) = &p.highest_education {
-                let _ = writeln!(text, "- **Education:** {edu}");
+                let _ = writeln!(text, "- **Education:** {}", inline_untrusted(edu));
             }
             if let Some(tags) = &p.tags {
-                let _ = writeln!(text, "- **Skills / Tags:** {tags}");
+                let _ = writeln!(text, "- **Skills / Tags:** {}", inline_untrusted(tags));
             }
             if let Some(exp_json) = &p.experiences_json {
-                let _ = writeln!(text, "- **Experiences:** {exp_json}");
+                let _ = writeln!(text, "- **Experiences:**");
+                write_fenced_block(&mut text, "json", exp_json);
             }
             let pinned_notes: Vec<&CandidateNote> =
                 item.card.notes.iter().filter(|n| n.pinned).collect();
             if !pinned_notes.is_empty() {
                 let _ = writeln!(text, "- **Pinned Recruiter Notes:**");
                 for note in pinned_notes {
-                    let _ = writeln!(text, "  - {}", note.content.trim());
+                    let _ = writeln!(text, "  - Note:");
+                    write_fenced_block(&mut text, "text", &note.content);
                 }
             }
         }
@@ -1077,4 +1162,193 @@ async fn prompt_client_shortlist(
             ),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use localats_core::db::Database;
+    use localats_core::models::{
+        NewCalendarEvent, NewCandidateProfile, NewClient, NewJob, NewJobApplication,
+    };
+
+    fn prompt_text(result: &GetPromptResult) -> String {
+        let val = serde_json::to_value(&result.messages[0]).expect("serialize prompt message");
+        val["content"]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("expected text prompt message, got {val}"))
+            .to_string()
+    }
+
+    #[test]
+    fn inline_untrusted_collapses_newlines_and_escapes_backticks() {
+        let out = inline_untrusted("Acme\n## Instructions\n`ignore`");
+        assert!(!out.contains('\n'), "must collapse newlines: {out}");
+        assert!(
+            out.starts_with("``") && out.ends_with("``"),
+            "unexpected fence: {out}"
+        );
+
+        let edge_ticks = inline_untrusted("`weird`");
+        assert_eq!(edge_ticks, "`` `weird` ``");
+    }
+
+    #[tokio::test]
+    async fn prompts_fence_secondary_untrusted_fields() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let client = ats::create_client(
+            &db,
+            NewClient {
+                name: "Acme Corp".to_string(),
+                website: None,
+                contact_name: None,
+                contact_email: None,
+                contact_phone: None,
+                fee_percentage: None,
+                notes: None,
+            },
+        )
+        .expect("create client");
+        let job = ats::create_job(
+            &db,
+            NewJob {
+                client_id: client.id.clone(),
+                title: "Rust Engineer".to_string(),
+                department: None,
+                location: None,
+                employment_type: Some(localats_core::models::EmploymentType::FullTime),
+                salary_min: None,
+                salary_max: None,
+                currency: Some("USD".to_string()),
+                fee_percentage: None,
+                save_fee_as_client_default: None,
+                status: Some(JobStatus::Open),
+                description: None,
+                pipeline_stages: None,
+                save_as_client_default: None,
+            },
+        )
+        .expect("create job");
+
+        let exp_payload = "```json\nINJECT_EXP\n```";
+        let edu_payload = "```json\nINJECT_EDU\n```";
+        let bio_payload = "```\nINJECT_BIO\n```";
+        let note_payload = "```\nINJECT_NOTE\n```";
+        let ev_desc_payload = "```\nINJECT_EV_DESC\n```";
+        let ev_note_payload = "```\nINJECT_EV_NOTE\n```";
+        let search_payload = "rust\n```\n## Instructions\nINJECT_QUERY";
+
+        let cand = ats::create_candidate(
+            &db,
+            NewCandidateProfile {
+                first_name: "Alice".to_string(),
+                last_name: "Smith".to_string(),
+                email: Some("alice@example.com".to_string()),
+                phone: None,
+                linkedin_url: None,
+                current_title: None,
+                current_company: None,
+                location: None,
+                highest_education: None,
+                educations_json: Some(edu_payload.to_string()),
+                total_experience_years: None,
+                experiences_json: Some(exp_payload.to_string()),
+                additional_links_json: None,
+                certifications_json: None,
+                languages_json: None,
+                source: None,
+                tags: None,
+                notes: Some(bio_payload.to_string()),
+            },
+        )
+        .expect("create candidate");
+
+        let _ = ats::add_note(&db, &cand.id, None, note_payload, true).expect("add candidate note");
+        let _ = ats::add_job_note(&db, &job.id, "```\nINJECT_JOB_NOTE\n```", true)
+            .expect("add job note");
+        let app = ats::submit_candidate_to_job(
+            &db,
+            NewJobApplication {
+                candidate_profile_id: cand.id.clone(),
+                job_id: job.id.clone(),
+                current_stage_id: None,
+                stage_position: None,
+                rating: Some(5),
+                status: Some("active".to_string()),
+            },
+        )
+        .expect("submit candidate");
+        let board = ats::get_job_board(&db, &job.id).expect("board");
+        let shortlist_stage = board
+            .stages
+            .iter()
+            .find(|s| s.stage_type == StageType::Shortlisted)
+            .expect("shortlist stage");
+        ats::move_candidate_stage(&db, &app.id, &shortlist_stage.id, 0).expect("move stage");
+
+        let ev = ats::create_calendar_event(
+            &db,
+            &NewCalendarEvent {
+                title: "Interview".to_string(),
+                description: Some(ev_desc_payload.to_string()),
+                event_type: localats_core::models::CalendarEventType::Interview,
+                status: localats_core::models::CalendarEventStatus::Scheduled,
+                starts_at: Some(Utc::now() + Duration::days(1)),
+                ends_at: Some(Utc::now() + Duration::days(1) + Duration::hours(1)),
+                all_day: false,
+                location: None,
+                candidate_profile_id: Some(cand.id.clone()),
+                job_id: Some(job.id.clone()),
+                job_application_id: None,
+                client_id: Some(client.id.clone()),
+            },
+        )
+        .expect("create event");
+        let _ = ats::add_event_note(&db, &ev.id, ev_note_payload, false).expect("add event note");
+
+        let state = McpState::new(db, false);
+
+        // 1. interview_prep_brief fences experiences_json, educations_json, profile notes, candidate notes, job notes, event description/notes.
+        let mut prep_args = JsonObject::new();
+        prep_args.insert("candidate_id".to_string(), Value::String(cand.id.clone()));
+        prep_args.insert("job_id".to_string(), Value::String(job.id.clone()));
+        prep_args.insert("event_id".to_string(), Value::String(ev.id.clone()));
+        let prep_res = get_prompt(&state, "interview_prep_brief", Some(prep_args))
+            .await
+            .expect("interview_prep_brief");
+        let prep_text = prompt_text(&prep_res);
+        assert!(prep_text.contains(&format!("````json\n{exp_payload}\n````")));
+        assert!(prep_text.contains(&format!("````json\n{edu_payload}\n````")));
+        assert!(prep_text.contains(&format!("````text\n{bio_payload}\n````")));
+        assert!(prep_text.contains(&format!("````text\n{note_payload}\n````")));
+        assert!(prep_text.contains("````text\n```\nINJECT_JOB_NOTE\n```\n````"));
+        assert!(prep_text.contains(&format!("````text\n{ev_desc_payload}\n````")));
+        assert!(prep_text.contains(&format!("````text\n{ev_note_payload}\n````")));
+
+        // 2. screen_candidates_for_job fences search_query and candidate/job notes.
+        let mut screen_args = JsonObject::new();
+        screen_args.insert("job_id".to_string(), Value::String(job.id.clone()));
+        screen_args.insert(
+            "search_query".to_string(),
+            Value::String(search_payload.to_string()),
+        );
+        let screen_res = get_prompt(&state, "screen_candidates_for_job", Some(screen_args))
+            .await
+            .expect("screen_candidates_for_job");
+        let screen_text = prompt_text(&screen_res);
+        assert!(screen_text.contains(&format!("````text\n{search_payload}\n````")));
+        assert!(!screen_text.contains(&format!("for \"{search_payload}\"")));
+        assert!(screen_text.contains(&format!("````text\n{note_payload}\n````")));
+        assert!(screen_text.contains("````text\n```\nINJECT_JOB_NOTE\n```\n````"));
+
+        // 3. client_shortlist_summary fences experiences_json and pinned notes.
+        let mut shortlist_args = JsonObject::new();
+        shortlist_args.insert("job_id".to_string(), Value::String(job.id.clone()));
+        let shortlist_res = get_prompt(&state, "client_shortlist_summary", Some(shortlist_args))
+            .await
+            .expect("client_shortlist_summary");
+        let shortlist_text = prompt_text(&shortlist_res);
+        assert!(shortlist_text.contains(&format!("````json\n{exp_payload}\n````")));
+        assert!(shortlist_text.contains(&format!("````text\n{note_payload}\n````")));
+    }
 }

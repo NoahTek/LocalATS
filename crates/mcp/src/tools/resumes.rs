@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use localats_core::services::ats;
 use localats_core::services::resume::CommitResumeItem;
 
@@ -15,6 +17,93 @@ use crate::state::McpState;
 const MAX_INGEST_PATHS: usize = 100;
 const MAX_COMMIT_ITEMS: usize = 200;
 const MAX_RESUME_TEXT_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+const MAX_COMMIT_RAW_TEXT_BYTES: usize = MAX_RESUME_TEXT_BYTES;
+
+fn looks_like_path(s: &str) -> bool {
+    s.contains('/')
+        || s.contains('\\')
+        || (s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':')
+}
+
+fn label_basename(label: &str) -> String {
+    let normalized = label.replace('\\', "/");
+    Path::new(&normalized)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("resume")
+        .to_string()
+}
+
+fn sanitize_ingest_error_detail(detail: &str) -> &'static str {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("invalid or expired staged file reference") {
+        "invalid or expired staged file reference"
+    } else if lower.contains("unsupported file type") {
+        "unsupported file type (use PDF, DOCX, DOC, RTF, or ZIP)"
+    } else if lower.contains("exceeds 25 mb limit") {
+        "exceeds 25 MB limit"
+    } else if lower.contains("128 mb cumulative decompressed limit") {
+        "stopped after 128 MB cumulative decompressed limit"
+    } else if lower.contains("stopped after inspecting") {
+        "stopped after inspecting maximum zip entries"
+    } else if lower.contains("stopped after") && lower.contains("resumes") {
+        "stopped after maximum resumes in archive"
+    } else if lower.contains("invalid zip") {
+        "invalid zip archive"
+    } else if lower.contains("failed to store file") {
+        "failed to store resume file"
+    } else if lower.contains("stored file path is not valid utf-8") {
+        "stored file path is not valid UTF-8"
+    } else if lower.contains("no such file or directory") || lower.contains("not found") {
+        "file not found or inaccessible"
+    } else if lower.contains("permission denied") {
+        "permission denied"
+    } else if lower.contains("no extracted text")
+        || (lower.contains("empty") && lower.contains("text"))
+    {
+        "could not extract text from resume"
+    } else {
+        "failed to process resume file"
+    }
+}
+
+fn sanitize_ingest_error(raw: &str, canonical_paths: &[String]) -> String {
+    tracing::warn!(error = %raw, "Sanitized MCP resume ingest error");
+
+    for canonical in canonical_paths {
+        if let Some(rest) = raw.strip_prefix(canonical.as_str()) {
+            if let Some(detail) = rest.strip_prefix(": ") {
+                let label = label_basename(canonical);
+                return format!("{label}: {}", sanitize_ingest_error_detail(detail));
+            }
+        }
+    }
+
+    if let Some((prefix, detail)) = raw.split_once(": ") {
+        let label = if looks_like_path(prefix) {
+            label_basename(prefix)
+        } else {
+            prefix.trim().to_string()
+        };
+        let safe_label = if label.is_empty() {
+            "resume".to_string()
+        } else {
+            label
+        };
+        format!("{safe_label}: {}", sanitize_ingest_error_detail(detail))
+    } else {
+        sanitize_ingest_error_detail(raw).to_string()
+    }
+}
+
+fn sanitize_ingest_errors(errors: Vec<String>, canonical_paths: &[String]) -> Vec<String> {
+    errors
+        .into_iter()
+        .map(|err| sanitize_ingest_error(&err, canonical_paths))
+        .collect()
+}
 
 fn validate_non_empty_id(id: &str, field: &str) -> Result<(), McpAppError> {
     if id.trim().is_empty() {
@@ -126,11 +215,12 @@ pub async fn ingest_resumes(
                 })
                 .collect();
 
+            let errors = sanitize_ingest_errors(result.errors, &resolved_paths);
             Ok(IngestResumesResponse {
                 ingested_count: ingested.len(),
-                error_count: result.errors.len(),
+                error_count: errors.len(),
                 ingested,
-                errors: result.errors,
+                errors,
             })
         })
         .await
@@ -166,14 +256,22 @@ pub async fn preview_ingest_resumes(
                 .items
                 .into_iter()
                 .map(|item| {
-                    ResumePreviewSummaryDto::from_core(item, include_resume_text, max_resume_chars)
+                    let mut dto = ResumePreviewSummaryDto::from_core(
+                        item,
+                        include_resume_text,
+                        max_resume_chars,
+                    );
+                    if let Some(raw_err) = dto.error_message.take() {
+                        tracing::warn!(error = %raw_err, "Sanitized MCP resume preview item error");
+                        dto.error_message =
+                            Some(sanitize_ingest_error_detail(&raw_err).to_string());
+                    }
+                    dto
                 })
                 .collect();
 
-            Ok(PreviewIngestResumesResponse {
-                items,
-                errors: result.errors,
-            })
+            let errors = sanitize_ingest_errors(result.errors, &resolved_paths);
+            Ok(PreviewIngestResumesResponse { items, errors })
         })
         .await
 }
@@ -194,6 +292,16 @@ pub async fn commit_ingest_resumes(
             "'items' must contain at most {MAX_COMMIT_ITEMS} staged resume items (got {}).",
             req.items.len()
         )));
+    }
+    for (idx, item) in req.items.iter().enumerate() {
+        if let Some(ref raw_text) = item.raw_text {
+            if raw_text.len() > MAX_COMMIT_RAW_TEXT_BYTES {
+                return Err(McpAppError::validation(format!(
+                    "Item {idx} 'raw_text' exceeds maximum allowed size of {MAX_COMMIT_RAW_TEXT_BYTES} bytes (got {}).",
+                    raw_text.len()
+                )));
+            }
+        }
     }
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let items: Vec<CommitResumeItem> = req.items.into_iter().map(Into::into).collect();
@@ -222,13 +330,14 @@ pub async fn commit_ingest_resumes(
                 })
                 .collect();
 
+            let errors = sanitize_ingest_errors(result.errors, &[]);
             Ok(CommitIngestResumesResponse {
                 created: result.created,
                 updated: result.updated,
                 skipped: result.skipped,
                 submitted: result.submitted,
                 ingested,
-                errors: result.errors,
+                errors,
             })
         })
         .await
@@ -309,4 +418,127 @@ pub async fn delete_candidate_resume(
             })
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dto::CommitResumeItemDto;
+    use localats_core::db::Database;
+
+    fn sample_commit_item(raw_text: Option<String>) -> CommitResumeItemDto {
+        CommitResumeItemDto {
+            staged_path: "/nonexistent/staging/sample.pdf".to_string(),
+            file_name: "sample.pdf".to_string(),
+            first_name: "Test".to_string(),
+            last_name: "User".to_string(),
+            email: None,
+            phone: None,
+            linkedin_url: None,
+            current_title: None,
+            current_company: None,
+            location: None,
+            highest_education: None,
+            educations: Vec::new(),
+            experiences: Vec::new(),
+            total_experience_years: None,
+            additional_links: Vec::new(),
+            certifications: Vec::new(),
+            languages: Vec::new(),
+            tags: None,
+            update_if_duplicate: false,
+            raw_text,
+            parse_method: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_ingest_resumes_rejects_oversized_raw_text() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false);
+        let req = CommitIngestResumesRequest {
+            items: vec![sample_commit_item(Some(
+                "x".repeat(MAX_COMMIT_RAW_TEXT_BYTES + 1),
+            ))],
+            source: None,
+            job_id: None,
+            include_resume_text: None,
+        };
+
+        let err = commit_ingest_resumes(&state, req)
+            .await
+            .expect_err("oversized raw_text must be rejected");
+        assert!(
+            matches!(err, McpAppError::Validation(_)),
+            "expected validation error, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("exceeds maximum allowed size"),
+            "unexpected message: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn commit_ingest_resumes_rejects_path_traversal() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false);
+        let mut item = sample_commit_item(None);
+        item.staged_path = "/tmp/../etc/passwd".to_string();
+        item.file_name = "passwd.pdf".to_string();
+
+        let req = CommitIngestResumesRequest {
+            items: vec![item],
+            source: None,
+            job_id: None,
+            include_resume_text: None,
+        };
+
+        let resp = commit_ingest_resumes(&state, req)
+            .await
+            .expect("commit_ingest_resumes returns per-item errors");
+        assert_eq!(resp.created, 0);
+        assert_eq!(resp.updated, 0);
+        assert_eq!(resp.ingested.len(), 0);
+        assert_eq!(
+            resp.errors.len(),
+            1,
+            "expected 1 error, got {:?}",
+            resp.errors
+        );
+    }
+
+    #[test]
+    fn sanitize_ingest_error_strips_canonical_paths_and_raw_chains() {
+        let canonical = "/var/lib/localats/secret_root/nested/resume.pdf".to_string();
+        let raw_anyhow = format!(
+            "{canonical}: failed to read file: Caused by: /home/user/.local/share/localats/store/uuid_resume.pdf: permission denied (os error 13)"
+        );
+        let sanitized = sanitize_ingest_error(&raw_anyhow, &[canonical.clone()]);
+        assert_eq!(sanitized, "resume.pdf: permission denied");
+        assert!(!sanitized.contains("/var/lib/localats"));
+        assert!(!sanitized.contains("/home/user"));
+        assert!(!sanitized.contains("Caused by"));
+        assert!(!sanitized.contains("os error"));
+
+        let raw_unknown =
+            "/opt/private/cv.bin: sqlx internal error at /opt/private/db.sqlite".to_string();
+        let sanitized_unknown = sanitize_ingest_error(&raw_unknown, &[]);
+        assert_eq!(sanitized_unknown, "cv.bin: failed to process resume file");
+        assert!(!sanitized_unknown.contains("/opt/private"));
+        assert!(!sanitized_unknown.contains("sqlx"));
+        assert!(!sanitized_unknown.contains("db.sqlite"));
+
+        let raw_staged = "resume.docx: invalid or expired staged file reference".to_string();
+        assert_eq!(
+            sanitize_ingest_error(&raw_staged, &[]),
+            "resume.docx: invalid or expired staged file reference"
+        );
+
+        let raw_unsupported =
+            format!("{canonical}: unsupported file type (use PDF, DOCX, DOC, RTF, or ZIP)");
+        assert_eq!(
+            sanitize_ingest_error(&raw_unsupported, &[canonical]),
+            "resume.pdf: unsupported file type (use PDF, DOCX, DOC, RTF, or ZIP)"
+        );
+    }
 }

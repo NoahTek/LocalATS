@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
 use rusqlite::types::{ToSqlOutput, Value as SqlValue};
 use rusqlite::{
     params, params_from_iter, Connection, OptionalExtension, Row, Savepoint, ToSql, Transaction,
@@ -24,6 +24,11 @@ pub const SYNC_LAST_PULL_SEQ_KEY: &str = "sync_last_pull_seq";
 
 const DEFAULT_PULL_LIMIT: usize = 500;
 const MAX_PULL_LIMIT: usize = 5000;
+/// Maximum allowed positive clock skew (in seconds) for `updated_at` relative
+/// to the evaluating replica's wall clock. Valid timestamps farther in the
+/// future than this bound are treated as skewed and cannot overwrite valid
+/// non-skewed timestamps.
+const MAX_FUTURE_CLOCK_SKEW_SECS: i64 = 5 * 60;
 
 /// Local-only columns excluded from canonical LWW tie-break hashing.
 const LOCAL_ONLY_BLOB_COLS: &[&str] = &[
@@ -266,21 +271,41 @@ fn canonical_payload_key(table: SyncTable, payload: &Map<String, Value>) -> Stri
     serde_json::to_string(&ordered).unwrap_or_default()
 }
 
-/// Deterministic LWW comparison between an incoming change and the existing row.
+fn is_beyond_future_clock_skew(dt: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    let max_valid_ts = now
+        .checked_add_signed(Duration::seconds(MAX_FUTURE_CLOCK_SKEW_SECS))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    dt > max_valid_ts
+}
+
+/// Deterministic LWW comparison between an incoming change and the existing row
+/// evaluated against an explicit reference timestamp `now`.
 ///
 /// Order of precedence:
-/// 1. Newer UTC `updated_at` wins.
-/// 2. On equal timestamp, soft-delete tombstone (`deleted_at IS NOT NULL`) wins over live row.
-/// 3. On equal timestamp and tombstone state, canonical payload string is compared
+/// 1. Parseable timestamps beat malformed timestamps.
+/// 2. Valid timestamps at or before `now + MAX_FUTURE_CLOCK_SKEW_SECS` beat
+///    far-future timestamps beyond that bound.
+/// 3. When both are within bound or both are beyond bound, newer UTC `updated_at`
+///    wins so all replicas converge identically.
+/// 4. On equal timestamp, soft-delete tombstone (`deleted_at IS NOT NULL`) wins over live row.
+/// 5. On equal timestamp and tombstone state, canonical payload string is compared
 ///    lexicographically (higher wins) so all replicas converge identically regardless
 ///    of arrival order.
-/// 4. If timestamp, tombstone state, and canonical payload are identical, returns `Identical`.
-fn compare_lww(incoming: &SyncChange, existing: &SyncChange) -> LwwDecision {
+/// 6. If timestamp, tombstone state, and canonical payload are identical, returns `Identical`.
+fn compare_lww_at(incoming: &SyncChange, existing: &SyncChange, now: DateTime<Utc>) -> LwwDecision {
     let ts_cmp = match (
         parse_sync_timestamp(&incoming.updated_at),
         parse_sync_timestamp(&existing.updated_at),
     ) {
-        (Some(inc_dt), Some(ex_dt)) => inc_dt.cmp(&ex_dt),
+        (Some(inc_dt), Some(ex_dt)) => {
+            let inc_future = is_beyond_future_clock_skew(inc_dt, now);
+            let ex_future = is_beyond_future_clock_skew(ex_dt, now);
+            match (inc_future, ex_future) {
+                (false, true) => std::cmp::Ordering::Greater,
+                (true, false) => std::cmp::Ordering::Less,
+                _ => inc_dt.cmp(&ex_dt),
+            }
+        }
         (Some(_), None) => std::cmp::Ordering::Greater,
         (None, Some(_)) => std::cmp::Ordering::Less,
         (None, None) => incoming.updated_at.trim().cmp(existing.updated_at.trim()),
@@ -312,18 +337,41 @@ fn compare_lww(incoming: &SyncChange, existing: &SyncChange) -> LwwDecision {
     }
 }
 
-fn lww_existing_won_reason(incoming: &SyncChange, existing: &SyncChange) -> &'static str {
+#[cfg(test)]
+fn compare_lww(incoming: &SyncChange, existing: &SyncChange) -> LwwDecision {
+    compare_lww_at(incoming, existing, Utc::now())
+}
+
+fn lww_existing_won_reason_at(
+    incoming: &SyncChange,
+    existing: &SyncChange,
+    now: DateTime<Utc>,
+) -> &'static str {
     match (
         parse_sync_timestamp(&incoming.updated_at),
         parse_sync_timestamp(&existing.updated_at),
     ) {
-        (Some(inc_dt), Some(ex_dt)) if inc_dt == ex_dt => "lww_tie_break_existing_won",
+        (Some(inc_dt), Some(ex_dt)) => {
+            if is_beyond_future_clock_skew(inc_dt, now) && !is_beyond_future_clock_skew(ex_dt, now)
+            {
+                "lww_future_clock_skew"
+            } else if inc_dt == ex_dt {
+                "lww_tie_break_existing_won"
+            } else {
+                "lww_stale_timestamp"
+            }
+        }
         (None, Some(_)) => "lww_invalid_timestamp",
         (None, None) if incoming.updated_at.trim() == existing.updated_at.trim() => {
             "lww_tie_break_existing_won"
         }
         _ => "lww_stale_timestamp",
     }
+}
+
+#[cfg(test)]
+fn lww_existing_won_reason(incoming: &SyncChange, existing: &SyncChange) -> &'static str {
+    lww_existing_won_reason_at(incoming, existing, Utc::now())
 }
 
 fn prepare_write_columns(
@@ -667,6 +715,7 @@ fn dedup_live_stages<'a>(
     skipped: &mut usize,
     conflicts: &mut Vec<SyncConflict>,
     mut new_cursor: Option<&mut i64>,
+    now: DateTime<Utc>,
 ) -> Vec<&'a SyncChange> {
     let mut deduped: Vec<&'a SyncChange> = Vec::with_capacity(job_changes.len());
     let mut index_by_id: HashMap<&'a str, usize> = HashMap::with_capacity(job_changes.len());
@@ -687,14 +736,14 @@ fn dedup_live_stages<'a>(
                 *skipped += 1;
                 continue;
             }
-            match compare_lww(change, prev) {
+            match compare_lww_at(change, prev, now) {
                 LwwDecision::IncomingWins => {
                     conflicts.push(SyncConflict {
                         table: prev.table,
                         id: prev.id.clone(),
                         incoming_updated_at: normalize_sync_timestamp(&prev.updated_at),
                         existing_updated_at: normalize_sync_timestamp(&change.updated_at),
-                        reason: lww_existing_won_reason(prev, change).to_string(),
+                        reason: lww_existing_won_reason_at(prev, change, now).to_string(),
                     });
                     deduped[idx] = change;
                     *skipped += 1;
@@ -705,7 +754,7 @@ fn dedup_live_stages<'a>(
                         id: change.id.clone(),
                         incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
                         existing_updated_at: normalize_sync_timestamp(&prev.updated_at),
-                        reason: lww_existing_won_reason(change, prev).to_string(),
+                        reason: lww_existing_won_reason_at(change, prev, now).to_string(),
                     });
                     *skipped += 1;
                 }
@@ -1439,6 +1488,7 @@ impl Database {
         let mut live_stages_by_job: BTreeMap<String, Vec<&SyncChange>> = BTreeMap::new();
         let mut stages_flushed = false;
         let stages_rank = SyncTable::PipelineStages.topo_rank();
+        let lww_now = Utc::now();
 
         let request_device_id = request.device_id.as_deref();
         let apply_single_push = |tx: &mut Transaction<'_>,
@@ -1469,7 +1519,7 @@ impl Database {
                 *current_seq = next_seq;
                 if existing.is_none()
                     || existing
-                        .map(|ex| compare_lww(change, ex) == LwwDecision::IncomingWins)
+                        .map(|ex| compare_lww_at(change, ex, lww_now) == LwwDecision::IncomingWins)
                         .unwrap_or(false)
                 {
                     record_affected_candidate(affected_candidates, change, existing);
@@ -1493,7 +1543,8 @@ impl Database {
                                       affected_candidates: &mut HashSet<String>|
          -> Result<()> {
             for (job_id, job_changes) in std::mem::take(live_stages_by_job) {
-                let deduped = dedup_live_stages(job_changes, false, skipped, conflicts, None);
+                let deduped =
+                    dedup_live_stages(job_changes, false, skipped, conflicts, None, lww_now);
                 let mut winners: Vec<PlannedStageWrite<'_>> = Vec::new();
                 for change in deduped {
                     let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
@@ -1505,7 +1556,7 @@ impl Database {
                             existing: None,
                             clear_conflict: false,
                         }),
-                        Some(ex) => match compare_lww(change, ex) {
+                        Some(ex) => match compare_lww_at(change, ex, lww_now) {
                             LwwDecision::IncomingWins => winners.push(PlannedStageWrite {
                                 change,
                                 pk_vals,
@@ -1520,7 +1571,8 @@ impl Database {
                                         &change.updated_at,
                                     ),
                                     existing_updated_at: ex.updated_at.clone(),
-                                    reason: lww_existing_won_reason(change, ex).to_string(),
+                                    reason: lww_existing_won_reason_at(change, ex, lww_now)
+                                        .to_string(),
                                 });
                                 *skipped += 1;
                             }
@@ -1662,7 +1714,7 @@ impl Database {
                         &mut affected_candidates,
                     )?;
                 }
-                Some(ex) => match compare_lww(change, ex) {
+                Some(ex) => match compare_lww_at(change, ex, lww_now) {
                     LwwDecision::IncomingWins => {
                         apply_single_push(
                             &mut tx,
@@ -1682,7 +1734,7 @@ impl Database {
                             id: change.id.clone(),
                             incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
                             existing_updated_at: ex.updated_at.clone(),
-                            reason: lww_existing_won_reason(change, ex).to_string(),
+                            reason: lww_existing_won_reason_at(change, ex, lww_now).to_string(),
                         });
                         skipped += 1;
                     }
@@ -1772,6 +1824,7 @@ impl Database {
         let mut live_stages_by_job: BTreeMap<String, Vec<&SyncChange>> = BTreeMap::new();
         let mut stages_flushed = false;
         let stages_rank = SyncTable::PipelineStages.topo_rank();
+        let lww_now = Utc::now();
 
         let apply_single_pull = |tx: &mut Transaction<'_>,
                                  change: &SyncChange,
@@ -1830,8 +1883,14 @@ impl Database {
                                       new_cursor: &mut i64|
          -> Result<()> {
             for (job_id, job_changes) in std::mem::take(live_stages_by_job) {
-                let deduped =
-                    dedup_live_stages(job_changes, true, skipped, conflicts, Some(new_cursor));
+                let deduped = dedup_live_stages(
+                    job_changes,
+                    true,
+                    skipped,
+                    conflicts,
+                    Some(new_cursor),
+                    lww_now,
+                );
                 let mut winners: Vec<PlannedStageWrite<'_>> = Vec::new();
                 for change in deduped {
                     let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
@@ -1849,7 +1908,7 @@ impl Database {
                             existing,
                             clear_conflict: true,
                         }),
-                        Some(ex) if ex.sync_seq == 0 => match compare_lww(change, ex) {
+                        Some(ex) if ex.sync_seq == 0 => match compare_lww_at(change, ex, lww_now) {
                             LwwDecision::IncomingWins | LwwDecision::Identical => {
                                 winners.push(PlannedStageWrite {
                                     change,
@@ -1875,7 +1934,7 @@ impl Database {
                             if change.sync_seq < ex.sync_seq {
                                 *skipped += 1;
                             } else if change.sync_seq == ex.sync_seq {
-                                match compare_lww(change, ex) {
+                                match compare_lww_at(change, ex, lww_now) {
                                     LwwDecision::IncomingWins => {
                                         winners.push(PlannedStageWrite {
                                             change,
@@ -1896,7 +1955,8 @@ impl Database {
                                                 &change.updated_at,
                                             ),
                                             existing_updated_at: ex.updated_at.clone(),
-                                            reason: lww_existing_won_reason(change, ex).to_string(),
+                                            reason: lww_existing_won_reason_at(change, ex, lww_now)
+                                                .to_string(),
                                         });
                                         *skipped += 1;
                                     }
@@ -2059,7 +2119,7 @@ impl Database {
                 }
                 Some(ex) if ex.sync_seq == 0 => {
                     // Local row has unpushed changes; resolve via LWW so newer local edits survive.
-                    match compare_lww(change, ex) {
+                    match compare_lww_at(change, ex, lww_now) {
                         LwwDecision::IncomingWins | LwwDecision::Identical => {
                             // Server row wins or echoes back our edit: record server sync_seq
                             // and clear any stale conflict record.
@@ -2091,7 +2151,7 @@ impl Database {
                     if change.sync_seq < ex.sync_seq {
                         skipped += 1;
                     } else if change.sync_seq == ex.sync_seq {
-                        match compare_lww(change, ex) {
+                        match compare_lww_at(change, ex, lww_now) {
                             LwwDecision::IncomingWins => {
                                 apply_single_pull(
                                     &mut tx,
@@ -2117,7 +2177,8 @@ impl Database {
                                         &change.updated_at,
                                     ),
                                     existing_updated_at: ex.updated_at.clone(),
-                                    reason: lww_existing_won_reason(change, ex).to_string(),
+                                    reason: lww_existing_won_reason_at(change, ex, lww_now)
+                                        .to_string(),
                                 });
                                 skipped += 1;
                             }
@@ -2337,7 +2398,8 @@ mod tests {
         assert_eq!(desktop_a.count_pending_local_changes()?, 0);
 
         // Update client name on A with newer timestamp and push.
-        let t_update = "2030-01-01T10:00:00.000000Z";
+        let t_update =
+            (Utc::now() + Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Micros, true);
         let update_payload = obj(json!({
             "id": client.id,
             "name": "Acme Corporation",
@@ -2347,7 +2409,7 @@ mod tests {
             SyncTable::Clients,
             &client.id,
             update_payload,
-            t_update,
+            &t_update,
             None,
         );
         let res2 = server.apply_sync_push(&SyncPushRequest {
@@ -2367,7 +2429,8 @@ mod tests {
         );
 
         // Soft-delete tombstone on job and push.
-        let t_delete = "2030-01-01T11:00:00.000000Z";
+        let t_delete =
+            (Utc::now() + Duration::seconds(20)).to_rfc3339_opts(SecondsFormat::Micros, true);
         let delete_change = make_change(
             SyncTable::Jobs,
             &job.id,
@@ -2376,8 +2439,8 @@ mod tests {
                 "client_id": client.id,
                 "title": "Rust Engineer",
             })),
-            t_delete,
-            Some(t_delete),
+            &t_delete,
+            Some(&t_delete),
         );
         let res3 = server.apply_sync_push(&SyncPushRequest {
             device_id: Some("desktop-a".into()),
@@ -2388,14 +2451,17 @@ mod tests {
         // Pull tombstone to B and verify deleted_at is persisted.
         let pull_b3 = server.pull_sync_changes(pull_b2.next_seq, 100)?;
         assert_eq!(pull_b3.changes.len(), 1);
-        assert_eq!(pull_b3.changes[0].deleted_at.as_deref(), Some(t_delete));
+        assert_eq!(
+            pull_b3.changes[0].deleted_at.as_deref(),
+            Some(t_delete.as_str())
+        );
         desktop_b.apply_sync_pull(&pull_b3.changes, pull_b3.next_seq)?;
         let stored_deleted_at: Option<String> = desktop_b.read_conn().query_row(
             "SELECT deleted_at FROM jobs WHERE id = ?1",
             params![&job.id],
             |r| r.get(0),
         )?;
-        assert_eq!(stored_deleted_at.as_deref(), Some(t_delete));
+        assert_eq!(stored_deleted_at.as_deref(), Some(t_delete.as_str()));
 
         // Verify server_seq survives even if rows were removed from table.
         let high_seq = server.get_server_seq()?;
@@ -2686,6 +2752,13 @@ mod tests {
         assert_eq!(fts_matches(&server, "kubernetes"), vec![cand.id.clone()]);
 
         // Update resume text via push and verify FTS5 reflects new text.
+        let t_base = Utc::now();
+        let t_resume_v2 =
+            (t_base + Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Micros, true);
+        let t_cand_del =
+            (t_base + Duration::seconds(20)).to_rfc3339_opts(SecondsFormat::Micros, true);
+        let t_resume_v3 =
+            (t_base + Duration::seconds(30)).to_rfc3339_opts(SecondsFormat::Micros, true);
         let resume_update = make_change(
             SyncTable::CandidateResumes,
             &resume.id,
@@ -2697,7 +2770,7 @@ mod tests {
                 "raw_text": "Designed GraphQL federation and Temporal workflows",
                 "parse_method": "digital",
             })),
-            "2030-01-01T10:00:00Z",
+            &t_resume_v2,
             None,
         );
         server.apply_sync_push(&SyncPushRequest {
@@ -2717,8 +2790,8 @@ mod tests {
                 "last_name": "Sharma",
                 "email": "priya@example.com",
             })),
-            "2030-01-01T11:00:00Z",
-            Some("2030-01-01T11:00:00Z"),
+            &t_cand_del,
+            Some(&t_cand_del),
         );
         server.apply_sync_push(&SyncPushRequest {
             device_id: Some("replica".into()),
@@ -2739,7 +2812,7 @@ mod tests {
                 "raw_text": "Elixir Phoenix LiveView",
                 "parse_method": "digital",
             })),
-            "2030-01-01T12:00:00Z",
+            &t_resume_v3,
             None,
         );
         server.apply_sync_push(&SyncPushRequest {
@@ -2788,6 +2861,11 @@ mod tests {
             save_as_client_default: None,
         })?;
         let att_id = "01950000-0000-7000-8000-000000000501";
+        let t_base = Utc::now();
+        let t_client =
+            (t_base + Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Micros, true);
+        let t_job = (t_base + Duration::seconds(11)).to_rfc3339_opts(SecondsFormat::Micros, true);
+        let t_att = (t_base + Duration::seconds(12)).to_rfc3339_opts(SecondsFormat::Micros, true);
         server.apply_sync_push(&SyncPushRequest {
             device_id: Some("other".into()),
             changes: vec![
@@ -2795,14 +2873,14 @@ mod tests {
                     SyncTable::Clients,
                     &client.id,
                     obj(json!({"id": client.id, "name": "File Co"})),
-                    "2030-01-01T10:00:00Z",
+                    &t_client,
                     None,
                 ),
                 make_change(
                     SyncTable::Jobs,
                     &job.id,
                     obj(json!({"id": job.id, "client_id": client.id, "title": "Staff Eng"})),
-                    "2030-01-01T10:00:01Z",
+                    &t_job,
                     None,
                 ),
                 make_change(
@@ -2818,7 +2896,7 @@ mod tests {
                         "has_remote": 1,
                         "pending_upload": 1,
                     })),
-                    "2030-01-01T10:00:02Z",
+                    &t_att,
                     None,
                 ),
             ],
@@ -3362,7 +3440,10 @@ mod tests {
         let s2 = &stages[2];
 
         // Swap s0 <-> s1 while leaving s2 untouched.
-        let swap_ts = "2030-01-01T12:00:00Z";
+        let t_base = Utc::now();
+        let swap_ts = (t_base + Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Micros, true);
+        let fallback_ts =
+            (t_base + Duration::seconds(20)).to_rfc3339_opts(SecondsFormat::Micros, true);
         let swap_s0 = make_change(
             SyncTable::PipelineStages,
             &s0.id,
@@ -3373,7 +3454,7 @@ mod tests {
                 "position": s1.position,
                 "stage_type": s0.stage_type,
             })),
-            swap_ts,
+            &swap_ts,
             None,
         );
         let swap_s1 = make_change(
@@ -3386,7 +3467,7 @@ mod tests {
                 "position": s0.position,
                 "stage_type": s1.stage_type,
             })),
-            swap_ts,
+            &swap_ts,
             None,
         );
         let res = server.apply_sync_push(&SyncPushRequest {
@@ -3437,7 +3518,7 @@ mod tests {
                 "position": s2.position,
                 "stage_type": s0.stage_type,
             })),
-            "2030-01-01T13:00:00Z",
+            &fallback_ts,
             None,
         );
         let free_s1 = make_change(
@@ -3450,7 +3531,7 @@ mod tests {
                 "position": free_pos,
                 "stage_type": s1.stage_type,
             })),
-            "2030-01-01T13:00:00Z",
+            &fallback_ts,
             None,
         );
         let fb = server.apply_sync_push(&SyncPushRequest {
@@ -3683,6 +3764,15 @@ mod tests {
         let s0 = &stages[0];
 
         // Two entries for the same stage id in one push batch (older arrives after newer).
+        let t_base = Utc::now();
+        let ts_older =
+            (t_base + Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Micros, true);
+        let ts_newer =
+            (t_base + Duration::seconds(20)).to_rfc3339_opts(SecondsFormat::Micros, true);
+        let ts_fresh_v1 =
+            (t_base + Duration::seconds(30)).to_rfc3339_opts(SecondsFormat::Micros, true);
+        let ts_fresh_v2 =
+            (t_base + Duration::seconds(40)).to_rfc3339_opts(SecondsFormat::Micros, true);
         let newer = make_change(
             SyncTable::PipelineStages,
             &s0.id,
@@ -3693,7 +3783,7 @@ mod tests {
                 "position": s0.position,
                 "stage_type": s0.stage_type,
             })),
-            "2030-01-01T14:00:00Z",
+            &ts_newer,
             None,
         );
         let older = make_change(
@@ -3706,7 +3796,7 @@ mod tests {
                 "position": s0.position,
                 "stage_type": s0.stage_type,
             })),
-            "2030-01-01T13:00:00Z",
+            &ts_older,
             None,
         );
 
@@ -3755,7 +3845,7 @@ mod tests {
                 "position": 50,
                 "stage_type": "screening",
             })),
-            "2030-01-01T15:00:00Z",
+            &ts_fresh_v1,
             None,
         );
         let new_v2 = make_change(
@@ -3768,7 +3858,7 @@ mod tests {
                 "position": 50,
                 "stage_type": "screening",
             })),
-            "2030-01-01T16:00:00Z",
+            &ts_fresh_v2,
             None,
         );
         let new_push = server.apply_sync_push(&SyncPushRequest {
@@ -3829,7 +3919,7 @@ mod tests {
         let s3 = &stages[3];
 
         // Valid swap s0 <-> s1, plus unrelated s2 colliding onto untouched s3's position.
-        let ts = "2030-01-01T12:00:00Z";
+        let ts = (Utc::now() + Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Micros, true);
         let swap_s0 = make_change(
             SyncTable::PipelineStages,
             &s0.id,
@@ -3840,7 +3930,7 @@ mod tests {
                 "position": s1.position,
                 "stage_type": s0.stage_type,
             })),
-            ts,
+            &ts,
             None,
         );
         let swap_s1 = make_change(
@@ -3853,7 +3943,7 @@ mod tests {
                 "position": s0.position,
                 "stage_type": s1.stage_type,
             })),
-            ts,
+            &ts,
             None,
         );
         let collide_s2 = make_change(
@@ -3866,7 +3956,7 @@ mod tests {
                 "position": s3.position,
                 "stage_type": s2.stage_type,
             })),
-            ts,
+            &ts,
             None,
         );
 
@@ -4117,6 +4207,182 @@ mod tests {
             lww_existing_won_reason(&malformed, &valid),
             "lww_invalid_timestamp"
         );
+    }
+
+    #[test]
+    fn compare_lww_bounds_far_future_clock_skew_symmetrically() -> Result<()> {
+        let now = parse_sync_timestamp("2026-12-27T12:00:00Z").unwrap();
+        let id = "01950000-0000-7000-8000-000000008810";
+        let fmt = |dt: DateTime<Utc>| dt.to_rfc3339_opts(SecondsFormat::Micros, true);
+
+        let normal = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "normal"})),
+            &fmt(now),
+            None,
+        );
+        let within_skew = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "within-skew"})),
+            &fmt(now + Duration::seconds(MAX_FUTURE_CLOCK_SKEW_SECS)),
+            None,
+        );
+        let just_over_skew = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "just-over-skew"})),
+            &fmt(now + Duration::seconds(MAX_FUTURE_CLOCK_SKEW_SECS + 1)),
+            None,
+        );
+        let far_future_a = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "future-a"})),
+            &fmt(now + Duration::days(365)),
+            None,
+        );
+        let far_future_b = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "future-b"})),
+            &fmt(now + Duration::days(400)),
+            None,
+        );
+        let malformed = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "malformed"})),
+            "not-a-timestamp",
+            None,
+        );
+
+        // 1. Far-future incoming (and 1s past bound) rejected vs normal existing.
+        assert_eq!(
+            compare_lww_at(&far_future_a, &normal, now),
+            LwwDecision::ExistingWins
+        );
+        assert_eq!(
+            lww_existing_won_reason_at(&far_future_a, &normal, now),
+            "lww_future_clock_skew"
+        );
+        assert_eq!(
+            compare_lww_at(&just_over_skew, &normal, now),
+            LwwDecision::ExistingWins
+        );
+        assert_eq!(
+            lww_existing_won_reason_at(&just_over_skew, &normal, now),
+            "lww_future_clock_skew"
+        );
+
+        // 2. Normal incoming beats far-future existing.
+        assert_eq!(
+            compare_lww_at(&normal, &far_future_a, now),
+            LwwDecision::IncomingWins
+        );
+        assert_eq!(
+            compare_lww_at(&normal, &just_over_skew, now),
+            LwwDecision::IncomingWins
+        );
+
+        // 3. Small acceptable future skew (up to and including bound) still wins normally.
+        assert_eq!(
+            compare_lww_at(&within_skew, &normal, now),
+            LwwDecision::IncomingWins
+        );
+        assert_eq!(
+            compare_lww_at(&normal, &within_skew, now),
+            LwwDecision::ExistingWins
+        );
+        assert_eq!(
+            lww_existing_won_reason_at(&normal, &within_skew, now),
+            "lww_stale_timestamp"
+        );
+
+        // 4. Both far-future falls back deterministically and symmetrically.
+        assert_eq!(
+            compare_lww_at(&far_future_b, &far_future_a, now),
+            LwwDecision::IncomingWins
+        );
+        assert_eq!(
+            compare_lww_at(&far_future_a, &far_future_b, now),
+            LwwDecision::ExistingWins
+        );
+        assert_eq!(
+            lww_existing_won_reason_at(&far_future_a, &far_future_b, now),
+            "lww_stale_timestamp"
+        );
+        let far_future_a_alt = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "future-z"})),
+            &fmt(now + Duration::days(365)),
+            None,
+        );
+        assert_eq!(
+            compare_lww_at(&far_future_a, &far_future_a_alt, now),
+            LwwDecision::ExistingWins
+        );
+        assert_eq!(
+            compare_lww_at(&far_future_a_alt, &far_future_a, now),
+            LwwDecision::IncomingWins
+        );
+        assert_eq!(
+            lww_existing_won_reason_at(&far_future_a, &far_future_a_alt, now),
+            "lww_tie_break_existing_won"
+        );
+
+        // 5. Far-future valid RFC 3339 still beats malformed timestamp symmetrically.
+        assert_eq!(
+            compare_lww_at(&far_future_a, &malformed, now),
+            LwwDecision::IncomingWins
+        );
+        assert_eq!(
+            compare_lww_at(&malformed, &far_future_a, now),
+            LwwDecision::ExistingWins
+        );
+        assert_eq!(
+            lww_existing_won_reason_at(&malformed, &far_future_a, now),
+            "lww_invalid_timestamp"
+        );
+
+        // 6. End-to-end push rejects far-future incoming with lww_future_clock_skew.
+        let server = Database::open_in_memory()?;
+        let seed_ts = fmt(Utc::now());
+        let seed = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "safe"})),
+            &seed_ts,
+            None,
+        );
+        let skewed_ts = fmt(Utc::now() + Duration::days(365));
+        let skewed = make_change(
+            SyncTable::Tags,
+            id,
+            obj(json!({"id": id, "name": "skewed"})),
+            &skewed_ts,
+            None,
+        );
+        assert_eq!(
+            server
+                .apply_sync_push(&SyncPushRequest {
+                    device_id: Some("dev-a".into()),
+                    changes: vec![seed],
+                })?
+                .accepted,
+            1
+        );
+        let rejected = server.apply_sync_push(&SyncPushRequest {
+            device_id: Some("dev-b".into()),
+            changes: vec![skewed],
+        })?;
+        assert_eq!(rejected.accepted, 0);
+        assert_eq!(rejected.skipped, 1);
+        assert_eq!(rejected.conflicts.len(), 1);
+        assert_eq!(rejected.conflicts[0].reason, "lww_future_clock_skew");
+        Ok(())
     }
 
     #[test]

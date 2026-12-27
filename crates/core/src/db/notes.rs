@@ -7,6 +7,31 @@ use super::Database;
 
 type EntityNoteRow = (String, String, String, bool, chrono::DateTime<chrono::Utc>);
 
+fn ensure_job_application_belongs_to_candidate(
+    conn: &rusqlite::Connection,
+    app_id: &str,
+    candidate_profile_id: &str,
+) -> Result<()> {
+    let app_candidate_id: Option<String> = conn
+        .query_row(
+            "SELECT candidate_profile_id FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
+            params![app_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match app_candidate_id {
+        None => anyhow::bail!("Job application {} not found", app_id),
+        Some(owner_id) if owner_id != candidate_profile_id => {
+            anyhow::bail!(
+                "Job application {} does not belong to candidate profile {}",
+                app_id,
+                candidate_profile_id
+            );
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 impl Database {
     pub fn add_note(
         &self,
@@ -29,16 +54,7 @@ impl Database {
             anyhow::bail!("Candidate profile {} not found", candidate_profile_id);
         }
         if let Some(app_id) = job_application_id {
-            let app_exists: Option<i64> = conn
-                .query_row(
-                    "SELECT 1 FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
-                    params![app_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if app_exists.is_none() {
-                anyhow::bail!("Job application {} not found", app_id);
-            }
+            ensure_job_application_belongs_to_candidate(&conn, app_id, candidate_profile_id)?;
         }
         conn.execute(
             r#"
@@ -79,16 +95,17 @@ impl Database {
         let now = super::now_sync_timestamp();
         let conn = self.write_conn();
         if let Some(app_id) = job_application_id {
-            let app_exists: Option<i64> = conn
+            let note_candidate_id: Option<String> = conn
                 .query_row(
-                    "SELECT 1 FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
-                    params![app_id],
+                    "SELECT candidate_profile_id FROM candidate_notes WHERE id = ?1 AND deleted_at IS NULL",
+                    params![note_id],
                     |row| row.get(0),
                 )
                 .optional()?;
-            if app_exists.is_none() {
-                anyhow::bail!("Job application {} not found", app_id);
-            }
+            let Some(note_candidate_id) = note_candidate_id else {
+                anyhow::bail!("Note {} not found", note_id);
+            };
+            ensure_job_application_belongs_to_candidate(&conn, app_id, &note_candidate_id)?;
         }
         let affected = conn.execute(
             "UPDATE candidate_notes SET content = ?1, job_application_id = ?2, pinned = ?3, updated_at = ?4, sync_seq = 0 WHERE id = ?5 AND deleted_at IS NULL",
@@ -380,5 +397,107 @@ impl Database {
                 created_at,
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed_candidate_and_app(db: &Database) -> (String, String, String, String) {
+        let conn = db.write_conn();
+        let client_id = "client-1".to_string();
+        let job_id = "job-1".to_string();
+        let cand_a = "cand-a".to_string();
+        let cand_b = "cand-b".to_string();
+        let app_a = "app-a".to_string();
+        let app_b = "app-b".to_string();
+
+        conn.execute(
+            "INSERT INTO clients (id, name) VALUES (?1, 'Acme Corp')",
+            params![&client_id],
+        )
+        .expect("insert client");
+        conn.execute(
+            "INSERT INTO jobs (id, client_id, title) VALUES (?1, ?2, 'Engineer')",
+            params![&job_id, &client_id],
+        )
+        .expect("insert job");
+        conn.execute(
+            "INSERT INTO candidate_profiles (id, first_name, last_name) VALUES (?1, 'Alice', 'A'), (?2, 'Bob', 'B')",
+            params![&cand_a, &cand_b],
+        )
+        .expect("insert candidates");
+        conn.execute(
+            "INSERT INTO job_applications (id, job_id, candidate_profile_id) VALUES (?1, ?3, ?4), (?2, ?3, ?5)",
+            params![&app_a, &app_b, &job_id, &cand_a, &cand_b],
+        )
+        .expect("insert apps");
+
+        (cand_a, cand_b, app_a, app_b)
+    }
+
+    #[test]
+    fn add_and_update_note_validates_job_application_ownership() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let (cand_a, cand_b, app_a, app_b) = seed_candidate_and_app(&db);
+
+        // Matching candidate and application succeeds.
+        let note = db
+            .add_note(&cand_a, Some(&app_a), "Initial note", false)
+            .expect("valid add_note");
+        assert_eq!(note.candidate_profile_id, cand_a);
+        assert_eq!(note.job_application_id.as_deref(), Some(app_a.as_str()));
+
+        // Mismatched candidate and application fails.
+        let err = db
+            .add_note(&cand_a, Some(&app_b), "Cross-candidate note", false)
+            .expect_err("mismatched add_note should fail");
+        assert!(
+            err.to_string().contains(&format!(
+                "Job application {app_b} does not belong to candidate profile {cand_a}"
+            )),
+            "unexpected error: {err}"
+        );
+
+        // Updating a note to point to another candidate's application fails.
+        let err = db
+            .update_note(&note.id, "Updated note", Some(&app_b), true)
+            .expect_err("mismatched update_note should fail");
+        assert!(
+            err.to_string().contains(&format!(
+                "Job application {app_b} does not belong to candidate profile {cand_a}"
+            )),
+            "unexpected error: {err}"
+        );
+
+        // Updating with the owning application or clearing it succeeds.
+        let updated = db
+            .update_note(&note.id, "Updated note", Some(&app_a), true)
+            .expect("valid update_note");
+        assert!(updated.pinned);
+        assert_eq!(updated.job_application_id.as_deref(), Some(app_a.as_str()));
+
+        let cleared = db
+            .update_note(&note.id, "Cleared app", None, false)
+            .expect("clear app on update_note");
+        assert_eq!(cleared.job_application_id, None);
+
+        // Soft-deleted application fails.
+        {
+            let conn = db.write_conn();
+            conn.execute(
+                "UPDATE job_applications SET deleted_at = '2026-01-01T00:00:00.000Z' WHERE id = ?1",
+                params![&app_b],
+            )
+            .expect("soft delete app_b");
+        }
+        let err = db
+            .add_note(&cand_b, Some(&app_b), "Deleted app note", false)
+            .expect_err("soft-deleted app should fail");
+        assert!(
+            err.to_string().contains("not found"),
+            "unexpected error: {err}"
+        );
     }
 }

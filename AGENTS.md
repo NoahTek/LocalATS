@@ -18,6 +18,11 @@
 - Always use `ui/src/components/Select.svelte` instead of native `<select>` elements for dropdowns.
 - Always use `ui/src/components/DataTable.svelte` (along with `DataTableCheckbox.svelte` and `dataTableRowClass` from `ui/src/components/dataTable.ts`) for data tables to keep headers, row hover/selection states, and checkboxes consistent.
 
+## Browser Support
+- LocalATS runs both inside Tauri (WebView2 / WebKitGTK / WKWebView) and in modern desktop browsers via `localats-server`.
+- **Baseline Widely available** features (including ES2023 `toSorted()` and ES2024 `Promise.withResolvers()` per `ui/tsconfig.json` `target: "ESNext"`) are safe to use directly.
+- For **Limited / Newly available** features (e.g., native Sanitizer API `setHTML()`, customizable `<select>`, CSS Anchor Positioning), keep existing fallbacks/components (`DOMPurify`, `Select.svelte`, `Modal.svelte`) unless feature-detected with a lightweight fallback (no heavy new polyfills).
+
 ## Verification
 - Run `cargo test` for Rust changes and `pnpm ui:check` for frontend changes.
 - Run `pnpm ui:build` (or build `ui/dist`) before `cargo test --workspace`, because `localats-server` embeds `ui/dist` via `rust-embed`.

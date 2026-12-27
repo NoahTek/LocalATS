@@ -8,9 +8,9 @@ use localats_core::models::sync::{SyncConflictRecord, SyncTable};
 use localats_core::services::job_attachments::get_job_description_storage_dir;
 use localats_core::services::resume::get_resume_storage_dir;
 use localats_core::services::storage::{
-    compute_file_sha256, resolve_stored_blob_path, storage_blob_path, FileKind, OrphanFileTarget,
-    StorageAuditReport, StorageAuditScope, StorageAuditStatus, StorageItem, StorageLocation,
-    StorageRepairEntry, StorageRepairOutcome, StorageRepairReport, StorageSummary,
+    compute_file_sha256, resolve_stored_blob_path, storage_blob_path, validate_file_id, FileKind,
+    OrphanFileTarget, StorageAuditReport, StorageAuditScope, StorageAuditStatus, StorageItem,
+    StorageLocation, StorageRepairEntry, StorageRepairOutcome, StorageRepairReport, StorageSummary,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -18,7 +18,8 @@ use tauri::{AppHandle, State};
 use crate::sync::client::SyncClient;
 use crate::sync::config::{
     load_auth_token, load_sync_config, load_sync_config_without_token,
-    update_sync_config_and_token, DefaultStorageMode, SyncConfig, TokenUpdate,
+    update_sync_config_and_token, validate_sync_config_inputs, DefaultStorageMode, SyncConfig,
+    TokenUpdate,
 };
 use crate::sync::worker::{
     managed_download_path, normalize_server_url, remove_local_file_if_exists,
@@ -94,8 +95,10 @@ fn index_storage_items(db: &Database) -> Result<HashMap<(FileKind, String), Stor
         .collect())
 }
 
-fn build_sync_client_from_config() -> Result<SyncClient, String> {
-    let cfg = load_sync_config().map_err(err_str)?;
+async fn build_sync_client_from_config() -> Result<SyncClient, String> {
+    let cfg = tauri::async_runtime::spawn_blocking(|| load_sync_config().map_err(err_str))
+        .await
+        .map_err(|e| e.to_string())??;
     if cfg.server_url.trim().is_empty() {
         return Err("Sync server URL is not configured".to_string());
     }
@@ -175,6 +178,9 @@ pub async fn save_sync_config(
     config: SaveSyncConfigRequest,
 ) -> Result<SyncConfigView, String> {
     let saved = tauri::async_runtime::spawn_blocking(move || -> Result<SyncConfigView, String> {
+        let trimmed_url = config.server_url.trim().to_string();
+        validate_sync_config_inputs(&trimmed_url, config.sync_interval_secs).map_err(err_str)?;
+
         let token_update = if config.clear_auth_token == Some(true) {
             TokenUpdate::Clear
         } else if let Some(tok) = config
@@ -190,7 +196,7 @@ pub async fn save_sync_config(
 
         let (updated, has_token) = update_sync_config_and_token(token_update, |cfg| {
             cfg.enabled = config.enabled;
-            cfg.server_url = config.server_url;
+            cfg.server_url = trimmed_url;
             if let Some(ref device_id) = config.device_id {
                 let trimmed = device_id.trim();
                 if !trimmed.is_empty() {
@@ -328,7 +334,7 @@ pub async fn audit_local_storage(db: State<'_, Database>) -> Result<StorageAudit
 
 #[tauri::command]
 pub async fn audit_server_storage() -> Result<StorageAuditReport, String> {
-    let client = build_sync_client_from_config()?;
+    let client = build_sync_client_from_config().await?;
     client.audit_remote_storage().await.map_err(err_str)
 }
 
@@ -424,7 +430,7 @@ pub async fn bulk_backup_files(
     items: Vec<BulkFileRef>,
 ) -> Result<BulkFileResult, String> {
     let _guard = manager.cycle_lock().lock().await;
-    let client = build_sync_client_from_config()?;
+    let client = build_sync_client_from_config().await?;
     run_bulk_backup(db.inner(), &client, &items).await
 }
 
@@ -475,7 +481,16 @@ pub(crate) async fn run_bulk_download(
 
         let dest = match dest_override_fn {
             Some(f) => f(file_ref.kind, &file_ref.id, &meta.file_name),
-            None => managed_download_path(file_ref.kind, &file_ref.id, &meta.file_name),
+            None => {
+                let kind = file_ref.kind;
+                let id = file_ref.id.clone();
+                let name = meta.file_name.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    managed_download_path(kind, &id, &name)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
         };
         let dest_path = match dest {
             Ok(p) => p,
@@ -533,7 +548,7 @@ pub async fn bulk_download_files(
     items: Vec<BulkFileRef>,
 ) -> Result<BulkFileResult, String> {
     let _guard = manager.cycle_lock().lock().await;
-    let client = build_sync_client_from_config()?;
+    let client = build_sync_client_from_config().await?;
     run_bulk_download(db.inner(), &client, &items, None).await
 }
 
@@ -706,7 +721,7 @@ pub async fn bulk_remove_remote_files(
     items: Vec<BulkFileRef>,
 ) -> Result<BulkFileResult, String> {
     let _guard = manager.cycle_lock().lock().await;
-    let client = build_sync_client_from_config()?;
+    let client = build_sync_client_from_config().await?;
     run_bulk_remove_remote(db.inner(), &client, &items).await
 }
 
@@ -719,12 +734,16 @@ fn push_repair_entry(report: &mut StorageRepairReport, entry: StorageRepairEntry
     }
 }
 
-fn repair_temp_path(dir: &Path, id: &str) -> PathBuf {
+fn repair_temp_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    let valid_id = validate_file_id(id).map_err(err_str)?;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    dir.join(format!(".repair_{id}_{}_{nanos}.tmp", std::process::id()))
+    Ok(dir.join(format!(
+        ".repair_{valid_id}_{}_{nanos}.tmp",
+        std::process::id()
+    )))
 }
 
 fn normalize_expected_sha(sha: Option<&str>) -> Option<String> {
@@ -788,12 +807,43 @@ async fn repair_local_storage(
         if entry.status == StorageAuditStatus::Present {
             continue;
         }
+        let valid_id = match validate_file_id(&entry.id) {
+            Ok(id) => id.to_string(),
+            Err(err) => {
+                report.unrepairable.push(StorageRepairEntry {
+                    kind: entry.kind,
+                    id: Some(entry.id),
+                    file_name: entry.file_name,
+                    scope: StorageAuditScope::Local,
+                    action: "download_from_server".to_string(),
+                    reason: Some(format!("Invalid file id: {err}")),
+                    outcome: StorageRepairOutcome::Unrepairable,
+                    error: None,
+                });
+                continue;
+            }
+        };
         let target_dir = match entry.kind {
             FileKind::Resume => resume_dir,
             FileKind::JobAttachment => att_dir,
         };
-        let target_path = storage_blob_path(target_dir, entry.kind, &entry.id, &entry.file_name);
-        let tmp_path = repair_temp_path(target_dir, &entry.id);
+        let target_path = storage_blob_path(target_dir, entry.kind, &valid_id, &entry.file_name);
+        let tmp_path = match repair_temp_path(target_dir, &valid_id) {
+            Ok(path) => path,
+            Err(err) => {
+                report.unrepairable.push(StorageRepairEntry {
+                    kind: entry.kind,
+                    id: Some(valid_id),
+                    file_name: entry.file_name,
+                    scope: StorageAuditScope::Local,
+                    action: "download_from_server".to_string(),
+                    reason: Some(err),
+                    outcome: StorageRepairOutcome::Unrepairable,
+                    error: None,
+                });
+                continue;
+            }
+        };
 
         let dl_size = match client.download_file(entry.kind, &entry.id, &tmp_path).await {
             Ok(n) => n as i64,
@@ -989,13 +1039,29 @@ async fn repair_server_storage(
         if entry.status == StorageAuditStatus::Present {
             continue;
         }
+        let valid_id = match validate_file_id(&entry.id) {
+            Ok(id) => id.to_string(),
+            Err(err) => {
+                report.unrepairable.push(StorageRepairEntry {
+                    kind: entry.kind,
+                    id: Some(entry.id),
+                    file_name: entry.file_name,
+                    scope: StorageAuditScope::Server,
+                    action: "upload_from_local".to_string(),
+                    reason: Some(format!("Invalid file id: {err}")),
+                    outcome: StorageRepairOutcome::Unrepairable,
+                    error: None,
+                });
+                continue;
+            }
+        };
         let target_dir = match entry.kind {
             FileKind::Resume => resume_dir.to_path_buf(),
             FileKind::JobAttachment => att_dir.to_path_buf(),
         };
         let db_chk = db.clone();
         let kind = entry.kind;
-        let id = entry.id.clone();
+        let id = valid_id;
         let file_name = entry.file_name.clone();
         let expected_size = entry.expected_size;
         let expected_sha = normalize_expected_sha(entry.expected_sha256.as_deref());
@@ -1217,7 +1283,7 @@ pub async fn repair_storage(
     let scope = scope.unwrap_or_else(|| "both".to_string());
     let delete_orphans = delete_orphans.unwrap_or(false);
     let _guard = manager.cycle_lock().lock().await;
-    let client = build_sync_client_from_config()?;
+    let client = build_sync_client_from_config().await?;
     let (resume_dir, att_dir) = tauri::async_runtime::spawn_blocking(|| {
         let resume_dir = get_resume_storage_dir().map_err(err_str)?;
         let att_dir = get_job_description_storage_dir().map_err(err_str)?;

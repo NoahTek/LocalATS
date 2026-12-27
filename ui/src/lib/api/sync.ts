@@ -344,6 +344,9 @@ export const syncApi = {
     orphans: OrphanFileTarget[],
     dryRun = false
   ): Promise<StorageOrphanCleanupReport> => {
+    if (isTauri) {
+      throw new Error("Server orphan cleanup is only available in the web server app.");
+    }
     return apiJson<StorageOrphanCleanupReport>("/api/storage/files/orphans/cleanup", "POST", {
       orphans,
       dry_run: dryRun,

@@ -108,6 +108,37 @@ pub fn is_in_dir(path: &Path, dir: &Path) -> bool {
     canonical_path.starts_with(&canonical_dir)
 }
 
+/// Delete files or symlinks whose parent canonicalizes inside `storage_dir`.
+/// Fails closed if `storage_dir` or a file's parent cannot be canonicalized,
+/// or if the canonical parent is outside `storage_dir`.
+/// Uses `symlink_metadata` so symlinks are removed themselves without following them.
+pub fn delete_stored_files_in_dir(storage_dir: &Path, paths: &[String]) {
+    let Ok(canonical_storage) = storage_dir.canonicalize() else {
+        return;
+    };
+
+    for raw in paths {
+        let path = Path::new(raw);
+        let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let Ok(canonical_parent) = parent.canonicalize() else {
+            continue;
+        };
+        if !canonical_parent.starts_with(&canonical_storage) {
+            continue;
+        }
+        let candidate = canonical_parent.join(file_name);
+        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        let file_type = meta.file_type();
+        if file_type.is_symlink() || file_type.is_file() {
+            let _ = fs::remove_file(&candidate);
+        }
+    }
+}
+
 /// Remove files and subdirectories inside `dir` whose `modified()` age is `>= max_age`.
 /// Returns early without error if `dir` does not exist or cannot be read.
 pub fn cleanup_stale_dirs(dir: &Path, max_age: Duration) {

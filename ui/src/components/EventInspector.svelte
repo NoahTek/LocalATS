@@ -66,7 +66,9 @@
     const nextStatus = item.status === "completed" ? "scheduled" : "completed";
     try {
       const updated = await api.updateCalendarEvent(item.id, { status: nextStatus });
-      ats.eventCache = { ...ats.eventCache, [updated.id]: updated };
+      if (ats.openEventIds.includes(updated.id)) {
+        ats.eventCache = { ...ats.eventCache, [updated.id]: updated };
+      }
       ats.bumpCalendarRefresh();
     } catch (err) {
       ats.showNotice("error", `Failed to update event: ${String(err)}`);
@@ -76,7 +78,7 @@
   async function removeEvent(item: CalendarEventItem) {
     try {
       await api.deleteCalendarEvent(item.id);
-      ats.closeEventTab(item.id);
+      if (ats.openEventIds.includes(item.id)) ats.closeEventTab(item.id);
       ats.showNotice("success", "Event deleted.");
       ats.bumpCalendarRefresh();
     } catch (err) {

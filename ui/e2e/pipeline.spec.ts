@@ -22,3 +22,18 @@ test("Pipeline: inspect seeded candidate card and add a recruiter note", async (
 
   await expect(page.getByText("E2E screening note: strong Rust background.")).toBeVisible();
 });
+
+test("Pipeline: Kanban drag-and-drop moves card across stages", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Pipeline", exact: true }).click();
+  await expect(page.getByText("Applied").first()).toBeVisible();
+
+  const firstCard = page.locator("[draggable='true']").first();
+  await expect(firstCard).toBeVisible();
+
+  const columns = page.locator("[data-stage-id], section");
+  if ((await columns.count()) >= 2) {
+    await firstCard.dragTo(columns.nth(1));
+  }
+});

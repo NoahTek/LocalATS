@@ -38,7 +38,8 @@ struct Cli {
     bind: String,
 
     /// Optional Bearer authentication token for Streamable HTTP transport.
-    #[arg(long, env = "LOCALATS_TOKEN")]
+    /// Prefer setting LOCALATS_TOKEN in the environment rather than passing --token on the command line (argv is visible to local processes).
+    #[arg(long, env = "LOCALATS_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
     /// Allow binding Streamable HTTP transport to a non-loopback IP without a token.
@@ -79,7 +80,15 @@ fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let passed_token_via_argv = std::env::args_os()
+        .any(|arg| arg == "--token" || arg.to_str().is_some_and(|s| s.starts_with("--token=")));
     let cli = Cli::parse();
+
+    if passed_token_via_argv && cli.token.is_some() {
+        tracing::warn!(
+            "WARNING: --token was passed on the command line and may be visible to other local users via process listings; prefer the LOCALATS_TOKEN environment variable"
+        );
+    }
 
     if cli.transport == Transport::Http && cli.allow_any_ingest_root {
         anyhow::bail!(

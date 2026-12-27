@@ -257,11 +257,17 @@ export async function reparseCandidateResume(
   return ctx.runAction(
     "Re-parse failed",
     async () => {
+      const reqId = nextRequestId(ctx, `candidate:${candidateId}`);
       const updated = await api.reparseCandidateResume(candidateId, resumeId, ocrEngine);
-      ctx.candidateDetailsCache = {
-        ...ctx.candidateDetailsCache,
-        [candidateId]: updated,
-      };
+      if (
+        isCurrentRequest(ctx, `candidate:${candidateId}`, reqId) &&
+        (ctx.openTalentIds.includes(candidateId) || ctx.selectedCandidateId === candidateId)
+      ) {
+        ctx.candidateDetailsCache = {
+          ...ctx.candidateDetailsCache,
+          [candidateId]: updated,
+        };
+      }
       await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
       return updated;
     },
@@ -278,11 +284,17 @@ export async function updateCandidateResumeText(
   return ctx.runAction(
     "Failed to save CV text",
     async () => {
+      const reqId = nextRequestId(ctx, `candidate:${candidateId}`);
       const updated = await api.updateCandidateResumeText(candidateId, resumeId, rawText);
-      ctx.candidateDetailsCache = {
-        ...ctx.candidateDetailsCache,
-        [candidateId]: updated,
-      };
+      if (
+        isCurrentRequest(ctx, `candidate:${candidateId}`, reqId) &&
+        (ctx.openTalentIds.includes(candidateId) || ctx.selectedCandidateId === candidateId)
+      ) {
+        ctx.candidateDetailsCache = {
+          ...ctx.candidateDetailsCache,
+          [candidateId]: updated,
+        };
+      }
       await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool()]);
       return updated;
     },

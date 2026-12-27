@@ -20,7 +20,8 @@ impl Database {
                 params![id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .map_err(|_| anyhow::anyhow!("Candidate resume {} not found", id))?;
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("Candidate resume {} not found", id))?;
 
         tx.execute(
             "UPDATE candidate_resumes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
@@ -119,5 +120,39 @@ impl Database {
             .query_row(params![resume_id], map_candidate_resume_row)
             .optional()?;
         Ok(resume)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_delete_candidate_resume_error_propagation() -> Result<()> {
+        let db = Database::open_in_memory()?;
+
+        let not_found_err = db
+            .delete_candidate_resume("nonexistent-resume-id")
+            .expect_err("missing resume should return not found");
+        assert!(
+            not_found_err.to_string().contains("not found"),
+            "unexpected error: {not_found_err}"
+        );
+
+        db.write_conn()
+            .execute_batch("DROP TABLE candidate_resumes;")?;
+        let db_err = db
+            .delete_candidate_resume("any-id")
+            .expect_err("SQLite error should propagate");
+        assert!(
+            !db_err.to_string().contains("not found"),
+            "real SQLite error was masked as not found: {db_err}"
+        );
+        assert!(
+            db_err.to_string().contains("no such table"),
+            "unexpected SQLite error: {db_err}"
+        );
+
+        Ok(())
     }
 }

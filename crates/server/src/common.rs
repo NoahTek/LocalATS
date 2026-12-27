@@ -138,6 +138,7 @@ pub(crate) struct ErrorBody {
     error: String,
 }
 
+#[derive(Debug)]
 pub(crate) struct ApiError {
     pub status: StatusCode,
     pub message: String,
@@ -204,6 +205,10 @@ fn contains_internal_path_or_os_err(lower: &str) -> bool {
         || lower.contains("/etc/")
         || lower.contains("/usr/")
         || lower.contains("/opt/")
+        || lower.contains("/data/")
+        || lower.contains("/root/")
+        || lower.contains("/srv/")
+        || lower.contains("/mnt/")
         || lower.contains(":\\")
         || lower.contains("\\\\")
 }
@@ -392,7 +397,7 @@ where
             std::fs::canonicalize(&storage_dir).map_err(|_| ApiError::not_found(missing_msg))?;
         let canonical_file =
             std::fs::canonicalize(&raw_path).map_err(|_| ApiError::not_found(missing_msg))?;
-        if !canonical_file.starts_with(&canonical_storage) {
+        if canonical_file.parent() != Some(canonical_storage.as_path()) {
             return Err(ApiError::forbidden(outside_msg));
         }
         Ok::<PathBuf, ApiError>(canonical_file)
@@ -544,11 +549,12 @@ fn auth_error_response(status: StatusCode, msg: &str, www_authenticate: bool) ->
     res
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = a.len() ^ b.len();
-    for (i, &y) in b.iter().enumerate() {
-        let x = a.get(i).copied().unwrap_or(0);
-        diff |= (x ^ y) as usize;
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let digest_a = localats_core::services::storage::compute_bytes_sha256(a);
+    let digest_b = localats_core::services::storage::compute_bytes_sha256(b);
+    let mut diff = 0u8;
+    for (&x, &y) in digest_a.as_bytes().iter().zip(digest_b.as_bytes().iter()) {
+        diff |= x ^ y;
     }
     std::hint::black_box(diff) == 0
 }
@@ -588,27 +594,80 @@ fn is_upload_request(method: &Method, path: &str) -> bool {
     }
 }
 
-fn peer_key_from_request(req: &Request) -> String {
-    req.extensions()
+fn trust_proxy_from_env() -> bool {
+    std::env::var("LOCALATS_TRUST_PROXY")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn parse_valid_ip(raw: &str) -> Option<std::net::IpAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let ip: std::net::IpAddr = trimmed.parse().ok()?;
+    Some(ip.to_canonical())
+}
+
+fn forwarded_client_ip(headers: &HeaderMap) -> Option<std::net::IpAddr> {
+    // Prefer the rightmost valid IP in X-Forwarded-For (appended by the trusted proxy)
+    // so client-supplied leading entries cannot spoof the rate-limit key.
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        if let Ok(s) = value.to_str() {
+            for part in s.rsplit(',') {
+                if let Some(ip) = parse_valid_ip(part) {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_valid_ip)
+}
+
+fn peer_key_from_request_with_trust(req: &Request, trust_proxy: bool) -> String {
+    let socket_ip = req
+        .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip().to_string())
+        .map(|ci| ci.0.ip().to_canonical());
+
+    if trust_proxy {
+        if let Some(client_ip) = forwarded_client_ip(req.headers()) {
+            return client_ip.to_string();
+        }
+    }
+
+    socket_ip
+        .map(|ip| ip.to_string())
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn validate_loopback_host<'a>(headers: &'a HeaderMap) -> Result<&'a str, Response> {
+fn peer_key_from_request(req: &Request) -> String {
+    peer_key_from_request_with_trust(req, trust_proxy_from_env())
+}
+
+fn validate_loopback_host(headers: &HeaderMap) -> Result<&str, Box<Response>> {
     let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
-        return Err(auth_error_response(
+        return Err(Box::new(auth_error_response(
             StatusCode::FORBIDDEN,
             "Missing or invalid Host header",
             false,
-        ));
+        )));
     };
     if !is_loopback_host(host) {
-        return Err(auth_error_response(
+        return Err(Box::new(auth_error_response(
             StatusCode::FORBIDDEN,
             "Forbidden Host header",
             false,
-        ));
+        )));
     }
     Ok(host)
 }
@@ -620,7 +679,7 @@ pub(crate) async fn host_guard(
 ) -> Response {
     if state.loopback_only {
         if let Err(res) = validate_loopback_host(req.headers()) {
-            return res;
+            return *res;
         }
     }
     next.run(req).await
@@ -637,7 +696,7 @@ pub(crate) async fn security_guard(
     if state.loopback_only {
         let host = match validate_loopback_host(headers) {
             Ok(host) => host,
-            Err(res) => return res,
+            Err(res) => return *res,
         };
 
         if let Some(origin_val) = headers.get(header::ORIGIN) {
@@ -921,5 +980,80 @@ mod tests {
             &Method::DELETE,
             "/storage/files/resume/abc"
         ));
+    }
+
+    #[test]
+    fn test_peer_key_proxy_header_handling() {
+        let proxy_peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000)));
+        let make_req = |xff: Option<&str>, x_real_ip: Option<&str>| {
+            let mut builder = Request::builder().uri("/ping");
+            if let Some(v) = xff {
+                builder = builder.header("x-forwarded-for", v);
+            }
+            if let Some(v) = x_real_ip {
+                builder = builder.header("x-real-ip", v);
+            }
+            let mut req = builder.body(Body::empty()).unwrap();
+            req.extensions_mut().insert(proxy_peer);
+            req
+        };
+
+        // Untrusted (direct connection): ignore forwarded headers completely.
+        let req = make_req(Some("203.0.113.9"), Some("198.51.100.4"));
+        assert_eq!(peer_key_from_request_with_trust(&req, false), "127.0.0.1");
+
+        // Trusted proxy: use rightmost valid X-Forwarded-For entry (ignore spoofed prefix).
+        let req = make_req(Some("10.0.0.1, 203.0.113.9"), Some("198.51.100.4"));
+        assert_eq!(peer_key_from_request_with_trust(&req, true), "203.0.113.9");
+
+        // Trusted proxy: canonicalize IPv4-mapped IPv6 addresses.
+        let req = make_req(Some("::ffff:203.0.113.9"), None);
+        assert_eq!(peer_key_from_request_with_trust(&req, true), "203.0.113.9");
+
+        // Trusted proxy: multiple X-Forwarded-For header lines -> rightmost wins.
+        let mut req = Request::builder()
+            .uri("/ping")
+            .header("x-forwarded-for", "198.51.100.1")
+            .header("x-forwarded-for", "203.0.113.42")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(proxy_peer);
+        assert_eq!(peer_key_from_request_with_trust(&req, true), "203.0.113.42");
+
+        // Trusted proxy: fall back to X-Real-IP when XFF is missing or invalid.
+        let req = make_req(Some("not-an-ip"), Some("198.51.100.4"));
+        assert_eq!(peer_key_from_request_with_trust(&req, true), "198.51.100.4");
+
+        // Trusted proxy: fall back to socket IP when all forwarded headers are invalid.
+        let req = make_req(Some("bad"), Some("also-bad"));
+        assert_eq!(peer_key_from_request_with_trust(&req, true), "127.0.0.1");
+    }
+
+    #[test]
+    fn test_constant_time_eq() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"short", b"longer-value"));
+        assert!(!constant_time_eq(b"", b"non-empty"));
+    }
+
+    #[test]
+    fn test_redacts_additional_internal_paths() {
+        for path in [
+            "/data/localats/resumes/a.pdf",
+            "/root/.local/share/localats/db.sqlite",
+            "/srv/localats/uploads/file.docx",
+            "/mnt/nas/localats/file.pdf",
+        ] {
+            assert!(
+                contains_internal_path_or_os_err(&path.to_ascii_lowercase()),
+                "expected internal path detection for {path}"
+            );
+            assert_eq!(
+                sanitize_validation_message(format!("Failed reading {path}")),
+                "Invalid request data"
+            );
+        }
     }
 }

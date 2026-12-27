@@ -11,8 +11,32 @@ use crate::common::{run_blocking, ApiError, ServerState};
 #[folder = "../../ui/dist"]
 struct UiAssets;
 
-pub(crate) async fn health() -> impl IntoResponse {
-    Json(serde_json::json!({ "status": "ok" }))
+pub(crate) async fn health(State(state): State<ServerState>) -> Response {
+    let db_check = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        run_blocking(&state.db, |db| {
+            db.get_setting("__healthcheck__")
+                .map(|_| ())
+                .map_err(|e| ApiError::internal(format!("Health check DB error: {e}")))
+        }),
+    )
+    .await;
+
+    let (status, body) = match db_check {
+        Ok(Ok(())) => (StatusCode::OK, serde_json::json!({ "status": "ok" })),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({ "status": "error", "error": "Database unavailable" }),
+        ),
+    };
+    let mut res = (status, Json(body)).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res
 }
 
 pub(crate) async fn get_overview_data(
@@ -119,4 +143,37 @@ fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
     );
 
     (headers, bytes).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    use localats_core::db::Database;
+
+    #[tokio::test]
+    async fn health_returns_ok_with_security_headers() {
+        let state = ServerState {
+            db: Database::open_in_memory().expect("in-memory db"),
+            auth_token: None,
+            loopback_only: false,
+        };
+        let res = health(State(state)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            res.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["status"], "ok");
+    }
 }

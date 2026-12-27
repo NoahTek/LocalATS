@@ -13,7 +13,9 @@ use crate::sync::worker::SyncManager;
 
 use super::{ensure_local_file_for_open, err_str, queue_file_upload_if_needed, run_db};
 
-// Security: desktop-only IPC command; accepts raw local paths selected via the native file dialog or drag-and-drop.
+/// Security tradeoff: accepts raw WebView-supplied local paths selected via the native
+/// file dialog or drag-and-drop. Enforcing a dialog-issued token allowlist would break
+/// drag-and-drop unless drag events also mint tokens; kept as a desktop-only IPC command.
 #[tauri::command]
 pub async fn preview_ingest_resumes(
     db: State<'_, Database>,
@@ -87,23 +89,33 @@ pub async fn commit_ingest_resumes(
             job_id.as_deref(),
             true,
         );
-        let config = load_sync_config().unwrap_or_default();
+        let config = match load_sync_config() {
+            Ok(cfg) => Some(cfg),
+            Err(err) => {
+                res.errors.push(format!(
+                    "Failed to load sync configuration; skipping upload queueing: {err}"
+                ));
+                None
+            }
+        };
         let mut queued = false;
-        for entry in &res.ingested {
-            match queue_file_upload_if_needed(
-                db,
-                FileKind::Resume,
-                &entry.resume.id,
-                Path::new(&entry.resume.file_path),
-                &config,
-            ) {
-                Ok(true) => queued = true,
-                Ok(false) => {}
-                Err(err) => {
-                    res.errors.push(format!(
-                        "Failed to queue sync upload for '{}': {err}",
-                        entry.resume.file_name
-                    ));
+        if let Some(ref config) = config {
+            for entry in &res.ingested {
+                match queue_file_upload_if_needed(
+                    db,
+                    FileKind::Resume,
+                    &entry.resume.id,
+                    Path::new(&entry.resume.file_path),
+                    config,
+                ) {
+                    Ok(true) => queued = true,
+                    Ok(false) => {}
+                    Err(err) => {
+                        res.errors.push(format!(
+                            "Failed to queue sync upload for '{}': {err}",
+                            entry.resume.file_name
+                        ));
+                    }
                 }
             }
         }
@@ -123,9 +135,9 @@ pub async fn open_resume_external(
     resume_id: String,
 ) -> Result<(), String> {
     let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
-    let config = tauri::async_runtime::spawn_blocking(|| load_sync_config().unwrap_or_default())
+    let config = tauri::async_runtime::spawn_blocking(|| load_sync_config().map_err(err_str))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())??;
     let canonical_path = ensure_local_file_for_open(
         db.inner(),
         FileKind::Resume,

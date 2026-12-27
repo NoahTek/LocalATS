@@ -1,11 +1,14 @@
 use std::collections::HashMap;
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::uri::{Authority, Uri};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -20,6 +23,8 @@ use rmcp::transport::streamable_http_server::session::{
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::ServiceExt;
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, ReadBuf};
+use tokio::sync::Semaphore;
 
 use crate::server::LocalAtsMcpServer;
 use crate::state::McpState;
@@ -27,19 +32,139 @@ use crate::state::McpState;
 /// Maximum allowed HTTP request body size for `/mcp` (4 MiB).
 pub const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 
+/// Maximum allowed single JSON-RPC line size read from `stdin` (4 MiB).
+pub const MAX_STDIO_LINE_BYTES: usize = 4 * 1024 * 1024;
+
 /// Maximum number of concurrent active HTTP MCP sessions retained in memory.
 pub const MAX_ACTIVE_SESSIONS: usize = 128;
+
+/// Maximum number of concurrent active HTTP MCP sessions per peer IP.
+pub const MAX_SESSIONS_PER_IP: usize = 16;
 
 /// Idle timeout for HTTP MCP sessions before they are evicted.
 pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Interval for eager background eviction of expired HTTP MCP sessions.
+pub const SESSION_EVICT_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Maximum duration to wait for `initialize` after HTTP session creation.
 pub const SESSION_INIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Maximum number of concurrent heavy HTTP MCP requests (`POST /mcp`).
+pub const MAX_CONCURRENT_HEAVY_WORK: usize = 2;
+
+/// Default timeout applied to HTTP MCP requests.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Maximum failed Bearer authentication attempts per peer within the rate-limit window.
+pub const AUTH_RATE_LIMIT_MAX_FAILURES: u32 = 10;
+
+/// Sliding window for per-IP failed authentication rate limiting.
+pub const AUTH_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
+
+/// Maximum number of distinct peer entries tracked by the auth rate limiter.
+pub const AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
+
+tokio::task_local! {
+    static CURRENT_PEER_KEY: String;
+}
+
+struct AuthFailureEntry {
+    count: u32,
+    window_started: Instant,
+}
+
+struct AuthRateLimiter {
+    entries: Mutex<HashMap<String, AuthFailureEntry>>,
+    max_failures: u32,
+    window: Duration,
+    max_entries: usize,
+}
+
+impl AuthRateLimiter {
+    fn new() -> Self {
+        Self::with_config(
+            AUTH_RATE_LIMIT_MAX_FAILURES,
+            AUTH_RATE_LIMIT_WINDOW,
+            AUTH_RATE_LIMIT_MAX_ENTRIES,
+        )
+    }
+
+    fn with_config(max_failures: u32, window: Duration, max_entries: usize) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            max_failures: max_failures.max(1),
+            window,
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn lock_entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, AuthFailureEntry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn check_blocked(&self, key: &str, now: Instant) -> Option<Duration> {
+        let mut map = self.lock_entries();
+        if let Some(entry) = map.get(key) {
+            let elapsed = now.duration_since(entry.window_started);
+            if elapsed >= self.window {
+                map.remove(key);
+                return None;
+            }
+            if entry.count >= self.max_failures {
+                return Some(self.window.saturating_sub(elapsed));
+            }
+        }
+        None
+    }
+
+    fn record_failure(&self, key: &str, now: Instant) {
+        let mut map = self.lock_entries();
+        if let Some(entry) = map.get_mut(key) {
+            if now.duration_since(entry.window_started) >= self.window {
+                entry.count = 1;
+                entry.window_started = now;
+            } else {
+                entry.count = entry.count.saturating_add(1);
+            }
+            return;
+        }
+
+        if map.len() >= self.max_entries {
+            map.retain(|_, entry| now.duration_since(entry.window_started) < self.window);
+        }
+        if map.len() >= self.max_entries {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.window_started)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+
+        map.insert(
+            key.to_string(),
+            AuthFailureEntry {
+                count: 1,
+                window_started: now,
+            },
+        );
+    }
+
+    fn reset(&self, key: &str) {
+        let mut map = self.lock_entries();
+        map.remove(key);
+    }
+}
 
 #[derive(Clone)]
 struct HttpSecurityState {
     auth_token: Option<String>,
     effective_allowed_hosts: Vec<NormalizedAuthority>,
+    auth_limiter: Arc<AuthRateLimiter>,
+    request_timeout: Duration,
+    heavy_work_semaphore: Arc<Semaphore>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,14 +190,22 @@ impl NormalizedAuthority {
 }
 
 #[derive(Debug)]
+struct SessionMeta {
+    last_seen: Instant,
+    peer_key: String,
+}
+
+#[derive(Debug)]
 struct SessionTracker {
-    last_seen: HashMap<SessionId, Instant>,
+    sessions: HashMap<SessionId, SessionMeta>,
+    pending_by_peer: HashMap<String, usize>,
     pending_creates: usize,
 }
 
 #[derive(Debug)]
 enum BoundedSessionError {
     MaxSessionsReached(usize),
+    MaxSessionsPerIpReached(usize),
     Inner(LocalSessionManagerError),
 }
 
@@ -82,6 +215,12 @@ impl std::fmt::Display for BoundedSessionError {
             Self::MaxSessionsReached(max) => {
                 write!(f, "Maximum active MCP HTTP sessions reached ({max})")
             }
+            Self::MaxSessionsPerIpReached(max) => {
+                write!(
+                    f,
+                    "Maximum active MCP HTTP sessions per client IP reached ({max})"
+                )
+            }
             Self::Inner(err) => err.fmt(f),
         }
     }
@@ -90,7 +229,7 @@ impl std::fmt::Display for BoundedSessionError {
 impl std::error::Error for BoundedSessionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::MaxSessionsReached(_) => None,
+            Self::MaxSessionsReached(_) | Self::MaxSessionsPerIpReached(_) => None,
             Self::Inner(err) => Some(err),
         }
     }
@@ -104,13 +243,15 @@ impl From<LocalSessionManagerError> for BoundedSessionError {
 
 struct PendingSlotGuard<'a> {
     tracker: &'a Mutex<SessionTracker>,
+    peer_key: String,
     active: bool,
 }
 
 impl<'a> PendingSlotGuard<'a> {
-    fn new(tracker: &'a Mutex<SessionTracker>) -> Self {
+    fn new(tracker: &'a Mutex<SessionTracker>, peer_key: String) -> Self {
         Self {
             tracker,
+            peer_key,
             active: true,
         }
     }
@@ -118,7 +259,14 @@ impl<'a> PendingSlotGuard<'a> {
     fn complete(mut self, id: &SessionId) {
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
         guard.pending_creates = guard.pending_creates.saturating_sub(1);
-        guard.last_seen.insert(id.clone(), Instant::now());
+        decrement_peer_pending(&mut guard.pending_by_peer, &self.peer_key);
+        guard.sessions.insert(
+            id.clone(),
+            SessionMeta {
+                last_seen: Instant::now(),
+                peer_key: std::mem::take(&mut self.peer_key),
+            },
+        );
         self.active = false;
     }
 }
@@ -128,43 +276,76 @@ impl Drop for PendingSlotGuard<'_> {
         if self.active {
             let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
             guard.pending_creates = guard.pending_creates.saturating_sub(1);
+            decrement_peer_pending(&mut guard.pending_by_peer, &self.peer_key);
         }
     }
+}
+
+fn decrement_peer_pending(pending_by_peer: &mut HashMap<String, usize>, peer_key: &str) {
+    if let Some(count) = pending_by_peer.get_mut(peer_key) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            pending_by_peer.remove(peer_key);
+        }
+    }
+}
+
+fn current_peer_key() -> String {
+    CURRENT_PEER_KEY
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| "unknown".to_string())
 }
 
 struct BoundedSessionManager {
     inner: LocalSessionManager,
     tracker: Mutex<SessionTracker>,
     max_sessions: usize,
+    max_sessions_per_ip: usize,
     idle_timeout: Duration,
 }
 
 impl BoundedSessionManager {
     fn new(max_sessions: usize, idle_timeout: Duration, init_timeout: Duration) -> Self {
+        Self::with_per_ip_limit(
+            max_sessions,
+            MAX_SESSIONS_PER_IP,
+            idle_timeout,
+            init_timeout,
+        )
+    }
+
+    fn with_per_ip_limit(
+        max_sessions: usize,
+        max_sessions_per_ip: usize,
+        idle_timeout: Duration,
+        init_timeout: Duration,
+    ) -> Self {
         let mut inner = LocalSessionManager::default();
         inner.session_config.keep_alive = Some(idle_timeout);
         inner.session_config.init_timeout = Some(init_timeout);
         Self {
             inner,
             tracker: Mutex::new(SessionTracker {
-                last_seen: HashMap::new(),
+                sessions: HashMap::new(),
+                pending_by_peer: HashMap::new(),
                 pending_creates: 0,
             }),
             max_sessions,
+            max_sessions_per_ip: max_sessions_per_ip.max(1),
             idle_timeout,
         }
     }
 
     fn touch(&self, id: &SessionId) {
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(last) = guard.last_seen.get_mut(id) {
-            *last = Instant::now();
+        if let Some(meta) = guard.sessions.get_mut(id) {
+            meta.last_seen = Instant::now();
         }
     }
 
     fn remove_tracked(&self, id: &SessionId) {
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        guard.last_seen.remove(id);
+        guard.sessions.remove(id);
     }
 
     async fn evict_expired(&self) {
@@ -173,11 +354,11 @@ impl BoundedSessionManager {
             let active_sessions = self.inner.sessions.read().await;
             let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
             guard
-                .last_seen
+                .sessions
                 .retain(|id, _| active_sessions.contains_key(id));
             let mut to_evict = Vec::new();
-            guard.last_seen.retain(|id, last| {
-                if now.duration_since(*last) >= self.idle_timeout {
+            guard.sessions.retain(|id, meta| {
+                if now.duration_since(meta.last_seen) >= self.idle_timeout {
                     to_evict.push(id.clone());
                     false
                 } else {
@@ -194,14 +375,32 @@ impl BoundedSessionManager {
         }
     }
 
-    async fn reserve_slot(&self) -> Result<PendingSlotGuard<'_>, BoundedSessionError> {
+    async fn reserve_slot(
+        &self,
+        peer_key: &str,
+    ) -> Result<PendingSlotGuard<'_>, BoundedSessionError> {
         self.evict_expired().await;
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.last_seen.len().saturating_add(guard.pending_creates) >= self.max_sessions {
+        if guard.sessions.len().saturating_add(guard.pending_creates) >= self.max_sessions {
             return Err(BoundedSessionError::MaxSessionsReached(self.max_sessions));
         }
-        guard.pending_creates += 1;
-        Ok(PendingSlotGuard::new(&self.tracker))
+        let active_for_peer = guard
+            .sessions
+            .values()
+            .filter(|meta| meta.peer_key == peer_key)
+            .count();
+        let pending_for_peer = guard.pending_by_peer.get(peer_key).copied().unwrap_or(0);
+        if active_for_peer.saturating_add(pending_for_peer) >= self.max_sessions_per_ip {
+            return Err(BoundedSessionError::MaxSessionsPerIpReached(
+                self.max_sessions_per_ip,
+            ));
+        }
+        guard.pending_creates = guard.pending_creates.saturating_add(1);
+        *guard
+            .pending_by_peer
+            .entry(peer_key.to_string())
+            .or_insert(0) += 1;
+        Ok(PendingSlotGuard::new(&self.tracker, peer_key.to_string()))
     }
 }
 
@@ -210,7 +409,8 @@ impl SessionManager for BoundedSessionManager {
     type Transport = <LocalSessionManager as SessionManager>::Transport;
 
     async fn create_session(&self) -> Result<(SessionId, Self::Transport), Self::Error> {
-        let slot = self.reserve_slot().await?;
+        let peer_key = current_peer_key();
+        let slot = self.reserve_slot(&peer_key).await?;
         let (id, transport) = self.inner.create_session().await?;
         slot.complete(&id);
         Ok((id, transport))
@@ -286,7 +486,8 @@ impl SessionManager for BoundedSessionManager {
             self.touch(&id);
             return Ok(RestoreOutcome::AlreadyPresent);
         }
-        let slot = self.reserve_slot().await?;
+        let peer_key = current_peer_key();
+        let slot = self.reserve_slot(&peer_key).await?;
         let outcome = self.inner.restore_session(id.clone()).await?;
         match outcome {
             RestoreOutcome::Restored(_) | RestoreOutcome::AlreadyPresent => slot.complete(&id),
@@ -300,14 +501,70 @@ impl SessionManager for BoundedSessionManager {
     }
 }
 
+/// Async reader wrapper enforcing a maximum byte length per newline-delimited
+/// JSON-RPC message before bytes are delivered to the deserializer.
+struct BoundedLineReader<R> {
+    inner: R,
+    max_line_bytes: usize,
+    current_line_bytes: usize,
+}
+
+impl<R> BoundedLineReader<R> {
+    fn new(inner: R, max_line_bytes: usize) -> Self {
+        Self {
+            inner,
+            max_line_bytes,
+            current_line_bytes: 0,
+        }
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for BoundedLineReader<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let prev_len = buf.filled().len();
+        match Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+            Poll::Ready(Ok(())) => {
+                let mut current = self.current_line_bytes;
+                let max = self.max_line_bytes;
+                for &byte in &buf.filled()[prev_len..] {
+                    if byte == b'\n' {
+                        current = 0;
+                    } else {
+                        current = current.saturating_add(1);
+                        if current > max {
+                            buf.set_filled(prev_len);
+                            return Poll::Ready(Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!(
+                                    "stdio JSON-RPC message exceeds maximum allowed line length of {max} bytes"
+                                ),
+                            )));
+                        }
+                    }
+                }
+                self.current_line_bytes = current;
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+}
+
 /// Serve `LocalAtsMcpServer` over `stdin`/`stdout` JSON-RPC 2.0 framing.
 ///
-/// Ensures graceful shutdown on `SIGINT`/`SIGTERM` and never writes non-protocol
-/// bytes to `stdout`.
+/// Enforces [`MAX_STDIO_LINE_BYTES`] per message line before deserialization,
+/// ensures graceful shutdown on `SIGINT`/`SIGTERM`, and never writes
+/// non-protocol bytes to `stdout`.
 pub async fn serve_stdio(state: McpState) -> anyhow::Result<()> {
     let server = LocalAtsMcpServer::new(state);
+    let bounded_stdin = BoundedLineReader::new(tokio::io::stdin(), MAX_STDIO_LINE_BYTES);
     let running = tokio::select! {
-        res = server.serve(rmcp::transport::io::stdio()) => res?,
+        res = server.serve((bounded_stdin, tokio::io::stdout())) => res?,
         _ = shutdown_signal() => {
             tracing::info!("Shutdown signal received during stdio initialization");
             return Ok(());
@@ -423,6 +680,50 @@ fn build_http_router_with_config(
     effective_allowed_hosts: Vec<NormalizedAuthority>,
     config: StreamableHttpServerConfig,
 ) -> Router {
+    let session_manager = Arc::new(BoundedSessionManager::new(
+        MAX_ACTIVE_SESSIONS,
+        SESSION_IDLE_TIMEOUT,
+        SESSION_INIT_TIMEOUT,
+    ));
+    build_http_router_with_session_manager(
+        state,
+        auth_token,
+        effective_allowed_hosts,
+        config,
+        session_manager,
+        Arc::new(AuthRateLimiter::new()),
+        DEFAULT_REQUEST_TIMEOUT,
+    )
+}
+
+fn spawn_session_eviction_task(session_manager: &Arc<BoundedSessionManager>) {
+    let weak = Arc::downgrade(session_manager);
+    let interval_dur =
+        SESSION_EVICT_INTERVAL.min(session_manager.idle_timeout.max(Duration::from_millis(10)));
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval_dur);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Skip immediate initial tick.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let Some(manager) = weak.upgrade() else {
+                break;
+            };
+            manager.evict_expired().await;
+        }
+    });
+}
+
+fn build_http_router_with_session_manager(
+    state: McpState,
+    auth_token: Option<String>,
+    effective_allowed_hosts: Vec<NormalizedAuthority>,
+    config: StreamableHttpServerConfig,
+    session_manager: Arc<BoundedSessionManager>,
+    auth_limiter: Arc<AuthRateLimiter>,
+    request_timeout: Duration,
+) -> Router {
     let state = state.with_require_ingest_roots(true);
     let normalized_token = auth_token
         .map(|s| s.trim().to_string())
@@ -431,13 +732,15 @@ fn build_http_router_with_config(
     let security_state = HttpSecurityState {
         auth_token: normalized_token,
         effective_allowed_hosts,
+        auth_limiter,
+        request_timeout,
+        heavy_work_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HEAVY_WORK)),
     };
 
-    let session_manager = Arc::new(BoundedSessionManager::new(
-        MAX_ACTIVE_SESSIONS,
-        SESSION_IDLE_TIMEOUT,
-        SESSION_INIT_TIMEOUT,
-    ));
+    if tokio::runtime::Handle::try_current().is_ok() {
+        spawn_session_eviction_task(&session_manager);
+    }
+
     let mcp_service = StreamableHttpService::new(
         move || Ok(LocalAtsMcpServer::new(state.clone())),
         session_manager,
@@ -498,13 +801,16 @@ pub async fn serve_http(
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, loopback_only, "LocalATS MCP HTTP server listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            tracing::info!("Shutdown signal received, stopping HTTP MCP server");
-            cancel_token.cancel();
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        tracing::info!("Shutdown signal received, stopping HTTP MCP server");
+        cancel_token.cancel();
+    })
+    .await?;
 
     Ok(())
 }
@@ -656,15 +962,90 @@ fn extract_origin_authority(origin: &str) -> Option<ParsedOrigin> {
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let len_xor = a.len() ^ b.len();
-    let mut diff = (len_xor != 0) as u8;
-    let max_len = a.len().max(b.len());
-    for i in 0..max_len {
-        let x = *a.get(i).unwrap_or(&0);
-        let y = *b.get(i).unwrap_or(&0);
-        diff |= std::hint::black_box(x ^ y);
+    let digest_a = localats_core::services::storage::compute_bytes_sha256(a);
+    let digest_b = localats_core::services::storage::compute_bytes_sha256(b);
+    let mut diff = 0u8;
+    for (&x, &y) in digest_a.as_bytes().iter().zip(digest_b.as_bytes().iter()) {
+        diff |= x ^ y;
     }
     std::hint::black_box(diff) == 0
+}
+
+fn retry_after_seconds(remaining: Duration) -> u64 {
+    let secs = remaining.as_secs();
+    if remaining.subsec_nanos() > 0 {
+        secs.saturating_add(1)
+    } else {
+        secs.max(1)
+    }
+}
+
+fn rate_limited_response(retry_after: Duration) -> Response {
+    let mut resp = StatusCode::TOO_MANY_REQUESTS.into_response();
+    if let Ok(val) = HeaderValue::from_str(&retry_after_seconds(retry_after).to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
+fn trust_proxy_from_env() -> bool {
+    std::env::var("LOCALATS_TRUST_PROXY")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn parse_valid_ip(raw: &str) -> Option<std::net::IpAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let ip: std::net::IpAddr = trimmed.parse().ok()?;
+    Some(ip.to_canonical())
+}
+
+fn forwarded_client_ip(headers: &HeaderMap) -> Option<std::net::IpAddr> {
+    // Prefer the rightmost valid IP in X-Forwarded-For (appended by the trusted proxy)
+    // so client-supplied leading entries cannot spoof the rate-limit / session-cap key.
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        if let Ok(s) = value.to_str() {
+            for part in s.rsplit(',') {
+                if let Some(ip) = parse_valid_ip(part) {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_valid_ip)
+}
+
+fn peer_key_from_request(req: &Request) -> String {
+    peer_key_from_request_with_trust(req, trust_proxy_from_env())
+}
+
+fn peer_key_from_request_with_trust(req: &Request, trust_proxy: bool) -> String {
+    let socket_ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip().to_canonical());
+
+    if trust_proxy {
+        if let Some(client_ip) = forwarded_client_ip(req.headers()) {
+            return client_ip.to_string();
+        }
+    }
+
+    socket_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn unauthorized_response() -> Response {
@@ -694,6 +1075,7 @@ async fn security_guard(
     req: Request,
     next: Next,
 ) -> Response {
+    let peer_key = peer_key_from_request(&req);
     let headers = req.headers();
 
     if !state.effective_allowed_hosts.is_empty() {
@@ -751,11 +1133,18 @@ async fn security_guard(
     }
 
     if let Some(ref expected) = state.auth_token {
+        let now = Instant::now();
+        if let Some(retry_after) = state.auth_limiter.check_blocked(&peer_key, now) {
+            return rate_limited_response(retry_after);
+        }
+
         let mut auth_values = headers.get_all(header::AUTHORIZATION).iter();
         let Some(auth_header) = auth_values.next() else {
+            state.auth_limiter.record_failure(&peer_key, now);
             return unauthorized_response();
         };
         if auth_values.next().is_some() {
+            state.auth_limiter.record_failure(&peer_key, now);
             return unauthorized_response();
         }
         let authorized = auth_header
@@ -765,11 +1154,33 @@ async fn security_guard(
             .map(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
             .unwrap_or(false);
         if !authorized {
+            state.auth_limiter.record_failure(&peer_key, now);
             return unauthorized_response();
         }
+
+        state.auth_limiter.reset(&peer_key);
     }
 
-    next.run(req).await
+    let is_post = req.method() == Method::POST;
+    let sem = state.heavy_work_semaphore.clone();
+    let timeout = state.request_timeout;
+
+    let run = async move {
+        let _permit = if is_post {
+            match sem.acquire_owned().await {
+                Ok(permit) => Some(permit),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        } else {
+            None
+        };
+        CURRENT_PEER_KEY.scope(peer_key, next.run(req)).await
+    };
+
+    match tokio::time::timeout(timeout, run).await {
+        Ok(resp) => resp,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 async fn shutdown_signal() {
@@ -1259,5 +1670,150 @@ mod tests {
         assert!(!mgr.has_session(&id2).await.expect("id2 evicted"));
         assert!(!mgr.has_session(&id3).await.expect("id3 evicted"));
         assert!(mgr.has_session(&id4).await.expect("id4 active"));
+    }
+
+    #[tokio::test]
+    async fn bounded_session_manager_enforces_per_ip_cap() {
+        let mgr = BoundedSessionManager::with_per_ip_limit(
+            10,
+            2,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let (_a, _ta) = CURRENT_PEER_KEY
+            .scope("10.0.0.1".to_string(), mgr.create_session())
+            .await
+            .expect("peer 1 session 1");
+        let (_b, _tb) = CURRENT_PEER_KEY
+            .scope("10.0.0.1".to_string(), mgr.create_session())
+            .await
+            .expect("peer 1 session 2");
+
+        assert!(matches!(
+            CURRENT_PEER_KEY
+                .scope("10.0.0.1".to_string(), mgr.create_session())
+                .await,
+            Err(BoundedSessionError::MaxSessionsPerIpReached(2))
+        ));
+
+        // Another IP can still create a session.
+        let (_c, _tc) = CURRENT_PEER_KEY
+            .scope("10.0.0.2".to_string(), mgr.create_session())
+            .await
+            .expect("peer 2 session 1");
+    }
+
+    #[tokio::test]
+    async fn max_sessions_reached_returns_http_500() {
+        let effective_allowed_hosts = default_loopback_authorities();
+        let config = build_streamable_config(&effective_allowed_hosts);
+        let session_manager = Arc::new(BoundedSessionManager::new(
+            1,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        ));
+        let app = build_http_router_with_session_manager(
+            test_state(),
+            None,
+            effective_allowed_hosts,
+            config,
+            session_manager,
+            Arc::new(AuthRateLimiter::new()),
+            DEFAULT_REQUEST_TIMEOUT,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
+        let init_req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+            init_body.len()
+        );
+
+        let (status1, _resp1) = send_raw_http(addr, &init_req).await;
+        assert_eq!(status1, 200, "first initialize should succeed");
+
+        let (status2, resp2) = send_raw_http(addr, &init_req).await;
+        assert_eq!(status2, 500, "expected 500 for MaxSessionsReached: {resp2}");
+        assert!(
+            resp2.contains("Maximum active MCP HTTP sessions reached"),
+            "unexpected error body: {resp2}"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_rate_limiter_blocks_after_repeated_failures() {
+        let effective_allowed_hosts = default_loopback_authorities();
+        let config = build_streamable_config(&effective_allowed_hosts);
+        let session_manager = Arc::new(BoundedSessionManager::new(
+            4,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        ));
+        let limiter = Arc::new(AuthRateLimiter::with_config(2, Duration::from_secs(60), 16));
+        let app = build_http_router_with_session_manager(
+            test_state(),
+            Some("correct-token".to_string()),
+            effective_allowed_hosts,
+            config,
+            session_manager,
+            limiter,
+            DEFAULT_REQUEST_TIMEOUT,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let bad_req = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nAuthorization: Bearer wrong\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        let (s1, _) = send_raw_http(addr, bad_req).await;
+        let (s2, _) = send_raw_http(addr, bad_req).await;
+        let (s3, resp3) = send_raw_http(addr, bad_req).await;
+        assert_eq!(s1, 401);
+        assert_eq!(s2, 401);
+        assert_eq!(s3, 429);
+        assert!(
+            resp3.to_ascii_lowercase().contains("retry-after:"),
+            "missing Retry-After header: {resp3}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bounded_line_reader_enforces_line_byte_limit() {
+        use tokio::io::AsyncReadExt;
+
+        let valid = b"{\"ok\":true}\n{\"second\":2}\n";
+        let mut reader = BoundedLineReader::new(std::io::Cursor::new(&valid[..]), 16);
+        let mut out = Vec::new();
+        reader
+            .read_to_end(&mut out)
+            .await
+            .expect("valid lines should pass");
+        assert_eq!(out, valid);
+
+        let oversized = b"0123456789abcdefX\n";
+        let mut reader = BoundedLineReader::new(std::io::Cursor::new(&oversized[..]), 16);
+        let mut buf = vec![0u8; 64];
+        let err = reader
+            .read(&mut buf)
+            .await
+            .expect_err("oversized line must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

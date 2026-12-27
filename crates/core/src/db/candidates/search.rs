@@ -162,9 +162,14 @@ impl Database {
             }
 
             let mut out = Vec::with_capacity(collapsed.len());
-            for tok in collapsed {
+            let mut i = 0;
+            while i < collapsed.len() {
+                let tok = collapsed[i].clone();
                 match tok {
-                    FtsToken::LParen => out.push(FtsToken::LParen),
+                    FtsToken::LParen => {
+                        out.push(FtsToken::LParen);
+                        i += 1;
+                    }
                     FtsToken::RParen => {
                         while matches!(
                             out.last(),
@@ -177,8 +182,9 @@ impl Database {
                         } else {
                             out.push(FtsToken::RParen);
                         }
+                        i += 1;
                     }
-                    FtsToken::And | FtsToken::Or | FtsToken::Not => {
+                    FtsToken::Not => {
                         if out.is_empty()
                             || matches!(
                                 out.last(),
@@ -187,11 +193,56 @@ impl Database {
                                 )
                             )
                         {
+                            // FTS5 `NOT` is strictly binary; do not drop only `NOT` and invert
+                            // the negated operand into a positive match. Skip `NOT` and its operand.
+                            i += 1;
+                            match collapsed.get(i) {
+                                Some(FtsToken::Term(_)) => {
+                                    i += 1;
+                                }
+                                Some(FtsToken::LParen) => {
+                                    let mut depth = 0usize;
+                                    while i < collapsed.len() {
+                                        match collapsed[i] {
+                                            FtsToken::LParen => depth += 1,
+                                            FtsToken::RParen => {
+                                                depth -= 1;
+                                                if depth == 0 {
+                                                    i += 1;
+                                                    break;
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        i += 1;
+                                    }
+                                }
+                                _ => {}
+                            }
                             continue;
                         }
                         out.push(tok);
+                        i += 1;
                     }
-                    FtsToken::Term(_) => out.push(tok),
+                    FtsToken::And | FtsToken::Or => {
+                        if out.is_empty()
+                            || matches!(
+                                out.last(),
+                                Some(
+                                    FtsToken::LParen | FtsToken::And | FtsToken::Or | FtsToken::Not
+                                )
+                            )
+                        {
+                            i += 1;
+                            continue;
+                        }
+                        out.push(tok);
+                        i += 1;
+                    }
+                    FtsToken::Term(_) => {
+                        out.push(tok);
+                        i += 1;
+                    }
                 }
             }
 
@@ -254,13 +305,25 @@ impl Database {
         query: &str,
         limit: usize,
     ) -> Result<Vec<CandidateProfile>> {
+        let limit_i64 = limit.min(i64::MAX as usize) as i64;
+        let conn = self.read_conn();
         let Some(fts_query) = Self::build_fts_query(query) else {
-            let mut profiles = self.list_candidate_profiles(None)?;
-            profiles.truncate(limit);
+            let sql = format!(
+                r#"
+                SELECT {CANDIDATE_PROFILE_P_COLS}
+                FROM candidate_profiles p
+                WHERE p.status = 'active' AND p.deleted_at IS NULL
+                ORDER BY p.created_at DESC, p.id DESC
+                LIMIT ?1 OFFSET 0
+                "#
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let profiles = stmt
+                .query_map(params![limit_i64], map_candidate_profile_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             return Ok(profiles);
         };
 
-        let conn = self.read_conn();
         let sql = format!(
             r#"
             SELECT {CANDIDATE_PROFILE_P_COLS}
@@ -276,7 +339,7 @@ impl Database {
         let mut stmt = conn.prepare(&sql)?;
 
         let profiles = stmt
-            .query_map(params![fts_query, limit as i64], map_candidate_profile_row)?
+            .query_map(params![fts_query, limit_i64], map_candidate_profile_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(profiles)
@@ -312,8 +375,8 @@ impl Database {
             Some("archived") => "archived",
             _ => "active",
         };
-        let fetch_limit = limit.saturating_add(1) as i64;
-        let offset_i64 = offset as i64;
+        let fetch_limit = limit.saturating_add(1).min(i64::MAX as usize) as i64;
+        let offset_i64 = offset.min(i64::MAX as usize) as i64;
         let fts_query_opt = Self::build_fts_query(query);
         let conn = self.read_conn();
 
@@ -439,10 +502,31 @@ mod tests {
             Database::build_fts_query("\"C++\" OR .NET"),
             Some("\"cplusplus\" OR dotnet*".to_string())
         );
-        // Malformed queries still produce valid FTS5 syntax
+        // Invalid standalone/binary NOT placement must never drop only NOT and invert the query
+        assert_eq!(Database::build_fts_query("NOT rust"), None);
+        assert_eq!(Database::build_fts_query("-rust"), None);
+        assert_eq!(Database::build_fts_query("NOT (rust OR golang)"), None);
+        assert_eq!(Database::build_fts_query("(NOT rust)"), None);
+        assert_eq!(Database::build_fts_query("NOT"), None);
         assert_eq!(
-            Database::build_fts_query("NOT rust"),
+            Database::build_fts_query("rust OR NOT intern"),
             Some("rust*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("rust OR (NOT intern)"),
+            Some("rust*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("rust NOT NOT intern"),
+            Some("rust*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("rust NOT intern NOT junior"),
+            Some("rust* NOT intern* NOT junior*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("rust NOT (intern OR junior)"),
+            Some("rust* NOT (intern* OR junior*)".to_string())
         );
         assert_eq!(
             Database::build_fts_query("(rust OR"),
@@ -452,6 +536,49 @@ mod tests {
             Database::build_fts_query("rust AND OR python"),
             Some("rust* AND python*".to_string())
         );
+    }
+
+    #[test]
+    fn test_empty_search_and_limit_usize_max() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        for i in 0..3 {
+            db.create_candidate_profile(&NewCandidateProfile {
+                first_name: format!("User{i}"),
+                last_name: "Test".into(),
+                email: Some(format!("user{i}@example.com")),
+                current_title: Some("Rust Engineer".into()),
+                ..Default::default()
+            })?;
+        }
+
+        // Empty query uses bounded SQL LIMIT/OFFSET
+        let page0 = db.search_candidates_fts("", 2)?;
+        assert_eq!(page0.len(), 2);
+        let page_zero = db.search_candidates_fts("", 0)?;
+        assert!(page_zero.is_empty());
+
+        // limit = usize::MAX must clamp to i64::MAX instead of wrapping to -1
+        let all_fts = db.search_candidates_fts("rust", usize::MAX)?;
+        assert_eq!(all_fts.len(), 3);
+        let all_empty = db.search_candidates_fts("", usize::MAX)?;
+        assert_eq!(all_empty.len(), 3);
+        let (paged_all, has_more) = db.query_talent_pool_paged("", None, None, usize::MAX, 0)?;
+        assert_eq!(paged_all.len(), 3);
+        assert!(!has_more);
+        let (paged_fts, has_more_fts) =
+            db.query_talent_pool_paged("rust", None, None, usize::MAX, 0)?;
+        assert_eq!(paged_fts.len(), 3);
+        assert!(!has_more_fts);
+
+        // Offset pagination on empty query
+        let (first, more1) = db.query_talent_pool_paged("", None, None, 2, 0)?;
+        let (second, more2) = db.query_talent_pool_paged("", None, None, 2, 2)?;
+        assert_eq!(first.len(), 2);
+        assert!(more1);
+        assert_eq!(second.len(), 1);
+        assert!(!more2);
+
+        Ok(())
     }
 
     #[test]

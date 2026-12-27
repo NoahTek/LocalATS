@@ -1,4 +1,4 @@
--- LocalATS Embedded SQLite Schema v6 (WAL Mode + FTS5 + UUIDv7 + LWW Sync)
+-- LocalATS Embedded SQLite Schema v7 (WAL Mode + FTS5 + UUIDv7 + LWW Sync)
 --
 -- Synced entity tables use TEXT UUIDv7 primary keys and include:
 --   - updated_at: UTC last-write-wins (LWW) timestamp
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS candidate_profiles (
     certifications_json TEXT,
     languages_json TEXT,
     source TEXT NOT NULL DEFAULT 'direct',             -- 'naukri', 'linkedin', 'direct', 'bulk_sourcing', 'referral'
-    source_id TEXT REFERENCES candidate_sources(id),
+    source_id TEXT REFERENCES candidate_sources(id) ON DELETE SET NULL,
     tags TEXT,                                         -- Comma-separated or JSON list of skills/tags
     notes TEXT,
     status TEXT NOT NULL DEFAULT 'active',             -- 'active', 'archived'
@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS job_applications (
     rating INTEGER,                                    -- 1 to 5 stars
     status TEXT NOT NULL DEFAULT 'active',             -- 'active', 'hired', 'rejected', 'withdrawn'
     applied_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    stage_entered_at DATETIME,
     updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
     deleted_at DATETIME,
     sync_seq INTEGER NOT NULL DEFAULT 0
@@ -291,6 +292,9 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
     incoming_updated_at TEXT NOT NULL,
     existing_updated_at TEXT NOT NULL DEFAULT '',
     quarantined_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    direction TEXT NOT NULL DEFAULT 'push',
+    change_json TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (table_name, record_id)
 );
 
@@ -465,3 +469,8 @@ CREATE INDEX IF NOT EXISTS idx_candidate_resumes_pending_upload
     ON candidate_resumes(pending_upload) WHERE pending_upload = 1 AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_job_attachments_pending_upload
     ON job_attachments(pending_upload) WHERE pending_upload = 1 AND deleted_at IS NULL;
+
+-- Pull conflict retry queue index (partial: only pull conflicts)
+CREATE INDEX IF NOT EXISTS idx_sync_conflicts_pull_retry
+    ON sync_conflicts(direction, reason, retry_count)
+    WHERE direction = 'pull';

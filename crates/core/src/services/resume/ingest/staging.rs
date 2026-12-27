@@ -70,29 +70,54 @@ pub(super) fn is_supported_resume_ext(path: &Path) -> bool {
 }
 
 fn stream_copy_bounded<R: Read>(mut reader: R, dest: &Path, max_bytes: u64) -> Result<Option<u64>> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("destination path has no parent directory: {:?}", dest))?;
+    let tmp_path = parent.join(format!(".staging-{}.tmp", Uuid::new_v4()));
     let mut out = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(dest)?;
+        .open(&tmp_path)?;
     let copy_res = std::io::copy(
         &mut reader.by_ref().take(max_bytes.saturating_add(1)),
         &mut out,
     );
     drop(out);
     match copy_res {
-        Ok(copied) if copied <= max_bytes => Ok(Some(copied)),
+        Ok(copied) if copied <= max_bytes => {
+            if let Err(err) = fs::rename(&tmp_path, dest) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err.into());
+            }
+            Ok(Some(copied))
+        }
         Ok(_) => {
-            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&tmp_path);
             Ok(None)
         }
         Err(err) => {
-            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&tmp_path);
             Err(err.into())
         }
     }
 }
 
+fn validate_regular_non_symlink(src: &Path, max_bytes: u64) -> Result<()> {
+    let lmeta = fs::symlink_metadata(src)?;
+    if lmeta.file_type().is_symlink() {
+        anyhow::bail!("refusing to read symlink");
+    }
+    if !lmeta.is_file() {
+        anyhow::bail!("not a regular file");
+    }
+    if lmeta.len() > max_bytes {
+        anyhow::bail!("exceeds {} MB limit", max_bytes / (1024 * 1024));
+    }
+    Ok(())
+}
+
 fn copy_file_to_staging_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
+    validate_regular_non_symlink(src, max_bytes)?;
     let file = fs::File::open(src)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -145,6 +170,10 @@ fn expand_inputs_to_staged_files_in(
             .unwrap_or_default();
 
         if ext == "zip" {
+            if let Err(err) = validate_regular_non_symlink(path, MAX_TOTAL_ZIP_BYTES) {
+                errors.push(format!("{raw_path}: {err}"));
+                continue;
+            }
             let file = match fs::File::open(path) {
                 Ok(f) => f,
                 Err(err) => {
@@ -525,5 +554,40 @@ mod tests {
         assert!(!staging_root.exists());
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("stopped after inspecting 1000 zip entries"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_copy_file_to_staging_refuses_symlink() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target = temp_dir.path().join("real.pdf");
+        let link = temp_dir.path().join("link.pdf");
+        let dest = temp_dir.path().join("staged.pdf");
+        fs::write(&target, b"%PDF-1.4 real").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = copy_file_to_staging_bounded(&link, &dest, 1024).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "unexpected err: {err}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn test_stream_copy_bounded_uses_atomic_dotfile_and_cleans_up_oversize() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dest = temp_dir.path().join("out.pdf");
+
+        let too_large = [b'x'; 20];
+        let res = stream_copy_bounded(&too_large[..], &dest, 10).unwrap();
+        assert!(res.is_none());
+        assert!(!dest.exists());
+        let leftovers: Vec<_> = fs::read_dir(temp_dir.path()).unwrap().collect();
+        assert!(leftovers.is_empty(), "temp dotfile should be cleaned up");
+
+        let ok_data = b"small";
+        let res = stream_copy_bounded(&ok_data[..], &dest, 10).unwrap();
+        assert_eq!(res, Some(5));
+        assert_eq!(fs::read(&dest).unwrap(), ok_data);
+        let entries: Vec<_> = fs::read_dir(temp_dir.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1);
     }
 }

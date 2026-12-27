@@ -38,17 +38,17 @@ export const jobsApi = {
   updateJob: (jobId: string, job: UpdateJob) =>
     isTauri
       ? tauriInvoke<Job>("update_job", { jobId, job })
-      : apiJson<Job>(`/api/jobs/${jobId}`, "PUT", job),
+      : apiJson<Job>(`/api/jobs/${encodeURIComponent(jobId)}`, "PUT", job),
 
   deleteJob: (jobId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_job", { jobId })
-      : apiFetch<void>(`/api/jobs/${jobId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }),
 
   getJobBoard: (jobId: string) =>
     isTauri
       ? tauriInvoke<JobBoardData>("get_job_board", { jobId })
-      : apiFetch<JobBoardData>(`/api/jobs/${jobId}/board`),
+      : apiFetch<JobBoardData>(`/api/jobs/${encodeURIComponent(jobId)}/board`),
 
   getOverviewData: () =>
     isTauri
@@ -58,12 +58,12 @@ export const jobsApi = {
   updateJobPipeline: (jobId: string, payload: UpdateJobPipeline) =>
     isTauri
       ? tauriInvoke<PipelineStage[]>("update_job_pipeline", { jobId, payload })
-      : apiJson<PipelineStage[]>(`/api/jobs/${jobId}/pipeline`, "PUT", payload),
+      : apiJson<PipelineStage[]>(`/api/jobs/${encodeURIComponent(jobId)}/pipeline`, "PUT", payload),
 
   moveCandidateStage: (applicationId: string, targetStageId: string, newPosition = 0) =>
     isTauri
       ? tauriInvoke<void>("move_candidate_stage", { applicationId, targetStageId, newPosition })
-      : apiJson<void>(`/api/applications/${applicationId}/move`, "POST", {
+      : apiJson<void>(`/api/applications/${encodeURIComponent(applicationId)}/move`, "POST", {
           target_stage_id: targetStageId,
           new_position: newPosition,
         }),
@@ -76,27 +76,27 @@ export const jobsApi = {
   listJobNotes: (jobId: string) =>
     isTauri
       ? tauriInvoke<JobNote[]>("list_job_notes", { jobId })
-      : apiFetch<JobNote[]>(`/api/jobs/${jobId}/notes`),
+      : apiFetch<JobNote[]>(`/api/jobs/${encodeURIComponent(jobId)}/notes`),
 
   addJobNote: (jobId: string, content: string, pinned = false) =>
     isTauri
       ? tauriInvoke<JobNote>("add_job_note", { jobId, content, pinned })
-      : apiJson<JobNote>(`/api/jobs/${jobId}/notes`, "POST", { content, pinned }),
+      : apiJson<JobNote>(`/api/jobs/${encodeURIComponent(jobId)}/notes`, "POST", { content, pinned }),
 
   updateJobNote: (noteId: string, content: string, pinned = false) =>
     isTauri
       ? tauriInvoke<JobNote>("update_job_note", { noteId, content, pinned })
-      : apiJson<JobNote>(`/api/job-notes/${noteId}`, "PATCH", { content, pinned }),
+      : apiJson<JobNote>(`/api/job-notes/${encodeURIComponent(noteId)}`, "PATCH", { content, pinned }),
 
   deleteJobNote: (noteId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_job_note", { noteId })
-      : apiFetch<void>(`/api/job-notes/${noteId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/job-notes/${encodeURIComponent(noteId)}`, { method: "DELETE" }),
 
   listJobAttachments: (jobId: string) =>
     isTauri
       ? tauriInvoke<JobAttachment[]>("list_job_attachments", { jobId })
-      : apiFetch<JobAttachment[]>(`/api/jobs/${jobId}/attachments`),
+      : apiFetch<JobAttachment[]>(`/api/jobs/${encodeURIComponent(jobId)}/attachments`),
 
   attachJobFile: (jobId: string, filePath: string) => {
     if (!isTauri) {
@@ -108,11 +108,16 @@ export const jobsApi = {
   },
 
   uploadJobAttachments: (jobId: string, files: File[]) => {
+    if (isTauri) {
+      return Promise.reject(
+        new Error("File upload is only available in the web server app.")
+      );
+    }
     const form = new FormData();
     for (const file of files) {
       form.append("file", file, file.name);
     }
-    return apiFetch<JobAttachment[]>(`/api/jobs/${jobId}/attachments`, {
+    return apiFetch<JobAttachment[]>(`/api/jobs/${encodeURIComponent(jobId)}/attachments`, {
       method: "POST",
       body: form,
     });
@@ -121,7 +126,7 @@ export const jobsApi = {
   deleteJobAttachment: (attachmentId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_job_attachment", { attachmentId })
-      : apiFetch<void>(`/api/job-attachments/${attachmentId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/job-attachments/${encodeURIComponent(attachmentId)}`, { method: "DELETE" }),
 
   openJobAttachment: async (
     attachment: Pick<JobAttachment, "id" | "file_path" | "file_name">
@@ -132,7 +137,7 @@ export const jobsApi = {
       });
     }
     return fetchAndOpenOrDownload(
-      () => apiFetchBlob(`/api/job-attachments/${attachment.id}/file`),
+      () => apiFetchBlob(`/api/job-attachments/${encodeURIComponent(attachment.id)}/file`),
       attachment.file_name,
       isInlinePreviewable(attachment.file_name)
     );
@@ -147,7 +152,7 @@ export const jobsApi = {
       });
     }
     return fetchAndOpenOrDownload(
-      () => apiFetchBlob(`/api/job-attachments/${attachment.id}/file`),
+      () => apiFetchBlob(`/api/job-attachments/${encodeURIComponent(attachment.id)}/file`),
       attachment.file_name,
       false
     );

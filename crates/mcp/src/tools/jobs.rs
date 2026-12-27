@@ -149,6 +149,43 @@ pub async fn create_job(
     req: CreateJobRequest,
 ) -> Result<CreateJobResponse, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.title, super::MAX_SHORT_TEXT_BYTES, "title")?;
+    super::check_opt_max_bytes(
+        req.department.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "department",
+    )?;
+    super::check_opt_max_bytes(
+        req.location.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "location",
+    )?;
+    super::check_opt_max_bytes(
+        req.currency.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "currency",
+    )?;
+    super::check_opt_max_bytes(
+        req.description.as_deref(),
+        super::MAX_MEDIUM_TEXT_BYTES,
+        "description",
+    )?;
+    if let Some(ref stages) = req.pipeline_stages {
+        if stages.len() > super::MAX_LIST_INPUT_ITEMS {
+            return Err(McpAppError::validation(format!(
+                "'pipeline_stages' must contain at most {} stages (got {}).",
+                super::MAX_LIST_INPUT_ITEMS,
+                stages.len()
+            )));
+        }
+        for (idx, stage) in stages.iter().enumerate() {
+            super::check_max_bytes(
+                &stage.name,
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("pipeline_stages[{idx}].name"),
+            )?;
+        }
+    }
     let new_job: NewJob = req.into();
 
     state
@@ -170,6 +207,27 @@ pub async fn create_job(
 
 pub async fn update_job(state: &McpState, req: UpdateJobRequest) -> Result<JobDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_opt_max_bytes(req.title.as_deref(), super::MAX_SHORT_TEXT_BYTES, "title")?;
+    super::check_opt_patch_max_bytes(
+        req.department.as_ref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "department",
+    )?;
+    super::check_opt_patch_max_bytes(
+        req.location.as_ref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "location",
+    )?;
+    super::check_opt_max_bytes(
+        req.currency.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "currency",
+    )?;
+    super::check_opt_patch_max_bytes(
+        req.description.as_ref(),
+        super::MAX_MEDIUM_TEXT_BYTES,
+        "description",
+    )?;
     let job_id = req.job_id.clone();
     let patch: PatchJob = req.into();
 

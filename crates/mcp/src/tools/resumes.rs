@@ -15,9 +15,11 @@ use crate::error::McpAppError;
 use crate::state::McpState;
 
 const MAX_INGEST_PATHS: usize = 100;
+const MAX_INGEST_PATH_BYTES: usize = 4_096;
 const MAX_COMMIT_ITEMS: usize = 200;
 const MAX_RESUME_TEXT_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
 const MAX_COMMIT_RAW_TEXT_BYTES: usize = MAX_RESUME_TEXT_BYTES;
+const MAX_COMMIT_BATCH_RAW_TEXT_BYTES: usize = 16 * 1024 * 1024; // 16 MiB total per batch
 
 fn looks_like_path(s: &str) -> bool {
     s.contains('/')
@@ -119,7 +121,12 @@ fn resolve_ingest_paths(
     raw_paths: &[String],
 ) -> Result<Vec<String>, McpAppError> {
     let mut resolved = Vec::with_capacity(raw_paths.len());
-    for raw in raw_paths {
+    for (idx, raw) in raw_paths.iter().enumerate() {
+        if raw.len() > MAX_INGEST_PATH_BYTES {
+            return Err(McpAppError::validation(format!(
+                "Ingest path at index {idx} exceeds maximum allowed length of {MAX_INGEST_PATH_BYTES} bytes."
+            )));
+        }
         let path = state.resolve_allowed_ingest_path(raw)?;
         let path_str = path.into_os_string().into_string().map_err(|_| {
             McpAppError::validation(format!("Ingest path '{raw}' is not valid UTF-8."))
@@ -293,7 +300,28 @@ pub async fn commit_ingest_resumes(
             req.items.len()
         )));
     }
+    let mut total_raw_text_bytes: usize = 0;
     for (idx, item) in req.items.iter().enumerate() {
+        super::check_max_bytes(
+            &item.file_name,
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].file_name"),
+        )?;
+        super::check_max_bytes(
+            &item.first_name,
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].first_name"),
+        )?;
+        super::check_max_bytes(
+            &item.last_name,
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].last_name"),
+        )?;
+        super::check_opt_max_bytes(
+            item.tags.as_deref(),
+            super::MAX_MEDIUM_TEXT_BYTES,
+            &format!("items[{idx}].tags"),
+        )?;
         if let Some(ref raw_text) = item.raw_text {
             if raw_text.len() > MAX_COMMIT_RAW_TEXT_BYTES {
                 return Err(McpAppError::validation(format!(
@@ -301,8 +329,15 @@ pub async fn commit_ingest_resumes(
                     raw_text.len()
                 )));
             }
+            total_raw_text_bytes = total_raw_text_bytes.saturating_add(raw_text.len());
+            if total_raw_text_bytes > MAX_COMMIT_BATCH_RAW_TEXT_BYTES {
+                return Err(McpAppError::validation(format!(
+                    "Total 'raw_text' across commit batch exceeds maximum allowed size of {MAX_COMMIT_BATCH_RAW_TEXT_BYTES} bytes."
+                )));
+            }
         }
     }
+    super::check_opt_max_bytes(req.source.as_deref(), super::MAX_SHORT_TEXT_BYTES, "source")?;
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let items: Vec<CommitResumeItem> = req.items.into_iter().map(Into::into).collect();
     let source = req
@@ -479,6 +514,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn commit_ingest_resumes_rejects_oversized_batch_total() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false);
+        // 9 items * 2 MiB = 18 MiB (> 16 MiB batch cap), while each item is within per-item cap.
+        let items = (0..9)
+            .map(|_| sample_commit_item(Some("x".repeat(MAX_COMMIT_RAW_TEXT_BYTES))))
+            .collect();
+        let req = CommitIngestResumesRequest {
+            items,
+            source: None,
+            job_id: None,
+            include_resume_text: None,
+        };
+
+        let err = commit_ingest_resumes(&state, req)
+            .await
+            .expect_err("oversized batch total raw_text must be rejected");
+        assert!(
+            matches!(err, McpAppError::Validation(_)),
+            "expected validation error, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("commit batch"),
+            "unexpected message: {err}"
+        );
+    }
+
+    #[tokio::test]
     async fn commit_ingest_resumes_rejects_path_traversal() {
         let db = Database::open_in_memory().expect("in-memory db");
         let state = McpState::new(db, false);
@@ -513,7 +576,7 @@ mod tests {
         let raw_anyhow = format!(
             "{canonical}: failed to read file: Caused by: /home/user/.local/share/localats/store/uuid_resume.pdf: permission denied (os error 13)"
         );
-        let sanitized = sanitize_ingest_error(&raw_anyhow, &[canonical.clone()]);
+        let sanitized = sanitize_ingest_error(&raw_anyhow, std::slice::from_ref(&canonical));
         assert_eq!(sanitized, "resume.pdf: permission denied");
         assert!(!sanitized.contains("/var/lib/localats"));
         assert!(!sanitized.contains("/home/user"));

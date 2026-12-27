@@ -36,6 +36,7 @@ pub async fn add_candidate_note(
     req: AddCandidateNoteRequest,
 ) -> Result<CandidateNoteDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.content, super::MAX_MEDIUM_TEXT_BYTES, "content")?;
     state
         .run_blocking(move |db| {
             let note = ats::add_note(
@@ -55,6 +56,11 @@ pub async fn update_candidate_note(
     req: UpdateCandidateNoteRequest,
 ) -> Result<CandidateNoteDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_opt_max_bytes(
+        req.content.as_deref(),
+        super::MAX_MEDIUM_TEXT_BYTES,
+        "content",
+    )?;
     state
         .run_blocking(move |db| {
             let note = ats::patch_note(
@@ -102,6 +108,7 @@ pub async fn add_client_note(
     req: AddClientNoteRequest,
 ) -> Result<ClientNoteDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.content, super::MAX_MEDIUM_TEXT_BYTES, "content")?;
     state
         .run_blocking(move |db| {
             let note = ats::add_client_note(
@@ -120,6 +127,11 @@ pub async fn update_client_note(
     req: UpdateEntityNoteRequest,
 ) -> Result<ClientNoteDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_opt_max_bytes(
+        req.content.as_deref(),
+        super::MAX_MEDIUM_TEXT_BYTES,
+        "content",
+    )?;
     state
         .run_blocking(move |db| {
             let note =
@@ -162,6 +174,7 @@ pub async fn add_job_note(
     req: AddJobNoteRequest,
 ) -> Result<JobNoteDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.content, super::MAX_MEDIUM_TEXT_BYTES, "content")?;
     state
         .run_blocking(move |db| {
             let note =
@@ -176,6 +189,11 @@ pub async fn update_job_note(
     req: UpdateEntityNoteRequest,
 ) -> Result<JobNoteDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_opt_max_bytes(
+        req.content.as_deref(),
+        super::MAX_MEDIUM_TEXT_BYTES,
+        "content",
+    )?;
     state
         .run_blocking(move |db| {
             let note = ats::patch_job_note(&db, &req.note_id, req.content.as_deref(), req.pinned)?;
@@ -217,6 +235,7 @@ pub async fn add_event_note(
     req: AddEventNoteRequest,
 ) -> Result<EventNoteDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.content, super::MAX_MEDIUM_TEXT_BYTES, "content")?;
     state
         .run_blocking(move |db| {
             let note = ats::add_event_note(
@@ -235,6 +254,11 @@ pub async fn update_event_note(
     req: UpdateEntityNoteRequest,
 ) -> Result<EventNoteDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_opt_max_bytes(
+        req.content.as_deref(),
+        super::MAX_MEDIUM_TEXT_BYTES,
+        "content",
+    )?;
     state
         .run_blocking(move |db| {
             let note =

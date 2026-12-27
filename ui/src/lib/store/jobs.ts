@@ -211,6 +211,32 @@ export async function updateApplicationStatus(
   );
 }
 
+async function refreshOpenClientJobs(ctx: AtsStoreContext, clientId: string) {
+  if (!ctx.openClientIds.includes(clientId)) return;
+  const reqId = nextRequestId(ctx, `client-jobs:${clientId}`);
+  const clientJobs = await api.listJobs(clientId);
+  if (
+    !isCurrentRequest(ctx, `client-jobs:${clientId}`, reqId) ||
+    !ctx.openClientIds.includes(clientId)
+  ) {
+    return;
+  }
+  ctx.clientJobsCache = { ...ctx.clientJobsCache, [clientId]: clientJobs };
+}
+
+async function refreshOpenJobNotes(ctx: AtsStoreContext, jobId: string) {
+  if (!ctx.openJobIds.includes(jobId)) return;
+  const reqId = nextRequestId(ctx, `job-notes:${jobId}`);
+  const notes = await api.listJobNotes(jobId);
+  if (
+    !isCurrentRequest(ctx, `job-notes:${jobId}`, reqId) ||
+    !ctx.openJobIds.includes(jobId)
+  ) {
+    return;
+  }
+  ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: notes };
+}
+
 export async function createJob(ctx: AtsStoreContext, payload: NewJob) {
   return ctx.runAction(
     "Failed to create requisition",
@@ -221,10 +247,7 @@ export async function createJob(ctx: AtsStoreContext, payload: NewJob) {
       }
       await ctx.refreshJobs();
       await ctx.selectJob(job.id);
-      if (ctx.openClientIds.includes(job.client_id)) {
-        const clientJobs = await api.listJobs(job.client_id);
-        ctx.clientJobsCache = { ...ctx.clientJobsCache, [job.client_id]: clientJobs };
-      }
+      await refreshOpenClientJobs(ctx, job.client_id);
       await ctx.openJobTab(job.id, { focus: true });
       return job;
     },
@@ -239,10 +262,7 @@ export async function updateJob(ctx: AtsStoreContext, jobId: string, payload: Up
       const job = await api.updateJob(jobId, payload);
       ctx.allJobsCache = { ...ctx.allJobsCache, [job.id]: job };
       await ctx.refreshJobs();
-      if (ctx.openClientIds.includes(job.client_id)) {
-        const clientJobs = await api.listJobs(job.client_id);
-        ctx.clientJobsCache = { ...ctx.clientJobsCache, [job.client_id]: clientJobs };
-      }
+      await refreshOpenClientJobs(ctx, job.client_id);
       if (ctx.selectedCandidateId !== null) {
         await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
       }
@@ -275,10 +295,7 @@ export async function archiveJob(ctx: AtsStoreContext, jobId: string) {
       if (ctx.selectedJobId === jobId) ctx.selectedJobId = null;
       ctx.allJobsCache = omitKey(ctx.allJobsCache, jobId);
       await ctx.refreshJobs();
-      if (ctx.openClientIds.includes(job.client_id)) {
-        const clientJobs = await api.listJobs(job.client_id);
-        ctx.clientJobsCache = { ...ctx.clientJobsCache, [job.client_id]: clientJobs };
-      }
+      await refreshOpenClientJobs(ctx, job.client_id);
       if (ctx.selectedCandidateId !== null) {
         await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
       }
@@ -298,9 +315,8 @@ export async function deleteJob(ctx: AtsStoreContext, jobId: string) {
       if (ctx.selectedJobId === jobId) ctx.selectedJobId = null;
       ctx.allJobsCache = omitKey(ctx.allJobsCache, jobId);
       await Promise.all([ctx.refreshJobs(), ctx.refreshTalentPool()]);
-      if (target && ctx.openClientIds.includes(target.client_id)) {
-        const clientJobs = await api.listJobs(target.client_id);
-        ctx.clientJobsCache = { ...ctx.clientJobsCache, [target.client_id]: clientJobs };
+      if (target) {
+        await refreshOpenClientJobs(ctx, target.client_id);
       }
       if (ctx.selectedCandidateId !== null) {
         await ctx.refreshCachedCandidate(ctx.selectedCandidateId);
@@ -322,7 +338,7 @@ export async function addJobNote(
     "Failed to save job note",
     async () => {
       await api.addJobNote(jobId, content, pinned);
-      ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+      await refreshOpenJobNotes(ctx, jobId);
     },
     { successMessage: "Job note saved." }
   );
@@ -339,7 +355,7 @@ export async function updateJobNote(
     "Failed to update job note",
     async () => {
       await api.updateJobNote(noteId, content, pinned);
-      ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+      await refreshOpenJobNotes(ctx, jobId);
     },
     { successMessage: "Job note updated." }
   );
@@ -350,16 +366,22 @@ export async function deleteJobNote(ctx: AtsStoreContext, jobId: string, noteId:
     "Failed to delete job note",
     async () => {
       await api.deleteJobNote(noteId);
-      ctx.jobNotesCache = { ...ctx.jobNotesCache, [jobId]: await api.listJobNotes(jobId) };
+      await refreshOpenJobNotes(ctx, jobId);
     },
     { successMessage: "Job note deleted." }
   );
 }
 
 export async function refreshJobAttachments(ctx: AtsStoreContext, jobId: string) {
+  if (!ctx.openJobIds.includes(jobId)) return;
   const reqId = nextRequestId(ctx, `job-attachments:${jobId}`);
   const attachments = await api.listJobAttachments(jobId);
-  if (!isCurrentRequest(ctx, `job-attachments:${jobId}`, reqId)) return;
+  if (
+    !isCurrentRequest(ctx, `job-attachments:${jobId}`, reqId) ||
+    !ctx.openJobIds.includes(jobId)
+  ) {
+    return;
+  }
   ctx.jobAttachmentsCache = { ...ctx.jobAttachmentsCache, [jobId]: attachments };
 }
 

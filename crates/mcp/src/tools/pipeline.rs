@@ -35,6 +35,27 @@ pub async fn update_job_pipeline(
     req: UpdateJobPipelineRequest,
 ) -> Result<UpdateJobPipelineResponse, McpAppError> {
     state.ensure_writable()?;
+    if req.stages.len() > super::MAX_LIST_INPUT_ITEMS {
+        return Err(McpAppError::validation(format!(
+            "'stages' must contain at most {} stages (got {}).",
+            super::MAX_LIST_INPUT_ITEMS,
+            req.stages.len()
+        )));
+    }
+    for (idx, stage) in req.stages.iter().enumerate() {
+        super::check_max_bytes(
+            &stage.name,
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("stages[{idx}].name"),
+        )?;
+    }
+    if req.delete_stage_migrations.len() > super::MAX_LIST_INPUT_ITEMS {
+        return Err(McpAppError::validation(format!(
+            "'delete_stage_migrations' must contain at most {} items (got {}).",
+            super::MAX_LIST_INPUT_ITEMS,
+            req.delete_stage_migrations.len()
+        )));
+    }
     let job_id = req.job_id.clone();
     let pipeline: UpdateJobPipeline = req.into();
 

@@ -7,11 +7,84 @@ mod process;
 mod quality;
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+
+pub(super) const MAX_EXTRACT_FILE_BYTES: u64 = 25 * 1024 * 1024;
+pub(super) const MAX_EXTRACTED_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(super) fn validate_regular_file_size(path: &Path, max_bytes: u64) -> Result<fs::Metadata> {
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("Failed to stat resume file: {:?}", path))?;
+    if meta.file_type().is_symlink() {
+        anyhow::bail!("Refusing to access symlink: {:?}", path);
+    }
+    if !meta.file_type().is_file() {
+        anyhow::bail!("Refusing to access non-regular file: {:?}", path);
+    }
+    if meta.len() > max_bytes {
+        anyhow::bail!("File exceeds {} byte limit: {:?}", max_bytes, path);
+    }
+    Ok(meta)
+}
+
+pub(super) fn read_file_to_string_bounded(path: &Path, max_bytes: u64) -> Result<String> {
+    validate_regular_file_size(path, max_bytes)?;
+    let file = fs::File::open(path).with_context(|| format!("Failed to open file: {:?}", path))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read file: {:?}", path))?;
+    if bytes.len() as u64 > max_bytes {
+        anyhow::bail!("File exceeds {} byte limit: {:?}", max_bytes, path);
+    }
+    String::from_utf8(bytes).with_context(|| format!("File is not valid UTF-8: {:?}", path))
+}
+
+pub(super) fn copy_regular_file_bounded(src: &Path, dst: &Path, max_bytes: u64) -> Result<()> {
+    validate_regular_file_size(src, max_bytes)?;
+    let mut reader = fs::File::open(src)
+        .with_context(|| format!("Failed to open source file: {:?}", src))?
+        .take(max_bytes.saturating_add(1));
+    let mut writer = fs::File::create(dst)
+        .with_context(|| format!("Failed to create destination file: {:?}", dst))?;
+    let copied = std::io::copy(&mut reader, &mut writer)
+        .with_context(|| format!("Failed to copy {:?} to {:?}", src, dst))?;
+    if copied > max_bytes {
+        drop(writer);
+        let _ = fs::remove_file(dst);
+        anyhow::bail!("File exceeds {} byte limit: {:?}", max_bytes, src);
+    }
+    writer
+        .flush()
+        .with_context(|| format!("Failed to flush destination file: {:?}", dst))?;
+    Ok(())
+}
+
+pub(super) fn atomic_copy_regular_file_bounded(
+    src: &Path,
+    dst: &Path,
+    max_bytes: u64,
+) -> Result<()> {
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(err) = copy_regular_file_bounded(src, &tmp_path, max_bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, dst) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("Failed to rename {:?} to {:?}", tmp_path, dst));
+    }
+    Ok(())
+}
 
 use super::{strip_markdown, AuditFlag, OcrEngine};
 use doc::DocKind;
@@ -50,6 +123,7 @@ pub fn extract_text_from_file_with_method(
     path: &Path,
     ocr: OcrEngine,
 ) -> Result<(String, &'static str)> {
+    validate_regular_file_size(path, MAX_EXTRACT_FILE_BYTES)?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -144,6 +218,10 @@ pub(super) fn extract_texts_batch_with_audit(
     let mut pending_docs: Vec<PendingDoc<'_>> = Vec::new();
 
     for (idx, &path) in paths.iter().enumerate() {
+        if let Err(err) = validate_regular_file_size(path, MAX_EXTRACT_FILE_BYTES) {
+            results[idx] = Some(Err(err));
+            continue;
+        }
         if use_batch_ocr && is_pdf_file(path) {
             let (digital_text, digital_err) = extract_digital_pdf_text(path);
             if is_text_quality_sufficient(&strip_markdown(&digital_text)) {
@@ -218,7 +296,13 @@ pub(super) fn extract_texts_batch_with_audit(
                     let mut staged_inputs: Vec<PathBuf> = Vec::with_capacity(pending_pdfs.len());
                     for (b_idx, pending) in pending_pdfs.iter().enumerate() {
                         let staged = in_tmp.path().join(format!("doc_{b_idx}.pdf"));
-                        if fs::copy(pending.path, &staged).is_ok() {
+                        if atomic_copy_regular_file_bounded(
+                            pending.path,
+                            &staged,
+                            MAX_EXTRACT_FILE_BYTES,
+                        )
+                        .is_ok()
+                        {
                             staged_inputs.push(staged);
                         }
                     }
@@ -238,7 +322,9 @@ pub(super) fn extract_texts_batch_with_audit(
                         if output.map(|o| o.status.success()).unwrap_or(false) {
                             for (b_idx, slot) in batch_texts.iter_mut().enumerate() {
                                 let md_path = out_tmp.path().join(format!("doc_{b_idx}.md"));
-                                if let Ok(raw) = fs::read_to_string(&md_path) {
+                                if let Ok(raw) =
+                                    read_file_to_string_bounded(&md_path, MAX_EXTRACTED_TEXT_BYTES)
+                                {
                                     let cleaned = clean_extracted_text(&raw);
                                     if !cleaned.trim().is_empty() {
                                         *slot = Some(cleaned);
@@ -479,5 +565,36 @@ mod tests {
         assert_eq!(method, "digital");
         assert!(text.contains("# Batch Candidate"));
         assert!(text.contains("Rust Developer"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_text_from_file_rejects_symlink_dir_and_oversized_file() {
+        use super::{extract_text_from_file_with_method, OcrEngine, MAX_EXTRACT_FILE_BYTES};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("resume.html");
+        std::fs::write(&target, b"<html><body>Jane</body></html>").unwrap();
+        let link = dir.path().join("resume_link.html");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = extract_text_from_file_with_method(&link, OcrEngine::Off).unwrap_err();
+        assert!(
+            err.to_string().contains("symlink"),
+            "unexpected error: {err}"
+        );
+
+        let err = extract_text_from_file_with_method(dir.path(), OcrEngine::Off).unwrap_err();
+        assert!(
+            err.to_string().contains("non-regular"),
+            "unexpected error: {err}"
+        );
+
+        let big = dir.path().join("huge.doc");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_EXTRACT_FILE_BYTES + 1).unwrap();
+        drop(f);
+        let err = extract_text_from_file_with_method(&big, OcrEngine::Off).unwrap_err();
+        assert!(err.to_string().contains("limit"), "unexpected error: {err}");
     }
 }

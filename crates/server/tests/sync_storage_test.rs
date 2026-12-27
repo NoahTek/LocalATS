@@ -1,4 +1,4 @@
-use tokio::sync::{Mutex, MutexGuard};
+mod common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -7,58 +7,14 @@ use localats_core::db::Database;
 use localats_core::models::sync::{
     SyncChange, SyncPullResponse, SyncPushRequest, SyncPushResult, SyncStatusInfo, SyncTable,
 };
-use localats_core::seed::seed_sample_data_if_empty;
 use localats_core::services::ats::get_candidate_details;
 use localats_core::services::storage::{
     compute_bytes_sha256, FileKind, StorageItem, StorageSummary,
 };
 use serde_json::{json, Map, Value};
-use tempfile::TempDir;
 use tower::ServiceExt;
 
-use localats_server::{build_router, ServerState};
-
-static DATA_DIR_LOCK: Mutex<()> = Mutex::const_new(());
-
-struct EnvVarGuard {
-    key: &'static str,
-    prev: Option<std::ffi::OsString>,
-    _lock: MutexGuard<'static, ()>,
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        if let Some(val) = self.prev.take() {
-            std::env::set_var(self.key, val);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
-async fn setup_test_app(
-    auth_token: Option<&str>,
-    loopback_only: bool,
-) -> (axum::Router, Database, TempDir, EnvVarGuard) {
-    let lock = DATA_DIR_LOCK.lock().await;
-    let prev = std::env::var_os("LOCALATS_DATA_DIR");
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::env::set_var("LOCALATS_DATA_DIR", dir.path());
-    let guard = EnvVarGuard {
-        key: "LOCALATS_DATA_DIR",
-        prev,
-        _lock: lock,
-    };
-
-    let db = Database::open_in_memory().expect("in-memory db");
-    seed_sample_data_if_empty(&db).expect("seed");
-    let app = build_router(ServerState {
-        db: db.clone(),
-        auth_token: auth_token.map(str::to_string),
-        loopback_only,
-    });
-    (app, db, dir, guard)
-}
+use common::setup_test_app;
 
 fn client_change(id: &str, name: &str, updated_at: &str, deleted_at: Option<&str>) -> SyncChange {
     let mut payload = Map::new();
@@ -1469,23 +1425,39 @@ async fn test_storage_files_audit_redacts_server_paths() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let report: Value = serde_json::from_slice(&body).unwrap();
 
-    for key in ["orphaned_files", "missing_files"] {
-        if let Some(entries) = report[key].as_array() {
-            for entry in entries {
-                if let Some(path) = entry["file_path"].as_str() {
-                    assert!(
-                        !path.starts_with('/'),
-                        "{key} path must not start with '/': {path}"
-                    );
-                    assert!(
-                        !path.contains(&temp_prefix),
-                        "{key} path must not leak temp dir prefix '{temp_prefix}': {path}"
-                    );
-                    assert!(
-                        path.starts_with("resumes/") || path.starts_with("job_descriptions/"),
-                        "{key} path must be relative to managed storage root: {path}"
-                    );
-                }
+    for (key, path_field) in [("entries", "resolved_path"), ("orphaned_files", "path")] {
+        let entries = report[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected {key} array in report: {report}"));
+        assert!(!entries.is_empty(), "{key} must be non-empty: {report}");
+        for entry in entries {
+            let path = entry[path_field]
+                .as_str()
+                .unwrap_or_else(|| panic!("expected string {key}[*].{path_field}, got: {entry}"));
+            assert!(
+                !path.starts_with('/'),
+                "{key} path must not start with '/': {path}"
+            );
+            assert!(
+                !path.contains(&temp_prefix),
+                "{key} path must not leak temp dir prefix '{temp_prefix}': {path}"
+            );
+            assert!(
+                !path.contains("nonexistent"),
+                "{key} path must not leak host directory components: {path}"
+            );
+            if key == "orphaned_files" {
+                assert!(
+                    path.starts_with("resumes/") || path.starts_with("job_descriptions/"),
+                    "{key} path must be relative to managed storage root: {path}"
+                );
+            } else {
+                assert!(
+                    path.starts_with("resumes/")
+                        || path.starts_with("job_descriptions/")
+                        || (!path.contains('/') && !path.contains('\\')),
+                    "{key} path must be relative to managed storage root or a redacted basename: {path}"
+                );
             }
         }
     }
@@ -1718,9 +1690,9 @@ async fn test_sync_push_strips_storage_fields_and_prevents_cross_record_blob_del
     payload.insert("pending_upload".into(), json!(0));
     payload.insert(
         "remote_verified_at".into(),
-        json!("2030-01-01T10:00:00.000000Z"),
+        json!("2025-01-01T10:00:00.000000Z"),
     );
-    payload.insert("uploaded_at".into(), json!("2030-01-01T10:00:00.000000Z"));
+    payload.insert("uploaded_at".into(), json!("2025-01-01T10:00:00.000000Z"));
 
     let push_res = push_via_http(
         &app,
@@ -1730,7 +1702,7 @@ async fn test_sync_push_strips_storage_fields_and_prevents_cross_record_blob_del
                 table: SyncTable::CandidateResumes,
                 id: attacker_id.into(),
                 payload,
-                updated_at: "2030-01-01T10:00:00.000000Z".into(),
+                updated_at: "2025-01-01T10:00:00.000000Z".into(),
                 deleted_at: None,
                 sync_seq: 0,
                 origin_device_id: Some("attacker".into()),

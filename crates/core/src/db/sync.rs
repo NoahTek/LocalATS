@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
@@ -24,10 +25,10 @@ pub const SYNC_LAST_PULL_SEQ_KEY: &str = "sync_last_pull_seq";
 
 const DEFAULT_PULL_LIMIT: usize = 500;
 const MAX_PULL_LIMIT: usize = 5000;
+const MAX_PULL_FK_RETRIES: u32 = 5;
+const MAX_REPLAY_PASSES: usize = 3;
 /// Maximum allowed positive clock skew (in seconds) for `updated_at` relative
-/// to the evaluating replica's wall clock. Valid timestamps farther in the
-/// future than this bound are treated as skewed and cannot overwrite valid
-/// non-skewed timestamps.
+/// to the server's wall clock at push ingress.
 const MAX_FUTURE_CLOCK_SKEW_SECS: i64 = 5 * 60;
 
 /// Local-only columns excluded from canonical LWW tie-break hashing.
@@ -123,6 +124,22 @@ impl ToSql for SqlParam {
     }
 }
 
+fn pk_expr_for(table: SyncTable) -> &'static str {
+    match table {
+        SyncTable::CandidateTags => "t.candidate_profile_id || ':' || t.tag_id",
+        SyncTable::SkillAliases => "t.surface_form",
+        _ => "t.id",
+    }
+}
+
+fn canonical_row_id(table: SyncTable, pk_vals: &[String]) -> String {
+    match table {
+        SyncTable::CandidateTags => format!("{}:{}", pk_vals[0], pk_vals[1]),
+        SyncTable::SkillAliases => pk_vals[0].trim().to_lowercase(),
+        _ => pk_vals[0].clone(),
+    }
+}
+
 fn extract_pk_values(
     table: SyncTable,
     id: &str,
@@ -130,28 +147,84 @@ fn extract_pk_values(
 ) -> Result<Vec<String>> {
     match table {
         SyncTable::CandidateTags => {
-            if let (Some(Value::String(cid)), Some(Value::String(tid))) =
-                (payload.get("candidate_profile_id"), payload.get("tag_id"))
-            {
-                return Ok(vec![cid.clone(), tid.clone()]);
+            let has_cid = payload.contains_key("candidate_profile_id");
+            let has_tid = payload.contains_key("tag_id");
+            if has_cid || has_tid {
+                let cid = payload
+                    .get("candidate_profile_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .context("Missing or invalid candidate_profile_id in candidate_tags payload")?;
+                let tid = payload
+                    .get("tag_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .context("Missing or invalid tag_id in candidate_tags payload")?;
+                if !id.is_empty() {
+                    let (id_cid, id_tid) = id.split_once(':').with_context(|| {
+                        format!("Invalid composite key for candidate_tags: '{id}'")
+                    })?;
+                    if id_cid != cid || id_tid != tid {
+                        anyhow::bail!(
+                            "PK mismatch for candidate_tags: id '{id}' does not match payload '{cid}:{tid}'"
+                        );
+                    }
+                }
+                return Ok(vec![cid.to_string(), tid.to_string()]);
             }
             let (cid, tid) = id
                 .split_once(':')
                 .with_context(|| format!("Invalid composite key for candidate_tags: '{id}'"))?;
+            if cid.is_empty() || tid.is_empty() {
+                anyhow::bail!("Invalid composite key for candidate_tags: '{id}'");
+            }
             Ok(vec![cid.to_string(), tid.to_string()])
         }
         SyncTable::SkillAliases => {
-            if let Some(Value::String(sf)) = payload.get("surface_form") {
-                return Ok(vec![sf.clone()]);
+            let norm_id = id.trim().to_lowercase();
+            let norm_payload = match payload.get("surface_form") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(sf)) => {
+                    let norm = sf.trim().to_lowercase();
+                    if norm.is_empty() {
+                        anyhow::bail!("Empty primary key for skill_aliases");
+                    }
+                    Some(norm)
+                }
+                Some(_) => {
+                    anyhow::bail!("Invalid surface_form in skill_aliases payload");
+                }
+            };
+            match (norm_id.is_empty(), norm_payload) {
+                (false, Some(sf)) if norm_id != sf => {
+                    anyhow::bail!(
+                        "PK mismatch for skill_aliases: id '{norm_id}' does not match payload surface_form '{sf}'"
+                    );
+                }
+                (_, Some(sf)) => Ok(vec![sf]),
+                (false, None) => Ok(vec![norm_id]),
+                (true, None) => anyhow::bail!("Empty primary key for skill_aliases"),
             }
-            if id.is_empty() {
-                anyhow::bail!("Empty primary key for skill_aliases");
-            }
-            Ok(vec![id.to_string()])
         }
         _ => {
             if id.is_empty() {
                 anyhow::bail!("Empty primary key for {}", table.as_str());
+            }
+            if let Some(val) = payload.get("id") {
+                if !val.is_null() {
+                    let pid = val.as_str().with_context(|| {
+                        format!(
+                            "PK mismatch for {}: payload id is not a string",
+                            table.as_str()
+                        )
+                    })?;
+                    if pid != id {
+                        anyhow::bail!(
+                            "PK mismatch for {}: id '{id}' does not match payload id '{pid}'",
+                            table.as_str()
+                        );
+                    }
+                }
             }
             Ok(vec![id.to_string()])
         }
@@ -250,10 +323,130 @@ fn read_existing_row(
     Ok(result)
 }
 
-/// Normalize a payload into a deterministic JSON string for tie-breaking and
-/// equality checks (sorted keys, excluding sync metadata and local blob flags).
-fn canonical_payload_key(table: SyncTable, payload: &Map<String, Value>) -> String {
-    let mut ordered: BTreeMap<&str, Value> = BTreeMap::new();
+#[derive(Debug, Clone, Copy)]
+enum CanonicalNum {
+    Int(i64),
+    Float(f64),
+}
+
+impl CanonicalNum {
+    fn from_f64(f: f64) -> Option<Self> {
+        if !f.is_finite() {
+            return None;
+        }
+        if f == 0.0 {
+            return Some(Self::Int(0));
+        }
+        if f.fract() == 0.0 && (-9223372036854775808.0..9223372036854775808.0).contains(&f) {
+            Some(Self::Int(f as i64))
+        } else {
+            Some(Self::Float(f))
+        }
+    }
+
+    fn from_json(n: &Number) -> Option<Self> {
+        if let Some(i) = n.as_i64() {
+            Some(Self::Int(i))
+        } else if let Some(u) = n.as_u64() {
+            Self::from_f64(u as f64)
+        } else {
+            n.as_f64().and_then(Self::from_f64)
+        }
+    }
+
+    fn cmp_int_float(i: i64, f: f64) -> std::cmp::Ordering {
+        // Every non-zero-fractional IEEE-754 f64 satisfies |f| < 2^52.
+        if i.unsigned_abs() >= (1_u64 << 52) {
+            i.cmp(&0)
+        } else {
+            (i as f64).total_cmp(&f)
+        }
+    }
+}
+
+impl PartialEq for CanonicalNum {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for CanonicalNum {}
+
+impl PartialOrd for CanonicalNum {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CanonicalNum {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (*self, *other) {
+            (Self::Int(a), Self::Int(b)) => a.cmp(&b),
+            (Self::Float(a), Self::Float(b)) => a.total_cmp(&b),
+            (Self::Int(i), Self::Float(f)) => Self::cmp_int_float(i, f),
+            (Self::Float(f), Self::Int(i)) => Self::cmp_int_float(i, f).reverse(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum CanonicalVal {
+    Null,
+    Num(CanonicalNum),
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct CanonicalPayload(Vec<CanonicalVal>);
+
+fn canonicalize_json_value(val: &Value) -> Value {
+    match val {
+        Value::Null => Value::Null,
+        Value::Bool(b) => Value::Number(Number::from(if *b { 1 } else { 0 })),
+        Value::Number(n) => match CanonicalNum::from_json(n) {
+            Some(CanonicalNum::Int(i)) => Value::Number(Number::from(i)),
+            Some(CanonicalNum::Float(f)) => Number::from_f64(f)
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
+            None => Value::Null,
+        },
+        Value::String(s) => Value::String(s.clone()),
+        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_json_value).collect()),
+        Value::Object(map) => {
+            let mut sorted: BTreeMap<&str, Value> = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k.as_str(), canonicalize_json_value(v));
+            }
+            let out: Map<String, Value> = sorted
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            Value::Object(out)
+        }
+    }
+}
+
+fn canonical_json_string(val: &Value) -> String {
+    let normalized = canonicalize_json_value(val);
+    serde_json::to_string(&normalized).unwrap_or_default()
+}
+
+fn canonical_val_from_json(val: &Value) -> CanonicalVal {
+    match val {
+        Value::Null => CanonicalVal::Null,
+        Value::Bool(b) => CanonicalVal::Num(CanonicalNum::Int(if *b { 1 } else { 0 })),
+        Value::Number(n) => CanonicalNum::from_json(n)
+            .map(CanonicalVal::Num)
+            .unwrap_or(CanonicalVal::Null),
+        Value::String(s) => CanonicalVal::Text(s.clone()),
+        Value::Array(_) | Value::Object(_) => CanonicalVal::Text(canonical_json_string(val)),
+    }
+}
+
+/// Normalize a payload into a deterministic typed ordering key for tie-breaking
+/// and equality checks (excluding sync metadata and local blob flags).
+fn canonical_payload_key(table: SyncTable, payload: &Map<String, Value>) -> CanonicalPayload {
+    let mut vals = Vec::with_capacity(table.columns().len());
     for col in table.columns() {
         if matches!(*col, "sync_seq" | "updated_at" | "deleted_at") {
             continue;
@@ -261,14 +454,35 @@ fn canonical_payload_key(table: SyncTable, payload: &Map<String, Value>) -> Stri
         if table.is_file_backed() && LOCAL_ONLY_BLOB_COLS.contains(col) {
             continue;
         }
-        let val = payload.get(*col).cloned().unwrap_or(Value::Null);
-        let normalized = match val {
-            Value::Bool(b) => Value::Number(Number::from(if b { 1 } else { 0 })),
-            other => other,
+        let Some(val) = payload.get(*col) else {
+            vals.push(CanonicalVal::Null);
+            continue;
         };
-        ordered.insert(col, normalized);
+        let cv = match (table, *col, val) {
+            (SyncTable::CandidateProfiles, "email", Value::String(s)) => {
+                let trimmed = s.trim().to_lowercase();
+                if trimmed.is_empty() {
+                    CanonicalVal::Null
+                } else {
+                    CanonicalVal::Text(trimmed)
+                }
+            }
+            (SyncTable::SkillAliases, "surface_form", Value::String(s)) => {
+                CanonicalVal::Text(s.trim().to_lowercase())
+            }
+            (SyncTable::CalendarEvents, "starts_at" | "ends_at", Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    CanonicalVal::Null
+                } else {
+                    CanonicalVal::Text(normalize_sync_timestamp(trimmed))
+                }
+            }
+            (_, _, other) => canonical_val_from_json(other),
+        };
+        vals.push(cv);
     }
-    serde_json::to_string(&ordered).unwrap_or_default()
+    CanonicalPayload(vals)
 }
 
 fn is_beyond_future_clock_skew(dt: DateTime<Utc>, now: DateTime<Utc>) -> bool {
@@ -278,34 +492,22 @@ fn is_beyond_future_clock_skew(dt: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     dt > max_valid_ts
 }
 
-/// Deterministic LWW comparison between an incoming change and the existing row
-/// evaluated against an explicit reference timestamp `now`.
+/// Deterministic, wall-clock-independent LWW comparison between an incoming
+/// change and the existing row.
 ///
 /// Order of precedence:
-/// 1. Parseable timestamps beat malformed timestamps.
-/// 2. Valid timestamps at or before `now + MAX_FUTURE_CLOCK_SKEW_SECS` beat
-///    far-future timestamps beyond that bound.
-/// 3. When both are within bound or both are beyond bound, newer UTC `updated_at`
-///    wins so all replicas converge identically.
+/// 1. Parseable UTC timestamps beat malformed/empty timestamps.
+/// 2. When both parse, newer UTC instant wins.
+/// 3. When neither parses, compare trimmed raw strings lexicographically.
 /// 4. On equal timestamp, soft-delete tombstone (`deleted_at IS NOT NULL`) wins over live row.
-/// 5. On equal timestamp and tombstone state, canonical payload string is compared
-///    lexicographically (higher wins) so all replicas converge identically regardless
-///    of arrival order.
+/// 5. On equal timestamp and tombstone state, compare typed `CanonicalPayload`.
 /// 6. If timestamp, tombstone state, and canonical payload are identical, returns `Identical`.
-fn compare_lww_at(incoming: &SyncChange, existing: &SyncChange, now: DateTime<Utc>) -> LwwDecision {
+fn compare_lww(incoming: &SyncChange, existing: &SyncChange) -> LwwDecision {
     let ts_cmp = match (
         parse_sync_timestamp(&incoming.updated_at),
         parse_sync_timestamp(&existing.updated_at),
     ) {
-        (Some(inc_dt), Some(ex_dt)) => {
-            let inc_future = is_beyond_future_clock_skew(inc_dt, now);
-            let ex_future = is_beyond_future_clock_skew(ex_dt, now);
-            match (inc_future, ex_future) {
-                (false, true) => std::cmp::Ordering::Greater,
-                (true, false) => std::cmp::Ordering::Less,
-                _ => inc_dt.cmp(&ex_dt),
-            }
-        }
+        (Some(inc_dt), Some(ex_dt)) => inc_dt.cmp(&ex_dt),
         (Some(_), None) => std::cmp::Ordering::Greater,
         (None, Some(_)) => std::cmp::Ordering::Less,
         (None, None) => incoming.updated_at.trim().cmp(existing.updated_at.trim()),
@@ -337,41 +539,18 @@ fn compare_lww_at(incoming: &SyncChange, existing: &SyncChange, now: DateTime<Ut
     }
 }
 
-#[cfg(test)]
-fn compare_lww(incoming: &SyncChange, existing: &SyncChange) -> LwwDecision {
-    compare_lww_at(incoming, existing, Utc::now())
-}
-
-fn lww_existing_won_reason_at(
-    incoming: &SyncChange,
-    existing: &SyncChange,
-    now: DateTime<Utc>,
-) -> &'static str {
+fn lww_existing_won_reason(incoming: &SyncChange, existing: &SyncChange) -> &'static str {
     match (
         parse_sync_timestamp(&incoming.updated_at),
         parse_sync_timestamp(&existing.updated_at),
     ) {
-        (Some(inc_dt), Some(ex_dt)) => {
-            if is_beyond_future_clock_skew(inc_dt, now) && !is_beyond_future_clock_skew(ex_dt, now)
-            {
-                "lww_future_clock_skew"
-            } else if inc_dt == ex_dt {
-                "lww_tie_break_existing_won"
-            } else {
-                "lww_stale_timestamp"
-            }
-        }
+        (Some(inc_dt), Some(ex_dt)) if inc_dt == ex_dt => "lww_tie_break_existing_won",
         (None, Some(_)) => "lww_invalid_timestamp",
         (None, None) if incoming.updated_at.trim() == existing.updated_at.trim() => {
             "lww_tie_break_existing_won"
         }
         _ => "lww_stale_timestamp",
     }
-}
-
-#[cfg(test)]
-fn lww_existing_won_reason(incoming: &SyncChange, existing: &SyncChange) -> &'static str {
-    lww_existing_won_reason_at(incoming, existing, Utc::now())
 }
 
 fn prepare_write_columns(
@@ -435,6 +614,24 @@ fn prepare_write_columns(
         }
         if col == "sync_seq" {
             out.push((col, SqlValue::Integer(assigned_seq)));
+            continue;
+        }
+        if table == SyncTable::CalendarEvents && matches!(col, "starts_at" | "ends_at") {
+            if let Some(val) = change.payload.get(col) {
+                let v = match val {
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() {
+                            SqlValue::Null
+                        } else {
+                            SqlValue::Text(normalize_sync_timestamp(trimmed))
+                        }
+                    }
+                    Value::Null => SqlValue::Null,
+                    other => json_to_sql_value(other),
+                };
+                out.push((col, v));
+            }
             continue;
         }
         if table == SyncTable::CandidateProfiles && col == "email" {
@@ -568,11 +765,23 @@ fn is_foreign_key_constraint_error(err: &anyhow::Error) -> bool {
     })
 }
 
+fn is_not_null_constraint_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
+                if sqlite_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL
+        )
+    })
+}
+
 fn classify_constraint_conflict(err: &anyhow::Error) -> Option<&'static str> {
     if is_unique_constraint_error(err) {
         Some("unique_constraint_conflict")
     } else if is_foreign_key_constraint_error(err) {
         Some("foreign_key_constraint_conflict")
+    } else if is_not_null_constraint_error(err) {
+        Some("not_null_constraint_conflict")
     } else {
         None
     }
@@ -618,13 +827,19 @@ fn lookup_natural_key_conflict_updated_at(
         .map(|ts| normalize_sync_timestamp(&ts))
 }
 
+enum RowWriteOutcome {
+    Applied,
+    Conflict(SyncConflict),
+}
+
 fn run_row_write_with_savepoint<F>(
     tx: &mut Transaction<'_>,
     change: &SyncChange,
+    row_id: &str,
     existing_updated_at: &str,
     conflicts: &mut Vec<SyncConflict>,
     op: F,
-) -> Result<bool>
+) -> Result<RowWriteOutcome>
 where
     F: FnOnce(&Savepoint<'_>) -> Result<()>,
 {
@@ -632,27 +847,30 @@ where
     match op(&sp) {
         Ok(()) => {
             sp.commit()?;
-            Ok(true)
+            Ok(RowWriteOutcome::Applied)
         }
         Err(err) => {
             if let Some(reason) = classify_constraint_conflict(&err) {
                 sp.rollback()?;
                 drop(sp);
-                let existing_ts = if reason == "foreign_key_constraint_conflict" {
-                    String::new()
-                } else if !existing_updated_at.is_empty() {
+                let existing_ts = if matches!(
+                    reason,
+                    "foreign_key_constraint_conflict" | "not_null_constraint_conflict"
+                ) || !existing_updated_at.is_empty()
+                {
                     existing_updated_at.to_string()
                 } else {
                     lookup_natural_key_conflict_updated_at(tx, change).unwrap_or_default()
                 };
-                conflicts.push(SyncConflict {
+                let conflict = SyncConflict {
                     table: change.table,
-                    id: change.id.clone(),
+                    id: row_id.to_string(),
                     incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
                     existing_updated_at: existing_ts,
                     reason: reason.to_string(),
-                });
-                Ok(false)
+                };
+                conflicts.push(conflict.clone());
+                Ok(RowWriteOutcome::Conflict(conflict))
             } else {
                 Err(err)
             }
@@ -668,6 +886,38 @@ fn delete_sync_conflict_conn(conn: &Connection, table: SyncTable, record_id: &st
     Ok(())
 }
 
+/// Delete a stored conflict entry unless it is a pull conflict for a strictly
+/// newer `sync_seq` revision than the row currently being applied.
+fn delete_sync_conflict_if_not_newer_pull_conn(
+    conn: &Connection,
+    table: SyncTable,
+    record_id: &str,
+    applied_sync_seq: i64,
+) -> Result<()> {
+    let existing: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT direction, change_json FROM sync_conflicts WHERE table_name = ?1 AND record_id = ?2",
+            params![table.as_str(), record_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((direction, change_json)) = existing else {
+        return Ok(());
+    };
+    if direction == "pull" {
+        if let Some(stored_seq) = change_json
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<SyncChange>(j).ok())
+            .map(|c| c.sync_seq)
+        {
+            if stored_seq > applied_sync_seq {
+                return Ok(());
+            }
+        }
+    }
+    delete_sync_conflict_conn(conn, table, record_id)
+}
+
 /// Remove any quarantined `sync_conflicts` entry for a row after a local
 /// mutation resets its `sync_seq = 0`, keeping `quarantined_conflicts` accurate.
 pub(crate) fn clear_sync_conflict_for_row(
@@ -676,6 +926,14 @@ pub(crate) fn clear_sync_conflict_for_row(
     record_id: &str,
 ) -> Result<()> {
     delete_sync_conflict_conn(conn, table, record_id)
+}
+
+fn delete_row_origin_conn(conn: &Connection, table: SyncTable, row_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM sync_row_origins WHERE table_name = ?1 AND row_id = ?2",
+        params![table.as_str(), row_id],
+    )?;
+    Ok(())
 }
 
 fn upsert_row_origin_conn(
@@ -714,19 +972,11 @@ fn dedup_live_stages<'a>(
     is_pull: bool,
     skipped: &mut usize,
     conflicts: &mut Vec<SyncConflict>,
-    mut new_cursor: Option<&mut i64>,
-    now: DateTime<Utc>,
 ) -> Vec<&'a SyncChange> {
     let mut deduped: Vec<&'a SyncChange> = Vec::with_capacity(job_changes.len());
     let mut index_by_id: HashMap<&'a str, usize> = HashMap::with_capacity(job_changes.len());
 
     for change in job_changes {
-        if let Some(cursor) = new_cursor.as_deref_mut() {
-            if change.sync_seq > *cursor {
-                *cursor = change.sync_seq;
-            }
-        }
-
         if let Some(&idx) = index_by_id.get(change.id.as_str()) {
             let prev = deduped[idx];
             if is_pull && change.sync_seq != prev.sync_seq {
@@ -736,14 +986,14 @@ fn dedup_live_stages<'a>(
                 *skipped += 1;
                 continue;
             }
-            match compare_lww_at(change, prev, now) {
+            match compare_lww(change, prev) {
                 LwwDecision::IncomingWins => {
                     conflicts.push(SyncConflict {
                         table: prev.table,
                         id: prev.id.clone(),
                         incoming_updated_at: normalize_sync_timestamp(&prev.updated_at),
                         existing_updated_at: normalize_sync_timestamp(&change.updated_at),
-                        reason: lww_existing_won_reason_at(prev, change, now).to_string(),
+                        reason: lww_existing_won_reason(prev, change).to_string(),
                     });
                     deduped[idx] = change;
                     *skipped += 1;
@@ -754,7 +1004,7 @@ fn dedup_live_stages<'a>(
                         id: change.id.clone(),
                         incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
                         existing_updated_at: normalize_sync_timestamp(&prev.updated_at),
-                        reason: lww_existing_won_reason_at(change, prev, now).to_string(),
+                        reason: lww_existing_won_reason(change, prev).to_string(),
                     });
                     *skipped += 1;
                 }
@@ -777,13 +1027,19 @@ fn upsert_sync_conflict_conn(
     quarantined_at: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at, existing_updated_at, quarantined_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO sync_conflicts (
+             table_name, record_id, reason, incoming_updated_at, existing_updated_at,
+             quarantined_at, direction, change_json, retry_count
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'push', NULL, 0)
          ON CONFLICT(table_name, record_id) DO UPDATE SET
              reason = excluded.reason,
              incoming_updated_at = excluded.incoming_updated_at,
              existing_updated_at = excluded.existing_updated_at,
-             quarantined_at = excluded.quarantined_at",
+             quarantined_at = excluded.quarantined_at,
+             direction = 'push',
+             change_json = NULL,
+             retry_count = 0",
         params![
             conflict.table.as_str(),
             &conflict.id,
@@ -796,16 +1052,80 @@ fn upsert_sync_conflict_conn(
     Ok(())
 }
 
+fn upsert_pull_conflict_conn(
+    conn: &Connection,
+    conflict: &SyncConflict,
+    change: &SyncChange,
+    quarantined_at: &str,
+) -> Result<()> {
+    let change_json =
+        serde_json::to_string(change).context("Failed to serialize pull conflict change_json")?;
+    let existing: Option<(String, String, Option<String>, u32)> = conn
+        .query_row(
+            "SELECT direction, incoming_updated_at, change_json, retry_count
+             FROM sync_conflicts
+             WHERE table_name = ?1 AND record_id = ?2",
+            params![conflict.table.as_str(), &conflict.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+
+    let retry_count = match existing {
+        Some((direction, existing_inc_ts, existing_json, prev_retries))
+            if direction == "pull"
+                && existing_inc_ts == conflict.incoming_updated_at
+                && existing_json
+                    .as_deref()
+                    .and_then(|j| serde_json::from_str::<SyncChange>(j).ok())
+                    .map(|c| c.sync_seq)
+                    == Some(change.sync_seq) =>
+        {
+            prev_retries.saturating_add(1)
+        }
+        _ => 0,
+    };
+
+    conn.execute(
+        "INSERT INTO sync_conflicts (
+             table_name, record_id, reason, incoming_updated_at, existing_updated_at,
+             quarantined_at, direction, change_json, retry_count
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pull', ?7, ?8)
+         ON CONFLICT(table_name, record_id) DO UPDATE SET
+             reason = excluded.reason,
+             incoming_updated_at = excluded.incoming_updated_at,
+             existing_updated_at = excluded.existing_updated_at,
+             quarantined_at = excluded.quarantined_at,
+             direction = 'pull',
+             change_json = excluded.change_json,
+             retry_count = excluded.retry_count",
+        params![
+            conflict.table.as_str(),
+            &conflict.id,
+            &conflict.reason,
+            &conflict.incoming_updated_at,
+            &conflict.existing_updated_at,
+            quarantined_at,
+            change_json,
+            retry_count,
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn is_terminal_conflict_reason(reason: &str) -> bool {
     matches!(
         reason,
-        "unique_constraint_conflict" | "foreign_key_constraint_conflict"
+        "unique_constraint_conflict"
+            | "foreign_key_constraint_conflict"
+            | "not_null_constraint_conflict"
     )
 }
 
 struct PlannedStageWrite<'a> {
     change: &'a SyncChange,
     pk_vals: Vec<String>,
+    row_id: String,
     existing: Option<SyncChange>,
     clear_conflict: bool,
 }
@@ -929,14 +1249,15 @@ fn set_setting_i64_conn(conn: &Connection, key: &str, value: i64) -> Result<()> 
 }
 
 fn read_max_table_seq_conn(conn: &Connection) -> Result<i64> {
-    let mut max_seq = 0_i64;
-    for &table in SyncTable::ALL {
-        let sql = format!("SELECT COALESCE(MAX(sync_seq), 0) FROM {}", table.as_str());
-        let seq: i64 = conn.query_row(&sql, [], |r| r.get(0))?;
-        if seq > max_seq {
-            max_seq = seq;
-        }
-    }
+    static SQL: OnceLock<String> = OnceLock::new();
+    let sql = SQL.get_or_init(|| {
+        let parts: Vec<String> = SyncTable::ALL
+            .iter()
+            .map(|t| format!("COALESCE((SELECT MAX(sync_seq) FROM {}), 0)", t.as_str()))
+            .collect();
+        format!("SELECT MAX({})", parts.join(", "))
+    });
+    let max_seq: i64 = conn.query_row(sql.as_str(), [], |r| r.get(0))?;
     Ok(max_seq)
 }
 
@@ -975,8 +1296,11 @@ fn record_affected_candidate(
 }
 
 fn sort_changes_topologically(changes: &[SyncChange]) -> Vec<&SyncChange> {
-    let mut sorted: Vec<&SyncChange> = changes.iter().collect();
-    sorted.sort_by(|a, b| {
+    let mut decorated: Vec<(Option<DateTime<Utc>>, &SyncChange)> = changes
+        .iter()
+        .map(|c| (parse_sync_timestamp(&c.updated_at), c))
+        .collect();
+    decorated.sort_by(|(a_dt, a), (b_dt, b)| {
         a.table
             .topo_rank()
             .cmp(&b.table.topo_rank())
@@ -988,10 +1312,33 @@ fn sort_changes_topologically(changes: &[SyncChange]) -> Vec<&SyncChange> {
                     std::cmp::Ordering::Equal
                 }
             })
-            .then_with(|| a.updated_at.cmp(&b.updated_at))
+            .then_with(|| match (a_dt, b_dt) {
+                (Some(at), Some(bt)) => at.cmp(bt),
+                // Malformed timestamps sort before valid ones so valid applies last (matching compare_lww).
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (None, None) => a.updated_at.trim().cmp(b.updated_at.trim()),
+            })
             .then_with(|| a.id.cmp(&b.id))
     });
-    sorted
+    decorated.into_iter().map(|(_, c)| c).collect()
+}
+
+fn dirty_tables_union_sql() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    SQL.get_or_init(|| {
+        SyncTable::ALL
+            .iter()
+            .map(|t| {
+                format!(
+                    "SELECT '{name}' WHERE EXISTS (SELECT 1 FROM {name} WHERE sync_seq = 0)",
+                    name = t.as_str()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ")
+    })
+    .as_str()
 }
 
 impl Database {
@@ -1082,6 +1429,7 @@ impl Database {
                 Ok(v) => v,
                 Err(_) => continue,
             };
+            let row_id = canonical_row_id(conflict.table, &pk_vals);
             let pk_where = build_pk_where(conflict.table.pk_columns(), 1);
             let select_sql = format!(
                 "SELECT sync_seq, updated_at FROM {} WHERE {pk_where}",
@@ -1122,7 +1470,11 @@ impl Database {
             update_params.push(SqlParam(SqlValue::Text(current_updated_at)));
             let affected = tx.execute(&update_sql, params_from_iter(update_params.iter()))?;
             if affected > 0 {
-                upsert_sync_conflict_conn(&tx, conflict, &now)?;
+                let normalized_conflict = SyncConflict {
+                    id: row_id,
+                    ..conflict.clone()
+                };
+                upsert_sync_conflict_conn(&tx, &normalized_conflict, &now)?;
                 quarantined += 1;
             }
         }
@@ -1136,7 +1488,8 @@ impl Database {
     pub fn list_sync_conflicts(&self) -> Result<Vec<SyncConflictRecord>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
-            "SELECT table_name, record_id, reason, incoming_updated_at, existing_updated_at, quarantined_at
+            "SELECT table_name, record_id, reason, incoming_updated_at, existing_updated_at,
+                    quarantined_at, direction, retry_count
              FROM sync_conflicts
              ORDER BY quarantined_at DESC, table_name ASC, record_id ASC",
         )?;
@@ -1149,6 +1502,8 @@ impl Database {
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, u32>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1161,6 +1516,8 @@ impl Database {
             incoming_updated_at,
             existing_updated_at,
             quarantined_at,
+            direction,
+            retry_count,
         ) in rows
         {
             if let Some(table) = SyncTable::from_str_name(&table_name) {
@@ -1171,21 +1528,139 @@ impl Database {
                     incoming_updated_at,
                     existing_updated_at,
                     quarantined_at,
+                    direction,
+                    retry_count,
                 });
             }
         }
         Ok(records)
     }
 
-    /// Re-queue a quarantined conflict row for push (`sync_seq = -1 -> 0`) and
-    /// remove its entry from `sync_conflicts`. Returns `true` if a row or conflict
-    /// entry was updated/removed.
+    /// Re-queue a quarantined conflict row for push (`sync_seq = -1 -> 0`) or
+    /// immediately retry a quarantined pull conflict once (ignoring `retry_count`
+    /// and without advancing `SYNC_LAST_PULL_SEQ_KEY`).
     pub fn retry_sync_conflict(&self, table: SyncTable, record_id: &str) -> Result<bool> {
         let pk_vals = extract_pk_values(table, record_id, &Map::new())?;
+        let row_id = canonical_row_id(table, &pk_vals);
         let mut conn = self.write_conn();
-        let tx = conn
+        let mut tx = conn
             .transaction()
             .context("Failed to start retry sync conflict transaction")?;
+
+        let stored: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT direction, change_json FROM sync_conflicts WHERE table_name = ?1 AND record_id = ?2",
+                params![table.as_str(), &row_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        if let Some((direction, change_json)) = stored {
+            if direction == "pull" {
+                let raw_json = change_json.with_context(|| {
+                    format!(
+                        "Pull conflict {}:{} is missing change_json",
+                        table.as_str(),
+                        row_id
+                    )
+                })?;
+                let change: SyncChange = serde_json::from_str(&raw_json).with_context(|| {
+                    format!(
+                        "Failed to deserialize change_json for pull conflict {}:{}",
+                        table.as_str(),
+                        row_id
+                    )
+                })?;
+                if change.sync_seq <= 0 {
+                    anyhow::bail!(
+                        "Invalid pull conflict sync_seq ({}) for {}:{}",
+                        change.sync_seq,
+                        table.as_str(),
+                        row_id
+                    );
+                }
+                let change_pk = extract_pk_values(change.table, &change.id, &change.payload)?;
+                let change_row_id = canonical_row_id(change.table, &change_pk);
+                let existing = read_existing_row(&tx, change.table, &change_pk)?;
+
+                if existing
+                    .as_ref()
+                    .is_some_and(|ex| ex.sync_seq >= change.sync_seq)
+                {
+                    delete_sync_conflict_conn(&tx, table, &row_id)?;
+                    tx.commit()
+                        .context("Failed to commit retry pull conflict transaction")?;
+                    return Ok(true);
+                }
+                if existing.as_ref().is_some_and(|ex| {
+                    ex.sync_seq == 0 && compare_lww(&change, ex) == LwwDecision::ExistingWins
+                }) {
+                    tx.commit()
+                        .context("Failed to commit retry pull conflict transaction")?;
+                    return Ok(false);
+                }
+
+                let cols = prepare_write_columns(
+                    change.table,
+                    &change_pk,
+                    &change,
+                    change.sync_seq,
+                    true,
+                    existing.as_ref(),
+                );
+                let existing_updated_at = existing
+                    .as_ref()
+                    .map(|e| e.updated_at.as_str())
+                    .unwrap_or("");
+                let mut conflicts = Vec::new();
+                let outcome = run_row_write_with_savepoint(
+                    &mut tx,
+                    &change,
+                    &change_row_id,
+                    existing_updated_at,
+                    &mut conflicts,
+                    |sp| {
+                        match existing.as_ref() {
+                            None => insert_row(sp, change.table, &cols)?,
+                            Some(_) => update_row(sp, change.table, &change_pk, &cols)?,
+                        }
+                        upsert_row_origin_conn(
+                            sp,
+                            change.table,
+                            &change_row_id,
+                            change.origin_device_id.as_deref(),
+                        )?;
+                        delete_sync_conflict_if_not_newer_pull_conn(
+                            sp,
+                            change.table,
+                            &change_row_id,
+                            change.sync_seq,
+                        )?;
+                        Ok(())
+                    },
+                )?;
+                match outcome {
+                    RowWriteOutcome::Applied => {
+                        let mut affected = HashSet::new();
+                        record_affected_candidate(&mut affected, &change, existing.as_ref());
+                        for cid in &affected {
+                            Self::sync_candidate_fts_conn(&tx, cid)?;
+                        }
+                        delete_sync_conflict_conn(&tx, table, &row_id)?;
+                        tx.commit()
+                            .context("Failed to commit retry pull conflict transaction")?;
+                        return Ok(true);
+                    }
+                    RowWriteOutcome::Conflict(conflict) => {
+                        upsert_pull_conflict_conn(&tx, &conflict, &change, &now_sync_timestamp())?;
+                        tx.commit()
+                            .context("Failed to commit retry pull conflict transaction")?;
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+
         let pk_where = build_pk_where(table.pk_columns(), 1);
         let update_sql = format!(
             "UPDATE {} SET sync_seq = 0 WHERE {pk_where} AND sync_seq = -1",
@@ -1198,16 +1673,215 @@ impl Database {
         let updated = tx.execute(&update_sql, params_from_iter(pk_params.iter()))?;
         let deleted = tx.execute(
             "DELETE FROM sync_conflicts WHERE table_name = ?1 AND record_id = ?2",
-            params![table.as_str(), record_id],
+            params![table.as_str(), &row_id],
         )?;
         tx.commit()
             .context("Failed to commit retry sync conflict transaction")?;
         Ok(updated > 0 || deleted > 0)
     }
 
-    /// Collect dirty local rows (`sync_seq = 0`) in topological FK order for push sync.
+    /// Bounded replay of quarantined pull foreign-key conflicts (`direction = 'pull'`,
+    /// `reason = 'foreign_key_constraint_conflict'`, `retry_count < MAX_PULL_FK_RETRIES`).
+    ///
+    /// Runs up to `MAX_REPLAY_PASSES` passes in topological order without modifying
+    /// `SYNC_LAST_PULL_SEQ_KEY`. Increments `retry_count` at most once per failing row
+    /// per call.
+    pub fn replay_pull_conflicts(&self) -> Result<SyncApplyPullResult> {
+        let mut conn = self.write_conn();
+        let mut tx = conn
+            .transaction()
+            .context("Failed to start replay pull conflicts transaction")?;
+
+        let existing_cursor = read_setting_i64_conn(&tx, SYNC_LAST_PULL_SEQ_KEY)?;
+        let rows: Vec<(String, String, String, u32)> = {
+            let mut stmt = tx.prepare(
+                "SELECT table_name, record_id, change_json, retry_count
+                 FROM sync_conflicts
+                 WHERE direction = 'pull'
+                   AND reason = 'foreign_key_constraint_conflict'
+                   AND retry_count < ?1
+                   AND change_json IS NOT NULL",
+            )?;
+            let collected = stmt
+                .query_map(params![MAX_PULL_FK_RETRIES], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            collected
+        };
+
+        if rows.is_empty() {
+            tx.commit()
+                .context("Failed to commit empty replay pull conflicts transaction")?;
+            return Ok(SyncApplyPullResult {
+                applied: 0,
+                skipped: 0,
+                cursor_seq: existing_cursor,
+                conflicts: Vec::new(),
+            });
+        }
+
+        let mut pending: Vec<SyncChange> = Vec::with_capacity(rows.len());
+        for (table_name, record_id, change_json, _) in rows {
+            match serde_json::from_str::<SyncChange>(&change_json) {
+                Ok(change) if change.sync_seq > 0 => pending.push(change),
+                _ => {
+                    eprintln!(
+                        "Warning: skipping invalid pull conflict payload during replay for {table_name}:{record_id}"
+                    );
+                }
+            }
+        }
+
+        let mut applied = 0_usize;
+        let mut skipped = 0_usize;
+        let mut affected_candidates: HashSet<String> = HashSet::new();
+        let mut final_conflicts: Vec<SyncConflict> = Vec::new();
+        let mut failed_rows: BTreeMap<(SyncTable, String), (SyncChange, SyncConflict)> =
+            BTreeMap::new();
+
+        for _pass in 0..MAX_REPLAY_PASSES {
+            if pending.is_empty() {
+                break;
+            }
+            let ordered: Vec<SyncChange> = sort_changes_topologically(&pending)
+                .into_iter()
+                .cloned()
+                .collect();
+            let mut next_pending: Vec<SyncChange> = Vec::new();
+            let mut pass_progress = false;
+            failed_rows.clear();
+
+            for change in ordered {
+                let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
+                let row_id = canonical_row_id(change.table, &pk_vals);
+                let existing = read_existing_row(&tx, change.table, &pk_vals)?;
+
+                if existing
+                    .as_ref()
+                    .is_some_and(|ex| ex.sync_seq >= change.sync_seq)
+                {
+                    delete_sync_conflict_conn(&tx, change.table, &row_id)?;
+                    skipped += 1;
+                    pass_progress = true;
+                    continue;
+                }
+
+                if existing.as_ref().is_some_and(|ex| {
+                    ex.sync_seq == 0 && compare_lww(&change, ex) == LwwDecision::ExistingWins
+                }) {
+                    final_conflicts.push(SyncConflict {
+                        table: change.table,
+                        id: row_id,
+                        incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
+                        existing_updated_at: existing
+                            .as_ref()
+                            .map(|e| e.updated_at.clone())
+                            .unwrap_or_default(),
+                        reason: "local_unsynced_edit_kept".to_string(),
+                    });
+                    skipped += 1;
+                    continue;
+                }
+
+                let cols = prepare_write_columns(
+                    change.table,
+                    &pk_vals,
+                    &change,
+                    change.sync_seq,
+                    true,
+                    existing.as_ref(),
+                );
+                let existing_updated_at = existing
+                    .as_ref()
+                    .map(|e| e.updated_at.as_str())
+                    .unwrap_or("");
+                let mut row_conflicts = Vec::new();
+                let outcome = run_row_write_with_savepoint(
+                    &mut tx,
+                    &change,
+                    &row_id,
+                    existing_updated_at,
+                    &mut row_conflicts,
+                    |sp| {
+                        match existing.as_ref() {
+                            None => insert_row(sp, change.table, &cols)?,
+                            Some(_) => update_row(sp, change.table, &pk_vals, &cols)?,
+                        }
+                        upsert_row_origin_conn(
+                            sp,
+                            change.table,
+                            &row_id,
+                            change.origin_device_id.as_deref(),
+                        )?;
+                        delete_sync_conflict_if_not_newer_pull_conn(
+                            sp,
+                            change.table,
+                            &row_id,
+                            change.sync_seq,
+                        )?;
+                        Ok(())
+                    },
+                )?;
+                match outcome {
+                    RowWriteOutcome::Applied => {
+                        record_affected_candidate(
+                            &mut affected_candidates,
+                            &change,
+                            existing.as_ref(),
+                        );
+                        delete_sync_conflict_if_not_newer_pull_conn(
+                            &tx,
+                            change.table,
+                            &row_id,
+                            change.sync_seq,
+                        )?;
+                        applied += 1;
+                        pass_progress = true;
+                    }
+                    RowWriteOutcome::Conflict(conflict) => {
+                        let key = (change.table, row_id);
+                        failed_rows.insert(key, (change.clone(), conflict));
+                        next_pending.push(change);
+                    }
+                }
+            }
+
+            pending = next_pending;
+            if !pass_progress {
+                break;
+            }
+        }
+
+        let now = now_sync_timestamp();
+        for (_key, (change, conflict)) in failed_rows {
+            upsert_pull_conflict_conn(&tx, &conflict, &change, &now)?;
+            final_conflicts.push(conflict);
+            skipped += 1;
+        }
+
+        for cid in &affected_candidates {
+            Self::sync_candidate_fts_conn(&tx, cid)?;
+        }
+
+        tx.commit()
+            .context("Failed to commit replay pull conflicts transaction")?;
+
+        Ok(SyncApplyPullResult {
+            applied,
+            skipped,
+            cursor_seq: existing_cursor,
+            conflicts: final_conflicts,
+        })
+    }
+
+    /// Collect dirty local rows (`sync_seq = 0`) in topological FK order for push sync
+    /// from a single atomic WAL snapshot.
     pub fn collect_dirty_changes(&self, limit: Option<usize>) -> Result<Vec<SyncChange>> {
-        let conn = self.read_conn();
+        let mut conn = self.read_conn();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .context("Failed to start collect dirty changes snapshot transaction")?;
         let mut changes = Vec::new();
         let max_items = limit.unwrap_or(usize::MAX);
 
@@ -1228,7 +1902,7 @@ impl Database {
                     table.as_str()
                 )
             };
-            let mut stmt = conn.prepare(&sql)?;
+            let mut stmt = tx.prepare(&sql)?;
             let rows = if limit.is_some() {
                 stmt.query_map(params![remaining as i64], |row| {
                     row_to_sync_change(table, row)
@@ -1243,6 +1917,8 @@ impl Database {
             }
         }
 
+        tx.commit()
+            .context("Failed to end collect dirty changes snapshot transaction")?;
         Ok(changes)
     }
 
@@ -1250,24 +1926,20 @@ impl Database {
     /// monotonic `sync_seq` values so normal REST mutations appear in subsequent
     /// `pull_sync_changes` responses without touching every route handler.
     ///
-    /// Uses a read-only fast path when no rows have `sync_seq = 0`.
+    /// Uses a single-query read-only fast path when no rows have `sync_seq = 0`,
+    /// and clears stale `sync_row_origins` entries on promoted rows so local server
+    /// REST edits are not misattributed to a previous client device.
     /// Must only be called on the server database (never on a desktop client DB,
     /// where `sync_seq = 0` marks pending local edits waiting to be pushed).
     pub fn promote_unsequenced_changes(&self) -> Result<usize> {
+        let union_sql = dirty_tables_union_sql();
         {
             let conn = self.read_conn();
-            let mut has_pending = false;
-            for &table in SyncTable::ALL {
-                let sql = format!(
-                    "SELECT 1 FROM {} WHERE sync_seq = 0 LIMIT 1",
-                    table.as_str()
-                );
-                let exists: Option<i64> = conn.query_row(&sql, [], |r| r.get(0)).optional()?;
-                if exists.is_some() {
-                    has_pending = true;
-                    break;
-                }
-            }
+            let mut stmt = conn.prepare(union_sql)?;
+            let has_pending = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .next()
+                .is_some();
             if !has_pending {
                 return Ok(0);
             }
@@ -1275,21 +1947,34 @@ impl Database {
 
         let mut conn = self.write_conn();
         let tx = conn.transaction()?;
+        let dirty_tables: HashSet<String> = {
+            let mut stmt = tx.prepare(union_sql)?;
+            let mapped = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            mapped.collect::<rusqlite::Result<HashSet<_>>>()?
+        };
+        if dirty_tables.is_empty() {
+            return Ok(0);
+        }
+
         let mut current_seq = read_server_seq_conn(&tx)?;
         let mut promoted = 0_usize;
 
         for &table in SyncTable::ALL {
+            if !dirty_tables.contains(table.as_str()) {
+                continue;
+            }
+            let pk_expr = pk_expr_for(table);
             let select_sql = format!(
-                "SELECT rowid FROM {} WHERE sync_seq = 0 ORDER BY updated_at ASC, rowid ASC",
+                "SELECT t.rowid, {pk_expr} FROM {} t WHERE t.sync_seq = 0 ORDER BY t.updated_at ASC, t.rowid ASC",
                 table.as_str()
             );
             let mut stmt = tx.prepare(&select_sql)?;
-            let rowids: Vec<i64> = stmt
-                .query_map([], |r| r.get(0))?
+            let rows: Vec<(i64, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             drop(stmt);
 
-            if rowids.is_empty() {
+            if rows.is_empty() {
                 continue;
             }
 
@@ -1298,9 +1983,15 @@ impl Database {
                 table.as_str()
             );
             let mut update_stmt = tx.prepare(&update_sql)?;
-            for rowid in rowids {
+            for (rowid, raw_row_id) in rows {
                 current_seq += 1;
                 update_stmt.execute(params![current_seq, rowid])?;
+                let row_id = if table == SyncTable::SkillAliases {
+                    raw_row_id.trim().to_lowercase()
+                } else {
+                    raw_row_id
+                };
+                delete_row_origin_conn(&tx, table, &row_id)?;
                 promoted += 1;
             }
         }
@@ -1328,12 +2019,6 @@ impl Database {
         };
         let fetch_limit_usize = effective_limit + 1;
         let fetch_limit = fetch_limit_usize as i64;
-
-        let pk_expr_for = |table: SyncTable| match table {
-            SyncTable::CandidateTags => "t.candidate_profile_id || ':' || t.tag_id",
-            SyncTable::SkillAliases => "t.surface_form",
-            _ => "t.id",
-        };
 
         let mut conn = self.read_conn();
         let tx = conn
@@ -1473,6 +2158,16 @@ impl Database {
                 request.changes.len()
             );
         }
+        for change in &request.changes {
+            if change.sync_seq < 0 {
+                anyhow::bail!(
+                    "Invalid sync_seq ({}) for {}:{}: sync_seq must be >= 0 on push",
+                    change.sync_seq,
+                    change.table.as_str(),
+                    change.id
+                );
+            }
+        }
 
         let mut conn = self.write_conn();
         let mut tx = conn
@@ -1494,6 +2189,7 @@ impl Database {
         let apply_single_push = |tx: &mut Transaction<'_>,
                                  change: &SyncChange,
                                  pk_vals: &[String],
+                                 row_id: &str,
                                  existing: Option<&SyncChange>,
                                  current_seq: &mut i64,
                                  accepted: &mut usize,
@@ -1506,20 +2202,30 @@ impl Database {
                 prepare_write_columns(change.table, pk_vals, change, next_seq, false, existing);
             let existing_updated_at = existing.map(|e| e.updated_at.as_str()).unwrap_or("");
             let origin = effective_push_origin(change, request_device_id);
-            let ok =
-                run_row_write_with_savepoint(tx, change, existing_updated_at, conflicts, |sp| {
+            let outcome = run_row_write_with_savepoint(
+                tx,
+                change,
+                row_id,
+                existing_updated_at,
+                conflicts,
+                |sp| {
                     match existing {
                         None => insert_row(sp, change.table, &cols)?,
                         Some(_) => update_row(sp, change.table, pk_vals, &cols)?,
                     }
-                    upsert_row_origin_conn(sp, change.table, &change.id, origin)?;
+                    if origin.is_some() {
+                        upsert_row_origin_conn(sp, change.table, row_id, origin)?;
+                    } else if existing.is_some() {
+                        delete_row_origin_conn(sp, change.table, row_id)?;
+                    }
                     Ok(())
-                })?;
-            if ok {
+                },
+            )?;
+            if matches!(outcome, RowWriteOutcome::Applied) {
                 *current_seq = next_seq;
                 if existing.is_none()
                     || existing
-                        .map(|ex| compare_lww_at(change, ex, lww_now) == LwwDecision::IncomingWins)
+                        .map(|ex| compare_lww(change, ex) == LwwDecision::IncomingWins)
                         .unwrap_or(false)
                 {
                     record_affected_candidate(affected_candidates, change, existing);
@@ -1543,36 +2249,37 @@ impl Database {
                                       affected_candidates: &mut HashSet<String>|
          -> Result<()> {
             for (job_id, job_changes) in std::mem::take(live_stages_by_job) {
-                let deduped =
-                    dedup_live_stages(job_changes, false, skipped, conflicts, None, lww_now);
+                let deduped = dedup_live_stages(job_changes, false, skipped, conflicts);
                 let mut winners: Vec<PlannedStageWrite<'_>> = Vec::new();
                 for change in deduped {
                     let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
+                    let row_id = canonical_row_id(change.table, &pk_vals);
                     let existing = read_existing_row(tx, change.table, &pk_vals)?;
                     match existing.as_ref() {
                         None => winners.push(PlannedStageWrite {
                             change,
                             pk_vals,
+                            row_id,
                             existing: None,
                             clear_conflict: false,
                         }),
-                        Some(ex) => match compare_lww_at(change, ex, lww_now) {
+                        Some(ex) => match compare_lww(change, ex) {
                             LwwDecision::IncomingWins => winners.push(PlannedStageWrite {
                                 change,
                                 pk_vals,
+                                row_id,
                                 existing,
                                 clear_conflict: false,
                             }),
                             LwwDecision::ExistingWins => {
                                 conflicts.push(SyncConflict {
                                     table: change.table,
-                                    id: change.id.clone(),
+                                    id: row_id,
                                     incoming_updated_at: normalize_sync_timestamp(
                                         &change.updated_at,
                                     ),
                                     existing_updated_at: ex.updated_at.clone(),
-                                    reason: lww_existing_won_reason_at(change, ex, lww_now)
-                                        .to_string(),
+                                    reason: lww_existing_won_reason(change, ex).to_string(),
                                 });
                                 *skipped += 1;
                             }
@@ -1581,6 +2288,7 @@ impl Database {
                                     winners.push(PlannedStageWrite {
                                         change,
                                         pk_vals,
+                                        row_id,
                                         existing,
                                         clear_conflict: false,
                                     });
@@ -1618,7 +2326,13 @@ impl Database {
                             Some(_) => update_row(&row_sp, w.change.table, &w.pk_vals, &cols),
                         }
                         .and_then(|()| {
-                            upsert_row_origin_conn(&row_sp, w.change.table, &w.change.id, origin)
+                            if origin.is_some() {
+                                upsert_row_origin_conn(&row_sp, w.change.table, &w.row_id, origin)
+                            } else if w.existing.is_some() {
+                                delete_row_origin_conn(&row_sp, w.change.table, &w.row_id)
+                            } else {
+                                Ok(())
+                            }
                         });
                         match res {
                             Ok(()) => {
@@ -1661,6 +2375,7 @@ impl Database {
                         tx,
                         w.change,
                         &w.pk_vals,
+                        &w.row_id,
                         w.existing.as_ref(),
                         current_seq,
                         accepted,
@@ -1687,6 +2402,25 @@ impl Database {
                 stages_flushed = true;
             }
 
+            let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
+            let row_id = canonical_row_id(change.table, &pk_vals);
+
+            // Push ingress clock-skew guard (never applied inside compare_lww or on pull).
+            if parse_sync_timestamp(&change.updated_at)
+                .is_some_and(|inc_dt| is_beyond_future_clock_skew(inc_dt, lww_now))
+            {
+                let existing = read_existing_row(&tx, change.table, &pk_vals)?;
+                conflicts.push(SyncConflict {
+                    table: change.table,
+                    id: row_id,
+                    incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
+                    existing_updated_at: existing.map(|e| e.updated_at).unwrap_or_default(),
+                    reason: "lww_future_clock_skew".to_string(),
+                });
+                skipped += 1;
+                continue;
+            }
+
             if change.table == SyncTable::PipelineStages && change.deleted_at.is_none() {
                 if let Some(job_id) = change.payload.get("job_id").and_then(Value::as_str) {
                     live_stages_by_job
@@ -1697,7 +2431,6 @@ impl Database {
                 }
             }
 
-            let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
             let existing = read_existing_row(&tx, change.table, &pk_vals)?;
 
             match existing.as_ref() {
@@ -1706,6 +2439,7 @@ impl Database {
                         &mut tx,
                         change,
                         &pk_vals,
+                        &row_id,
                         None,
                         &mut current_seq,
                         &mut accepted,
@@ -1714,12 +2448,13 @@ impl Database {
                         &mut affected_candidates,
                     )?;
                 }
-                Some(ex) => match compare_lww_at(change, ex, lww_now) {
+                Some(ex) => match compare_lww(change, ex) {
                     LwwDecision::IncomingWins => {
                         apply_single_push(
                             &mut tx,
                             change,
                             &pk_vals,
+                            &row_id,
                             Some(ex),
                             &mut current_seq,
                             &mut accepted,
@@ -1731,10 +2466,10 @@ impl Database {
                     LwwDecision::ExistingWins => {
                         conflicts.push(SyncConflict {
                             table: change.table,
-                            id: change.id.clone(),
+                            id: row_id,
                             incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
                             existing_updated_at: ex.updated_at.clone(),
-                            reason: lww_existing_won_reason_at(change, ex, lww_now).to_string(),
+                            reason: lww_existing_won_reason(change, ex).to_string(),
                         });
                         skipped += 1;
                     }
@@ -1746,6 +2481,7 @@ impl Database {
                                 &mut tx,
                                 change,
                                 &pk_vals,
+                                &row_id,
                                 Some(ex),
                                 &mut current_seq,
                                 &mut accepted,
@@ -1810,6 +2546,20 @@ impl Database {
         changes: &[SyncChange],
         next_seq: i64,
     ) -> Result<SyncApplyPullResult> {
+        if next_seq < 0 {
+            anyhow::bail!("Invalid next_seq ({next_seq}) on pull: sync_seq must be >= 0");
+        }
+        for change in changes {
+            if change.sync_seq <= 0 {
+                anyhow::bail!(
+                    "Invalid sync_seq ({}) for {}:{}: sync_seq must be > 0 on pull",
+                    change.sync_seq,
+                    change.table.as_str(),
+                    change.id
+                );
+            }
+        }
+
         let mut conn = self.write_conn();
         let mut tx = conn
             .transaction()
@@ -1824,13 +2574,12 @@ impl Database {
         let mut live_stages_by_job: BTreeMap<String, Vec<&SyncChange>> = BTreeMap::new();
         let mut stages_flushed = false;
         let stages_rank = SyncTable::PipelineStages.topo_rank();
-        let lww_now = Utc::now();
 
         let apply_single_pull = |tx: &mut Transaction<'_>,
                                  change: &SyncChange,
                                  pk_vals: &[String],
+                                 row_id: &str,
                                  existing: Option<&SyncChange>,
-                                 clear_conflict: bool,
                                  applied: &mut usize,
                                  skipped: &mut usize,
                                  conflicts: &mut Vec<SyncConflict>,
@@ -1845,8 +2594,13 @@ impl Database {
                 existing,
             );
             let existing_updated_at = existing.map(|e| e.updated_at.as_str()).unwrap_or("");
-            let ok =
-                run_row_write_with_savepoint(tx, change, existing_updated_at, conflicts, |sp| {
+            let outcome = run_row_write_with_savepoint(
+                tx,
+                change,
+                row_id,
+                existing_updated_at,
+                conflicts,
+                |sp| {
                     match existing {
                         None => insert_row(sp, change.table, &cols)?,
                         Some(_) => update_row(sp, change.table, pk_vals, &cols)?,
@@ -1854,19 +2608,28 @@ impl Database {
                     upsert_row_origin_conn(
                         sp,
                         change.table,
-                        &change.id,
+                        row_id,
                         change.origin_device_id.as_deref(),
                     )?;
-                    if clear_conflict {
-                        delete_sync_conflict_conn(sp, change.table, &change.id)?;
-                    }
+                    delete_sync_conflict_if_not_newer_pull_conn(
+                        sp,
+                        change.table,
+                        row_id,
+                        change.sync_seq,
+                    )?;
                     Ok(())
-                })?;
-            if ok {
-                record_affected_candidate(affected_candidates, change, existing);
-                *applied += 1;
-            } else {
-                *skipped += 1;
+                },
+            )?;
+            match outcome {
+                RowWriteOutcome::Applied => {
+                    record_affected_candidate(affected_candidates, change, existing);
+                    *applied += 1;
+                }
+                RowWriteOutcome::Conflict(conflict) => {
+                    // Persist durably outside the rolled-back savepoint (inside outer tx).
+                    upsert_pull_conflict_conn(tx, &conflict, change, &now_sync_timestamp())?;
+                    *skipped += 1;
+                }
             }
             Ok(())
         };
@@ -1883,36 +2646,34 @@ impl Database {
                                       new_cursor: &mut i64|
          -> Result<()> {
             for (job_id, job_changes) in std::mem::take(live_stages_by_job) {
-                let deduped = dedup_live_stages(
-                    job_changes,
-                    true,
-                    skipped,
-                    conflicts,
-                    Some(new_cursor),
-                    lww_now,
-                );
+                let job_max_seq = job_changes.iter().map(|c| c.sync_seq).max().unwrap_or(0);
+                let deduped = dedup_live_stages(job_changes, true, skipped, conflicts);
                 let mut winners: Vec<PlannedStageWrite<'_>> = Vec::new();
                 for change in deduped {
                     let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
+                    let row_id = canonical_row_id(change.table, &pk_vals);
                     let existing = read_existing_row(tx, change.table, &pk_vals)?;
                     match existing.as_ref() {
                         None => winners.push(PlannedStageWrite {
                             change,
                             pk_vals,
+                            row_id,
                             existing: None,
-                            clear_conflict: false,
+                            clear_conflict: true,
                         }),
                         Some(ex) if ex.sync_seq == -1 => winners.push(PlannedStageWrite {
                             change,
                             pk_vals,
+                            row_id,
                             existing,
                             clear_conflict: true,
                         }),
-                        Some(ex) if ex.sync_seq == 0 => match compare_lww_at(change, ex, lww_now) {
+                        Some(ex) if ex.sync_seq == 0 => match compare_lww(change, ex) {
                             LwwDecision::IncomingWins | LwwDecision::Identical => {
                                 winners.push(PlannedStageWrite {
                                     change,
                                     pk_vals,
+                                    row_id,
                                     existing,
                                     clear_conflict: true,
                                 });
@@ -1920,7 +2681,7 @@ impl Database {
                             LwwDecision::ExistingWins => {
                                 conflicts.push(SyncConflict {
                                     table: change.table,
-                                    id: change.id.clone(),
+                                    id: row_id,
                                     incoming_updated_at: normalize_sync_timestamp(
                                         &change.updated_at,
                                     ),
@@ -1928,52 +2689,61 @@ impl Database {
                                     reason: "local_unsynced_edit_kept".to_string(),
                                 });
                                 *skipped += 1;
+                                if change.sync_seq > *new_cursor {
+                                    *new_cursor = change.sync_seq;
+                                }
                             }
                         },
                         Some(ex) => {
                             if change.sync_seq < ex.sync_seq {
                                 *skipped += 1;
+                                if change.sync_seq > *new_cursor {
+                                    *new_cursor = change.sync_seq;
+                                }
                             } else if change.sync_seq == ex.sync_seq {
-                                match compare_lww_at(change, ex, lww_now) {
+                                match compare_lww(change, ex) {
                                     LwwDecision::IncomingWins => {
                                         winners.push(PlannedStageWrite {
                                             change,
                                             pk_vals,
+                                            row_id,
                                             existing,
                                             clear_conflict: true,
                                         });
                                     }
                                     LwwDecision::Identical => {
-                                        delete_sync_conflict_conn(tx, change.table, &change.id)?;
+                                        delete_sync_conflict_conn(tx, change.table, &row_id)?;
                                         *skipped += 1;
+                                        if change.sync_seq > *new_cursor {
+                                            *new_cursor = change.sync_seq;
+                                        }
                                     }
                                     LwwDecision::ExistingWins => {
                                         conflicts.push(SyncConflict {
                                             table: change.table,
-                                            id: change.id.clone(),
+                                            id: row_id,
                                             incoming_updated_at: normalize_sync_timestamp(
                                                 &change.updated_at,
                                             ),
                                             existing_updated_at: ex.updated_at.clone(),
-                                            reason: lww_existing_won_reason_at(change, ex, lww_now)
-                                                .to_string(),
+                                            reason: lww_existing_won_reason(change, ex).to_string(),
                                         });
                                         *skipped += 1;
+                                        if change.sync_seq > *new_cursor {
+                                            *new_cursor = change.sync_seq;
+                                        }
                                     }
                                 }
                             } else {
                                 winners.push(PlannedStageWrite {
                                     change,
                                     pk_vals,
+                                    row_id,
                                     existing,
                                     clear_conflict: true,
                                 });
                             }
                         }
-                    }
-
-                    if change.sync_seq > *new_cursor {
-                        *new_cursor = change.sync_seq;
                     }
                 }
 
@@ -2003,11 +2773,16 @@ impl Database {
                             upsert_row_origin_conn(
                                 &row_sp,
                                 w.change.table,
-                                &w.change.id,
+                                &w.row_id,
                                 w.change.origin_device_id.as_deref(),
                             )?;
                             if w.clear_conflict {
-                                delete_sync_conflict_conn(&row_sp, w.change.table, &w.change.id)?;
+                                delete_sync_conflict_if_not_newer_pull_conn(
+                                    &row_sp,
+                                    w.change.table,
+                                    &w.row_id,
+                                    w.change.sync_seq,
+                                )?;
                             }
                             Ok(())
                         });
@@ -2026,6 +2801,11 @@ impl Database {
 
                     if failed_indices.is_empty() {
                         job_sp.commit()?;
+                        for w in &remaining {
+                            if w.change.sync_seq > *new_cursor {
+                                *new_cursor = w.change.sync_seq;
+                            }
+                        }
                         *applied += remaining.len();
                         remaining.clear();
                         break;
@@ -2050,13 +2830,21 @@ impl Database {
                         tx,
                         w.change,
                         &w.pk_vals,
+                        &w.row_id,
                         w.existing.as_ref(),
-                        w.clear_conflict,
                         applied,
                         skipped,
                         conflicts,
                         affected_candidates,
                     )?;
+                    if w.change.sync_seq > *new_cursor {
+                        *new_cursor = w.change.sync_seq;
+                    }
+                }
+
+                // Deduped losers are now superseded by processed winners for this job.
+                if job_max_seq > *new_cursor {
+                    *new_cursor = job_max_seq;
                 }
             }
             Ok(())
@@ -2087,6 +2875,7 @@ impl Database {
             }
 
             let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
+            let row_id = canonical_row_id(change.table, &pk_vals);
             let existing = read_existing_row(&tx, change.table, &pk_vals)?;
 
             match existing.as_ref() {
@@ -2095,8 +2884,8 @@ impl Database {
                         &mut tx,
                         change,
                         &pk_vals,
+                        &row_id,
                         None,
-                        false,
                         &mut applied,
                         &mut skipped,
                         &mut conflicts,
@@ -2109,8 +2898,8 @@ impl Database {
                         &mut tx,
                         change,
                         &pk_vals,
+                        &row_id,
                         Some(ex),
-                        true,
                         &mut applied,
                         &mut skipped,
                         &mut conflicts,
@@ -2119,7 +2908,7 @@ impl Database {
                 }
                 Some(ex) if ex.sync_seq == 0 => {
                     // Local row has unpushed changes; resolve via LWW so newer local edits survive.
-                    match compare_lww_at(change, ex, lww_now) {
+                    match compare_lww(change, ex) {
                         LwwDecision::IncomingWins | LwwDecision::Identical => {
                             // Server row wins or echoes back our edit: record server sync_seq
                             // and clear any stale conflict record.
@@ -2127,8 +2916,8 @@ impl Database {
                                 &mut tx,
                                 change,
                                 &pk_vals,
+                                &row_id,
                                 Some(ex),
-                                true,
                                 &mut applied,
                                 &mut skipped,
                                 &mut conflicts,
@@ -2138,7 +2927,7 @@ impl Database {
                         LwwDecision::ExistingWins => {
                             conflicts.push(SyncConflict {
                                 table: change.table,
-                                id: change.id.clone(),
+                                id: row_id,
                                 incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
                                 existing_updated_at: ex.updated_at.clone(),
                                 reason: "local_unsynced_edit_kept".to_string(),
@@ -2151,14 +2940,14 @@ impl Database {
                     if change.sync_seq < ex.sync_seq {
                         skipped += 1;
                     } else if change.sync_seq == ex.sync_seq {
-                        match compare_lww_at(change, ex, lww_now) {
+                        match compare_lww(change, ex) {
                             LwwDecision::IncomingWins => {
                                 apply_single_pull(
                                     &mut tx,
                                     change,
                                     &pk_vals,
+                                    &row_id,
                                     Some(ex),
-                                    true,
                                     &mut applied,
                                     &mut skipped,
                                     &mut conflicts,
@@ -2166,19 +2955,18 @@ impl Database {
                                 )?;
                             }
                             LwwDecision::Identical => {
-                                delete_sync_conflict_conn(&tx, change.table, &change.id)?;
+                                delete_sync_conflict_conn(&tx, change.table, &row_id)?;
                                 skipped += 1;
                             }
                             LwwDecision::ExistingWins => {
                                 conflicts.push(SyncConflict {
                                     table: change.table,
-                                    id: change.id.clone(),
+                                    id: row_id,
                                     incoming_updated_at: normalize_sync_timestamp(
                                         &change.updated_at,
                                     ),
                                     existing_updated_at: ex.updated_at.clone(),
-                                    reason: lww_existing_won_reason_at(change, ex, lww_now)
-                                        .to_string(),
+                                    reason: lww_existing_won_reason(change, ex).to_string(),
                                 });
                                 skipped += 1;
                             }
@@ -2188,8 +2976,8 @@ impl Database {
                             &mut tx,
                             change,
                             &pk_vals,
+                            &row_id,
                             Some(ex),
-                            true,
                             &mut applied,
                             &mut skipped,
                             &mut conflicts,
@@ -2957,7 +3745,7 @@ mod tests {
         let att_id = "01950000-0000-7000-8000-000000000502";
         client_db.write_conn().execute(
             "INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, sha256, has_local, has_remote, pending_upload, uploaded_at, updated_at, deleted_at, sync_seq)
-             VALUES (?1, ?2, 'legacy.pdf', '/local/legacy.pdf', 1234, NULL, 1, 0, 0, '2030-01-01T10:00:00Z', '2030-01-01T10:00:00Z', NULL, 0)",
+             VALUES (?1, ?2, 'legacy.pdf', '/local/legacy.pdf', 1234, NULL, 1, 0, 0, '2025-01-01T10:00:00Z', '2025-01-01T10:00:00Z', NULL, 0)",
             params![att_id, job.id],
         )?;
 
@@ -3014,10 +3802,10 @@ mod tests {
         })?;
 
         let att_id = "01950000-0000-7000-8000-000000000503";
-        let verified_at = "2030-01-01T10:05:00.000000Z";
+        let verified_at = "2025-01-01T10:05:00.000000Z";
         server.write_conn().execute(
             "INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, sha256, has_local, has_remote, pending_upload, remote_verified_at, uploaded_at, updated_at, deleted_at, sync_seq)
-             VALUES (?1, ?2, 'jd.pdf', '/server/blobs/jd.pdf', 1234, 'abc123sha', 1, 1, 0, ?3, '2030-01-01T10:00:00Z', '2030-01-01T10:00:00Z', NULL, 1)",
+             VALUES (?1, ?2, 'jd.pdf', '/server/blobs/jd.pdf', 1234, 'abc123sha', 1, 1, 0, ?3, '2025-01-01T10:00:00Z', '2025-01-01T10:00:00Z', NULL, 1)",
             params![att_id, job.id, verified_at],
         )?;
 
@@ -3037,9 +3825,9 @@ mod tests {
                 "has_remote": 0,
                 "pending_upload": 1,
                 "remote_verified_at": null,
-                "uploaded_at": "2030-01-01T10:00:00Z",
+                "uploaded_at": "2025-01-01T10:00:00Z",
             })),
-            "2030-01-01T11:00:00Z",
+            "2025-01-01T11:00:00Z",
             None,
         );
         let res = server.apply_sync_push(&SyncPushRequest {
@@ -3080,21 +3868,21 @@ mod tests {
                     SyncTable::Tags,
                     t1,
                     obj(json!({"id": t1, "name": "rust"})),
-                    "2030-01-01T10:00:01Z",
+                    "2025-01-01T10:00:01Z",
                     None,
                 ),
                 make_change(
                     SyncTable::Tags,
                     t2,
                     obj(json!({"id": t2, "name": "rust"})),
-                    "2030-01-01T10:00:02Z",
+                    "2025-01-01T10:00:02Z",
                     None,
                 ),
                 make_change(
                     SyncTable::Tags,
                     t3,
                     obj(json!({"id": t3, "name": "sqlite"})),
-                    "2030-01-01T10:00:03Z",
+                    "2025-01-01T10:00:03Z",
                     None,
                 ),
             ],
@@ -3172,10 +3960,10 @@ mod tests {
                 "has_local": 1,
                 "has_remote": 1,
                 "pending_upload": 0,
-                "remote_verified_at": "2030-01-01T09:00:00Z",
-                "uploaded_at": "2030-01-01T09:00:00Z",
+                "remote_verified_at": "2025-01-01T09:00:00Z",
+                "uploaded_at": "2025-01-01T09:00:00Z",
             })),
-            "2030-01-01T09:00:00Z",
+            "2025-01-01T09:00:00Z",
             None,
         );
         let r1 = server.apply_sync_push(&SyncPushRequest {
@@ -3195,7 +3983,7 @@ mod tests {
 
         // Mark verified on server with server-controlled file_path.
         server.write_conn().execute(
-            "UPDATE job_attachments SET has_remote = 1, file_path = '/server/v1.pdf', remote_verified_at = '2030-01-01T09:05:00Z' WHERE id = ?1",
+            "UPDATE job_attachments SET has_remote = 1, file_path = '/server/v1.pdf', remote_verified_at = '2025-01-01T09:05:00Z' WHERE id = ?1",
             params![att_id],
         )?;
 
@@ -3213,10 +4001,10 @@ mod tests {
                 "has_local": 1,
                 "has_remote": 1,
                 "pending_upload": 0,
-                "remote_verified_at": "2030-01-01T10:00:00Z",
-                "uploaded_at": "2030-01-01T10:00:00Z",
+                "remote_verified_at": "2025-01-01T10:00:00Z",
+                "uploaded_at": "2025-01-01T10:00:00Z",
             })),
-            "2030-01-01T10:00:00Z",
+            "2025-01-01T10:00:00Z",
             None,
         );
         let r2 = server.apply_sync_push(&SyncPushRequest {
@@ -3246,7 +4034,7 @@ mod tests {
                     SyncTable::Tags,
                     &id,
                     obj(json!({"id": id, "name": format!("tag-{i}")})),
-                    "2030-01-01T00:00:00Z",
+                    "2025-01-01T00:00:00Z",
                     None,
                 )
             })
@@ -3277,14 +4065,14 @@ mod tests {
                 "client_id": missing_client_id,
                 "title": "Orphan Job",
             })),
-            "2030-01-01T10:00:01Z",
+            "2025-01-01T10:00:01Z",
             None,
         );
         let valid = make_change(
             SyncTable::Tags,
             valid_tag_id,
             obj(json!({"id": valid_tag_id, "name": "valid-fk-test"})),
-            "2030-01-01T10:00:02Z",
+            "2025-01-01T10:00:02Z",
             None,
         );
 
@@ -3317,8 +4105,8 @@ mod tests {
         let client_db = Database::open_in_memory()?;
         let tag_a = "01950000-0000-7000-8000-000000000901";
         let tag_b = "01950000-0000-7000-8000-000000000902";
-        let t1 = "2030-01-01T10:00:00.000000Z";
-        let t2 = "2030-01-01T10:05:00.000000Z";
+        let t1 = "2025-01-01T10:00:00.000000Z";
+        let t2 = "2025-01-01T10:05:00.000000Z";
 
         client_db.write_conn().execute(
             "INSERT INTO tags (id, name, created_at, updated_at, sync_seq) VALUES (?1, 'rust', ?2, ?2, 0)",
@@ -3554,14 +4342,14 @@ mod tests {
             SyncTable::Clients,
             "id-1",
             obj(json!({"id": "id-1", "name": "Alpha", "notes": "n1"})),
-            "2030-01-01T10:00:00Z",
+            "2025-01-01T10:00:00Z",
             None,
         );
         let b = make_change(
             SyncTable::Clients,
             "id-1",
             obj(json!({"id": "id-1", "name": "Beta"})),
-            "2030-01-01T10:00:00Z",
+            "2025-01-01T10:00:00Z",
             None,
         );
         let ab = compare_lww(&a, &b);
@@ -3579,14 +4367,14 @@ mod tests {
         let client_db = Database::open_in_memory()?;
         let cid = "01950000-0000-7000-8000-000000000950";
         client_db.write_conn().execute(
-            "INSERT INTO clients (id, name, created_at, updated_at, sync_seq) VALUES (?1, 'Zeta', '2030-01-01T10:00:00.000000Z', '2030-01-01T10:00:00.000000Z', 5)",
+            "INSERT INTO clients (id, name, created_at, updated_at, sync_seq) VALUES (?1, 'Zeta', '2025-01-01T10:00:00.000000Z', '2025-01-01T10:00:00.000000Z', 5)",
             params![cid],
         )?;
         let mut stale_same_seq = make_change(
             SyncTable::Clients,
             cid,
             obj(json!({"id": cid, "name": "Alpha"})),
-            "2030-01-01T09:59:59.000000Z",
+            "2025-01-01T09:59:59.000000Z",
             None,
         );
         stale_same_seq.sync_seq = 5;
@@ -3615,7 +4403,7 @@ mod tests {
 
         conn.execute(
             "INSERT INTO candidate_profiles (id, first_name, last_name, email, source, source_id, created_at, updated_at)
-             VALUES (?1, 'Backfill', 'Candidate', '   ', ?2, NULL, '2030-01-01T00:00:00Z', '2030-01-01T00:00:00Z')",
+             VALUES (?1, 'Backfill', 'Candidate', '   ', ?2, NULL, '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z')",
             params![cand_id, legacy_source],
         )?;
 
@@ -3660,7 +4448,7 @@ mod tests {
                 SyncTable::Clients,
                 "01950000-0000-7000-8000-000000001000",
                 obj(json!({"id": "01950000-0000-7000-8000-000000001000", "name": "Seed Client"})),
-                "2030-01-01T00:00:00Z",
+                "2025-01-01T00:00:00Z",
                 None,
             )],
         })?;
@@ -3676,7 +4464,7 @@ mod tests {
                         SyncTable::Clients,
                         &id,
                         obj(json!({"id": id, "name": format!("Concurrent Client {i}")})),
-                        "2030-01-01T00:01:00Z",
+                        "2025-01-01T00:01:00Z",
                         None,
                     )],
                 })?;
@@ -4097,7 +4885,7 @@ mod tests {
             SyncTable::Clients,
             cid,
             obj(json!({"id": cid, "name": "Origin Corp"})),
-            "2030-01-01T10:00:00Z",
+            "2025-01-01T10:00:00Z",
             None,
         );
         c_change.origin_device_id = None; // should fall back to request.device_id
@@ -4110,7 +4898,7 @@ mod tests {
                 "canonical_name": "Kubernetes",
                 "category": "hard_skill",
             })),
-            "2030-01-01T10:00:01Z",
+            "2025-01-01T10:00:01Z",
             None,
         );
         alias_change.origin_device_id = Some("laptop-b".into());
@@ -4147,14 +4935,14 @@ mod tests {
                     SyncTable::CandidateProfiles,
                     cand_id,
                     obj(json!({"id": cand_id, "first_name": "Origin", "last_name": "User"})),
-                    "2030-01-01T10:00:02Z",
+                    "2025-01-01T10:00:02Z",
                     None,
                 ),
                 make_change(
                     SyncTable::Tags,
                     tag_id,
                     obj(json!({"id": tag_id, "name": "origin-tag"})),
-                    "2030-01-01T10:00:02Z",
+                    "2025-01-01T10:00:02Z",
                     None,
                 ),
                 SyncChange {
@@ -4163,10 +4951,10 @@ mod tests {
                     payload: obj(json!({
                         "candidate_profile_id": cand_id,
                         "tag_id": tag_id,
-                        "updated_at": "2030-01-01T10:00:03Z",
+                        "updated_at": "2025-01-01T10:00:03Z",
                         "deleted_at": null,
                     })),
-                    updated_at: "2030-01-01T10:00:03Z".into(),
+                    updated_at: "2025-01-01T10:00:03Z".into(),
                     deleted_at: None,
                     sync_seq: 0,
                     origin_device_id: Some("mobile-c".into()),
@@ -4258,59 +5046,57 @@ mod tests {
             None,
         );
 
-        // 1. Far-future incoming (and 1s past bound) rejected vs normal existing.
+        // 1. compare_lww is purely instant-ordered and wall-clock-independent.
         assert_eq!(
-            compare_lww_at(&far_future_a, &normal, now),
-            LwwDecision::ExistingWins
-        );
-        assert_eq!(
-            lww_existing_won_reason_at(&far_future_a, &normal, now),
-            "lww_future_clock_skew"
-        );
-        assert_eq!(
-            compare_lww_at(&just_over_skew, &normal, now),
-            LwwDecision::ExistingWins
-        );
-        assert_eq!(
-            lww_existing_won_reason_at(&just_over_skew, &normal, now),
-            "lww_future_clock_skew"
-        );
-
-        // 2. Normal incoming beats far-future existing.
-        assert_eq!(
-            compare_lww_at(&normal, &far_future_a, now),
+            compare_lww(&far_future_a, &normal),
             LwwDecision::IncomingWins
         );
         assert_eq!(
-            compare_lww_at(&normal, &just_over_skew, now),
-            LwwDecision::IncomingWins
-        );
-
-        // 3. Small acceptable future skew (up to and including bound) still wins normally.
-        assert_eq!(
-            compare_lww_at(&within_skew, &normal, now),
-            LwwDecision::IncomingWins
-        );
-        assert_eq!(
-            compare_lww_at(&normal, &within_skew, now),
+            compare_lww(&normal, &far_future_a),
             LwwDecision::ExistingWins
         );
         assert_eq!(
-            lww_existing_won_reason_at(&normal, &within_skew, now),
+            lww_existing_won_reason(&normal, &far_future_a),
+            "lww_stale_timestamp"
+        );
+        assert_eq!(
+            compare_lww(&just_over_skew, &normal),
+            LwwDecision::IncomingWins
+        );
+        assert_eq!(
+            compare_lww(&normal, &just_over_skew),
+            LwwDecision::ExistingWins
+        );
+        assert_eq!(
+            lww_existing_won_reason(&normal, &just_over_skew),
             "lww_stale_timestamp"
         );
 
-        // 4. Both far-future falls back deterministically and symmetrically.
+        // 2. Small acceptable future skew still wins normally and symmetrically.
         assert_eq!(
-            compare_lww_at(&far_future_b, &far_future_a, now),
+            compare_lww(&within_skew, &normal),
             LwwDecision::IncomingWins
         );
         assert_eq!(
-            compare_lww_at(&far_future_a, &far_future_b, now),
+            compare_lww(&normal, &within_skew),
             LwwDecision::ExistingWins
         );
         assert_eq!(
-            lww_existing_won_reason_at(&far_future_a, &far_future_b, now),
+            lww_existing_won_reason(&normal, &within_skew),
+            "lww_stale_timestamp"
+        );
+
+        // 3. Both far-future ordered deterministically and symmetrically.
+        assert_eq!(
+            compare_lww(&far_future_b, &far_future_a),
+            LwwDecision::IncomingWins
+        );
+        assert_eq!(
+            compare_lww(&far_future_a, &far_future_b),
+            LwwDecision::ExistingWins
+        );
+        assert_eq!(
+            lww_existing_won_reason(&far_future_a, &far_future_b),
             "lww_stale_timestamp"
         );
         let far_future_a_alt = make_change(
@@ -4321,33 +5107,33 @@ mod tests {
             None,
         );
         assert_eq!(
-            compare_lww_at(&far_future_a, &far_future_a_alt, now),
+            compare_lww(&far_future_a, &far_future_a_alt),
             LwwDecision::ExistingWins
         );
         assert_eq!(
-            compare_lww_at(&far_future_a_alt, &far_future_a, now),
+            compare_lww(&far_future_a_alt, &far_future_a),
             LwwDecision::IncomingWins
         );
         assert_eq!(
-            lww_existing_won_reason_at(&far_future_a, &far_future_a_alt, now),
+            lww_existing_won_reason(&far_future_a, &far_future_a_alt),
             "lww_tie_break_existing_won"
         );
 
-        // 5. Far-future valid RFC 3339 still beats malformed timestamp symmetrically.
+        // 4. Valid RFC 3339 always beats malformed timestamp symmetrically.
         assert_eq!(
-            compare_lww_at(&far_future_a, &malformed, now),
+            compare_lww(&far_future_a, &malformed),
             LwwDecision::IncomingWins
         );
         assert_eq!(
-            compare_lww_at(&malformed, &far_future_a, now),
+            compare_lww(&malformed, &far_future_a),
             LwwDecision::ExistingWins
         );
         assert_eq!(
-            lww_existing_won_reason_at(&malformed, &far_future_a, now),
+            lww_existing_won_reason(&malformed, &far_future_a),
             "lww_invalid_timestamp"
         );
 
-        // 6. End-to-end push rejects far-future incoming with lww_future_clock_skew.
+        // 5. End-to-end push rejects far-future incoming with lww_future_clock_skew.
         let server = Database::open_in_memory()?;
         let seed_ts = fmt(Utc::now());
         let seed = make_change(
@@ -4376,12 +5162,21 @@ mod tests {
         );
         let rejected = server.apply_sync_push(&SyncPushRequest {
             device_id: Some("dev-b".into()),
-            changes: vec![skewed],
+            changes: vec![skewed.clone()],
         })?;
         assert_eq!(rejected.accepted, 0);
         assert_eq!(rejected.skipped, 1);
         assert_eq!(rejected.conflicts.len(), 1);
         assert_eq!(rejected.conflicts[0].reason, "lww_future_clock_skew");
+
+        // 6. Client pull MUST accept a far-future server-accepted row.
+        let client = Database::open_in_memory()?;
+        let mut pull_row = skewed;
+        pull_row.sync_seq = 1;
+        let pulled = client.apply_sync_pull(&[pull_row], 1)?;
+        assert_eq!(pulled.applied, 1);
+        assert_eq!(pulled.skipped, 0);
+        assert!(pulled.conflicts.is_empty());
         Ok(())
     }
 
@@ -4399,21 +5194,21 @@ mod tests {
                     SyncTable::CandidateProfiles,
                     id1,
                     obj(json!({"id": id1, "first_name": "A", "last_name": "B", "email": ""})),
-                    "2030-01-01T10:00:00Z",
+                    "2025-01-01T10:00:00Z",
                     None,
                 ),
                 make_change(
                     SyncTable::CandidateProfiles,
                     id2,
                     obj(json!({"id": id2, "first_name": "C", "last_name": "D", "email": "   "})),
-                    "2030-01-01T10:00:00Z",
+                    "2025-01-01T10:00:00Z",
                     None,
                 ),
                 make_change(
                     SyncTable::CandidateProfiles,
                     id3,
                     obj(json!({"id": id3, "first_name": "E", "last_name": "F", "email": "  Alice@Example.COM "})),
-                    "2030-01-01T10:00:00Z",
+                    "2025-01-01T10:00:00Z",
                     None,
                 ),
             ],
@@ -4437,8 +5232,8 @@ mod tests {
     #[test]
     fn natural_key_collision_populates_existing_updated_at() -> Result<()> {
         let server = Database::open_in_memory()?;
-        let t_existing = "2030-01-01T10:00:00.000000Z";
-        let t_incoming = "2030-01-01T11:00:00.000000Z";
+        let t_existing = "2025-01-01T10:00:00.000000Z";
+        let t_incoming = "2025-01-01T11:00:00.000000Z";
 
         let tag_a = "01950000-0000-7000-8000-000000009101";
         let tag_b = "01950000-0000-7000-8000-000000009102";
@@ -4516,7 +5311,7 @@ mod tests {
     #[test]
     fn pull_sync_changes_two_phase_handles_chunks_composite_text_pks_and_origins() -> Result<()> {
         let server = Database::open_in_memory()?;
-        let ts = "2030-01-01T12:00:00.000000Z";
+        let ts = "2025-01-01T12:00:00.000000Z";
         let mut changes = Vec::with_capacity(508);
 
         for i in 0..505_usize {
@@ -4633,15 +5428,15 @@ mod tests {
 
         let att_id = "01950000-0000-7000-8000-000000020101";
         let res_id = "01950000-0000-7000-8000-000000020102";
-        let verified_at = "2030-01-01T10:05:00.000000Z";
+        let verified_at = "2025-01-01T10:05:00.000000Z";
         db.write_conn().execute(
             "INSERT INTO job_attachments (id, job_id, file_name, file_path, file_size, sha256, has_local, has_remote, pending_upload, remote_verified_at, uploaded_at, updated_at, deleted_at, sync_seq)
-             VALUES (?1, ?2, 'jd.pdf', '/store/jd.pdf', 1234, 'sha_att_1', 1, 1, 1, ?3, '2030-01-01T10:00:00Z', '2030-01-01T10:00:00Z', NULL, 1)",
+             VALUES (?1, ?2, 'jd.pdf', '/store/jd.pdf', 1234, 'sha_att_1', 1, 1, 1, ?3, '2025-01-01T10:00:00Z', '2025-01-01T10:00:00Z', NULL, 1)",
             params![att_id, job.id, verified_at],
         )?;
         db.write_conn().execute(
             "INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, file_size, raw_text, parse_method, sha256, has_local, has_remote, pending_upload, remote_verified_at, uploaded_at, updated_at, deleted_at, sync_seq)
-             VALUES (?1, ?2, 'cv.pdf', '/store/cv.pdf', 5678, 'rust', 'digital', 'sha_res_1', 1, 1, 1, ?3, '2030-01-01T10:00:00Z', '2030-01-01T10:00:00Z', NULL, 2)",
+             VALUES (?1, ?2, 'cv.pdf', '/store/cv.pdf', 5678, 'rust', 'digital', 'sha_res_1', 1, 1, 1, ?3, '2025-01-01T10:00:00Z', '2025-01-01T10:00:00Z', NULL, 2)",
             params![res_id, cand.id, verified_at],
         )?;
 
@@ -4658,7 +5453,7 @@ mod tests {
                     "has_remote": 0,
                     "remote_verified_at": null,
                 })),
-                "2030-01-01T11:00:00Z",
+                "2025-01-01T11:00:00Z",
                 None,
             ),
             make_change(
@@ -4672,7 +5467,7 @@ mod tests {
                     "has_remote": 0,
                     "remote_verified_at": null,
                 })),
-                "2030-01-01T11:00:00Z",
+                "2025-01-01T11:00:00Z",
                 None,
             ),
         ];
@@ -4714,7 +5509,7 @@ mod tests {
                 "file_name": "jd_v3.pdf",
                 "file_path": "/remote/jd.pdf",
             })),
-            "2030-01-01T12:00:00Z",
+            "2025-01-01T12:00:00Z",
             None,
         );
         att_pull.sync_seq = push_res.server_seq + 1;
@@ -4727,7 +5522,7 @@ mod tests {
                 "file_name": "cv_v3.pdf",
                 "file_path": "/remote/cv.pdf",
             })),
-            "2030-01-01T12:00:00Z",
+            "2025-01-01T12:00:00Z",
             None,
         );
         res_pull.sync_seq = push_res.server_seq + 2;
@@ -4769,7 +5564,7 @@ mod tests {
                 "file_name": "jd_cleared.pdf",
                 "sha256": null,
             })),
-            "2030-01-01T13:00:00Z",
+            "2025-01-01T13:00:00Z",
             None,
         );
         let null_push_res = db.apply_sync_push(&SyncPushRequest {
@@ -4794,7 +5589,7 @@ mod tests {
                 "file_name": "cv_cleared.pdf",
                 "sha256": null,
             })),
-            "2030-01-01T13:00:00Z",
+            "2025-01-01T13:00:00Z",
             None,
         );
         let next_pull_seq = push_res.server_seq + 3;
@@ -4807,6 +5602,271 @@ mod tests {
         )?;
         assert_eq!(hl, 0);
         assert_eq!(pu, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn pull_conflict_persists_and_replays_after_parent_arrives() -> Result<()> {
+        let client_db = Database::open_in_memory()?;
+        let parent_client_id = "01950000-0000-7000-8000-000000030001";
+        let job_id = "01950000-0000-7000-8000-000000030002";
+        let ts = "2025-01-02T10:00:00.000000Z";
+
+        // Page 1 delivers child job before its parent client.
+        let mut child_job = make_change(
+            SyncTable::Jobs,
+            job_id,
+            obj(json!({
+                "id": job_id,
+                "client_id": parent_client_id,
+                "title": "Out-of-order Job",
+            })),
+            ts,
+            None,
+        );
+        child_job.sync_seq = 10;
+
+        let p1 = client_db.apply_sync_pull(&[child_job], 10)?;
+        assert_eq!(p1.applied, 0);
+        assert_eq!(p1.skipped, 1);
+        assert_eq!(p1.cursor_seq, 10);
+        assert_eq!(p1.conflicts.len(), 1);
+        assert_eq!(p1.conflicts[0].reason, "foreign_key_constraint_conflict");
+
+        let conflicts = client_db.list_sync_conflicts()?;
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].direction, "pull");
+        assert_eq!(conflicts[0].retry_count, 0);
+        assert_eq!(conflicts[0].table, SyncTable::Jobs);
+        assert_eq!(conflicts[0].record_id, job_id);
+
+        // Replaying before parent arrives increments retry_count once per call, not per pass.
+        let r1 = client_db.replay_pull_conflicts()?;
+        assert_eq!(r1.applied, 0);
+        assert_eq!(r1.cursor_seq, 10);
+        assert_eq!(client_db.list_sync_conflicts()?[0].retry_count, 1);
+        assert_eq!(client_db.get_last_pull_seq()?, 10);
+
+        // Page 2 delivers the missing parent client.
+        let mut parent = make_change(
+            SyncTable::Clients,
+            parent_client_id,
+            obj(json!({
+                "id": parent_client_id,
+                "name": "Late Parent Client",
+            })),
+            ts,
+            None,
+        );
+        parent.sync_seq = 11;
+        let p2 = client_db.apply_sync_pull(&[parent], 11)?;
+        assert_eq!(p2.applied, 1);
+        assert_eq!(p2.cursor_seq, 11);
+
+        // Replay now applies the child job without changing pull cursor and clears the conflict.
+        let r2 = client_db.replay_pull_conflicts()?;
+        assert_eq!(r2.applied, 1);
+        assert_eq!(r2.cursor_seq, 11);
+        assert!(client_db.list_sync_conflicts()?.is_empty());
+        assert_eq!(client_db.get_last_pull_seq()?, 11);
+        let title: String = client_db.read_conn().query_row(
+            "SELECT title FROM jobs WHERE id = ?1",
+            params![job_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(title, "Out-of-order Job");
+        Ok(())
+    }
+
+    #[test]
+    fn retry_sync_conflict_dispatches_pull_and_ignores_retry_cap() -> Result<()> {
+        let client_db = Database::open_in_memory()?;
+        let parent_client_id = "01950000-0000-7000-8000-000000030101";
+        let job_id = "01950000-0000-7000-8000-000000030102";
+        let ts = "2025-01-02T10:00:00.000000Z";
+
+        let mut child_job = make_change(
+            SyncTable::Jobs,
+            job_id,
+            obj(json!({
+                "id": job_id,
+                "client_id": parent_client_id,
+                "title": "Manual Retry Job",
+            })),
+            ts,
+            None,
+        );
+        child_job.sync_seq = 20;
+        client_db.apply_sync_pull(&[child_job], 20)?;
+
+        // Exhaust auto-retry cap; replay should skip it.
+        client_db.write_conn().execute(
+            "UPDATE sync_conflicts SET retry_count = ?1 WHERE table_name = 'jobs' AND record_id = ?2",
+            params![MAX_PULL_FK_RETRIES, job_id],
+        )?;
+        let r = client_db.replay_pull_conflicts()?;
+        assert_eq!(r.applied, 0);
+        assert_eq!(client_db.list_sync_conflicts()?.len(), 1);
+
+        // Insert parent directly and invoke manual retry_sync_conflict.
+        let mut parent = make_change(
+            SyncTable::Clients,
+            parent_client_id,
+            obj(json!({"id": parent_client_id, "name": "Parent Co"})),
+            ts,
+            None,
+        );
+        parent.sync_seq = 21;
+        client_db.apply_sync_pull(&[parent], 21)?;
+
+        assert!(client_db.retry_sync_conflict(SyncTable::Jobs, job_id)?);
+        assert!(client_db.list_sync_conflicts()?.is_empty());
+        assert_eq!(client_db.get_last_pull_seq()?, 21);
+        Ok(())
+    }
+
+    #[test]
+    fn not_null_conflict_and_sync_seq_ingress_validation() -> Result<()> {
+        let server = Database::open_in_memory()?;
+        let client_db = Database::open_in_memory()?;
+        let ts = "2025-01-02T10:00:00.000000Z";
+
+        assert!(is_terminal_conflict_reason("not_null_constraint_conflict"));
+        assert!(!is_terminal_conflict_reason("lww_future_clock_skew"));
+
+        // Pull rejects next_seq < 0 and sync_seq <= 0.
+        assert!(client_db.apply_sync_pull(&[], -1).is_err());
+        let mut zero_pull = make_change(
+            SyncTable::Tags,
+            "01950000-0000-7000-8000-000000030201",
+            obj(json!({"id": "01950000-0000-7000-8000-000000030201", "name": "z"})),
+            ts,
+            None,
+        );
+        zero_pull.sync_seq = 0;
+        assert!(client_db.apply_sync_pull(&[zero_pull], 1).is_err());
+
+        // Push allows sync_seq == 0 and rejects sync_seq < 0.
+        let mut neg_push = make_change(
+            SyncTable::Tags,
+            "01950000-0000-7000-8000-000000030202",
+            obj(json!({"id": "01950000-0000-7000-8000-000000030202", "name": "neg"})),
+            ts,
+            None,
+        );
+        neg_push.sync_seq = -1;
+        assert!(server
+            .apply_sync_push(&SyncPushRequest {
+                device_id: Some("d".into()),
+                changes: vec![neg_push],
+            })
+            .is_err());
+
+        // Missing NOT NULL column (`name`) classifies as not_null_constraint_conflict and is NOT auto-retried.
+        let mut bad_tag = make_change(
+            SyncTable::Tags,
+            "01950000-0000-7000-8000-000000030203",
+            obj(json!({"id": "01950000-0000-7000-8000-000000030203", "name": null})),
+            ts,
+            None,
+        );
+        bad_tag.sync_seq = 5;
+        let pulled = client_db.apply_sync_pull(&[bad_tag], 5)?;
+        assert_eq!(pulled.applied, 0);
+        assert_eq!(pulled.conflicts.len(), 1);
+        assert_eq!(pulled.conflicts[0].reason, "not_null_constraint_conflict");
+        assert_eq!(client_db.list_sync_conflicts()?.len(), 1);
+        let replay = client_db.replay_pull_conflicts()?;
+        assert_eq!(replay.applied, 0);
+        assert_eq!(client_db.list_sync_conflicts()?[0].retry_count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_payload_pk_mismatch_and_promote_clears_origin() -> Result<()> {
+        // Populated beats sparse/null; 1.0 == 1.
+        let populated = obj(json!({"id": "x", "title": "Eng", "salary_min": 1}));
+        let sparse = obj(json!({"id": "x", "title": null, "salary_min": 1.0}));
+        assert!(
+            canonical_payload_key(SyncTable::Jobs, &populated)
+                > canonical_payload_key(SyncTable::Jobs, &sparse)
+        );
+        let int_p = obj(json!({"id": "x", "title": "Eng", "salary_min": 1}));
+        let float_p = obj(json!({"id": "x", "title": "Eng", "salary_min": 1.0}));
+        assert_eq!(
+            canonical_payload_key(SyncTable::Jobs, &int_p),
+            canonical_payload_key(SyncTable::Jobs, &float_p)
+        );
+
+        // PK mismatch checks.
+        assert!(extract_pk_values(
+            SyncTable::Tags,
+            "id-a",
+            &obj(json!({"id": "id-b", "name": "x"}))
+        )
+        .is_err());
+        assert!(extract_pk_values(
+            SyncTable::CandidateTags,
+            "c1:t1",
+            &obj(json!({"candidate_profile_id": "c1", "tag_id": "t2"}))
+        )
+        .is_err());
+        let norm_sf = extract_pk_values(
+            SyncTable::SkillAliases,
+            "  RustLang  ",
+            &obj(json!({"surface_form": "rustlang"})),
+        )?;
+        assert_eq!(norm_sf, vec!["rustlang".to_string()]);
+        assert!(extract_pk_values(
+            SyncTable::SkillAliases,
+            "rust",
+            &obj(json!({"surface_form": "python"}))
+        )
+        .is_err());
+
+        // promote_unsequenced_changes clears stale sync_row_origins.
+        let server = Database::open_in_memory()?;
+        let id = "01950000-0000-7000-8000-000000030301";
+        let push = server.apply_sync_push(&SyncPushRequest {
+            device_id: Some("desktop-1".into()),
+            changes: vec![make_change(
+                SyncTable::Tags,
+                id,
+                obj(json!({"id": id, "name": "origin-test"})),
+                "2025-01-02T10:00:00.000000Z",
+                None,
+            )],
+        })?;
+        assert_eq!(push.accepted, 1);
+        let origin_before: Option<String> = server
+            .read_conn()
+            .query_row(
+                "SELECT origin_device_id FROM sync_row_origins WHERE table_name = 'tags' AND row_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        assert_eq!(origin_before.as_deref(), Some("device-a"));
+
+        // Promote any default seed rows first so the fast path and exact count are verified.
+        server.promote_unsequenced_changes()?;
+        assert_eq!(server.promote_unsequenced_changes()?, 0);
+
+        // Simulate a local server REST edit resetting sync_seq = 0.
+        server.write_conn().execute(
+            "UPDATE tags SET name = 'origin-edited', sync_seq = 0 WHERE id = ?1",
+            params![id],
+        )?;
+        assert_eq!(server.promote_unsequenced_changes()?, 1);
+        let origin_after: Option<String> = server
+            .read_conn()
+            .query_row(
+                "SELECT origin_device_id FROM sync_row_origins WHERE table_name = 'tags' AND row_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        assert!(origin_after.is_none());
         Ok(())
     }
 }

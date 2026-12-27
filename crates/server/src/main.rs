@@ -9,8 +9,37 @@ use localats_server::{build_router, ServerState};
 
 const STAGING_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 const TOMBSTONE_GC_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+const ORPHAN_DOTFILE_MAX_AGE: Duration = Duration::from_secs(3600);
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(25);
 const MIN_RECOMMENDED_TOKEN_LEN: usize = 16;
+const PLACEHOLDER_TOKENS: &[&str] = &[
+    "replace-with-a-strong-random-token",
+    "replace-with-output-of-openssl-rand-hex-32",
+    "replace-me",
+    "changeme",
+    "change-me",
+    "your-token-here",
+    "your-secret-token",
+    "example-token",
+];
+
+fn validate_auth_token(token: &str) -> anyhow::Result<Option<String>> {
+    let lower = token.to_ascii_lowercase();
+    if PLACEHOLDER_TOKENS.contains(&lower.as_str()) {
+        anyhow::bail!(
+            "Refusing to start with placeholder LOCALATS_TOKEN value. \
+             Generate a strong random token (for example: `openssl rand -hex 32`)."
+        );
+    }
+    if token.len() < MIN_RECOMMENDED_TOKEN_LEN {
+        return Ok(Some(format!(
+            "WARNING: LOCALATS_TOKEN is shorter than {MIN_RECOMMENDED_TOKEN_LEN} characters ({} chars). \
+             Use a strong random token of at least {MIN_RECOMMENDED_TOKEN_LEN} characters.",
+            token.len()
+        )));
+    }
+    Ok(None)
+}
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
@@ -24,12 +53,8 @@ async fn main() -> anyhow::Result<()> {
         .filter(|s| !s.is_empty());
 
     if let Some(ref token) = auth_token {
-        if token.len() < MIN_RECOMMENDED_TOKEN_LEN {
-            eprintln!(
-                "WARNING: LOCALATS_TOKEN is shorter than {MIN_RECOMMENDED_TOKEN_LEN} characters ({} chars). \
-                 Use a strong random token of at least {MIN_RECOMMENDED_TOKEN_LEN} characters.",
-                token.len()
-            );
+        if let Some(warning) = validate_auth_token(token)? {
+            eprintln!("{warning}");
         }
     }
 
@@ -56,10 +81,19 @@ async fn main() -> anyhow::Result<()> {
                  Use TLS via a reverse proxy to protect bearer tokens in transit."
             );
         }
+    } else if auth_token.is_none() {
+        eprintln!(
+            "WARNING: LocalATS server is binding to loopback address {addr} without LOCALATS_TOKEN. \
+             If this server sits behind a reverse proxy that rewrites the Host header, set LOCALATS_TOKEN \
+             to prevent unauthenticated access."
+        );
     }
 
     let db = Database::open_default()?;
     run_startup_maintenance(&db)?;
+    if let Err(err) = db.promote_unsequenced_changes() {
+        eprintln!("WARNING: Failed to promote unsequenced sync changes on startup: {err}");
+    }
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let gc_db = db.clone();
@@ -80,6 +114,7 @@ async fn main() -> anyhow::Result<()> {
         }
         let startup_gc_db = gc_db.clone();
         let mut startup_gc_task = tokio::task::spawn_blocking(move || {
+            run_startup_orphan_dotfile_gc();
             run_server_tombstone_gc(&startup_gc_db);
         });
         tokio::select! {
@@ -171,6 +206,68 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn is_orphan_tmp_dotfile(name: &str) -> bool {
+    name.ends_with(".tmp") && (name.starts_with(".upload-") || name.starts_with(".backup-"))
+}
+
+fn cleanup_stale_orphan_dotfiles(dir: &std::path::Path, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !is_orphan_tmp_dotfile(name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            // Never follow symlinks and never remove directories.
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age >= max_age && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn run_startup_orphan_dotfile_gc() {
+    let mut total_removed = 0usize;
+    match localats_core::services::resume::get_resume_storage_dir() {
+        Ok(dir) => {
+            total_removed += cleanup_stale_orphan_dotfiles(&dir, ORPHAN_DOTFILE_MAX_AGE);
+        }
+        Err(err) => {
+            eprintln!("Startup orphan dotfile GC skipped resume dir: {err}");
+        }
+    }
+    match localats_core::services::job_attachments::get_job_description_storage_dir() {
+        Ok(dir) => {
+            total_removed += cleanup_stale_orphan_dotfiles(&dir, ORPHAN_DOTFILE_MAX_AGE);
+        }
+        Err(err) => {
+            eprintln!("Startup orphan dotfile GC skipped job description dir: {err}");
+        }
+    }
+    if total_removed > 0 {
+        println!("Startup orphan dotfile GC complete: removed={total_removed}");
+    }
+}
+
 fn run_server_tombstone_gc(db: &Database) {
     let resume_dir = match localats_core::services::resume::get_resume_storage_dir() {
         Ok(dir) => dir,
@@ -239,5 +336,99 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_known_placeholder_tokens() {
+        for placeholder in [
+            "replace-with-a-strong-random-token",
+            "REPLACE-WITH-A-STRONG-RANDOM-TOKEN",
+            "replace-with-output-of-openssl-rand-hex-32",
+            "changeme",
+            "change-me",
+            "replace-me",
+            "your-token-here",
+        ] {
+            let err =
+                validate_auth_token(placeholder).expect_err("placeholder token must be rejected");
+            assert!(
+                err.to_string().contains("placeholder"),
+                "unexpected error for {placeholder}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn warns_on_short_token() {
+        let warning = validate_auth_token("short-secret")
+            .expect("short non-placeholder token should be allowed with warning")
+            .expect("expected warning for short token");
+        assert!(warning.contains("shorter than"));
+    }
+
+    #[test]
+    fn accepts_strong_token_without_warning() {
+        let result = validate_auth_token("0123456789abcdef0123456789abcdef")
+            .expect("strong token should be accepted");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn cleanup_stale_orphan_dotfiles_removes_only_old_matching_regular_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stale_upload = dir.path().join(".upload-stale.tmp");
+        let stale_backup = dir.path().join(".backup-stale.tmp");
+        let other_tmp = dir.path().join("other.tmp");
+        let other_dot = dir.path().join(".hidden");
+        let dir_named_tmp = dir.path().join(".upload-dir.tmp");
+
+        std::fs::write(&stale_upload, b"old upload").unwrap();
+        std::fs::write(&stale_backup, b"old backup").unwrap();
+        std::fs::write(&other_tmp, b"keep me").unwrap();
+        std::fs::write(&other_dot, b"keep me").unwrap();
+        std::fs::create_dir(&dir_named_tmp).unwrap();
+
+        #[cfg(unix)]
+        let symlink_path = {
+            let target = dir.path().join("target.pdf");
+            std::fs::write(&target, b"real file").unwrap();
+            let link = dir.path().join(".upload-link.tmp");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            (link, target)
+        };
+
+        // Wait a tiny bit so stale files are older than the short threshold used below.
+        std::thread::sleep(Duration::from_millis(30));
+
+        // First test with max_age = 1h: nothing should be removed.
+        assert_eq!(
+            cleanup_stale_orphan_dotfiles(dir.path(), Duration::from_secs(3600)),
+            0
+        );
+        assert!(stale_upload.exists());
+        assert!(stale_backup.exists());
+
+        let very_fresh = dir.path().join(".upload-very-fresh.tmp");
+        std::fs::write(&very_fresh, b"just created").unwrap();
+
+        let removed = cleanup_stale_orphan_dotfiles(dir.path(), Duration::from_millis(20));
+        assert_eq!(removed, 2);
+        assert!(!stale_upload.exists());
+        assert!(!stale_backup.exists());
+        assert!(very_fresh.exists());
+        assert!(other_tmp.exists());
+        assert!(other_dot.exists());
+        assert!(dir_named_tmp.exists());
+
+        #[cfg(unix)]
+        {
+            assert!(symlink_path.0.symlink_metadata().is_ok());
+            assert!(symlink_path.1.exists());
+        }
     }
 }

@@ -202,13 +202,17 @@ pub(super) fn html_to_markdown(html: &str) -> String {
         }
         let url = decode_html_entities(raw_url);
         let url = url.trim();
+        let lower_url = url.to_ascii_lowercase();
         if url.is_empty()
             || url.starts_with('#')
-            || url.to_ascii_lowercase().starts_with("javascript:")
+            || lower_url.starts_with("javascript:")
+            || lower_url.starts_with("data:")
+            || lower_url.starts_with("vbscript:")
         {
             text
         } else {
-            format!("[{text}]({url})")
+            let escaped_url = url.replace(')', "%29");
+            format!("[{text}]({escaped_url})")
         }
     });
 
@@ -684,31 +688,31 @@ mod tests {
             <a href="javascript:alert(1)">Click JS</a>
             <a href="  JaVaScRiPt:alert(2)">Click Mixed JS</a>
             <a href="data:text/html,<script>alert(3)</script>">Click Data</a>
+            <a href="  DaTa:text/plain,hello">Click Mixed Data</a>
             <a href="vbscript:msgbox(4)">Click VB</a>
+            <a href="  VbScRiPt:msgbox(5)">Click Mixed VB</a>
             <a href="#section">Anchor</a>
+            <a href="https://example.com/path(with)parens">Parens Link</a>
             <a href="https://example.com/ok">Safe Link</a>
         </p>
         "##;
 
         let md = html_to_markdown(html);
-        // javascript: and fragment anchors are stripped to plain text.
-        assert!(!md.to_ascii_lowercase().contains("javascript:"));
+        let lower = md.to_ascii_lowercase();
+        assert!(!lower.contains("javascript:"));
+        assert!(!lower.contains("data:text/html"));
+        assert!(!lower.contains("data:text/plain"));
+        assert!(!lower.contains("vbscript:"));
         assert!(md.contains("Click JS"));
         assert!(md.contains("Click Mixed JS"));
+        assert!(md.contains("Click Data"));
+        assert!(md.contains("Click Mixed Data"));
+        assert!(md.contains("Click VB"));
+        assert!(md.contains("Click Mixed VB"));
         assert!(md.contains("Anchor"));
         assert!(!md.contains("](#section)"));
+        assert!(md.contains("[Parens Link](https://example.com/path(with%29parens)"));
         assert!(md.contains("[Safe Link](https://example.com/ok)"));
-
-        // NOTE: Real gap discovered — html_to_markdown currently only checks for
-        // `javascript:` (and `#`), so `data:` and `vbscript:` links are NOT stripped.
-        assert!(
-            md.to_ascii_lowercase().contains("data:text/html"),
-            "expected current behavior to retain data: URL until fixed; got: {md}"
-        );
-        assert!(
-            md.to_ascii_lowercase().contains("vbscript:msgbox"),
-            "expected current behavior to retain vbscript: URL until fixed; got: {md}"
-        );
     }
 
     fn write_minimal_docx(path: &Path, body_text: &str) {

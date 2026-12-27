@@ -19,11 +19,17 @@ export const resumesApi = {
     return tauriInvoke<PreviewIngestResult>("preview_ingest_resumes", { paths });
   },
 
-  previewIngestResumeFiles: (files: File[]) =>
-    apiFetch<PreviewIngestResult>("/api/resumes/preview", {
+  previewIngestResumeFiles: (files: File[]) => {
+    if (isTauri) {
+      return Promise.reject(
+        new Error("Multipart resume upload is only available in the web server app.")
+      );
+    }
+    return apiFetch<PreviewIngestResult>("/api/resumes/preview", {
       method: "POST",
       body: toResumeFormData(files),
-    }),
+    });
+  },
 
   commitIngestResumes: (
     items: CommitResumeItem[],
@@ -49,7 +55,7 @@ export const resumesApi = {
       return tauriInvoke<void>("open_resume_external", { resumeId: resume.id });
     }
     return fetchAndOpenOrDownload(
-      () => apiFetchBlob(`/api/resumes/${resume.id}/file`),
+      () => apiFetchBlob(`/api/resumes/${encodeURIComponent(resume.id)}/file`),
       resume.file_name,
       resume.file_name.toLowerCase().endsWith(".pdf")
     );
@@ -92,7 +98,7 @@ export const resumesApi = {
           ocrEngine,
         })
       : apiJson<CandidateDetails>(
-          `/api/candidates/${candidateId}/resumes/${resumeId}/reparse`,
+          `/api/candidates/${encodeURIComponent(candidateId)}/resumes/${encodeURIComponent(resumeId)}/reparse`,
           "POST",
           { ocr_engine: ocrEngine }
         ),
@@ -105,7 +111,7 @@ export const resumesApi = {
           rawText,
         })
       : apiJson<CandidateDetails>(
-          `/api/candidates/${candidateId}/resumes/${resumeId}`,
+          `/api/candidates/${encodeURIComponent(candidateId)}/resumes/${encodeURIComponent(resumeId)}`,
           "PUT",
           { raw_text: rawText }
         ),

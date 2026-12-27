@@ -1,9 +1,24 @@
 import { api } from "../api";
-import type { AtsStoreContext } from "./context";
+import { isCurrentRequest, nextRequestId, type AtsStoreContext } from "./context";
+
+async function refreshOpenEventNotes(ctx: AtsStoreContext, eventId: string) {
+  if (!ctx.openEventIds.includes(eventId)) return;
+  const reqId = nextRequestId(ctx, `event-notes:${eventId}`);
+  const notes = await api.listEventNotes(eventId);
+  if (
+    !isCurrentRequest(ctx, `event-notes:${eventId}`, reqId) ||
+    !ctx.openEventIds.includes(eventId)
+  ) {
+    return;
+  }
+  ctx.eventNotesCache = { ...ctx.eventNotesCache, [eventId]: notes };
+}
 
 export async function loadEventNotes(ctx: AtsStoreContext, eventId: string) {
   await ctx.runAction("Failed to load event notes", async () => {
+    const reqId = nextRequestId(ctx, `event-notes:${eventId}`);
     const notes = await api.listEventNotes(eventId);
+    if (!isCurrentRequest(ctx, `event-notes:${eventId}`, reqId)) return;
     ctx.eventNotesCache = { ...ctx.eventNotesCache, [eventId]: notes };
   });
 }
@@ -18,10 +33,7 @@ export async function addEventNote(
     "Failed to save event note",
     async () => {
       await api.addEventNote(eventId, content, pinned);
-      ctx.eventNotesCache = {
-        ...ctx.eventNotesCache,
-        [eventId]: await api.listEventNotes(eventId),
-      };
+      await refreshOpenEventNotes(ctx, eventId);
     },
     { successMessage: "Event note saved." }
   );
@@ -38,10 +50,7 @@ export async function updateEventNote(
     "Failed to update event note",
     async () => {
       await api.updateEventNote(noteId, content, pinned);
-      ctx.eventNotesCache = {
-        ...ctx.eventNotesCache,
-        [eventId]: await api.listEventNotes(eventId),
-      };
+      await refreshOpenEventNotes(ctx, eventId);
     },
     { successMessage: "Event note updated." }
   );
@@ -56,6 +65,7 @@ export async function deleteEventNote(
     "Failed to delete event note",
     async () => {
       await api.deleteEventNote(noteId);
+      if (!ctx.openEventIds.includes(eventId)) return;
       const existing = ctx.eventNotesCache[eventId] ?? [];
       ctx.eventNotesCache = {
         ...ctx.eventNotesCache,

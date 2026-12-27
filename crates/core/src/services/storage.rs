@@ -389,7 +389,10 @@ pub fn resolve_stored_blob_path(
     record_file_path: &Path,
 ) -> PathBuf {
     let managed_path = storage_blob_path(storage_dir, kind, id, file_name);
-    if managed_path.exists() {
+    if fs::symlink_metadata(&managed_path)
+        .map(|m| !m.file_type().is_symlink() && m.is_file())
+        .unwrap_or(false)
+    {
         managed_path
     } else {
         record_file_path.to_path_buf()
@@ -413,14 +416,11 @@ pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
     bytes_to_hex(&hasher.finalize())
 }
 
-/// Compute the lowercase hex SHA-256 digest of a file on disk using streaming reads.
-pub fn compute_file_sha256(path: &Path) -> Result<String> {
-    let mut file = File::open(path)
-        .with_context(|| format!("Failed to open file for SHA-256 hashing: {:?}", path))?;
+fn compute_reader_sha256(reader: &mut impl Read, path: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file
+        let n = reader
             .read(&mut buf)
             .with_context(|| format!("Failed to read file for SHA-256 hashing: {:?}", path))?;
         if n == 0 {
@@ -429,6 +429,13 @@ pub fn compute_file_sha256(path: &Path) -> Result<String> {
         hasher.update(&buf[..n]);
     }
     Ok(bytes_to_hex(&hasher.finalize()))
+}
+
+/// Compute the lowercase hex SHA-256 digest of a file on disk using streaming reads.
+pub fn compute_file_sha256(path: &Path) -> Result<String> {
+    let mut file = File::open(path)
+        .with_context(|| format!("Failed to open file for SHA-256 hashing: {:?}", path))?;
+    compute_reader_sha256(&mut file, path)
 }
 
 fn normalize_sha256(sha256: &str) -> Result<String> {
@@ -1136,10 +1143,15 @@ impl Database {
             let canonical_dir = fs::canonicalize(dir).ok();
             let resolved = canonical_dir.as_deref().and_then(|cdir| {
                 let managed_path = storage_blob_path(cdir, row.kind, &row.id, &row.file_name);
-                if managed_path.parent() == Some(cdir) && managed_path.exists() {
-                    return fs::canonicalize(&managed_path)
-                        .ok()
-                        .filter(|cp| cp.parent() == Some(cdir));
+                if managed_path.parent() == Some(cdir) {
+                    if let Ok(meta) = fs::symlink_metadata(&managed_path) {
+                        if !meta.file_type().is_symlink() && meta.is_file() {
+                            return fs::canonicalize(&managed_path)
+                                .ok()
+                                .filter(|cp| cp.parent() == Some(cdir));
+                        }
+                        return None;
+                    }
                 }
                 if row.file_path.is_empty() {
                     return None;
@@ -1183,7 +1195,49 @@ impl Database {
             record_known_path(&mut known_paths, &resolved);
             let resolved_str = resolved.to_string_lossy().into_owned();
 
-            let meta = match fs::metadata(&resolved) {
+            let lmeta = match fs::symlink_metadata(&resolved) {
+                Ok(m) if !m.file_type().is_symlink() && m.is_file() => m,
+                _ => {
+                    missing_count += 1;
+                    entries.push(StorageAuditEntry {
+                        id: row.id,
+                        kind: row.kind,
+                        file_name: row.file_name,
+                        parent_id: row.parent_id,
+                        parent_label: row.parent_label,
+                        status: StorageAuditStatus::Missing,
+                        expected_size: row.file_size,
+                        actual_size: None,
+                        expected_sha256: row.sha256,
+                        actual_sha256: None,
+                        resolved_path: resolved_str,
+                    });
+                    continue;
+                }
+            };
+
+            let mut file = match File::open(&resolved) {
+                Ok(f) => f,
+                Err(_) => {
+                    missing_count += 1;
+                    entries.push(StorageAuditEntry {
+                        id: row.id,
+                        kind: row.kind,
+                        file_name: row.file_name,
+                        parent_id: row.parent_id,
+                        parent_label: row.parent_label,
+                        status: StorageAuditStatus::Missing,
+                        expected_size: row.file_size,
+                        actual_size: None,
+                        expected_sha256: row.sha256,
+                        actual_sha256: None,
+                        resolved_path: resolved_str,
+                    });
+                    continue;
+                }
+            };
+
+            let meta = match file.metadata() {
                 Ok(m) if m.is_file() => m,
                 _ => {
                     missing_count += 1;
@@ -1203,6 +1257,30 @@ impl Database {
                     continue;
                 }
             };
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.dev() != lmeta.dev() || meta.ino() != lmeta.ino() {
+                    missing_count += 1;
+                    entries.push(StorageAuditEntry {
+                        id: row.id,
+                        kind: row.kind,
+                        file_name: row.file_name,
+                        parent_id: row.parent_id,
+                        parent_label: row.parent_label,
+                        status: StorageAuditStatus::Missing,
+                        expected_size: row.file_size,
+                        actual_size: None,
+                        expected_sha256: row.sha256,
+                        actual_sha256: None,
+                        resolved_path: resolved_str,
+                    });
+                    continue;
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = lmeta;
 
             let actual_size = meta.len() as i64;
             if row.file_size > 0 && actual_size != row.file_size {
@@ -1226,7 +1304,7 @@ impl Database {
             if let Some(ref expected) = row.sha256 {
                 let expected_norm = expected.trim().to_ascii_lowercase();
                 if !expected_norm.is_empty() {
-                    let actual_sha = compute_file_sha256(&resolved)?;
+                    let actual_sha = compute_reader_sha256(&mut file, &resolved)?;
                     if actual_sha != expected_norm {
                         mismatch_count += 1;
                         entries.push(StorageAuditEntry {
@@ -1267,8 +1345,8 @@ impl Database {
                     continue;
                 }
                 let path = entry.path();
-                let meta = match fs::metadata(&path) {
-                    Ok(m) if m.is_file() => m,
+                let meta = match fs::symlink_metadata(&path) {
+                    Ok(m) if !m.file_type().is_symlink() && m.is_file() => m,
                     _ => continue,
                 };
                 let is_known = known_paths.contains(&path)
@@ -1451,8 +1529,8 @@ impl Database {
                 continue;
             }
 
-            match fs::metadata(&canonical_path) {
-                Ok(m) if m.is_file() => {}
+            match fs::symlink_metadata(&canonical_path) {
+                Ok(m) if !m.file_type().is_symlink() && m.is_file() => {}
                 Ok(_) => {
                     failed_count += 1;
                     push_entry(
@@ -1486,6 +1564,17 @@ impl Database {
                 continue;
             }
 
+            if symlink_meta.file_type().is_symlink() {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Target is not a regular file".to_string()),
+                    None,
+                );
+                continue;
+            }
+
             if dry_run {
                 skipped_count += 1;
                 push_entry(
@@ -1495,6 +1584,57 @@ impl Database {
                     None,
                 );
                 continue;
+            }
+
+            // Re-verify non-symlink regular file identity immediately before unlinking.
+            let pre_remove_meta = match fs::symlink_metadata(&candidate) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    skipped_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Skipped,
+                        Some("File does not exist on disk".to_string()),
+                        None,
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Failed to inspect target file metadata".to_string()),
+                        Some(e.to_string()),
+                    );
+                    continue;
+                }
+            };
+            if pre_remove_meta.file_type().is_symlink() || !pre_remove_meta.is_file() {
+                failed_count += 1;
+                push_entry(
+                    &mut entries,
+                    StorageRepairOutcome::Failed,
+                    Some("Target is not a regular file".to_string()),
+                    None,
+                );
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if pre_remove_meta.dev() != symlink_meta.dev()
+                    || pre_remove_meta.ino() != symlink_meta.ino()
+                {
+                    failed_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Failed,
+                        Some("Target file changed before deletion".to_string()),
+                        None,
+                    );
+                    continue;
+                }
             }
 
             match fs::remove_file(&candidate) {
@@ -1770,18 +1910,62 @@ impl Database {
             }
 
             let size = symlink_meta.len();
-            let already_gone = match fs::remove_file(&canonical_path) {
-                Ok(()) => false,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            // Re-verify non-symlink regular file identity immediately before unlinking.
+            let pre_remove_meta = match fs::symlink_metadata(&managed_path) {
+                Ok(m) => Some(m),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => {
                     failed_count += 1;
                     push_entry(
                         &mut entries,
                         StorageRepairOutcome::Failed,
-                        Some("Failed to delete expired tombstone blob".to_string()),
+                        Some("Failed to inspect tombstone blob metadata".to_string()),
                         Some(e.to_string()),
                     );
                     continue;
+                }
+            };
+            let already_gone = match pre_remove_meta {
+                None => true,
+                Some(m) => {
+                    if m.file_type().is_symlink() || !m.is_file() {
+                        failed_count += 1;
+                        push_entry(
+                            &mut entries,
+                            StorageRepairOutcome::Failed,
+                            Some("Target is not a regular file".to_string()),
+                            None,
+                        );
+                        continue;
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if m.dev() != symlink_meta.dev() || m.ino() != symlink_meta.ino() {
+                            failed_count += 1;
+                            push_entry(
+                                &mut entries,
+                                StorageRepairOutcome::Failed,
+                                Some("Target file changed before deletion".to_string()),
+                                None,
+                            );
+                            continue;
+                        }
+                    }
+                    match fs::remove_file(&managed_path) {
+                        Ok(()) => false,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                        Err(e) => {
+                            failed_count += 1;
+                            push_entry(
+                                &mut entries,
+                                StorageRepairOutcome::Failed,
+                                Some("Failed to delete expired tombstone blob".to_string()),
+                                Some(e.to_string()),
+                            );
+                            continue;
+                        }
+                    }
                 }
             };
 
@@ -2514,9 +2698,8 @@ mod tests {
             .audit_storage(StorageAuditScope::Local, resume_dir.path(), att_dir.path())
             .unwrap();
 
-        assert_eq!(report.orphaned_count, 1);
-        assert_eq!(report.orphaned_files[0].file_name, "orphan_link.pdf");
-        assert_eq!(report.orphaned_files[0].file_size, 15);
+        assert_eq!(report.orphaned_count, 0);
+        assert!(report.orphaned_files.is_empty());
     }
 
     #[test]
@@ -3187,6 +3370,113 @@ mod tests {
         assert!(ext_path.exists());
         assert!(target_path.exists());
         assert!(link_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_storage_rejects_symlinked_managed_blob_and_ignores_orphan_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, resume_id, _) = seed_fixture(&db);
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+        let external_dir = tempfile::tempdir().unwrap();
+
+        let real_bytes = b"real cv data";
+        let real_sha = compute_bytes_sha256(real_bytes);
+        let target_in_dir = resume_dir.path().join("other_file.pdf");
+        fs::write(&target_in_dir, real_bytes).unwrap();
+
+        // Replace managed blob path with a symlink to another file inside resume_dir.
+        let managed_path = storage_blob_path(
+            resume_dir.path(),
+            FileKind::Resume,
+            &resume_id,
+            "ada_cv.pdf",
+        );
+        symlink(&target_in_dir, &managed_path).unwrap();
+        db.mark_file_local_present(
+            FileKind::Resume,
+            &resume_id,
+            &managed_path.to_string_lossy(),
+            real_bytes.len() as i64,
+            &real_sha,
+        )
+        .unwrap();
+
+        // Also place a symlink pointing outside resume_dir; audit must ignore it as an orphan.
+        let outside_file = external_dir.path().join("outside.pdf");
+        fs::write(&outside_file, b"outside secret").unwrap();
+        let orphan_link = resume_dir.path().join("orphan_link.pdf");
+        symlink(&outside_file, &orphan_link).unwrap();
+
+        let report = db
+            .audit_storage(StorageAuditScope::Local, resume_dir.path(), att_dir.path())
+            .unwrap();
+
+        assert_eq!(report.present_count, 0);
+        assert_eq!(report.missing_count, 2);
+        let resume_entry = report
+            .entries
+            .iter()
+            .find(|e| e.id == resume_id)
+            .expect("resume entry should be present in audit report");
+        assert_eq!(resume_entry.status, StorageAuditStatus::Missing);
+        assert!(
+            !report
+                .orphaned_files
+                .iter()
+                .any(|f| f.file_name == "orphan_link.pdf"),
+            "symlinks must not be listed as orphaned regular files"
+        );
+        assert!(
+            !report
+                .orphaned_files
+                .iter()
+                .any(|f| f.file_name == "other_file.pdf"),
+            "symlink target referenced via canonicalized known_paths must not be reported as orphan"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_orphaned_storage_files_rejects_unreferenced_symlink_inside_dir() {
+        use std::os::unix::fs::symlink;
+
+        let db = Database::open_in_memory().unwrap();
+        let resume_dir = tempfile::tempdir().unwrap();
+        let att_dir = tempfile::tempdir().unwrap();
+
+        let target = resume_dir.path().join("unreferenced.pdf");
+        fs::write(&target, b"unreferenced").unwrap();
+        let link = resume_dir.path().join("unreferenced_alias.pdf");
+        symlink(&target, &link).unwrap();
+
+        let report = db
+            .delete_orphaned_storage_files(
+                StorageAuditScope::Local,
+                resume_dir.path(),
+                att_dir.path(),
+                &[OrphanFileTarget {
+                    kind: FileKind::Resume,
+                    file_name: "unreferenced_alias.pdf".to_string(),
+                }],
+                false,
+            )
+            .unwrap();
+
+        assert_eq!(report.deleted_count, 0);
+        assert_eq!(report.skipped_count, 0);
+        assert_eq!(report.failed_count, 1);
+        assert_eq!(report.entries[0].outcome, StorageRepairOutcome::Failed);
+        assert!(report.entries[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("not a regular file"));
+        assert!(link.symlink_metadata().is_ok());
+        assert!(target.exists());
     }
 
     #[test]

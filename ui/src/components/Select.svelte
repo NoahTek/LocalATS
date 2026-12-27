@@ -33,6 +33,8 @@
   let open = $state(false);
   let searchQuery = $state("");
   let activeIndex = $state(0);
+  const uid = $props.id();
+  const listboxId = `${uid}-listbox`;
   let containerEl: HTMLDivElement | null = null;
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let listboxEl = $state<HTMLDivElement | null>(null);
@@ -142,6 +144,7 @@
     aria-label={ariaLabel}
     aria-haspopup="listbox"
     aria-expanded={open}
+    aria-controls={open ? listboxId : undefined}
     class={`flex w-full items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition outline-none disabled:cursor-not-allowed disabled:opacity-60 ${
       disabled
         ? "border-surface-1"
@@ -166,6 +169,7 @@
             type="text"
             bind:value={searchQuery}
             placeholder="Filter..."
+            aria-label="Filter options"
             class="w-full bg-transparent text-xs text-text outline-none placeholder:text-overlay-0"
           />
         </div>
@@ -173,6 +177,7 @@
 
       <div
         bind:this={listboxEl}
+        id={listboxId}
         role="listbox"
         aria-label={ariaLabel}
         class="max-h-52 overflow-y-auto p-1"

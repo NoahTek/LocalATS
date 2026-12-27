@@ -78,11 +78,15 @@ pub fn list_resource_templates() -> Vec<ResourceTemplate> {
             "Candidate Latest Resume Text",
         )
         .with_title("Candidate Latest Resume Text")
-        .with_description("Full extracted plain text of the candidate's most recent resume.")
+        .with_description(
+            "Extracted plain text of the candidate's most recent resume (capped at 12,000 characters with a truncation indicator; use get_resume_text for paginated reading).",
+        )
         .with_mime_type("text/plain"),
         ResourceTemplate::new("localats://resumes/{resume_id}/text", "Resume Text by ID")
             .with_title("Resume Text by ID")
-            .with_description("Full extracted plain text for a specific resume ID.")
+            .with_description(
+                "Extracted plain text for a specific resume ID (capped at 12,000 characters with a truncation indicator; use get_resume_text for paginated reading).",
+            )
             .with_mime_type("text/plain"),
     ]
 }
@@ -104,14 +108,43 @@ struct SkillTaxonomyResource<'a> {
     has_more: bool,
 }
 
+fn is_valid_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
 fn parse_resource_id(raw: &str, entity_label: &str) -> Result<String, McpAppError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if !is_valid_uuid(trimmed) {
         return Err(McpAppError::validation(format!(
-            "Invalid {entity_label} ID '{raw}': expected a non-empty UUID string."
+            "Invalid {entity_label} ID '{raw}': expected a canonical UUID string."
         )));
     }
     Ok(trimmed.to_string())
+}
+
+fn format_bounded_resume_text(text: &str) -> String {
+    let total_chars = text.chars().count();
+    let (bounded, truncated) = truncate_chars(text, DEFAULT_GET_RESUME_TEXT_CHARS);
+    if truncated {
+        format!(
+            "{bounded}\n\n[Truncated at {DEFAULT_GET_RESUME_TEXT_CHARS} of {total_chars} characters. Use the get_resume_text tool with offset_chars={DEFAULT_GET_RESUME_TEXT_CHARS} to read more.]"
+        )
+    } else {
+        bounded
+    }
 }
 
 fn json_resource(uri: &str, payload: &impl Serialize) -> Result<ReadResourceResult, McpAppError> {
@@ -454,8 +487,7 @@ async fn read_candidate_resume_text(
                     resume.id
                 )));
             }
-            let (bounded, _) = truncate_chars(&text, DEFAULT_GET_RESUME_TEXT_CHARS);
-            Ok(bounded)
+            Ok(format_bounded_resume_text(&text))
         })
         .await?;
 
@@ -476,10 +508,52 @@ async fn read_resume_text(
                     "Resume {resume_id} has no extracted text."
                 )));
             }
-            let (bounded, _) = truncate_chars(&text, DEFAULT_GET_RESUME_TEXT_CHARS);
-            Ok(bounded)
+            Ok(format_bounded_resume_text(&text))
         })
         .await?;
 
     Ok(text_resource(uri, raw_text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_resource_id_requires_canonical_uuid() {
+        let valid_v7 = "01950000-0000-7000-8000-000000000001";
+        assert_eq!(parse_resource_id(valid_v7, "job").unwrap(), valid_v7);
+        assert_eq!(
+            parse_resource_id(&format!("  {valid_v7}  "), "job").unwrap(),
+            valid_v7
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            "0",
+            "-1",
+            "999999",
+            "job-1",
+            "01950000000070008000000000000001",
+            "01950000-0000-7000-8000-00000000000g",
+            "01950000-0000-7000-8000-000000000001-extra",
+        ] {
+            assert!(
+                parse_resource_id(invalid, "job").is_err(),
+                "expected '{invalid}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn format_bounded_resume_text_marks_truncation() {
+        let short = "Short resume text";
+        assert_eq!(format_bounded_resume_text(short), short);
+
+        let long = "a".repeat(DEFAULT_GET_RESUME_TEXT_CHARS + 50);
+        let formatted = format_bounded_resume_text(&long);
+        assert!(formatted.contains("[Truncated at 12000 of 12050 characters."));
+        assert!(formatted.contains("offset_chars=12000"));
+    }
 }

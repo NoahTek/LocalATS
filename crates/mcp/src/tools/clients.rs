@@ -77,6 +77,28 @@ pub async fn create_client(
     req: CreateClientRequest,
 ) -> Result<ClientDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.name, super::MAX_SHORT_TEXT_BYTES, "name")?;
+    super::check_opt_max_bytes(
+        req.website.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "website",
+    )?;
+    super::check_opt_max_bytes(
+        req.contact_name.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "contact_name",
+    )?;
+    super::check_opt_max_bytes(
+        req.contact_email.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "contact_email",
+    )?;
+    super::check_opt_max_bytes(
+        req.contact_phone.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "contact_phone",
+    )?;
+    super::check_opt_max_bytes(req.notes.as_deref(), super::MAX_MEDIUM_TEXT_BYTES, "notes")?;
     let new_client: NewClient = req.into();
 
     state
@@ -89,6 +111,24 @@ pub async fn update_client(
     req: UpdateClientRequest,
 ) -> Result<ClientDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_opt_max_bytes(req.name.as_deref(), super::MAX_SHORT_TEXT_BYTES, "name")?;
+    super::check_opt_patch_max_bytes(req.website.as_ref(), super::MAX_SHORT_TEXT_BYTES, "website")?;
+    super::check_opt_patch_max_bytes(
+        req.contact_name.as_ref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "contact_name",
+    )?;
+    super::check_opt_patch_max_bytes(
+        req.contact_email.as_ref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "contact_email",
+    )?;
+    super::check_opt_patch_max_bytes(
+        req.contact_phone.as_ref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "contact_phone",
+    )?;
+    super::check_opt_patch_max_bytes(req.notes.as_ref(), super::MAX_MEDIUM_TEXT_BYTES, "notes")?;
     let client_id = req.client_id.clone();
     let patch: PatchClient = req.into();
 

@@ -29,8 +29,54 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-version:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Assert tag matches manifest versions
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${REF_NAME#v}"
+          node -e '
+            const fs = require("fs");
+            const expected = process.argv[1];
+            const mismatches = [];
+
+            for (const file of ["package.json", "ui/package.json", "src-tauri/tauri.conf.json"]) {
+              const actual = JSON.parse(fs.readFileSync(file, "utf8")).version;
+              if (actual !== expected) mismatches.push(`${file}: ${actual} !== ${expected}`);
+            }
+
+            for (const file of [
+              "crates/core/Cargo.toml",
+              "crates/server/Cargo.toml",
+              "crates/mcp/Cargo.toml",
+              "src-tauri/Cargo.toml",
+            ]) {
+              const text = fs.readFileSync(file, "utf8");
+              const m = text.match(/\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
+              const actual = m ? m[1] : "<missing>";
+              if (actual !== expected) mismatches.push(`${file}: ${actual} !== ${expected}`);
+            }
+
+            if (mismatches.length > 0) {
+              console.error("::error::Tag version mismatch:\n" + mismatches.join("\n"));
+              process.exit(1);
+            }
+            console.log(`Version check passed: all manifests match ${expected}`);
+          ' "$TAG_VERSION"
+
   build-windows:
-    if: github.event_name == 'push' || contains(fromJSON('["all", "windows", "nsis", "msi"]'), inputs.target)
+    needs: verify-version
+    if: |
+      !cancelled() &&
+      needs.verify-version.result != 'failure' &&
+      (github.event_name == 'push' || contains(fromJSON('["all", "windows", "nsis", "msi"]'), inputs.target))
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -87,17 +133,23 @@ jobs:
 
       - name: Build localats-mcp sidecar
         shell: bash
+        env:
+          TARGET_TRIPLE: ${{ steps.args.outputs.target_triple }}
         run: |
           cargo build --locked -p localats-mcp --release
           mkdir -p src-tauri/binaries
-          cp target/release/localats-mcp.exe "src-tauri/binaries/localats-mcp-${{ steps.args.outputs.target_triple }}.exe"
+          cp target/release/localats-mcp.exe "src-tauri/binaries/localats-mcp-${TARGET_TRIPLE}.exe"
 
       - name: Build & sign Tauri app
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build ${{ steps.args.outputs.value }} ${{ steps.args.outputs.config }}
+          BUNDLE_ARGS: ${{ steps.args.outputs.value }}
+          CONFIG_ARGS: ${{ steps.args.outputs.config }}
+        run: |
+          read -r -a ARGS <<< "${BUNDLE_ARGS} ${CONFIG_ARGS}"
+          pnpm tauri build "${ARGS[@]}"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -112,7 +164,11 @@ jobs:
             src-tauri/binaries/localats-mcp-*.exe
 
   build-linux:
-    if: (github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target)
+    needs: verify-version
+    if: |
+      !cancelled() &&
+      needs.verify-version.result != 'failure' &&
+      ((github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target))
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -171,17 +227,23 @@ jobs:
 
       - name: Build localats-mcp sidecar
         shell: bash
+        env:
+          TARGET_TRIPLE: ${{ steps.args.outputs.target_triple }}
         run: |
           cargo build --locked -p localats-mcp --release
           mkdir -p src-tauri/binaries
-          cp target/release/localats-mcp "src-tauri/binaries/localats-mcp-${{ steps.args.outputs.target_triple }}"
+          cp target/release/localats-mcp "src-tauri/binaries/localats-mcp-${TARGET_TRIPLE}"
 
       - name: Build & sign Tauri app
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build ${{ steps.args.outputs.value }} ${{ steps.args.outputs.config }}
+          BUNDLE_ARGS: ${{ steps.args.outputs.value }}
+          CONFIG_ARGS: ${{ steps.args.outputs.config }}
+        run: |
+          read -r -a ARGS <<< "${BUNDLE_ARGS} ${CONFIG_ARGS}"
+          pnpm tauri build "${ARGS[@]}"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -199,6 +261,7 @@ jobs:
 
   create-release:
     needs: [build-windows, build-linux]
+    environment: release
     if: |
       !cancelled() &&
       needs.build-windows.result != 'failure' &&
@@ -319,8 +382,15 @@ jobs:
             exit 1
           fi
 
+          : > SHA256SUMS
+          while IFS= read -r file; do
+            hash=$(sha256sum "$file" | awk '{print $1}')
+            name=$(basename "$file")
+            printf '%s  %s\n' "$hash" "$name" >> SHA256SUMS
+          done < <(printf '%s\n' "${ASSETS[@]}" | sort)
+
           if [[ "$IS_PRERELEASE" == "true" ]]; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" SHA256SUMS --clobber
             exit 0
           fi
 
@@ -405,4 +475,4 @@ jobs:
             console.log("Generated latest.json:", JSON.stringify(manifest, null, 2));
           ' "$VERSION"
 
-          gh release upload "$TAG" "${ASSETS[@]}" latest.json --clobber
+          gh release upload "$TAG" "${ASSETS[@]}" latest.json SHA256SUMS --clobber

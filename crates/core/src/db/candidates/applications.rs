@@ -172,8 +172,8 @@ impl Database {
         let id = crate::db::new_uuid_v7();
         tx.execute(
             r#"
-            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status, applied_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, stage_position, rating, status, applied_at, stage_entered_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8)
             "#,
             params![
                 &id,
@@ -300,6 +300,7 @@ impl Database {
                         SET current_stage_id = ?1,
                             stage_position = ?2,
                             status = ?3,
+                            stage_entered_at = ?4,
                             updated_at = ?4,
                             sync_seq = 0
                         WHERE id = ?5 AND deleted_at IS NULL
@@ -470,6 +471,7 @@ impl Database {
                 UPDATE job_applications
                 SET status = ?1,
                     current_stage_id = ?2,
+                    stage_entered_at = ?3,
                     updated_at = ?3,
                     sync_seq = 0
                 WHERE id = ?4 AND deleted_at IS NULL
@@ -567,7 +569,7 @@ impl Database {
                    p.first_name || ' ' || p.last_name AS full_name,
                    p.email, p.phone, p.current_company, p.current_title, p.tags,
                    a.rating, a.current_stage_id, a.stage_position, a.applied_at,
-                   CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
+                   CAST((julianday('now') - julianday(COALESCE(a.stage_entered_at, a.updated_at))) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
             JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL
@@ -646,7 +648,7 @@ impl Database {
                    p.first_name || ' ' || p.last_name AS full_name,
                    p.email, p.phone, p.current_company, p.current_title, p.tags,
                    a.rating, a.current_stage_id, a.stage_position, a.applied_at,
-                   CAST((julianday('now') - julianday(a.updated_at)) AS INTEGER) AS days_in_stage
+                   CAST((julianday('now') - julianday(COALESCE(a.stage_entered_at, a.updated_at))) AS INTEGER) AS days_in_stage
             FROM job_applications a
             JOIN candidate_profiles p ON a.candidate_profile_id = p.id
             JOIN pipeline_stages s ON a.current_stage_id = s.id AND s.deleted_at IS NULL

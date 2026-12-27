@@ -189,18 +189,19 @@ impl Database {
         let mut values: Vec<Value> = Vec::new();
 
         if let Some(start) = filter.start {
-            values.push(Value::Text(start.to_rfc3339()));
+            values.push(Value::Text(
+                start.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            ));
             conditions.push(format!(
-                "datetime(COALESCE(e.ends_at, e.starts_at)) >= datetime(?{})",
+                "COALESCE(e.ends_at, e.starts_at) >= ?{}",
                 values.len()
             ));
         }
         if let Some(end) = filter.end {
-            values.push(Value::Text(end.to_rfc3339()));
-            conditions.push(format!(
-                "datetime(e.starts_at) <= datetime(?{})",
-                values.len()
+            values.push(Value::Text(
+                end.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
             ));
+            conditions.push(format!("e.starts_at <= ?{}", values.len()));
         }
         if let Some(event_type) = filter.event_type {
             values.push(Value::Text(event_type.as_str().to_string()));
@@ -279,6 +280,9 @@ impl Database {
 
         let id = super::new_uuid_v7();
         let now = super::now_sync_timestamp();
+        let starts_at_str =
+            starts_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        let ends_at_str = ends_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
         {
             let conn = self.write_conn();
             ensure_active_calendar_parents(
@@ -302,8 +306,8 @@ impl Database {
                     title,
                     input.event_type.as_str(),
                     status.as_str(),
-                    starts_at,
-                    ends_at,
+                    starts_at_str,
+                    ends_at_str,
                     input.all_day as i64,
                     location,
                     description,
@@ -423,6 +427,9 @@ impl Database {
         }
 
         let now = super::now_sync_timestamp();
+        let starts_at_str =
+            starts_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        let ends_at_str = ends_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
         let affected = tx.execute(
             r#"
             UPDATE calendar_events
@@ -446,8 +453,8 @@ impl Database {
                 title,
                 event_type.as_str(),
                 status.as_str(),
-                starts_at,
-                ends_at,
+                starts_at_str,
+                ends_at_str,
                 all_day as i64,
                 location,
                 description,
@@ -873,14 +880,14 @@ mod tests {
         let sql = format!(
             "EXPLAIN QUERY PLAN {SELECT_CALENDAR_EVENT_SQL} \
              WHERE e.deleted_at IS NULL \
-             AND datetime(COALESCE(e.ends_at, e.starts_at)) >= datetime(?1) \
-             AND datetime(e.starts_at) <= datetime(?2) \
+             AND COALESCE(e.ends_at, e.starts_at) >= ?1 \
+             AND e.starts_at <= ?2 \
              ORDER BY e.starts_at IS NULL ASC, e.starts_at ASC, e.id ASC"
         );
         let mut stmt = conn.prepare(&sql).expect("prepare explain query plan");
         let details: Vec<String> = stmt
             .query_map(
-                params!["2026-01-01T00:00:00Z", "2026-12-31T23:59:59Z"],
+                params!["2026-01-01T00:00:00.000000Z", "2026-12-31T23:59:59.000000Z"],
                 |row| row.get::<_, String>(3),
             )
             .expect("query explain plan")
@@ -888,12 +895,10 @@ mod tests {
             .expect("collect explain plan rows");
 
         assert!(!details.is_empty(), "expected EXPLAIN QUERY PLAN output");
-        // Document current plan behavior: datetime(e.starts_at) / COALESCE(...) predicates
-        // are intentionally deferred, so SQLite currently scans alias `e` (calendar_events).
         let joined = details.join("\n");
         assert!(
-            joined.contains("SCAN e"),
-            "expected plan to scan calendar_events alias `e`, got:\n{joined}"
+            joined.contains("idx_calendar_events_starts_at"),
+            "expected plan to use idx_calendar_events_starts_at, got:\n{joined}"
         );
     }
 }

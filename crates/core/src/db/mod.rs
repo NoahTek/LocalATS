@@ -4,6 +4,7 @@ mod clients;
 mod jobs;
 mod migrate_v5;
 mod migrate_v6;
+mod migrate_v7;
 mod notes;
 pub(crate) mod sync;
 mod tags_sources;
@@ -31,7 +32,7 @@ use crate::services::skills::{
 };
 
 pub const DEFAULT_SCHEMA: &str = include_str!("schema.sql");
-const CURRENT_SCHEMA_VERSION: i64 = 6;
+const CURRENT_SCHEMA_VERSION: i64 = 7;
 
 /// Generate a time-ordered UUIDv7 string for synced entity primary keys.
 pub fn new_uuid_v7() -> String {
@@ -418,8 +419,10 @@ impl Database {
         let user_version: i64 = writer.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if user_version < 5 && migrate_v5::needs_v5_migration(&writer)? {
             migrate_v5::backup_db_before_v5(&writer, path)?;
-        } else if user_version == 5 {
+        } else if (1..6).contains(&user_version) {
             migrate_v6::backup_db_before_v6(&writer, path)?;
+        } else if user_version == 6 {
+            migrate_v7::backup_db_before_v7(&writer, path)?;
         }
 
         let writer = Arc::new(Mutex::new(writer));
@@ -514,7 +517,8 @@ impl Database {
                     r#"
                     SELECT DISTINCT cp.source
                     FROM candidate_profiles cp
-                    WHERE cp.source IS NOT NULL
+                    WHERE cp.deleted_at IS NULL
+                      AND cp.source IS NOT NULL
                       AND TRIM(cp.source) != ''
                       AND NOT EXISTS (
                           SELECT 1 FROM candidate_sources cs WHERE cs.key = cp.source
@@ -541,7 +545,7 @@ impl Database {
         }
 
         tx.execute(
-            "UPDATE candidate_profiles SET email = NULL WHERE email IS NOT NULL AND trim(email) = ''",
+            "UPDATE candidate_profiles SET email = NULL WHERE deleted_at IS NULL AND email IS NOT NULL AND trim(email) = ''",
             [],
         )
         .context("Failed to normalize blank candidate_profiles.email values")?;
@@ -552,7 +556,7 @@ impl Database {
             SET source_id = (
                 SELECT id FROM candidate_sources WHERE candidate_sources.key = candidate_profiles.source
             )
-            WHERE source_id IS NULL
+            WHERE deleted_at IS NULL AND source_id IS NULL
             "#,
             [],
         )
@@ -599,7 +603,9 @@ impl Database {
     pub fn init_schema(&self) -> Result<()> {
         let mut conn = self.write_conn();
         // PRAGMA journal_mode returns a row (e.g. "wal" or "memory"), so consume via query_row.
-        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
+        let _journal_mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .context("Failed to set PRAGMA journal_mode = WAL")?;
         conn.execute("PRAGMA foreign_keys = ON", [])?;
         conn.execute("PRAGMA synchronous = NORMAL", [])?;
 
@@ -616,43 +622,53 @@ impl Database {
             .context("Failed to execute initial database schema")?;
 
         if user_version < CURRENT_SCHEMA_VERSION {
-            {
-                let tx = conn
-                    .transaction()
-                    .context("Failed to begin schema migration transaction")?;
+            if user_version < 6 {
+                {
+                    let tx = conn
+                        .transaction()
+                        .context("Failed to begin schema migration transaction")?;
 
-                Self::ensure_schema_columns(&tx)?;
+                    Self::ensure_schema_columns(&tx)?;
 
-                // Drop legacy FTS insert/update triggers that wrote un-normalized tokens
-                // (Rust sync_candidate_fts_conn handles normalized FTS5 indexing directly).
-                tx.execute_batch(
-                    r#"
-                    DROP TRIGGER IF EXISTS trg_candidate_profiles_insert;
-                    DROP TRIGGER IF EXISTS trg_candidate_profiles_update;
-                    DROP TRIGGER IF EXISTS trg_candidate_resumes_insert;
-                    DROP TRIGGER IF EXISTS trg_candidate_resumes_update;
-                    "#,
-                )
-                .context("Failed to drop legacy FTS triggers")?;
+                    // Drop legacy FTS insert/update triggers that wrote un-normalized tokens
+                    // (Rust sync_candidate_fts_conn handles normalized FTS5 indexing directly).
+                    tx.execute_batch(
+                        r#"
+                        DROP TRIGGER IF EXISTS trg_candidate_profiles_insert;
+                        DROP TRIGGER IF EXISTS trg_candidate_profiles_update;
+                        DROP TRIGGER IF EXISTS trg_candidate_resumes_insert;
+                        DROP TRIGGER IF EXISTS trg_candidate_resumes_update;
+                        "#,
+                    )
+                    .context("Failed to drop legacy FTS triggers")?;
 
-                Self::backfill_sources_and_emails(&tx)?;
+                    Self::backfill_sources_and_emails(&tx)?;
 
-                if user_version < 1 {
-                    Self::backfill_candidate_fts_and_tags(&tx)?;
+                    if user_version < 1 {
+                        Self::backfill_candidate_fts_and_tags(&tx)?;
+                    }
+
+                    tx.commit()
+                        .context("Failed to commit pre-v6 schema migration transaction")?;
                 }
 
-                tx.commit()
-                    .context("Failed to commit pre-v6 schema migration transaction")?;
+                migrate_v6::migrate_to_v6(&mut conn)?;
+                user_version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             }
 
-            migrate_v6::migrate_to_v6(&mut conn)?;
+            if user_version < 7 {
+                migrate_v7::migrate_to_v7(&mut conn)?;
+            }
         } else {
             Self::ensure_schema_indexes(&conn)?;
         }
         Ok(())
     }
 
-    fn sync_candidate_fts_conn(conn: &Connection, candidate_profile_id: &str) -> Result<()> {
+    pub(crate) fn sync_candidate_fts_conn(
+        conn: &Connection,
+        candidate_profile_id: &str,
+    ) -> Result<()> {
         type FtsProfileRow = (
             String,
             String,
@@ -1072,7 +1088,6 @@ impl Database {
 
         let aliases = self.list_skill_aliases()?;
         let taxonomy = SkillTaxonomy::global();
-        let now = now_sync_timestamp();
 
         type RetagCandidateRow = (
             String,
@@ -1227,6 +1242,7 @@ impl Database {
             if !diffs.is_empty() {
                 let mut conn = self.write_conn();
                 let tx = conn.transaction()?;
+                let now = now_sync_timestamp();
 
                 for (cid, expected_updated_at, new_tags, new_title, new_company) in diffs {
                     let rows_affected = tx.execute(
@@ -1978,7 +1994,7 @@ mod tests {
         let c = db.read_conn();
 
         let user_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        assert_eq!(user_version, 6);
+        assert_eq!(user_version, CURRENT_SCHEMA_VERSION);
 
         let fk_violations: i64 =
             c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
@@ -2721,7 +2737,7 @@ mod tests {
         let c = db.read_conn();
 
         let user_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        assert_eq!(user_version, 6);
+        assert_eq!(user_version, CURRENT_SCHEMA_VERSION);
 
         // sync_conflicts table exists
         let sc_exists: i64 = c.query_row(
@@ -2803,7 +2819,8 @@ mod tests {
 
     #[test]
     fn retag_all_candidates_skips_concurrently_modified_candidate() -> Result<()> {
-        let db = Database::open_in_memory()?;
+        let dir = tempfile::TempDir::new()?;
+        let db = Database::open(dir.path().join("retag_race.db"))?;
         let cid = "01950000-0000-7000-8000-000000090001";
         let initial_ts = "2025-01-01T00:00:00.000000Z";
         let concurrent_ts = "2026-01-01T00:00:00.000000Z";
@@ -2846,6 +2863,305 @@ mod tests {
         assert_eq!(tags.as_deref(), Some("manual-edit"));
         assert_eq!(updated_at, concurrent_ts);
         assert_eq!(sync_seq, 9);
+
+        Ok(())
+    }
+
+    #[test]
+    fn open_creates_pre_v6_backup_for_user_version_1_to_4() -> Result<()> {
+        for version in 1..=4_i64 {
+            let dir = tempfile::TempDir::new()?;
+            let db_path = dir.path().join(format!("legacy_v{version}.db"));
+            {
+                let conn = Connection::open(&db_path)?;
+                conn.execute_batch(
+                    r#"
+                    CREATE TABLE clients (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        deleted_at DATETIME,
+                        sync_seq INTEGER NOT NULL DEFAULT 0
+                    );
+                    "#,
+                )?;
+                conn.execute_batch(&format!("PRAGMA user_version = {version};"))?;
+            }
+
+            let db = Database::open(&db_path)?;
+            let new_version: i64 = db
+                .read_conn()
+                .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            assert_eq!(new_version, CURRENT_SCHEMA_VERSION);
+
+            let mut backup_os = db_path.as_os_str().to_os_string();
+            backup_os.push(".v5.bak");
+            let backup_path = std::path::PathBuf::from(backup_os);
+            assert!(
+                backup_path.exists(),
+                "expected pre-v6 backup at {backup_path:?} for user_version={version}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_sources_and_emails_ignores_soft_deleted_rows() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        {
+            let conn = db.write_conn();
+            conn.execute(
+                "INSERT INTO candidate_profiles (id, first_name, last_name, email, source, source_id, deleted_at)
+                 VALUES ('cand-deleted', 'Ghost', 'User', '   ', 'ghost_source', NULL, '2025-01-01T00:00:00.000000Z')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO candidate_profiles (id, first_name, last_name, email, source, source_id, deleted_at)
+                 VALUES ('cand-live', 'Live', 'User', '   ', 'live_source', NULL, NULL)",
+                [],
+            )?;
+
+            Database::backfill_sources_and_emails(&conn)?;
+
+            let ghost_source_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM candidate_sources WHERE key = 'ghost_source'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(ghost_source_count, 0);
+
+            let live_source_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM candidate_sources WHERE key = 'live_source'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(live_source_count, 1);
+
+            let (del_email, del_source_id): (Option<String>, Option<String>) = conn.query_row(
+                "SELECT email, source_id FROM candidate_profiles WHERE id = 'cand-deleted'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(del_email.as_deref(), Some("   "));
+            assert!(del_source_id.is_none());
+
+            let (live_email, live_source_id): (Option<String>, Option<String>) = conn.query_row(
+                "SELECT email, source_id FROM candidate_profiles WHERE id = 'cand-live'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert!(live_email.is_none());
+            assert!(live_source_id.is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_v6_to_v7_covering_all_four_items() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            r#"
+            CREATE TABLE candidate_sources (
+                id TEXT PRIMARY KEY NOT NULL,
+                key TEXT NOT NULL,
+                label TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                updated_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE clients (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                updated_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY NOT NULL,
+                client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                updated_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE pipeline_stages (
+                id TEXT PRIMARY KEY NOT NULL,
+                job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                stage_type TEXT NOT NULL DEFAULT 'screening',
+                created_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                updated_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE candidate_profiles (
+                id TEXT PRIMARY KEY NOT NULL,
+                first_name TEXT NOT NULL,
+                last_name TEXT NOT NULL,
+                email TEXT,
+                source TEXT NOT NULL DEFAULT 'direct',
+                source_id TEXT REFERENCES candidate_sources(id),
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                updated_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE job_applications (
+                id TEXT PRIMARY KEY NOT NULL,
+                job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                candidate_profile_id TEXT NOT NULL REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                current_stage_id TEXT REFERENCES pipeline_stages(id) ON DELETE SET NULL,
+                stage_position INTEGER NOT NULL DEFAULT 0,
+                rating INTEGER,
+                status TEXT NOT NULL DEFAULT 'active',
+                applied_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                updated_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE calendar_events (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                event_type TEXT NOT NULL DEFAULT 'interview',
+                status TEXT NOT NULL DEFAULT 'scheduled',
+                starts_at DATETIME,
+                ends_at DATETIME,
+                all_day INTEGER NOT NULL DEFAULT 0,
+                location TEXT,
+                description TEXT,
+                candidate_profile_id TEXT REFERENCES candidate_profiles(id) ON DELETE CASCADE,
+                job_id TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+                job_application_id TEXT REFERENCES job_applications(id) ON DELETE SET NULL,
+                client_id TEXT REFERENCES clients(id) ON DELETE CASCADE,
+                created_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                updated_at DATETIME NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                deleted_at DATETIME,
+                sync_seq INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE sync_conflicts (
+                table_name TEXT NOT NULL,
+                record_id TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                incoming_updated_at TEXT NOT NULL,
+                existing_updated_at TEXT NOT NULL DEFAULT '',
+                quarantined_at TEXT NOT NULL DEFAULT '2025-01-01T00:00:00.000000Z',
+                PRIMARY KEY (table_name, record_id)
+            );
+            CREATE VIRTUAL TABLE candidate_search_fts USING fts5(
+                candidate_profile_id UNINDEXED,
+                full_name,
+                email,
+                current_title,
+                tags,
+                resume_text,
+                tokenize = 'porter unicode61'
+            );
+
+            INSERT INTO candidate_sources (id, key, label, is_default)
+                VALUES ('src-custom', 'custom', 'Custom', 0);
+            INSERT INTO clients (id, name) VALUES ('c-1', 'Acme');
+            INSERT INTO jobs (id, client_id, title) VALUES ('j-1', 'c-1', 'Eng');
+            INSERT INTO pipeline_stages (id, job_id, name, position, stage_type)
+                VALUES ('s-1', 'j-1', 'Applied', 0, 'applied');
+            INSERT INTO candidate_profiles (id, first_name, last_name, email, source, source_id, sync_seq)
+                VALUES ('p-1', 'Grace', 'Hopper', 'grace@example.com', 'custom', 'src-custom', 10);
+            INSERT INTO candidate_search_fts (candidate_profile_id, full_name, email, current_title, tags, resume_text)
+                VALUES ('p-1', 'Grace Hopper', 'grace@example.com', '', '', '');
+            INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, applied_at, updated_at, sync_seq)
+                VALUES ('a-1', 'j-1', 'p-1', 's-1', '2025-01-02T00:00:00.000000Z', '2025-01-05T12:30:00.000000Z', 77);
+            INSERT INTO calendar_events (id, title, starts_at, ends_at, candidate_profile_id, sync_seq)
+                VALUES ('e-1', 'Screen', '2025-03-01 09:00:00', '2025-03-01T10:00:00+00:00', 'p-1', 88);
+            INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at)
+                VALUES ('clients', 'c-1', 'unique_constraint_conflict', '2025-02-01T00:00:00.000000Z');
+            PRAGMA user_version = 6;
+            "#,
+        )?;
+
+        let db = Database::new(conn)?;
+        let c = db.write_conn();
+
+        let user_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(user_version, 7);
+
+        let fk_violations: i64 =
+            c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(fk_violations, 0);
+
+        // 1. candidate_profiles.source_id ON DELETE SET NULL + trg_candidate_profiles_delete restored
+        c.execute("DELETE FROM candidate_sources WHERE id = 'src-custom'", [])?;
+        let source_id_after: Option<String> = c.query_row(
+            "SELECT source_id FROM candidate_profiles WHERE id = 'p-1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(source_id_after, None);
+
+        let trg_exists: i64 = c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_candidate_profiles_delete'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(trg_exists, 1);
+
+        // 2. job_applications.stage_entered_at backfilled without altering sync_seq
+        let (stage_entered_at, app_sync_seq): (Option<String>, i64) = c.query_row(
+            "SELECT stage_entered_at, sync_seq FROM job_applications WHERE id = 'a-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(
+            stage_entered_at.as_deref(),
+            Some("2025-01-05T12:30:00.000000Z")
+        );
+        assert_eq!(app_sync_seq, 77);
+
+        // 3. calendar_events timestamps normalized without altering sync_seq
+        let (starts_at, ends_at, ev_sync_seq): (String, String, i64) = c.query_row(
+            "SELECT starts_at, ends_at, sync_seq FROM calendar_events WHERE id = 'e-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(starts_at, "2025-03-01T09:00:00.000000Z");
+        assert_eq!(ends_at, "2025-03-01T10:00:00.000000Z");
+        assert_eq!(ev_sync_seq, 88);
+
+        // 4. sync_conflicts v7 columns + partial index
+        let (direction, change_json, retry_count): (String, Option<String>, i64) = c.query_row(
+            "SELECT direction, change_json, retry_count FROM sync_conflicts WHERE table_name = 'clients' AND record_id = 'c-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(direction, "push");
+        assert_eq!(change_json, None);
+        assert_eq!(retry_count, 0);
+
+        let idx_exists: i64 = c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_sync_conflicts_pull_retry'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(idx_exists, 1);
+
+        // Hard delete on candidate_profiles triggers FTS cleanup
+        c.execute("DELETE FROM candidate_profiles WHERE id = 'p-1'", [])?;
+        let fts_count: i64 = c.query_row(
+            "SELECT COUNT(*) FROM candidate_search_fts WHERE candidate_profile_id = 'p-1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(fts_count, 0);
 
         Ok(())
     }

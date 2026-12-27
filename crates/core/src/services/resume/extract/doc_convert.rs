@@ -6,9 +6,15 @@ use std::time::Duration;
 use anyhow::Context;
 
 use super::doc::DocKind;
+#[cfg(unix)]
+use super::process::is_executable_file;
 #[cfg(windows)]
 use super::process::no_window;
 use super::process::{find_cli_binary, run_command_with_timeout};
+use super::{
+    atomic_copy_regular_file_bounded, copy_regular_file_bounded, validate_regular_file_size,
+    MAX_EXTRACT_FILE_BYTES,
+};
 use crate::services::files;
 
 pub(super) struct ConvertedDocx {
@@ -83,7 +89,7 @@ fn convert_staged_batch(
         };
         let in_path = in_dir.join(format!("doc_{idx}.{ext}"));
         let out_path = out_dir.join(format!("doc_{idx}.docx"));
-        if fs::copy(src_path, &in_path).is_ok() {
+        if copy_regular_file_bounded(src_path, &in_path, MAX_EXTRACT_FILE_BYTES).is_ok() {
             staged.push(StagedItem {
                 idx,
                 in_path,
@@ -106,7 +112,10 @@ fn convert_staged_batch(
             && write_hardened_lo_profile(&profile_dir).is_ok()
         {
             let staged_inputs: Vec<&Path> = staged.iter().map(|s| s.in_path.as_path()).collect();
-            run_soffice_convert(&soffice, &profile_dir, &out_dir, &staged_inputs);
+            if let Err(err) = run_soffice_convert(&soffice, &profile_dir, &out_dir, &staged_inputs)
+            {
+                eprintln!("Warning: LibreOffice conversion failed: {err}");
+            }
             for item in &staged {
                 if is_nonempty_file(&item.out_path) {
                     results[item.idx] = Some(item.out_path.clone());
@@ -144,8 +153,8 @@ fn convert_staged_batch(
 }
 
 fn is_nonempty_file(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|m| m.is_file() && m.len() > 0)
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_file() && m.len() > 0 && m.len() <= MAX_EXTRACT_FILE_BYTES)
         .unwrap_or(false)
 }
 
@@ -194,6 +203,9 @@ pub(in crate::services::resume) fn normalize_docs_batch_to_dir(
 ) {
     let mut pending: Vec<(usize, DocKind)> = Vec::new();
     for (idx, (path, _)) in entries.iter().enumerate() {
+        if validate_regular_file_size(path, MAX_EXTRACT_FILE_BYTES).is_err() {
+            continue;
+        }
         if let Ok(kind @ (DocKind::Ole2 | DocKind::Rtf)) = super::doc::sniff_doc_kind(path) {
             pending.push((idx, kind));
         }
@@ -226,7 +238,9 @@ pub(in crate::services::resume) fn normalize_docs_batch_to_dir(
         let new_display = normalized_docx_display_name(&entries[idx].1);
         let safe_docx_name = sanitize_docx_filename(&new_display);
         let dest_docx = out_dir.join(format!("{}_{}", uuid::Uuid::new_v4(), safe_docx_name));
-        if fs::copy(&converted_path, &dest_docx).is_ok() {
+        if atomic_copy_regular_file_bounded(&converted_path, &dest_docx, MAX_EXTRACT_FILE_BYTES)
+            .is_ok()
+        {
             if is_valid_converted_docx(&dest_docx) {
                 entries[idx].0 = dest_docx;
                 entries[idx].1 = new_display;
@@ -241,6 +255,9 @@ pub(in crate::services::resume) fn normalize_doc_to_docx_path(
     src: &Path,
     dest_docx: &Path,
 ) -> bool {
+    if validate_regular_file_size(src, MAX_EXTRACT_FILE_BYTES).is_err() {
+        return false;
+    }
     let Ok(kind @ (DocKind::Ole2 | DocKind::Rtf)) = super::doc::sniff_doc_kind(src) else {
         return false;
     };
@@ -255,7 +272,8 @@ pub(in crate::services::resume) fn normalize_doc_to_docx_path(
             return false;
         }
     }
-    if fs::copy(&converted.path, dest_docx).is_err() {
+    if atomic_copy_regular_file_bounded(&converted.path, dest_docx, MAX_EXTRACT_FILE_BYTES).is_err()
+    {
         return false;
     }
     if !is_valid_converted_docx(dest_docx) {
@@ -378,14 +396,6 @@ fn write_hardened_lo_profile(profile_dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path)
-        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-        .unwrap_or(false)
-}
-
-#[cfg(unix)]
 fn libreoffice_version_key(path: &Path) -> Vec<u64> {
     let name = path
         .file_name()
@@ -417,12 +427,13 @@ fn run_soffice_convert(
     profile_dir: &Path,
     out_dir: &Path,
     staged_inputs: &[&Path],
-) {
+) -> anyhow::Result<()> {
     if staged_inputs.is_empty() {
-        return;
+        return Ok(());
     }
 
     let profile_uri = path_to_file_uri(profile_dir);
+    let mut first_err: Option<anyhow::Error> = None;
     for chunk in staged_inputs.chunks(SOFFICE_CHUNK_SIZE) {
         let mut cmd = Command::new(soffice);
         sanitize_soffice_env(&mut cmd);
@@ -440,7 +451,28 @@ fn run_soffice_convert(
             .arg(out_dir)
             .args(chunk);
 
-        let _ = run_command_with_timeout(&mut cmd, batch_timeout(chunk.len()));
+        match run_command_with_timeout(&mut cmd, batch_timeout(chunk.len())) {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                if first_err.is_none() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    first_err = Some(anyhow::anyhow!(
+                        "LibreOffice exited with status {}: {}",
+                        output.status,
+                        stderr.trim()
+                    ));
+                }
+            }
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err.context("failed to run LibreOffice conversion"));
+                }
+            }
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
     }
 }
 
@@ -466,9 +498,22 @@ fn path_to_file_uri(path: &Path) -> String {
     encoded
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn ps_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    // PowerShell treats ASCII `'` and Unicode smart single quotes as string delimiters.
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        match ch {
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => {
+                out.push(ch);
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 #[cfg(windows)]
@@ -491,6 +536,14 @@ fn run_word_com_convert(pairs: &[(&Path, &Path)], work_dir: &Path) {
         return;
     }
 
+    // Security note:
+    // - This fallback only runs on Windows when LibreOffice is unavailable.
+    // - `-ExecutionPolicy Bypass` is scoped strictly to this ephemeral, generated `.ps1`
+    //   file (never persists or modifies system policy) because temp files are unsigned.
+    // - Runtime `Add-Type` is isolated to resolving the Word window PID via
+    //   `user32.dll!GetWindowThreadProcessId` so a timed-out `WINWORD.EXE` can be killed.
+    // - All interpolated paths are escaped via `ps_single_quote`; document macros are
+    //   disabled with `$word.AutomationSecurity = 3` (msoAutomationSecurityForceDisable).
     let script = format!(
         r#"$ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'
@@ -503,7 +556,7 @@ try {{
     $word.DisplayAlerts = 0
     $word.AutomationSecurity = 3
     try {{
-        Add-Type -TypeDefinition @"
+        Add-Type -Language CSharp -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class WinWordPidHelper {{
@@ -664,5 +717,53 @@ mod tests {
             envs.iter().find(|(k, _)| *k == OsStr::new("SAFE_LO_VAR")),
             Some(&(OsStr::new("SAFE_LO_VAR"), Some(OsStr::new("keep"))))
         );
+    }
+
+    #[test]
+    fn ps_single_quote_escapes_ascii_and_unicode_single_quotes() {
+        assert_eq!(
+            ps_single_quote("C:\\plain\\file.doc"),
+            "'C:\\plain\\file.doc'"
+        );
+        assert_eq!(ps_single_quote("a'b"), "'a''b'");
+        assert_eq!(ps_single_quote("a\u{2018}b"), "'a\u{2018}\u{2018}b'");
+        assert_eq!(ps_single_quote("a\u{2019}b"), "'a\u{2019}\u{2019}b'");
+        assert_eq!(ps_single_quote("a\u{201A}b"), "'a\u{201A}\u{201A}b'");
+        assert_eq!(ps_single_quote("a\u{201B}b"), "'a\u{201B}\u{201B}b'");
+    }
+
+    #[test]
+    fn run_soffice_convert_propagates_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("sample.doc");
+        fs::write(&src, b"dummy").unwrap();
+        let missing_bin = dir.path().join("does-not-exist-soffice");
+        let err = run_soffice_convert(&missing_bin, dir.path(), dir.path(), &[src.as_path()])
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("failed to run LibreOffice conversion"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normalize_doc_to_docx_path_rejects_symlink_and_oversized_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.rtf");
+        fs::write(&target, br"{\rtf1\ansi Hello}").unwrap();
+        let link = dir.path().join("link.rtf");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let dest = dir.path().join("out.docx");
+        assert!(!normalize_doc_to_docx_path(&link, &dest));
+        assert!(!dest.exists());
+
+        let big = dir.path().join("big.rtf");
+        let f = fs::File::create(&big).unwrap();
+        f.set_len(MAX_EXTRACT_FILE_BYTES + 1).unwrap();
+        drop(f);
+        assert!(!normalize_doc_to_docx_path(&big, &dest));
+        assert!(!dest.exists());
     }
 }

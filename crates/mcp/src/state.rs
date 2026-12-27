@@ -88,14 +88,30 @@ impl McpState {
 
         let canonical_path = std::fs::canonicalize(trimmed).map_err(|_| denied())?;
 
-        if canonical_roots
+        if !canonical_roots
             .iter()
             .any(|root| canonical_path.starts_with(root))
         {
-            Ok(canonical_path)
-        } else {
-            Err(denied())
+            return Err(denied());
         }
+
+        // Verify without following symlinks that the canonicalized target is a regular file,
+        // then re-canonicalize to narrow the TOCTOU window against concurrent path replacement.
+        let meta = std::fs::symlink_metadata(&canonical_path).map_err(|_| denied())?;
+        if !meta.file_type().is_file() {
+            return Err(denied());
+        }
+
+        let re_canonical = std::fs::canonicalize(&canonical_path).map_err(|_| denied())?;
+        if re_canonical != canonical_path
+            || !canonical_roots
+                .iter()
+                .any(|root| re_canonical.starts_with(root))
+        {
+            return Err(denied());
+        }
+
+        Ok(re_canonical)
     }
 
     /// Guard for mutating tool handlers.
@@ -187,6 +203,48 @@ mod tests {
             .to_string()
             .replace(missing.to_str().unwrap(), "<PATH>");
         assert_eq!(outside_err, missing_err);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_allowed_ingest_path_rejects_directories_and_outside_symlinks() {
+        let base = unique_temp_dir("regular_file");
+        let allowed = base.join("allowed");
+        let subdir = allowed.join("subdir");
+        let outside = base.join("outside.txt");
+        let inside = allowed.join("resume.txt");
+        std::fs::create_dir_all(&subdir).expect("create subdir");
+        std::fs::write(&outside, "secret").expect("write outside");
+        std::fs::write(&inside, "resume").expect("write inside");
+
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false)
+            .with_ingest_roots(vec![allowed.clone()])
+            .with_require_ingest_roots(true);
+
+        // Directories inside an allowed root must be rejected.
+        assert!(state
+            .resolve_allowed_ingest_path(subdir.to_str().unwrap())
+            .is_err());
+
+        #[cfg(unix)]
+        {
+            let link_out = allowed.join("escape_link.txt");
+            let link_in = allowed.join("inside_link.txt");
+            std::os::unix::fs::symlink(&outside, &link_out).expect("symlink outside");
+            std::os::unix::fs::symlink(&inside, &link_in).expect("symlink inside");
+
+            assert!(state
+                .resolve_allowed_ingest_path(link_out.to_str().unwrap())
+                .is_err());
+            assert_eq!(
+                state
+                    .resolve_allowed_ingest_path(link_in.to_str().unwrap())
+                    .expect("symlink to inside file should resolve"),
+                std::fs::canonicalize(&inside).expect("canonical inside")
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }

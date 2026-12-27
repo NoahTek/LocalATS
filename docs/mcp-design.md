@@ -1,6 +1,6 @@
 # LocalATS MCP Server Design Specification
 
-> **Status:** Draft (Sub-phase 1A & 1B complete; ready for Phase 2 implementation)  
+> **Status:** Implemented (reconciled with `crates/mcp` on HEAD `70be960`)  
 > **Scope:** Design for `crates/mcp` (`localats-mcp`) exposing LocalATS ATS capabilities over the Model Context Protocol (MCP).
 
 ---
@@ -9,7 +9,7 @@
 
 ### 1.1 Workspace & Crate Layout
 
-The Cargo workspace in [Cargo.toml](../Cargo.toml) currently defines three members (`crates/core`, `crates/server`, `src-tauri`) with `resolver = "2"`. We will add a fourth workspace member, `crates/mcp` (package name `localats-mcp`), structured as a **library + binary** crate:
+The Cargo workspace in [Cargo.toml](../Cargo.toml) defines four members (`crates/core`, `crates/server`, `crates/mcp`, `src-tauri`) with `resolver = "2"`. `crates/mcp` (package name `localats-mcp`) is structured as a **library + binary** crate:
 
 ```text
 Cargo.toml                  # members = ["crates/core", "crates/server", "crates/mcp", "src-tauri"]
@@ -21,11 +21,14 @@ crates/
     └── src/
         ├── lib.rs          # Public MCP server builder, router/service wiring, config
         ├── main.rs         # CLI entrypoint (stdio default + optional HTTP mode)
+        ├── state.rs        # McpState (DB handle, read-only flag, ingest roots)
         ├── dto.rs          # Decoupled LLM-facing request/response DTOs (serde + schemars)
         ├── error.rs        # AtsError / anyhow / JoinError -> MCP error mapping
         ├── server.rs       # rmcp ServerHandler implementation, read-only guard, annotations
-        ├── transport.rs    # Streamable HTTP Host/Origin loopback + Bearer token middleware
-        └── tools/          # Domain-grouped MCP tool handlers (sub-phase 1B)
+        ├── resources.rs    # Static and templated localats:// resource handlers
+        ├── prompts.rs      # Recruiting workflow prompts
+        ├── transport.rs    # Streamable HTTP Host/Origin, Bearer token, and session limits
+        └── tools/          # Domain-grouped MCP tool handlers (66 tools across 8 modules)
 ```
 
 #### Crate Dependencies
@@ -80,9 +83,11 @@ Required safeguards:
 - Invoked with `--transport http --bind 127.0.0.1:3001` (also configurable via `LOCALATS_MCP_TRANSPORT` and `LOCALATS_BIND`, defaulting bind to `127.0.0.1:3001`).
 - Serves `rmcp`'s `StreamableHttpService` at `/mcp` (plus `GET /health` returning `{"status":"ok"}`) using Axum with graceful shutdown on `SIGINT`/`SIGTERM` (matching [crates/server/src/main.rs](../crates/server/src/main.rs)).
 - **Security model (aligned with [crates/server/src/common.rs](../crates/server/src/common.rs)):**
-  - **Loopback enforcement (`loopback_only = addr.ip().is_loopback()`):** When bound to a loopback IP (`127.0.0.1`, `::1`), `security_guard` rejects requests whose `Host` header is not loopback (`localhost`, `127.0.0.1`, `::1`) with `403 Forbidden` (DNS-rebinding protection), and rejects mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) carrying a non-loopback `Origin` header with `403 Forbidden` (CSRF protection).
-  - **Bearer token auth (`--token` / `LOCALATS_TOKEN`):** When configured, all non-`OPTIONS` requests to `/mcp` must present `Authorization: Bearer <token>`, verified using constant-time byte comparison (`401 Unauthorized` otherwise).
-  - **Non-loopback bind policy:** If `--bind` specifies a non-loopback IP without `LOCALATS_TOKEN` / `--token`, emit a prominent warning to `stderr` (or fail fast unless `--allow-insecure-bind` is explicitly passed) so an unauthenticated ATS MCP server is never silently exposed on a LAN/WAN interface.
+  - **Loopback enforcement (`loopback_only = addr.ip().is_loopback()`):** When bound to a loopback IP (`127.0.0.1`, `::1`), `security_guard` rejects requests whose `Host` header is not in the allowlist (`localhost`, `127.0.0.1`, `::1` by default, or replaced by `--allowed-hosts <HOSTS>` when provided) with `403 Forbidden` (DNS-rebinding protection), and rejects requests carrying a disallowed `Origin` header with `403 Forbidden` (CSRF protection).
+  - **Bearer token auth (`--token` / `LOCALATS_TOKEN`):** When configured, all requests to `/mcp` must present `Authorization: Bearer <token>`, verified using constant-time byte comparison (`401 Unauthorized` otherwise).
+  - **Non-loopback bind policy:** If `--bind` specifies a non-loopback IP without `LOCALATS_TOKEN` / `--token`, startup fails fast unless `--allow-insecure-bind` is explicitly passed (in which case a prominent warning is logged to `stderr`) so an unauthenticated ATS MCP server is never silently exposed on a LAN/WAN interface.
+  - **Body & session limits:** `/mcp` enforces `MAX_REQUEST_BODY_BYTES = 4 MiB`, `MAX_ACTIVE_SESSIONS = 128`, `SESSION_IDLE_TIMEOUT = 300s`, and `SESSION_INIT_TIMEOUT = 60s`.
+  - **Ingest root policy:** `--ingest-root <PATH>` (`LOCALATS_INGEST_ROOTS`, repeatable or comma-separated) restricts local paths for resume ingestion. It is required unconditionally in `http` mode (which rejects `--allow-any-ingest-root`), and required by default in `stdio` mode unless `--allow-any-ingest-root` is passed.
 
 ---
 
@@ -198,7 +203,9 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
 
 ---
 
-### 2.2 MCP Tool Catalog (Grouped by Domain)
+### 2.2 MCP Tool Catalog (66 Tools, Grouped by Domain)
+
+> **ID Format Note:** All entity identifiers (`client_id`, `job_id`, `candidate_id`, `candidate_profile_id`, `resume_id`, `application_id`, `stage_id`, `target_stage_id`, `move_to_stage_id`, `note_id`, `job_application_id`, `source_id`, `tag_id`, `event_id`) are **UUIDv7 strings** (`string`), not integer IDs. Top-level deletes (`delete_client`, `delete_job`, `delete_candidate`, `delete_candidate_resume`) are soft-deletes (tombstones for sync); stored resume blobs are removed by deferred GC.
 
 #### Domain 1: Discovery & Pipeline
 
@@ -844,10 +851,10 @@ Prompts assemble grounded ATS data directly from SQLite into structured `PromptM
 
 | Prompt Name | Arguments | Grounded Context Assembled | Workflow Output |
 |---|---|---|---|
-| `screen_candidates_for_job` | `job_id` (**required**, int/string)<br>`search_query` (optional, string)<br>`limit` (optional, int, default `20`) | Job requisition + client fee/context + job notes + current job board (`stages` & `cards`); if `search_query` is provided, also runs `query_talent_pool(search_query, limit)` excluding already-submitted candidates | Structured fit scorecard for each candidate against job requirements, gaps/risks, recommended rating (`1..=5`), and suggested stage moves or new submissions |
-| `interview_prep_brief` | `candidate_id` (**required**, int/string)<br>`job_id` (optional, int/string)<br>`event_id` (optional, int/string) | Candidate profile (experience, education, skills) + candidate notes + latest resume text (capped at 12,000 chars) + target job requisition & notes (auto-selected if candidate has 1 active submission) + linked calendar event(s) & event notes | Interviewer/recruiter prep brief: candidate snapshot, career trajectory highlights, targeted technical/behavioral verification questions, areas to probe, and logistics |
-| `pipeline_status_digest` | `client_id` (optional, int/string)<br>`days_lookahead` (optional, int, default `7`) | `get_overview_data` (filtered by `client_id` if given) + per-stage counts + aging cards (`days_in_stage`) + upcoming calendar events for `[now, now + days_lookahead]` | Executive recruiting digest highlighting stage bottlenecks, stale candidates needing follow-up, open requisitions by client, and upcoming interviews/deadlines |
-| `client_shortlist_summary` | `job_id` (**required**, int/string)<br>`stage_types` (optional, string CSV, default `"shortlisted,interview,offer"`)<br>`min_rating` (optional, int `1..=5`) | Client account + job requisition + job board filtered to matching `stage_types` and `rating >= min_rating` + candidate profiles (experience, education, skills, location) and pinned notes | Polished, client-ready shortlist brief comparing top candidates, key strengths, compensation/location notes, and recommended next scheduling steps |
+| `screen_candidates_for_job` | `job_id` (**required**, UUID string)<br>`search_query` (optional, string)<br>`limit` (optional, int, default `20`) | Job requisition + client fee/context + job notes + current job board (`stages` & `cards`); if `search_query` is provided, also runs `query_talent_pool(search_query, limit)` excluding already-submitted candidates | Structured fit scorecard for each candidate against job requirements, gaps/risks, recommended rating (`1..=5`), and suggested stage moves or new submissions |
+| `interview_prep_brief` | `candidate_id` (**required**, UUID string)<br>`job_id` (optional, UUID string)<br>`event_id` (optional, UUID string) | Candidate profile (experience, education, skills) + candidate notes + latest resume text (capped at 12,000 chars) + target job requisition & notes (auto-selected if candidate has 1 active submission) + linked calendar event(s) & event notes | Interviewer/recruiter prep brief: candidate snapshot, career trajectory highlights, targeted technical/behavioral verification questions, areas to probe, and logistics |
+| `pipeline_status_digest` | `client_id` (optional, UUID string)<br>`days_lookahead` (optional, int, default `7`) | `get_overview_data` (filtered by `client_id` if given) + per-stage counts + aging cards (`days_in_stage`) + upcoming calendar events for `[now, now + days_lookahead]` | Executive recruiting digest highlighting stage bottlenecks, stale candidates needing follow-up, open requisitions by client, and upcoming interviews/deadlines |
+| `client_shortlist_summary` | `job_id` (**required**, UUID string)<br>`stage_types` (optional, string CSV, default `"shortlisted,interview,offer"`)<br>`min_rating` (optional, int `1..=5`) | Client account + job requisition + job board filtered to matching `stage_types` and `rating >= min_rating` + candidate profiles (experience, education, skills, location) and pinned notes | Polished, client-ready shortlist brief comparing top candidates, key strengths, compensation/location notes, and recommended next scheduling steps |
 
 ---
 

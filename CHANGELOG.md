@@ -1,5 +1,23 @@
 # Changelog
 
+## LocalATS v0.3.3 (since v0.3.2)
+
+### 🐛 Fixes
+- **Windows Startup Crash Fix** — Opened temporary pre-migration DB backup files with write access before calling `sync_all()` in `migrate_v5.rs`, `migrate_v6.rs`, and `migrate_v7.rs` so Windows `FlushFileBuffers` no longer fails with `ERROR_ACCESS_DENIED` (os error 5) on launch.
+
+### 🛡️ Reliability & Refactoring
+- Hardened DB v7 migration, sync, MCP, subprocess, Docker, and UI edge cases (`70be960`, `9e52b43`).
+- Split large `db`, `storage`, `mcp`, and `sync` modules for maintainability (`8857299`).
+- Adopted ES2023/ES2024 helpers in the UI and documented browser support (`d4424e4`).
+
+### 🚀 CI & Releases
+- Parallelized `localats-mcp` and `localats-desktop` release builds into separate jobs followed by `bundle-*` jobs (`release.yml`), and filtered `create-release` artifact downloads to `localats-windows-*` and `localats-linux-*` so intermediate binaries are not uploaded.
+- Replaced QEMU `linux/arm64` emulation with a native `ubuntu-latest` + `ubuntu-24.04-arm` matrix and Cosign-signed multi-arch manifest merge (`docker.yml`).
+- Added a compiled-dependency pre-build cache layer to `Dockerfile` and a `main`-branch release cache warmer workflow (`cache-release.yml`).
+- Bumped workspace manifests to `0.3.3`.
+
+**Full Changelog**: `v0.3.2...v0.3.3`
+
 ## LocalATS v0.3.2 (since v0.3.0)
 
 ### ✨ Highlights

@@ -32,7 +32,10 @@ pub fn extract_text_from_docx(path: &Path) -> Result<String> {
     let mut header_footer_names: Vec<String> = Vec::new();
     for i in 0..archive.len() {
         if let Ok(entry) = archive.by_index(i) {
-            let name = entry.name().to_string();
+            let Ok(name) = entry.name() else {
+                continue;
+            };
+            let name = name.into_owned();
             if name == "word/document.xml" {
                 has_document_xml = true;
             } else if (name.starts_with("word/header") && name.ends_with(".xml"))

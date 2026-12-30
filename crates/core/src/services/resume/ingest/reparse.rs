@@ -665,16 +665,28 @@ mod tests {
             .unwrap();
 
         let storage_dir = get_resume_storage_dir().unwrap();
-        let resume_path = storage_dir.join(format!("test_reparse_tags_{}.rtf", Uuid::new_v4()));
-        std::fs::write(
-            &resume_path,
-            r"{\rtf1\ansi\deff0 Linus Torvalds\par linus@example.com\par Skills: Rust, Docker, Kubernetes\par}",
-        )
-        .unwrap();
+        let resume_path = storage_dir.join(format!("test_reparse_tags_{}.docx", Uuid::new_v4()));
+        {
+            use std::io::Write;
+            let file = std::fs::File::create(&resume_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("word/document.xml", options).unwrap();
+            let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Linus Torvalds</w:t></w:r></w:p>
+    <w:p><w:r><w:t>linus@example.com</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Skills: Rust, Docker, Kubernetes</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
         let resume = db
             .add_resume(
                 &profile.id,
-                "linus.rtf",
+                "linus.docx",
                 &resume_path.to_string_lossy(),
                 Some(94),
                 Some("old text"),

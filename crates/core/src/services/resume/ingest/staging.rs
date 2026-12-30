@@ -218,7 +218,10 @@ fn expand_inputs_to_staged_files_in(
                 if entry.is_dir() {
                     continue;
                 }
-                let entry_name = entry.name().to_string();
+                let Ok(entry_name) = entry.name() else {
+                    continue;
+                };
+                let entry_name = entry_name.into_owned();
                 let normalized_entry = entry_name.replace('\\', "/");
                 if normalized_entry.starts_with("__MACOSX/")
                     || normalized_entry

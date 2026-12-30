@@ -29,6 +29,7 @@ import {
   type StorageSummary,
   type SyncConfig,
   type SyncConflictRecord,
+  type SyncConflictResolution,
   type SyncRuntimeStatus,
   type SyncStatusInfo,
   type TagRecord,
@@ -407,6 +408,14 @@ export function createSyncStore() {
     },
     retrySyncConflict(table: string, recordId: string): Promise<boolean> {
       return syncActions.retrySyncConflict(state, table, recordId);
+    },
+    resolveSyncConflict(
+      table: string,
+      recordId: string,
+      resolution: SyncConflictResolution,
+      targetId?: string | null
+    ): Promise<boolean> {
+      return syncActions.resolveSyncConflict(state, table, recordId, resolution, targetId);
     },
     saveSyncConfig(config: SaveSyncConfigRequest): Promise<SyncConfig | null> {
       return syncActions.saveSyncConfig(state, config);

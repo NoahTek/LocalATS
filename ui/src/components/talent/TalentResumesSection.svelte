@@ -4,20 +4,11 @@
   import type { CandidateResume, StorageLocation } from "../../lib/api";
   import { formatDate, formatSize } from "../../lib/format";
   import { ats, syncStore } from "../../lib/state.svelte";
+  import { LOCATION_BADGES } from "../storage/utils";
 
   interface Props {
     resumes: CandidateResume[];
   }
-
-  const LOCATION_BADGES: Record<StorageLocation, { label: string; className: string }[]> = {
-    local: [{ label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" }],
-    server: [{ label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" }],
-    both: [
-      { label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" },
-      { label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" },
-    ],
-    pending: [{ label: "Pending", className: "border border-yellow/30 bg-yellow/15 text-yellow" }],
-  };
 
   let { resumes }: Props = $props();
 
@@ -55,7 +46,7 @@
                 <span class="truncate font-medium text-text">{resume.file_name}</span>
                 {#each badges as badge (badge.label)}
                   <span
-                    class={`shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold tracking-wide uppercase ${badge.className}`}
+                    class={`shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold tracking-wide uppercase ${badge.badgeClass}`}
                     title={`Storage: ${badge.label}`}
                   >
                     {badge.label}

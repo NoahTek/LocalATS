@@ -2,6 +2,7 @@ mod conflicts;
 mod lww;
 mod pull;
 mod push;
+mod resolve;
 #[cfg(test)]
 mod tests;
 

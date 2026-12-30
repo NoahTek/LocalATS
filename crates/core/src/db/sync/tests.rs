@@ -3039,3 +3039,440 @@ fn replay_pull_conflicts_quarantines_invalid_payloads_without_looping() -> Resul
     assert_eq!(second.skipped, 0);
     Ok(())
 }
+
+#[test]
+fn collect_dirty_changes_page_advances_across_tables_without_duplicates_or_omissions() -> Result<()>
+{
+    let db = Database::open_in_memory()?;
+
+    // Mark built-in candidate_sources as synced so only rows we insert are dirty.
+    db.write_conn()
+        .execute("UPDATE candidate_sources SET sync_seq = 1", [])?;
+
+    let mut clients = Vec::new();
+    for i in 0..3 {
+        let client = db.create_client(&NewClient {
+            name: format!("Client {i}"),
+            website: None,
+            contact_name: None,
+            contact_email: None,
+            contact_phone: None,
+            fee_percentage: None,
+            notes: None,
+        })?;
+        clients.push(client);
+    }
+
+    let mut jobs = Vec::new();
+    for i in 0..3 {
+        let job = db.create_job(&NewJob {
+            client_id: clients[i % clients.len()].id.clone(),
+            title: format!("Job {i}"),
+            department: None,
+            location: None,
+            employment_type: Some(EmploymentType::FullTime),
+            salary_min: None,
+            salary_max: None,
+            currency: Some("INR".into()),
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: Some(JobStatus::Open),
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })?;
+        jobs.push(job);
+    }
+
+    // Add a composite-PK row (candidate_tags) and a natural-PK row (skill_aliases)
+    // to verify rowid pagination works across every PK layout.
+    let candidate = db.create_candidate_profile(&NewCandidateProfile {
+        first_name: "Ada".into(),
+        last_name: "Lovelace".into(),
+        email: Some("ada@example.com".into()),
+        ..Default::default()
+    })?;
+    db.write_conn().execute(
+        "INSERT INTO tags (id, name, sync_seq) VALUES ('tag-1', 'rust', 0)",
+        [],
+    )?;
+    db.write_conn().execute(
+        "INSERT INTO candidate_tags (candidate_profile_id, tag_id, sync_seq) VALUES (?1, 'tag-1', 0)",
+        params![candidate.id],
+    )?;
+    db.write_conn().execute(
+        "INSERT INTO skill_aliases (surface_form, canonical_name, category, sync_seq) VALUES ('rs', 'rust', 'hard_skill', 0)",
+        [],
+    )?;
+
+    // Also include a synced row that must never be returned.
+    db.write_conn().execute(
+        "INSERT INTO clients (id, name, sync_seq) VALUES ('synced-client', 'Synced', 42)",
+        [],
+    )?;
+
+    let expected = db.collect_dirty_changes(None)?;
+    let expected_keys: HashSet<(SyncTable, String)> =
+        expected.iter().map(|c| (c.table, c.id.clone())).collect();
+    assert_eq!(expected.len(), expected_keys.len());
+    assert!(expected_keys.len() >= 10);
+
+    // limit == 0 returns empty immediately with no cursor.
+    let (empty, empty_cur) = db.collect_dirty_changes_page(None, 0)?;
+    assert!(empty.is_empty());
+    assert!(empty_cur.is_none());
+
+    // Paginate with multiple small page sizes including 1, 2, 3, and exact total size.
+    for page_size in [1usize, 2, 3, expected.len(), expected.len() + 5] {
+        let mut cursor = None;
+        let mut seen_order = Vec::new();
+        let mut seen_set = HashSet::new();
+        let mut pages = 0usize;
+
+        loop {
+            pages += 1;
+            assert!(
+                pages <= expected.len() + 2,
+                "pagination failed to terminate for page_size={page_size}"
+            );
+            let (page, next) = db.collect_dirty_changes_page(cursor.as_ref(), page_size)?;
+            assert!(page.len() <= page_size);
+            for change in page {
+                let key = (change.table, change.id.clone());
+                assert!(
+                    seen_set.insert(key.clone()),
+                    "duplicate row {key:?} for page_size={page_size}"
+                );
+                seen_order.push(key);
+            }
+            match next {
+                Some(next_cur) => {
+                    assert_ne!(cursor.as_ref(), Some(&next_cur), "cursor did not advance");
+                    cursor = Some(next_cur);
+                }
+                None => break,
+            }
+        }
+
+        assert_eq!(
+            seen_set, expected_keys,
+            "mismatch for page_size={page_size}"
+        );
+        // Verify topological FK order is preserved across pages.
+        for pair in seen_order.windows(2) {
+            assert!(
+                pair[0].0.topo_rank() <= pair[1].0.topo_rank(),
+                "out of topological order: {:?} before {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn lookup_natural_key_conflict_updated_at_covers_job_applications_and_pipeline_stages() -> Result<()>
+{
+    let db = Database::open_in_memory()?;
+    let now = now_sync_timestamp();
+
+    {
+        let conn = db.write_conn();
+        conn.execute(
+            "INSERT INTO clients (id, name, created_at, updated_at, sync_seq) VALUES ('c-lk', 'Acme', ?1, ?1, 1)",
+            params![&now],
+        )?;
+        conn.execute(
+            "INSERT INTO jobs (id, client_id, title, created_at, updated_at, sync_seq) VALUES ('j-lk', 'c-lk', 'Engineer', ?1, ?1, 1)",
+            params![&now],
+        )?;
+        conn.execute(
+            "INSERT INTO pipeline_stages (id, job_id, name, position, stage_type, created_at, updated_at, sync_seq)
+             VALUES ('st-lk', 'j-lk', 'Applied', 0, 'applied', ?1, ?1, 1)",
+            params![&now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_profiles (id, first_name, last_name, email, created_at, updated_at, sync_seq)
+             VALUES ('cand-lk', 'Ada', 'Lovelace', 'ada@example.com', ?1, ?1, 1)",
+            params![&now],
+        )?;
+        conn.execute(
+            "INSERT INTO job_applications (id, job_id, candidate_profile_id, current_stage_id, updated_at, sync_seq)
+             VALUES ('app-lk', 'j-lk', 'cand-lk', 'st-lk', ?1, 1)",
+            params![&now],
+        )?;
+    }
+
+    let app_change = SyncChange {
+        table: SyncTable::JobApplications,
+        id: "other-app-id".to_string(),
+        payload: serde_json::json!({
+            "job_id": "j-lk",
+            "candidate_profile_id": "cand-lk",
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        updated_at: "2026-06-01T00:00:00.000000Z".to_string(),
+        deleted_at: None,
+        sync_seq: 0,
+        origin_device_id: None,
+    };
+    let stage_change = SyncChange {
+        table: SyncTable::PipelineStages,
+        id: "other-stage-id".to_string(),
+        payload: serde_json::json!({
+            "job_id": "j-lk",
+            "position": 0,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        updated_at: "2026-06-01T00:00:00.000000Z".to_string(),
+        deleted_at: None,
+        sync_seq: 0,
+        origin_device_id: None,
+    };
+
+    let conn = db.read_conn();
+    let app_ts = super::conflicts::lookup_natural_key_conflict_updated_at(&conn, &app_change);
+    let stage_ts = super::conflicts::lookup_natural_key_conflict_updated_at(&conn, &stage_change);
+    assert_eq!(app_ts, Some(normalize_sync_timestamp(&now)));
+    assert_eq!(stage_ts, Some(normalize_sync_timestamp(&now)));
+    Ok(())
+}
+
+#[test]
+fn resolve_sync_conflict_merges_tags_sources_candidates_and_applications() -> Result<()> {
+    use crate::models::sync::SyncConflictResolution;
+
+    let db = Database::open_in_memory()?;
+    let now = now_sync_timestamp();
+
+    // Seed two colliding tags (different UUIDv7 IDs, same name case-insensitively) via raw SQL.
+    let (client_id, job_id, cand_a, cand_b, app_a, app_b, tag_dst, tag_src, src_dst, src_src) = (
+        "c-1", "j-1", "cand-dst", "cand-src", "app-dst", "app-src", "tag-dst", "tag-src",
+        "src-dst", "src-src",
+    );
+    {
+        let conn = db.write_conn();
+        conn.execute(
+            "INSERT INTO clients (id, name, created_at, updated_at, sync_seq) VALUES (?1, 'Acme', ?2, ?2, 1)",
+            params![client_id, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO jobs (id, client_id, title, created_at, updated_at, sync_seq) VALUES (?1, ?2, 'Rust Dev', ?3, ?3, 1)",
+            params![job_id, client_id, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO tags (id, name, created_at, updated_at, sync_seq) VALUES (?1, 'Rust', ?2, ?2, 1)",
+            params![tag_dst, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO tags (id, name, created_at, updated_at, sync_seq) VALUES (?1, 'rust-dup', ?2, ?2, -1)",
+            params![tag_src, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_sources (id, key, label, is_default, created_at, updated_at, sync_seq) VALUES (?1, 'meetup', 'Meetup', 0, ?2, ?2, 1)",
+            params![src_dst, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_sources (id, key, label, is_default, created_at, updated_at, sync_seq) VALUES (?1, 'meetup_dup', 'Meetup Dup', 0, ?2, ?2, -1)",
+            params![src_src, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_profiles (id, first_name, last_name, email, source, source_id, tags, created_at, updated_at, sync_seq)
+             VALUES (?1, 'Ada', 'One', 'ada@example.com', 'meetup', ?2, 'Rust', ?3, ?3, 1)",
+            params![cand_a, src_dst, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_profiles (id, first_name, last_name, email, source, source_id, tags, created_at, updated_at, sync_seq)
+             VALUES (?1, 'Ada', 'Two', NULL, 'meetup_dup', ?2, 'rust-dup', ?3, ?3, -1)",
+            params![cand_b, src_src, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_tags (candidate_profile_id, tag_id, updated_at, sync_seq) VALUES (?1, ?2, ?3, 1)",
+            params![cand_a, tag_dst, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_tags (candidate_profile_id, tag_id, updated_at, sync_seq) VALUES (?1, ?2, ?3, 1)",
+            params![cand_b, tag_src, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_notes (id, candidate_profile_id, content, created_at, updated_at, sync_seq) VALUES ('n-src', ?1, 'From duplicate', ?2, ?2, 1)",
+            params![cand_b, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO job_applications (id, job_id, candidate_profile_id, updated_at, sync_seq) VALUES (?1, ?2, ?3, ?4, 1)",
+            params![app_a, job_id, cand_a, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO job_applications (id, job_id, candidate_profile_id, updated_at, sync_seq) VALUES (?1, ?2, ?3, ?4, -1)",
+            params![app_b, job_id, cand_b, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO candidate_notes (id, candidate_profile_id, job_application_id, content, created_at, updated_at, sync_seq)
+             VALUES ('n-app', ?1, ?2, 'App note', ?3, ?3, 1)",
+            params![cand_b, app_b, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at) VALUES ('tags', ?1, 'unique_constraint_conflict', ?2)",
+            params![tag_src, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at) VALUES ('candidate_sources', ?1, 'unique_constraint_conflict', ?2)",
+            params![src_src, &now],
+        )?;
+        conn.execute(
+            "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at) VALUES ('candidate_profiles', ?1, 'unique_constraint_conflict', ?2)",
+            params![cand_b, &now],
+        )?;
+    }
+
+    // 1. Merge tag_src -> tag_dst
+    assert!(db.resolve_sync_conflict(
+        SyncTable::Tags,
+        tag_src,
+        SyncConflictResolution::MergeIntoExisting,
+        Some(tag_dst),
+    )?);
+    // 2. Merge src_src -> src_dst
+    assert!(db.resolve_sync_conflict(
+        SyncTable::CandidateSources,
+        src_src,
+        SyncConflictResolution::MergeIntoExisting,
+        Some(src_dst),
+    )?);
+    // 3. Merge cand_b -> cand_a (also merges colliding job_applications app_b -> app_a)
+    assert!(db.resolve_sync_conflict(
+        SyncTable::CandidateProfiles,
+        cand_b,
+        SyncConflictResolution::MergeIntoExisting,
+        Some(cand_a),
+    )?);
+
+    let conn = db.read_conn();
+    let src_tag_deleted: Option<String> = conn.query_row(
+        "SELECT deleted_at FROM tags WHERE id = ?1",
+        params![tag_src],
+        |r| r.get(0),
+    )?;
+    assert!(src_tag_deleted.is_some());
+
+    let src_source_deleted: Option<String> = conn.query_row(
+        "SELECT deleted_at FROM candidate_sources WHERE id = ?1",
+        params![src_src],
+        |r| r.get(0),
+    )?;
+    assert!(src_source_deleted.is_some());
+
+    let cand_b_deleted: Option<String> = conn.query_row(
+        "SELECT deleted_at FROM candidate_profiles WHERE id = ?1",
+        params![cand_b],
+        |r| r.get(0),
+    )?;
+    assert!(cand_b_deleted.is_some());
+
+    let app_b_deleted: Option<String> = conn.query_row(
+        "SELECT deleted_at FROM job_applications WHERE id = ?1",
+        params![app_b],
+        |r| r.get(0),
+    )?;
+    assert!(app_b_deleted.is_some());
+
+    let (note_cand, note_app, note_seq): (String, String, i64) = conn.query_row(
+        "SELECT candidate_profile_id, job_application_id, sync_seq FROM candidate_notes WHERE id = 'n-app'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    assert_eq!(note_cand, cand_a);
+    assert_eq!(note_app, app_a);
+    assert_eq!(note_seq, 0);
+
+    let remaining_conflicts: i64 =
+        conn.query_row("SELECT COUNT(*) FROM sync_conflicts", [], |r| r.get(0))?;
+    assert_eq!(remaining_conflicts, 0);
+
+    Ok(())
+}
+
+#[test]
+fn resolve_sync_conflict_keep_both_and_discard_work_for_push_and_pull() -> Result<()> {
+    use crate::models::sync::SyncConflictResolution;
+
+    let db = Database::open_in_memory()?;
+    let now = now_sync_timestamp();
+
+    {
+        let conn = db.write_conn();
+        conn.execute(
+            "INSERT INTO candidate_profiles (id, first_name, last_name, email, created_at, updated_at, sync_seq)
+             VALUES ('cand-dup', 'Grace', 'Hopper', 'grace@example.com', ?1, ?1, -1)",
+            params![&now],
+        )?;
+        conn.execute(
+            "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at, direction)
+             VALUES ('candidate_profiles', 'cand-dup', 'unique_constraint_conflict', ?1, 'push')",
+            params![&now],
+        )?;
+        conn.execute(
+            "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at, direction, change_json)
+             VALUES ('tags', 'pull-tag-1', 'unique_constraint_conflict', ?1, 'pull', '{}')",
+            params![&now],
+        )?;
+    }
+
+    // KeepBothClearEmail clears email, resets sync_seq = 0, and removes conflict.
+    assert!(db.resolve_sync_conflict(
+        SyncTable::CandidateProfiles,
+        "cand-dup",
+        SyncConflictResolution::KeepBothClearEmail,
+        None,
+    )?);
+    {
+        let conn = db.read_conn();
+        let (email, seq): (Option<String>, i64) = conn.query_row(
+            "SELECT email, sync_seq FROM candidate_profiles WHERE id = 'cand-dup'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(email, None);
+        assert_eq!(seq, 0);
+    }
+
+    // DiscardLocal on pull conflict removes conflict entry cleanly.
+    assert!(db.resolve_sync_conflict(
+        SyncTable::Tags,
+        "pull-tag-1",
+        SyncConflictResolution::DiscardLocal,
+        None,
+    )?);
+
+    // DiscardLocal on push conflict tombstones the local row and clears conflict.
+    {
+        let conn = db.write_conn();
+        conn.execute(
+            "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at, direction)
+             VALUES ('candidate_profiles', 'cand-dup', 'unique_constraint_conflict', ?1, 'push')",
+            params![&now],
+        )?;
+    }
+    assert!(db.resolve_sync_conflict(
+        SyncTable::CandidateProfiles,
+        "cand-dup",
+        SyncConflictResolution::DiscardLocal,
+        None,
+    )?);
+    let conn = db.read_conn();
+    let deleted_at: Option<String> = conn.query_row(
+        "SELECT deleted_at FROM candidate_profiles WHERE id = 'cand-dup'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(deleted_at.is_some());
+    let remaining: i64 = conn.query_row("SELECT COUNT(*) FROM sync_conflicts", [], |r| r.get(0))?;
+    assert_eq!(remaining, 0);
+    Ok(())
+}

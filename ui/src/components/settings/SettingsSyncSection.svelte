@@ -17,11 +17,12 @@
     type SaveSyncConfigRequest,
     type SyncConfig,
     type SyncConflictRecord,
+    type SyncConflictResolution,
     type SyncConnectionState,
     type SyncStatusInfo,
   } from "../../lib/api";
   import { isTauri } from "../../lib/api/client";
-  import { formatBytes, formatError } from "../../lib/format";
+  import { formatBytes, formatError, formatTimestamp } from "../../lib/format";
   import { syncStore } from "../../lib/state.svelte";
   import Select from "../Select.svelte";
 
@@ -164,20 +165,29 @@
     }
   }
 
-  function formatTimestamp(iso: string | null): string {
-    if (!iso) return "Never";
+  async function handleResolveConflict(
+    conflict: SyncConflictRecord,
+    resolution: SyncConflictResolution
+  ) {
+    if (!isTauri || retryingConflictKey) return;
+    const key = conflictKey(conflict);
+    retryingConflictKey = key;
     try {
-      const date = new Date(iso);
-      if (Number.isNaN(date.getTime())) return iso;
-      return date.toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    } catch {
-      return iso;
+      await syncStore.resolveSyncConflict(conflict.table, conflict.record_id, resolution);
+    } finally {
+      retryingConflictKey = null;
     }
+  }
+
+  function canMergeConflict(conflict: SyncConflictRecord): boolean {
+    if (conflict.direction === "pull") return false;
+    if (conflict.reason !== "unique_constraint_conflict") return false;
+    return (
+      conflict.table === "tags" ||
+      conflict.table === "candidate_sources" ||
+      conflict.table === "candidate_profiles" ||
+      conflict.table === "job_applications"
+    );
   }
 
   function stateLabel(state: SyncConnectionState): string {
@@ -449,7 +459,7 @@
             <div class="grid gap-2 text-xs sm:grid-cols-3">
               <div>
                 <div class="text-[0.6875rem] text-subtext-0">Last synced</div>
-                <div class="mt-0.5 font-medium text-text">{formatTimestamp(lastSyncedAt)}</div>
+                <div class="mt-0.5 font-medium text-text">{formatTimestamp(lastSyncedAt, { emptyLabel: "Never" })}</div>
               </div>
               <div>
                 <div class="text-[0.6875rem] text-subtext-0">Pending changes</div>
@@ -516,19 +526,52 @@
                         {conflict.reason}
                       </div>
                       <div class="mt-0.5 text-[0.625rem] text-overlay-0">
-                        Quarantined {formatTimestamp(conflict.quarantined_at)} · Incoming {formatTimestamp(conflict.incoming_updated_at)} · Existing {formatTimestamp(conflict.existing_updated_at)}
+                        Quarantined {formatTimestamp(conflict.quarantined_at, { emptyLabel: "Never" })} · Incoming {formatTimestamp(conflict.incoming_updated_at, { emptyLabel: "Never" })} · Existing {formatTimestamp(conflict.existing_updated_at, { emptyLabel: "Never" })}
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={Boolean(retryingConflictKey) || syncStore.syncBusy}
-                      onclick={() => void handleRetryConflict(conflict)}
-                      class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-yellow/40 bg-yellow/10 px-2.5 py-1 text-[0.6875rem] font-medium text-yellow transition hover:bg-yellow/20 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      <RotateCcw class={`size-3 ${isRetrying ? "animate-spin" : ""}`} />
-                      <span>Retry</span>
-                    </button>
+                    <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {#if canMergeConflict(conflict)}
+                        <button
+                          type="button"
+                          disabled={Boolean(retryingConflictKey) || syncStore.syncBusy}
+                          onclick={() =>
+                            void handleResolveConflict(conflict, "merge_into_existing")}
+                          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-blue/40 bg-blue/10 px-2 py-1 text-[0.6875rem] font-medium text-blue transition hover:bg-blue/20 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          <span>Merge</span>
+                        </button>
+                      {/if}
+                      {#if conflict.direction !== "pull" && conflict.reason === "unique_constraint_conflict" && conflict.table === "candidate_profiles"}
+                        <button
+                          type="button"
+                          disabled={Boolean(retryingConflictKey) || syncStore.syncBusy}
+                          onclick={() =>
+                            void handleResolveConflict(conflict, "keep_both_clear_email")}
+                          class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-green/40 bg-green/10 px-2 py-1 text-[0.6875rem] font-medium text-green transition hover:bg-green/20 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          <span>Keep both</span>
+                        </button>
+                      {/if}
+                      <button
+                        type="button"
+                        disabled={Boolean(retryingConflictKey) || syncStore.syncBusy}
+                        onclick={() => void handleResolveConflict(conflict, "discard_local")}
+                        class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-red/40 bg-red/10 px-2 py-1 text-[0.6875rem] font-medium text-red transition hover:bg-red/20 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <Trash2 class="size-3" />
+                        <span>Discard</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(retryingConflictKey) || syncStore.syncBusy}
+                        onclick={() => void handleRetryConflict(conflict)}
+                        class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-yellow/40 bg-yellow/10 px-2.5 py-1 text-[0.6875rem] font-medium text-yellow transition hover:bg-yellow/20 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <RotateCcw class={`size-3 ${isRetrying ? "animate-spin" : ""}`} />
+                        <span>Retry</span>
+                      </button>
+                    </div>
                   </li>
                 {/each}
               </ul>

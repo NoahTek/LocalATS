@@ -30,6 +30,27 @@ export function formatDate(iso: string): string {
   }
 }
 
+export function formatTimestamp(
+  iso: string | null,
+  options?: { includeYear?: boolean; emptyLabel?: string }
+): string {
+  const emptyLabel = options?.emptyLabel ?? "";
+  if (!iso) return emptyLabel;
+  try {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return iso;
+    return date.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      ...(options?.includeYear ? { year: "numeric" } : {}),
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
 export function formatSize(bytes: number | null): string {
   if (!bytes) return "";
   if (bytes < 1024) return `${bytes} B`;

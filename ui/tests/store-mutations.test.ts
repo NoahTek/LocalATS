@@ -33,7 +33,14 @@ const { bulkSetCandidateStatus, bulkUpdateCandidates } = await import("../src/li
 const { deleteEventNote, loadEventNotes } = await import("../src/lib/store/calendar.ts");
 const { addClientNote, selectClient } = await import("../src/lib/store/clients.ts");
 const { commitReviewedIngest, handleResumeFileObjects } = await import("../src/lib/store/ingest.ts");
-const { jumpToBoard, refreshBoard, selectJob } = await import("../src/lib/store/jobs.ts");
+const {
+  addJobNote,
+  deleteJobNote,
+  jumpToBoard,
+  refreshBoard,
+  selectJob,
+  updateJobNote,
+} = await import("../src/lib/store/jobs.ts");
 const { refreshTalentPool, setSourceFilter, setTagFilter, setTalentStatusFilter } = await import(
   "../src/lib/store/talent.ts"
 );
@@ -298,6 +305,79 @@ test("jobs refreshBoard only caches board in jobBoardsCache when job tab is open
   const openCtx = makeAtsCtx({ selectedJobId: "job-1", openJobIds: ["job-1"], jobBoardsCache: {} });
   await refreshBoard(openCtx);
   assert.deepEqual(openCtx.jobBoardsCache["job-1"], board);
+});
+
+test("jobs note mutations skip refresh when job tab is closed", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const calls: string[] = [];
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+    return jsonResponse({ id: "jn-1" });
+  }) as typeof fetch;
+
+  const ctx = makeAtsCtx({ openJobIds: [], jobNotesCache: {} });
+  await addJobNote(ctx, "job-1", "Intake call notes");
+  await updateJobNote(ctx, "job-1", "jn-1", "Updated notes", true);
+  await deleteJobNote(ctx, "job-1", "jn-1");
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls.some((c) => c.startsWith("GET ")), false);
+  assert.equal("job-1" in ctx.jobNotesCache, false);
+});
+
+test("jobs note mutations ignore stale out-of-order refresh and closed tabs", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const staleNote = {
+    id: "jn-1",
+    job_id: "job-1",
+    content: "stale",
+    pinned: false,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const freshNote = { ...staleNote, id: "jn-2", content: "fresh" };
+
+  let resolveFirstList!: () => void;
+  let listCount = 0;
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    const method = init?.method ?? "GET";
+    const url = String(input);
+    if (method === "GET" && url.includes("/notes")) {
+      listCount += 1;
+      if (listCount === 1) {
+        await new Promise<void>((resolve) => {
+          resolveFirstList = resolve;
+        });
+        return jsonResponse([staleNote]);
+      }
+      return jsonResponse([freshNote]);
+    }
+    return jsonResponse({ id: "jn-2" });
+  }) as typeof fetch;
+
+  const ctx = makeAtsCtx({ openJobIds: ["job-1"], jobNotesCache: {} });
+  const first = addJobNote(ctx, "job-1", "stale");
+  await Promise.resolve();
+  await Promise.resolve();
+  await updateJobNote(ctx, "job-1", "jn-2", "fresh");
+  resolveFirstList();
+  await first;
+
+  assert.deepEqual(ctx.jobNotesCache["job-1"], [freshNote]);
 });
 
 test("ingest withIngestProgress keeps ingesting=true until overlapping calls settle", async (t) => {

@@ -24,24 +24,145 @@ pub use sync::{
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::get_app_data_dir;
 
 pub const DEFAULT_SCHEMA: &str = include_str!("schema.sql");
 pub(super) const CURRENT_SCHEMA_VERSION: i64 = 7;
+const READ_POOL_SIZE: usize = 4;
 
 /// Generate a time-ordered UUIDv7 string for synced entity primary keys.
 pub fn new_uuid_v7() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+struct ReadPoolInner {
+    idle: Vec<Connection>,
+    created: usize,
+}
+
+pub(super) struct ReadPool {
+    path: PathBuf,
+    max_size: usize,
+    state: Mutex<ReadPoolInner>,
+    available: Condvar,
+}
+
+impl ReadPool {
+    fn open_reader(path: &Path) -> Result<Connection> {
+        let reader = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("Failed to open SQLite reader connection at {:?}", path))?;
+        reader.busy_timeout(Duration::from_secs(5))?;
+        reader.execute_batch("PRAGMA query_only = ON;")?;
+        Ok(reader)
+    }
+
+    fn new(path: &Path, max_size: usize) -> Result<Self> {
+        let initial = Self::open_reader(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            max_size,
+            state: Mutex::new(ReadPoolInner {
+                idle: vec![initial],
+                created: 1,
+            }),
+            available: Condvar::new(),
+        })
+    }
+
+    fn acquire(&self) -> Connection {
+        let mut state = self.state.lock().expect(
+            "Database reader pool mutex poisoned: a previous thread panicked while accessing the pool",
+        );
+        loop {
+            if let Some(conn) = state.idle.pop() {
+                return conn;
+            }
+            if state.created < self.max_size {
+                state.created += 1;
+                drop(state);
+                match Self::open_reader(&self.path) {
+                    Ok(conn) => return conn,
+                    Err(err) => {
+                        let mut state = self.state.lock().expect(
+                            "Database reader pool mutex poisoned: a previous thread panicked while accessing the pool",
+                        );
+                        state.created -= 1;
+                        self.available.notify_one();
+                        panic!("{err:#}");
+                    }
+                }
+            }
+            state = self.available.wait(state).expect(
+                "Database reader pool mutex poisoned: a previous thread panicked while waiting for a reader connection",
+            );
+        }
+    }
+
+    fn release(&self, conn: Connection) {
+        let mut state = self.state.lock().expect(
+            "Database reader pool mutex poisoned: a previous thread panicked while returning a reader connection",
+        );
+        state.idle.push(conn);
+        self.available.notify_one();
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum ReaderSource {
+    SharedWriter(Arc<Mutex<Connection>>),
+    Pool(Arc<ReadPool>),
+}
+
+pub(super) enum ReadConnGuard<'a> {
+    Shared(MutexGuard<'a, Connection>),
+    Pooled {
+        pool: &'a ReadPool,
+        conn: Option<Connection>,
+    },
+}
+
+impl Deref for ReadConnGuard<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(guard) => guard,
+            Self::Pooled { conn, .. } => conn.as_ref().expect("reader connection already returned"),
+        }
+    }
+}
+
+impl DerefMut for ReadConnGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Shared(guard) => guard,
+            Self::Pooled { conn, .. } => conn.as_mut().expect("reader connection already returned"),
+        }
+    }
+}
+
+impl Drop for ReadConnGuard<'_> {
+    fn drop(&mut self) {
+        if let Self::Pooled { pool, conn } = self {
+            if let Some(conn) = conn.take() {
+                pool.release(conn);
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Database {
     pub(super) writer: Arc<Mutex<Connection>>,
-    pub(super) reader: Arc<Mutex<Connection>>,
+    pub(super) reader: ReaderSource,
 }
 
 impl Database {
@@ -49,7 +170,7 @@ impl Database {
         conn.busy_timeout(Duration::from_secs(5))?;
         let writer = Arc::new(Mutex::new(conn));
         let db = Self {
-            reader: Arc::clone(&writer),
+            reader: ReaderSource::SharedWriter(Arc::clone(&writer)),
             writer,
         };
         db.init_schema()?;
@@ -73,22 +194,16 @@ impl Database {
 
         let writer = Arc::new(Mutex::new(writer));
         let init_db = Self {
-            reader: Arc::clone(&writer),
+            reader: ReaderSource::SharedWriter(Arc::clone(&writer)),
             writer,
         };
         init_db.init_schema()?;
 
-        let reader = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .with_context(|| format!("Failed to open SQLite reader connection at {:?}", path))?;
-        reader.busy_timeout(Duration::from_secs(5))?;
-        reader.execute_batch("PRAGMA query_only = ON;")?;
+        let pool = ReadPool::new(path, READ_POOL_SIZE)?;
 
         Ok(Self {
             writer: init_db.writer,
-            reader: Arc::new(Mutex::new(reader)),
+            reader: ReaderSource::Pool(Arc::new(pool)),
         })
     }
 
@@ -112,10 +227,18 @@ impl Database {
             .expect("Database writer mutex poisoned: a previous thread panicked while holding the write lock")
     }
 
-    pub(super) fn read_conn(&self) -> MutexGuard<'_, Connection> {
-        self.reader
-            .lock()
-            .expect("Database reader mutex poisoned: a previous thread panicked while holding the read lock")
+    pub(super) fn read_conn(&self) -> ReadConnGuard<'_> {
+        match &self.reader {
+            ReaderSource::SharedWriter(writer) => ReadConnGuard::Shared(
+                writer
+                    .lock()
+                    .expect("Database reader mutex poisoned: a previous thread panicked while holding the read lock"),
+            ),
+            ReaderSource::Pool(pool) => ReadConnGuard::Pooled {
+                pool,
+                conn: Some(pool.acquire()),
+            },
+        }
     }
 
     /// Read a persisted application setting by key.

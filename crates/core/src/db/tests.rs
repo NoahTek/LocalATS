@@ -1563,3 +1563,35 @@ fn migrates_v6_to_v7_covering_all_four_items() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn file_backed_read_pool_allows_concurrent_readers() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let db = Database::open(dir.path().join("concurrent_read.db"))?;
+    db.set_setting("pool_check", "ok")?;
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let db = db.clone();
+        let barrier = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || -> Result<String> {
+            let conn = db.read_conn();
+            // Both threads must hold a reader guard at the same time to pass the barrier.
+            barrier.wait();
+            let val: String = conn.query_row(
+                "SELECT value FROM app_settings WHERE key = 'pool_check'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(val)
+        }));
+    }
+
+    for handle in handles {
+        let val = handle.join().expect("reader thread panicked")?;
+        assert_eq!(val, "ok");
+    }
+
+    Ok(())
+}

@@ -24,6 +24,11 @@ export interface SaveSyncConfigRequest {
   default_storage_mode: DefaultStorageMode;
 }
 
+export type SyncConflictResolution =
+  | "merge_into_existing"
+  | "discard_local"
+  | "keep_both_clear_email";
+
 export interface SyncConflictRecord {
   table: string;
   record_id: string;
@@ -31,6 +36,8 @@ export interface SyncConflictRecord {
   incoming_updated_at: string;
   existing_updated_at: string;
   quarantined_at: string;
+  direction?: "push" | "pull";
+  retry_count?: number;
 }
 
 export type SyncConnectionState = "offline" | "connected_syncing" | "synced" | "error";
@@ -215,6 +222,21 @@ export const syncApi = {
   retrySyncConflict: async (table: string, recordId: string): Promise<boolean> => {
     if (!isTauri) return false;
     return tauriInvoke<boolean>("retry_sync_conflict", { table, recordId });
+  },
+
+  resolveSyncConflict: async (
+    table: string,
+    recordId: string,
+    resolution: SyncConflictResolution,
+    targetId?: string | null
+  ): Promise<boolean> => {
+    if (!isTauri) return false;
+    return tauriInvoke<boolean>("resolve_sync_conflict", {
+      table,
+      recordId,
+      resolution,
+      targetId: targetId ?? null,
+    });
   },
 
   testServerConnection: async (

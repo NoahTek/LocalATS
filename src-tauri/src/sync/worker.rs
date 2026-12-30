@@ -8,7 +8,9 @@ use anyhow::{bail, Context, Result};
 use localats_core::db::{
     is_terminal_conflict_reason, now_sync_timestamp, parse_sync_timestamp, Database,
 };
-use localats_core::models::sync::{SyncChange, SyncConflict, SyncPushRequest};
+use localats_core::models::sync::{
+    DirtyChangeCursor, SyncChange, SyncConflict, SyncPushRequest, MAX_PUSH_CHANGES,
+};
 use localats_core::services::files;
 use localats_core::services::job_attachments::{
     get_job_description_storage_dir, sanitize_job_filename,
@@ -21,7 +23,7 @@ use localats_core::services::storage::{
 use tauri::Manager;
 use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 
-use super::client::{emit_sync_status, SyncClient};
+use super::client::{emit_sync_status, SyncClient, SyncClientError, SyncErrorKind};
 use super::config::{
     load_sync_config, update_sync_config, DefaultStorageMode, SyncConfig, MAX_SYNC_INTERVAL_SECS,
     MIN_SYNC_INTERVAL_SECS,
@@ -264,22 +266,17 @@ pub(crate) fn normalize_server_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
 }
 
-fn is_auth_error(err_msg: &str) -> bool {
-    let lower = err_msg.to_ascii_lowercase();
-    lower.contains("401 unauthorized")
-        || lower.contains("403 forbidden")
-        || lower.contains("(401")
-        || lower.contains("(403")
+#[derive(Debug, Clone)]
+struct UploadPhaseError {
+    kind: SyncErrorKind,
+    message: String,
 }
 
-fn is_likely_offline_error(err_msg: &str) -> bool {
-    let lower = err_msg.to_ascii_lowercase();
-    lower.contains("connection refused")
-        || lower.contains("failed to connect")
-        || lower.contains("dns error")
-        || lower.contains("network is unreachable")
-        || lower.contains("timed out")
-        || lower.contains("error sending request")
+fn classify_sync_error(err: &anyhow::Error) -> SyncErrorKind {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<SyncClientError>())
+        .map(SyncClientError::kind)
+        .unwrap_or(SyncErrorKind::Other)
 }
 
 /// Classify non-fatal upload-phase errors after push/pull DB sync succeeded.
@@ -289,32 +286,43 @@ fn is_likely_offline_error(err_msg: &str) -> bool {
 /// File-specific upload errors (e.g. missing file, SHA-256 mismatch) preserve
 /// `last_error` visibility while keeping state `Synced` so a broken local file
 /// cannot starve normal DB metadata sync via exponential backoff.
-fn classify_upload_errors(upload_errors: &[String]) -> (SyncConnectionState, Option<String>) {
+fn classify_upload_errors(
+    upload_errors: &[UploadPhaseError],
+) -> (SyncConnectionState, SyncErrorKind, Option<String>) {
     if upload_errors.is_empty() {
-        return (SyncConnectionState::Synced, None);
+        return (SyncConnectionState::Synced, SyncErrorKind::Other, None);
     }
-    let last_error = Some(upload_errors.join("; "));
-    let state = if upload_errors.iter().any(|err| is_auth_error(err)) {
-        SyncConnectionState::Error
-    } else if upload_errors.iter().any(|err| is_likely_offline_error(err)) {
-        SyncConnectionState::Offline
+    let last_error = Some(
+        upload_errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; "),
+    );
+    let (state, kind) = if upload_errors.iter().any(|e| e.kind == SyncErrorKind::Auth) {
+        (SyncConnectionState::Error, SyncErrorKind::Auth)
+    } else if upload_errors
+        .iter()
+        .any(|e| e.kind == SyncErrorKind::Offline)
+    {
+        (SyncConnectionState::Offline, SyncErrorKind::Offline)
     } else {
-        SyncConnectionState::Synced
+        (SyncConnectionState::Synced, SyncErrorKind::Other)
     };
-    (state, last_error)
+    (state, kind, last_error)
 }
 
-fn next_worker_backoff_state(status: &SyncRuntimeStatus, consecutive_failures: u32) -> (u32, bool) {
+fn next_worker_backoff_state(
+    status: &SyncRuntimeStatus,
+    error_kind: SyncErrorKind,
+    consecutive_failures: u32,
+) -> (u32, bool) {
     match status.state {
         SyncConnectionState::Synced => (0, false),
-        SyncConnectionState::Error | SyncConnectionState::Offline => {
-            let auth_failure = status
-                .last_error
-                .as_deref()
-                .map(is_auth_error)
-                .unwrap_or(false);
-            (consecutive_failures.saturating_add(1), auth_failure)
-        }
+        SyncConnectionState::Error | SyncConnectionState::Offline => (
+            consecutive_failures.saturating_add(1),
+            error_kind == SyncErrorKind::Auth,
+        ),
         SyncConnectionState::ConnectedSyncing => (consecutive_failures, false),
     }
 }
@@ -552,14 +560,22 @@ pub async fn run_sync_cycle(
     db: &Database,
     config: &SyncConfig,
 ) -> SyncRuntimeStatus {
+    run_sync_cycle_with_error_kind(app, db, config).await.0
+}
+
+async fn run_sync_cycle_with_error_kind(
+    app: &tauri::AppHandle,
+    db: &Database,
+    config: &SyncConfig,
+) -> (SyncRuntimeStatus, SyncErrorKind) {
     let manager = app.state::<SyncManager>();
     let _guard = tokio::select! {
         biased;
-        _ = manager.shutdown_notified() => return manager.status(),
+        _ = manager.shutdown_notified() => return (manager.status(), SyncErrorKind::Other),
         guard = manager.cycle_lock().lock() => guard,
     };
     if manager.is_shutting_down() {
-        return manager.status();
+        return (manager.status(), SyncErrorKind::Other);
     }
 
     // Reload config off the async runtime after acquiring cycle_lock so queued cycles
@@ -579,7 +595,7 @@ pub async fn run_sync_cycle(
             )
             .await;
             manager.set_status(app, status.clone());
-            return status;
+            return (status, SyncErrorKind::Other);
         }
         Err(err) => {
             let msg = format!("Sync config load task failed: {err}");
@@ -594,7 +610,7 @@ pub async fn run_sync_cycle(
             )
             .await;
             manager.set_status(app, status.clone());
-            return status;
+            return (status, SyncErrorKind::Other);
         }
     };
     let normalized_url = normalize_server_url(&active_config.server_url);
@@ -699,7 +715,7 @@ pub async fn run_sync_cycle(
         )
         .await;
         manager.set_status(app, status.clone());
-        return status;
+        return (status, SyncErrorKind::Other);
     }
 
     let syncing = make_status_async(
@@ -726,7 +742,7 @@ pub async fn run_sync_cycle(
             )
             .await;
             manager.set_status(app, status.clone());
-            return status;
+            return (status, SyncErrorKind::Other);
         }
     };
 
@@ -735,7 +751,7 @@ pub async fn run_sync_cycle(
             if conflict_count > 0 {
                 eprintln!("[localats-sync] Sync cycle resolved {conflict_count} conflict(s)");
             }
-            let (state, last_error) = classify_upload_errors(&upload_errors);
+            let (state, error_kind, last_error) = classify_upload_errors(&upload_errors);
             let status = make_status_async(
                 state,
                 db,
@@ -746,15 +762,16 @@ pub async fn run_sync_cycle(
             )
             .await;
             manager.set_status(app, status.clone());
-            status
+            (status, error_kind)
         }
         Err(err) if err.downcast_ref::<SyncCancelled>().is_some() => {
             eprintln!("[localats-sync] Sync cycle cancelled due to application shutdown");
-            manager.status()
+            (manager.status(), SyncErrorKind::Other)
         }
         Err(err) => {
+            let error_kind = classify_sync_error(&err);
             let msg = err.to_string();
-            let state = if is_likely_offline_error(&msg) {
+            let state = if error_kind == SyncErrorKind::Offline {
                 SyncConnectionState::Offline
             } else {
                 SyncConnectionState::Error
@@ -772,7 +789,7 @@ pub async fn run_sync_cycle(
             )
             .await;
             manager.set_status(app, status.clone());
-            status
+            (status, error_kind)
         }
     }
 }
@@ -784,42 +801,54 @@ async fn push_dirty_changes_batched(
     manager: &SyncManager,
     mut observed_server_seq: i64,
 ) -> Result<(i64, usize)> {
-    // Collect once with no limit because rows stay `sync_seq = 0` until pulled back.
-    let db_for_push = db.clone();
-    let dirty_changes =
-        tauri::async_runtime::spawn_blocking(move || db_for_push.collect_dirty_changes(None))
-            .await
-            .context("Failed to join collect_dirty_changes task")??;
-
+    // Keyset-paginate over `(table_index, rowid)` because pushed rows stay
+    // `sync_seq = 0` until echoed back by the server during pull sync.
+    let mut cursor: Option<DirtyChangeCursor> = None;
     let mut conflicts = 0usize;
-    if !dirty_changes.is_empty() {
-        for batch in split_push_batches(&dirty_changes) {
-            let push_req = SyncPushRequest {
-                device_id: Some(config.device_id.clone()),
-                changes: batch.to_vec(),
-            };
-            let push_res = run_cancellable(manager, client.push_changes(&push_req)).await?;
-            observed_server_seq = observed_server_seq.max(push_res.server_seq);
-            conflicts += push_res.conflicts.len();
 
-            let terminal_conflicts: Vec<SyncConflict> = push_res
-                .conflicts
-                .into_iter()
-                .filter(|c| is_terminal_conflict_reason(&c.reason))
-                .collect();
-            if !terminal_conflicts.is_empty() {
-                let db_for_quarantine = db.clone();
-                let quarantined = tauri::async_runtime::spawn_blocking(move || {
-                    db_for_quarantine.quarantine_sync_conflicts(&terminal_conflicts)
-                })
-                .await
-                .context("Failed to join quarantine_sync_conflicts task")??;
-                if quarantined > 0 {
-                    eprintln!(
-                        "[localats-sync] Quarantined {quarantined} terminal sync conflict(s)"
-                    );
+    loop {
+        let db_for_push = db.clone();
+        let page_cursor = cursor.clone();
+        let (dirty_changes, next_cursor) = tauri::async_runtime::spawn_blocking(move || {
+            db_for_push.collect_dirty_changes_page(page_cursor.as_ref(), MAX_PUSH_CHANGES)
+        })
+        .await
+        .context("Failed to join collect_dirty_changes_page task")??;
+
+        if !dirty_changes.is_empty() {
+            for batch in split_push_batches(&dirty_changes) {
+                let push_req = SyncPushRequest {
+                    device_id: Some(config.device_id.clone()),
+                    changes: batch.to_vec(),
+                };
+                let push_res = run_cancellable(manager, client.push_changes(&push_req)).await?;
+                observed_server_seq = observed_server_seq.max(push_res.server_seq);
+                conflicts += push_res.conflicts.len();
+
+                let terminal_conflicts: Vec<SyncConflict> = push_res
+                    .conflicts
+                    .into_iter()
+                    .filter(|c| is_terminal_conflict_reason(&c.reason))
+                    .collect();
+                if !terminal_conflicts.is_empty() {
+                    let db_for_quarantine = db.clone();
+                    let quarantined = tauri::async_runtime::spawn_blocking(move || {
+                        db_for_quarantine.quarantine_sync_conflicts(&terminal_conflicts)
+                    })
+                    .await
+                    .context("Failed to join quarantine_sync_conflicts task")??;
+                    if quarantined > 0 {
+                        eprintln!(
+                            "[localats-sync] Quarantined {quarantined} terminal sync conflict(s)"
+                        );
+                    }
                 }
             }
+        }
+
+        match next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
         }
     }
 
@@ -857,7 +886,7 @@ async fn execute_sync_phases(
     client: &SyncClient,
     manager: &SyncManager,
     initial_seq: i64,
-) -> Result<(i64, String, usize, Vec<String>)> {
+) -> Result<(i64, String, usize, Vec<UploadPhaseError>)> {
     // 1. Collect and push dirty local rows in bounded, byte-size-aware batches.
     let (mut observed_server_seq, mut conflict_count) =
         push_dirty_changes_batched(db, config, client, manager, initial_seq).await?;
@@ -962,12 +991,16 @@ async fn execute_sync_phases(
                                 }
                             }
                             Ok(Err(err)) => {
-                                upload_errors
-                                    .push(format!("Post-upload pull echo apply failed: {err}"));
+                                upload_errors.push(UploadPhaseError {
+                                    kind: SyncErrorKind::Other,
+                                    message: format!("Post-upload pull echo apply failed: {err}"),
+                                });
                             }
                             Err(err) => {
-                                upload_errors
-                                    .push(format!("Post-upload pull echo task failed: {err}"));
+                                upload_errors.push(UploadPhaseError {
+                                    kind: SyncErrorKind::Other,
+                                    message: format!("Post-upload pull echo task failed: {err}"),
+                                });
                             }
                         }
                     }
@@ -975,7 +1008,10 @@ async fn execute_sync_phases(
                         return Err(err);
                     }
                     Err(err) => {
-                        upload_errors.push(format!("Post-upload pull echo failed: {err}"));
+                        upload_errors.push(UploadPhaseError {
+                            kind: classify_sync_error(&err),
+                            message: format!("Post-upload pull echo failed: {err}"),
+                        });
                     }
                 }
             }
@@ -983,7 +1019,10 @@ async fn execute_sync_phases(
                 return Err(err);
             }
             Err(err) => {
-                upload_errors.push(format!("Post-upload metadata push failed: {err}"));
+                upload_errors.push(UploadPhaseError {
+                    kind: classify_sync_error(&err),
+                    message: format!("Post-upload metadata push failed: {err}"),
+                });
             }
         }
     }
@@ -1001,7 +1040,7 @@ async fn drain_pending_uploads(
     config: &SyncConfig,
     client: &SyncClient,
     manager: &SyncManager,
-) -> (usize, Vec<String>) {
+) -> (usize, Vec<UploadPhaseError>) {
     let db_for_list = db.clone();
     let pending = match tauri::async_runtime::spawn_blocking(move || {
         db_for_list.list_storage_items(None, Some(StorageLocation::Pending))
@@ -1009,8 +1048,24 @@ async fn drain_pending_uploads(
     .await
     {
         Ok(Ok(items)) => items,
-        Ok(Err(err)) => return (0, vec![format!("Failed to list pending uploads: {err}")]),
-        Err(err) => return (0, vec![format!("Pending upload list task failed: {err}")]),
+        Ok(Err(err)) => {
+            return (
+                0,
+                vec![UploadPhaseError {
+                    kind: SyncErrorKind::Other,
+                    message: format!("Failed to list pending uploads: {err}"),
+                }],
+            )
+        }
+        Err(err) => {
+            return (
+                0,
+                vec![UploadPhaseError {
+                    kind: SyncErrorKind::Other,
+                    message: format!("Pending upload list task failed: {err}"),
+                }],
+            )
+        }
     };
 
     let mut succeeded = 0usize;
@@ -1033,12 +1088,17 @@ async fn drain_pending_uploads(
             Ok(()) => succeeded += 1,
             Err(err) if err.downcast_ref::<SyncCancelled>().is_some() => break,
             Err(err) => {
-                let err_msg = err.to_string();
-                errors.push(format!("{} '{}': {err_msg}", item.kind, item.id));
-                if is_auth_error(&err_msg) || is_likely_offline_error(&err_msg) {
-                    errors.push(
-                        "Aborted remaining pending uploads due to auth/network error".to_string(),
-                    );
+                let kind = classify_sync_error(&err);
+                errors.push(UploadPhaseError {
+                    kind,
+                    message: format!("{} '{}': {err}", item.kind, item.id),
+                });
+                if matches!(kind, SyncErrorKind::Auth | SyncErrorKind::Offline) {
+                    errors.push(UploadPhaseError {
+                        kind,
+                        message: "Aborted remaining pending uploads due to auth/network error"
+                            .to_string(),
+                    });
                     break;
                 }
             }
@@ -1190,12 +1250,13 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
 
             let mut auth_failure = false;
             if cfg.enabled && !cfg.server_url.trim().is_empty() {
-                let status = run_sync_cycle(&app_handle, &db, &cfg).await;
+                let (status, error_kind) =
+                    run_sync_cycle_with_error_kind(&app_handle, &db, &cfg).await;
                 if manager.is_shutting_down() {
                     break;
                 }
                 let (next_failures, next_auth_failure) =
-                    next_worker_backoff_state(&status, consecutive_failures);
+                    next_worker_backoff_state(&status, error_kind, consecutive_failures);
                 consecutive_failures = next_failures;
                 auth_failure = next_auth_failure;
             } else {
@@ -1268,16 +1329,34 @@ mod tests {
     }
 
     #[test]
-    fn auth_and_terminal_conflict_helpers() {
-        assert!(is_auth_error(
-            "Health check failed (401 Unauthorized): bad token"
-        ));
-        assert!(is_auth_error(
-            "Pull sync changes failed (403 Forbidden): denied"
-        ));
-        assert!(!is_auth_error(
-            "Pull sync changes failed (500 Internal Server Error)"
-        ));
+    fn classify_sync_error_and_terminal_conflict_helpers() {
+        let auth_401: anyhow::Error = SyncClientError::from_status(
+            reqwest::StatusCode::UNAUTHORIZED,
+            "Health check failed (401 Unauthorized): bad token",
+        )
+        .into();
+        let auth_403_wrapped: anyhow::Error = anyhow::Error::new(SyncClientError::from_status(
+            reqwest::StatusCode::FORBIDDEN,
+            "Pull sync changes failed (403 Forbidden): denied",
+        ))
+        .context("wrapped");
+        let server_500: anyhow::Error = SyncClientError::from_status(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "Pull sync changes failed (500 Internal Server Error)",
+        )
+        .into();
+        let offline_err: anyhow::Error =
+            SyncClientError::new(SyncErrorKind::Offline, None, "connection refused").into();
+        let plain_msg_with_401 = anyhow::anyhow!("note mentions 401 unauthorized in body");
+
+        assert_eq!(classify_sync_error(&auth_401), SyncErrorKind::Auth);
+        assert_eq!(classify_sync_error(&auth_403_wrapped), SyncErrorKind::Auth);
+        assert_eq!(classify_sync_error(&server_500), SyncErrorKind::Other);
+        assert_eq!(classify_sync_error(&offline_err), SyncErrorKind::Offline);
+        assert_eq!(
+            classify_sync_error(&plain_msg_with_401),
+            SyncErrorKind::Other
+        );
 
         assert!(is_terminal_conflict_reason("unique_constraint_conflict"));
         assert!(is_terminal_conflict_reason(
@@ -1497,60 +1576,77 @@ mod tests {
             };
 
         // No upload errors -> Synced, no last_error, backoff reset.
-        let (state, last_error) = classify_upload_errors(&[]);
+        let (state, error_kind, last_error) = classify_upload_errors(&[]);
         assert_eq!(state, SyncConnectionState::Synced);
+        assert_eq!(error_kind, SyncErrorKind::Other);
         assert_eq!(last_error, None);
         assert_eq!(
-            next_worker_backoff_state(&make_status(state, last_error), 4),
+            next_worker_backoff_state(&make_status(state, last_error), error_kind, 4),
             (0, false)
         );
 
         // File-specific upload error (missing file / SHA mismatch) ->
         // keeps Synced state (no backoff), preserves last_error for UI visibility.
-        let file_errors = vec![
-            "resume 'r-1': Local SHA-256 mismatch before upload: expected aaa, found bbb"
+        let file_errors = vec![UploadPhaseError {
+            kind: SyncErrorKind::Other,
+            message: "resume 'r-1': Local SHA-256 mismatch before upload: expected aaa, found bbb"
                 .to_string(),
-        ];
-        let (state, last_error) = classify_upload_errors(&file_errors);
+        }];
+        let (state, error_kind, last_error) = classify_upload_errors(&file_errors);
         assert_eq!(state, SyncConnectionState::Synced);
+        assert_eq!(error_kind, SyncErrorKind::Other);
         assert!(last_error
             .as_deref()
             .unwrap_or_default()
             .contains("SHA-256 mismatch"));
         assert_eq!(
-            next_worker_backoff_state(&make_status(state, last_error), 3),
+            next_worker_backoff_state(&make_status(state, last_error), error_kind, 3),
             (0, false)
         );
 
         // Auth upload error -> Error state, increments consecutive_failures with auth_failure.
         let auth_errors = vec![
-            "resume 'r-2': Upload failed (401 Unauthorized): bad token".to_string(),
-            "Aborted remaining pending uploads due to auth/network error".to_string(),
+            UploadPhaseError {
+                kind: SyncErrorKind::Auth,
+                message: "resume 'r-2': Upload failed (401 Unauthorized): bad token".to_string(),
+            },
+            UploadPhaseError {
+                kind: SyncErrorKind::Auth,
+                message: "Aborted remaining pending uploads due to auth/network error".to_string(),
+            },
         ];
-        let (state, last_error) = classify_upload_errors(&auth_errors);
+        let (state, error_kind, last_error) = classify_upload_errors(&auth_errors);
         assert_eq!(state, SyncConnectionState::Error);
+        assert_eq!(error_kind, SyncErrorKind::Auth);
         assert!(last_error
             .as_deref()
             .unwrap_or_default()
             .contains("401 Unauthorized"));
         assert_eq!(
-            next_worker_backoff_state(&make_status(state, last_error), 2),
+            next_worker_backoff_state(&make_status(state, last_error), error_kind, 2),
             (3, true)
         );
 
         // Offline/network upload error -> Offline state, increments consecutive_failures without auth flag.
         let offline_errors = vec![
-            "attachment 'a-1': error sending request: connection refused".to_string(),
-            "Aborted remaining pending uploads due to auth/network error".to_string(),
+            UploadPhaseError {
+                kind: SyncErrorKind::Offline,
+                message: "attachment 'a-1': error sending request: connection refused".to_string(),
+            },
+            UploadPhaseError {
+                kind: SyncErrorKind::Offline,
+                message: "Aborted remaining pending uploads due to auth/network error".to_string(),
+            },
         ];
-        let (state, last_error) = classify_upload_errors(&offline_errors);
+        let (state, error_kind, last_error) = classify_upload_errors(&offline_errors);
         assert_eq!(state, SyncConnectionState::Offline);
+        assert_eq!(error_kind, SyncErrorKind::Offline);
         assert!(last_error
             .as_deref()
             .unwrap_or_default()
             .contains("connection refused"));
         assert_eq!(
-            next_worker_backoff_state(&make_status(state, last_error), 1),
+            next_worker_backoff_state(&make_status(state, last_error), error_kind, 1),
             (2, false)
         );
     }

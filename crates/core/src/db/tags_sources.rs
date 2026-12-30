@@ -295,7 +295,7 @@ impl Database {
         Ok(())
     }
 
-    fn rebuild_candidate_tags_csv_batch_conn(
+    pub(super) fn rebuild_candidate_tags_csv_batch_conn(
         conn: &Connection,
         candidate_ids: &[String],
         now: &str,

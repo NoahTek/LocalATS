@@ -5,7 +5,7 @@ use chrono::Utc;
 use rusqlite::{params, Transaction, TransactionBehavior};
 use serde_json::Value;
 
-use crate::models::sync::MAX_PUSH_CHANGES;
+use crate::models::sync::{DirtyChangeCursor, MAX_PUSH_CHANGES};
 use crate::models::{SyncChange, SyncConflict, SyncPushRequest, SyncPushResult, SyncTable};
 
 use super::super::Database;
@@ -69,6 +69,112 @@ impl Database {
         tx.commit()
             .context("Failed to end collect dirty changes snapshot transaction")?;
         Ok(changes)
+    }
+
+    /// Collect one keyset-paginated slice of dirty local rows (`sync_seq = 0`) in
+    /// topological FK order from an atomic WAL snapshot.
+    ///
+    /// Uses `(table_index, rowid)` rather than `LIMIT`/`OFFSET` because pushed rows
+    /// remain `sync_seq = 0` until echoed back by the server during pull sync.
+    pub fn collect_dirty_changes_page(
+        &self,
+        cursor: Option<&DirtyChangeCursor>,
+        limit: usize,
+    ) -> Result<(Vec<SyncChange>, Option<DirtyChangeCursor>)> {
+        if limit == 0 {
+            return Ok((Vec::new(), None));
+        }
+
+        let start_table_index = cursor.map(|c| c.table_index).unwrap_or(0);
+        if start_table_index >= SyncTable::ALL.len() {
+            return Ok((Vec::new(), None));
+        }
+
+        let mut conn = self.read_conn();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .context("Failed to start collect dirty changes page snapshot transaction")?;
+
+        let mut changes = Vec::new();
+        let mut next_cursor: Option<DirtyChangeCursor> = None;
+
+        for (table_index, &table) in SyncTable::ALL.iter().enumerate().skip(start_table_index) {
+            let after_rowid = if table_index == start_table_index {
+                cursor.and_then(|c| c.last_rowid)
+            } else {
+                None
+            };
+            let remaining = limit - changes.len();
+            let fetch_limit = remaining.saturating_add(1) as i64;
+            let cols = table.columns();
+            let rowid_col_idx = cols.len();
+            let cols_sql = cols.join(", ");
+
+            let rows: Vec<(i64, Option<SyncChange>)> = match after_rowid {
+                Some(rowid) => {
+                    let sql = format!(
+                        "SELECT {cols_sql}, rowid FROM {} WHERE sync_seq = 0 AND rowid > ?1 ORDER BY rowid ASC LIMIT ?2",
+                        table.as_str()
+                    );
+                    let mut stmt = tx.prepare(&sql)?;
+                    let mapped = stmt
+                        .query_map(params![rowid, fetch_limit], |row| {
+                            let rowid: i64 = row.get(rowid_col_idx)?;
+                            let change = row_to_sync_change(table, row)?;
+                            Ok((rowid, change))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    mapped
+                }
+                None => {
+                    let sql = format!(
+                        "SELECT {cols_sql}, rowid FROM {} WHERE sync_seq = 0 ORDER BY rowid ASC LIMIT ?1",
+                        table.as_str()
+                    );
+                    let mut stmt = tx.prepare(&sql)?;
+                    let mapped = stmt
+                        .query_map(params![fetch_limit], |row| {
+                            let rowid: i64 = row.get(rowid_col_idx)?;
+                            let change = row_to_sync_change(table, row)?;
+                            Ok((rowid, change))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    mapped
+                }
+            };
+
+            let has_more_in_table = rows.len() > remaining;
+            if remaining == 0 {
+                if has_more_in_table {
+                    next_cursor = Some(DirtyChangeCursor {
+                        table_index,
+                        last_rowid: after_rowid,
+                    });
+                    break;
+                }
+                continue;
+            }
+
+            let mut last_consumed_rowid = after_rowid;
+            for (rowid, change) in rows.into_iter().take(remaining) {
+                last_consumed_rowid = Some(rowid);
+                if let Some(change) = change {
+                    changes.push(change);
+                }
+            }
+
+            if has_more_in_table {
+                next_cursor = Some(DirtyChangeCursor {
+                    table_index,
+                    last_rowid: last_consumed_rowid,
+                });
+                break;
+            }
+        }
+
+        tx.commit()
+            .context("Failed to end collect dirty changes page snapshot transaction")?;
+        Ok((changes, next_cursor))
     }
 
     /// Promote any local unsequenced rows (`sync_seq = 0`) on the server to strictly

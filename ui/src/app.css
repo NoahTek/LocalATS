@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "./themes.css";
 
+@custom-variant hover (&:hover);
+
 @theme {
   --color-crust: #232a2e;
   --color-mantle: #2d353b;

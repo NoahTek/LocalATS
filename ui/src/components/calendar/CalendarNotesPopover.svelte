@@ -69,7 +69,11 @@
   });
 
   $effect(() => {
-    function handlePointerDown(e: MouseEvent) {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    popoverEl?.focus({ preventScroll: true });
+
+    function handlePointerDown(e: PointerEvent) {
       const target = e.target as Node | null;
       if (popoverEl && target && popoverEl.contains(target)) return;
       onClose();
@@ -89,19 +93,24 @@
       onClose();
     }
 
-    // Delay click binding to avoid closing from the opening click event
-    const timer = window.setTimeout(() => {
-      window.addEventListener("click", handlePointerDown);
-    }, 0);
+    window.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeydown, true);
     window.addEventListener("resize", handleViewportChange);
     window.addEventListener("scroll", handleScroll, true);
     return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("click", handlePointerDown);
+      window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeydown, true);
       window.removeEventListener("resize", handleViewportChange);
       window.removeEventListener("scroll", handleScroll, true);
+      if (
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        (!document.activeElement ||
+          document.activeElement === document.body ||
+          popoverEl?.contains(document.activeElement))
+      ) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
     };
   });
 

@@ -122,7 +122,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class={`fixed inset-0 ${zClass} flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]`}
+  class={`fixed inset-0 ${zClass} flex items-center justify-center overflow-hidden overscroll-contain bg-black/60 p-4 backdrop-blur-[1px]`}
   role="presentation"
   onpointerdown={(e) => {
     pointerDownOnBackdrop = e.target === e.currentTarget;
@@ -140,7 +140,7 @@
     aria-modal="true"
     aria-label={ariaLabel}
     tabindex="-1"
-    class={`w-full overflow-hidden rounded-xl border border-surface-1 bg-mantle shadow-2xl focus:outline-none ${panelClass}`}
+    class={`w-full overflow-hidden overscroll-contain rounded-xl border border-surface-1 bg-mantle shadow-2xl focus:outline-none ${panelClass}`}
   >
     {@render children()}
   </div>

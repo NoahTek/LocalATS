@@ -288,6 +288,18 @@
         activeIndex = (activeIndex - 1 + flatItems.length) % flatItems.length;
         scrollActiveIntoView();
       }
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      if (flatItems.length > 0) {
+        activeIndex = 0;
+        scrollActiveIntoView();
+      }
+    } else if (e.key === "End") {
+      e.preventDefault();
+      if (flatItems.length > 0) {
+        activeIndex = flatItems.length - 1;
+        scrollActiveIntoView();
+      }
     } else if (e.key === "Enter" && flatItems.length > 0) {
       e.preventDefault();
       const target = flatItems[activeIndex] ?? flatItems[0];
@@ -376,6 +388,15 @@
         >
           Esc
         </button>
+      </div>
+
+      <!-- Live status announcement for screen readers -->
+      <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {#if loadingCandidates}
+          Searching...
+        {:else if quickQuery.trim().length > 0}
+          {flatItems.length} result{flatItems.length === 1 ? "" : "s"} found.
+        {/if}
       </div>
 
       <!-- Results List -->

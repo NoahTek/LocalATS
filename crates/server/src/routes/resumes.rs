@@ -22,6 +22,8 @@ use crate::common::{
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
 const MAX_UPLOAD_FILE_BYTES: usize = 25 * 1024 * 1024;
+const MAX_UPLOAD_FILES: usize = 50;
+const MAX_MULTIPART_FIELDS: usize = 100;
 const ALLOWED_UPLOAD_EXTENSIONS: &[&str] = &["pdf", "doc", "docx", "rtf", "zip"];
 
 #[derive(Deserialize)]
@@ -148,25 +150,41 @@ fn has_allowed_upload_extension(name: &str) -> bool {
 async fn stage_multipart_uploads(
     mut multipart: Multipart,
 ) -> Result<(PathBuf, Vec<String>), ApiError> {
-    let batch_dir = resume::get_resume_staging_dir()
-        .map_err(|e| ApiError::internal(e.to_string()))?
-        .join(Uuid::new_v4().to_string());
-    tokio::fs::create_dir_all(&batch_dir)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to create staging dir: {e}")))?;
+    let batch_dir = tokio::task::spawn_blocking(|| {
+        let dir = resume::get_resume_staging_dir()
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| ApiError::internal(format!("Failed to create staging dir: {e}")))?;
+        Ok::<PathBuf, ApiError>(dir)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
     let mut guard = TempDirGuard::new(batch_dir.clone());
 
     let mut staged_paths = Vec::new();
     let mut index = 0usize;
+    let mut field_count = 0usize;
 
     while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?
     {
+        field_count += 1;
+        if field_count > MAX_MULTIPART_FIELDS {
+            return Err(ApiError::bad_request(format!(
+                "Too many multipart fields (maximum {MAX_MULTIPART_FIELDS})"
+            )));
+        }
         let Some(raw_name) = field.file_name().map(str::to_string) else {
             continue;
         };
+        if index >= MAX_UPLOAD_FILES {
+            return Err(ApiError::bad_request(format!(
+                "Too many files uploaded (maximum {MAX_UPLOAD_FILES} per request)"
+            )));
+        }
         let safe_name = sanitize_filename(&raw_name, "resume.pdf", false);
         if !has_allowed_upload_extension(&safe_name) {
             return Err(ApiError::bad_request(format!(
@@ -239,12 +257,13 @@ pub(crate) async fn ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<IngestBatchResult>, ApiError> {
+    let permit = acquire_heavy_work_permit().await?;
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
     let mut batch_guard = TempDirGuard::new(batch_dir);
-    let _permit = acquire_heavy_work_permit().await?;
     let batch_dir = batch_guard.disarm();
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let out = ats::ingest_resumes(&db, &staged_paths);
         let stored: Vec<(&str, &str)> = out
             .ingested
@@ -265,15 +284,16 @@ pub(crate) async fn preview_ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<PreviewIngestResult>, ApiError> {
+    let permit = acquire_heavy_work_permit().await?;
     let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
     let mut batch_guard = TempDirGuard::new(batch_dir);
-    let _permit = acquire_heavy_work_permit().await?;
     let batch_dir = batch_guard.disarm();
     let has_zip = staged_paths
         .iter()
         .any(|p| p.to_ascii_lowercase().ends_with(".zip"));
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let out = resume::preview_resume_files(&db, &staged_paths);
         if out.items.is_empty() {
             let _ = std::fs::remove_dir_all(&batch_dir);
@@ -350,21 +370,30 @@ pub(crate) async fn serve_resume_file(
     .await?
     .ok_or_else(|| ApiError::not_found(format!("Resume #{resume_id} not found")))?;
 
-    let storage_dir =
-        resume::get_resume_storage_dir().map_err(|e| ApiError::internal(e.to_string()))?;
-    let resolved_path = resolve_stored_blob_path(
-        &storage_dir,
-        FileKind::Resume,
-        &record.id,
-        &record.file_name,
-        Path::new(&record.file_path),
-    );
-    let (content_type, disposition_type) = content_disposition_for_resume(&record.file_name);
-    let safe_name = sanitize_filename(&record.file_name, "resume.pdf", false);
+    let record_id = record.id;
+    let record_file_name = record.file_name;
+    let record_file_name_for_task = record_file_name.clone();
+    let record_file_path = record.file_path;
+    let (resolved_path, storage_dir) = tokio::task::spawn_blocking(move || {
+        let storage_dir =
+            resume::get_resume_storage_dir().map_err(|e| ApiError::internal(e.to_string()))?;
+        let resolved_path = resolve_stored_blob_path(
+            &storage_dir,
+            FileKind::Resume,
+            &record_id,
+            &record_file_name_for_task,
+            Path::new(&record_file_path),
+        );
+        Ok::<_, ApiError>((resolved_path, storage_dir))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
+    let (content_type, disposition_type) = content_disposition_for_resume(&record_file_name);
+    let safe_name = sanitize_filename(&record_file_name, "resume.pdf", false);
 
     serve_managed_file(
         resolved_path,
-        resume::get_resume_storage_dir,
+        move || Ok(storage_dir),
         "Resume file is missing from disk",
         "Resume file path is outside storage directory",
         content_type,

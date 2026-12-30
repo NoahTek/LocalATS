@@ -136,14 +136,16 @@ Configure your MCP client (e.g. T3 Code / Claude Code / Cursor) to connect to `h
 
 ### Tool Domains (`crates/mcp/src/tools/`)
 
-- **Clients** (`clients.rs`): List, get, create, update, and delete client accounts.
-- **Jobs** (`jobs.rs`): List, get, create, update, and delete job requisitions and their pipeline stages.
-- **Pipeline** (`pipeline.rs`): View job boards, submit candidates to jobs, move candidates across stages, update application status/ratings, and remove applications.
-- **Candidates** (`candidates.rs`): FTS5 talent-pool search, get/list/create/update/delete candidate profiles, and manage candidate tags/sources.
-- **Resumes** (`resumes.rs`): Ingest `.pdf`, `.docx`, and `.doc` resumes, list/read extracted resume text, manage OCR engine settings, and delete resumes.
-- **Notes** (`notes.rs`): Add, list, pin/unpin, and delete notes on clients, jobs, and candidates.
-- **Calendar** (`calendar.rs`): List, create, update, and delete recruiting calendar events.
-- **Taxonomy** (`taxonomy.rs`): Inspect skill taxonomy, manage custom candidate sources and tags, and retag candidates.
+66 tools are organized across 8 modules:
+
+- **Clients** (`clients.rs`): List, get, create, update, and soft-delete client accounts.
+- **Jobs** (`jobs.rs`): Workspace overview (`get_overview`), plus list, get, create, update, and soft-delete job requisitions.
+- **Pipeline** (`pipeline.rs`): View job boards (`get_job_board`), update middle pipeline stages (`update_job_pipeline`), submit candidates to jobs, move candidates across stages, update application status/ratings, and remove applications.
+- **Candidates** (`candidates.rs`): FTS5 talent-pool search, get, create, update, and soft-delete candidate profiles.
+- **Resumes** (`resumes.rs`): Direct ingest (`ingest_resumes`), staged preview/commit (`preview_ingest_resumes`, `commit_ingest_resumes`) for `.pdf`, `.docx`, `.doc`, `.rtf`, and `.zip` files, read extracted resume text (`get_resume_text`), re-parse (`reparse_candidate_resume`), manual text update, and soft-delete resumes.
+- **Notes** (`notes.rs`): List, add, update (content/pin/link), and delete notes on candidates, clients, jobs, and calendar events.
+- **Taxonomy** (`taxonomy.rs`): Manage candidate sources and tags, manage custom skill aliases, normalize/extract skills, and retag all candidates.
+- **Calendar & Settings** (`calendar.rs`): List, get, create, update, and delete recruiting calendar events, plus read/write the active OCR engine setting (`get_ocr_engine`, `set_ocr_engine`).
 
 ### Resources (`localats://*`)
 

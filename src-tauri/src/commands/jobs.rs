@@ -168,7 +168,9 @@ pub async fn list_job_attachments(
     .await
 }
 
-// Security: desktop-only IPC command; accepts raw local paths selected via the native file dialog.
+/// Security tradeoff: accepts a raw WebView-supplied local path selected via the native
+/// file dialog or drag-and-drop. Enforcing a dialog-issued token allowlist would break
+/// drag-and-drop unless drag events also mint tokens; kept as a desktop-only IPC command.
 #[tauri::command]
 pub async fn attach_job_file(
     db: State<'_, Database>,
@@ -177,18 +179,17 @@ pub async fn attach_job_file(
     file_path: String,
 ) -> Result<JobAttachment, String> {
     let (attachment, queued) = run_db(db, move |db| {
+        let config = load_sync_config().map_err(err_str)?;
         let att =
             job_attachments::attach_job_file_from_path(db, &job_id, Path::new(&file_path), None)
                 .map_err(err_str)?;
-        let config = load_sync_config().unwrap_or_default();
         let queued = queue_file_upload_if_needed(
             db,
             FileKind::JobAttachment,
             &att.id,
             Path::new(&att.file_path),
             &config,
-        )
-        .unwrap_or(false);
+        )?;
         Ok((att, queued))
     })
     .await?;
@@ -216,9 +217,9 @@ pub async fn open_job_attachment_external(
     attachment_id: String,
 ) -> Result<(), String> {
     let storage_dir = job_attachments::get_job_description_storage_dir().map_err(err_str)?;
-    let config = tauri::async_runtime::spawn_blocking(|| load_sync_config().unwrap_or_default())
+    let config = tauri::async_runtime::spawn_blocking(|| load_sync_config().map_err(err_str))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())??;
     let canonical_path = ensure_local_file_for_open(
         db.inner(),
         FileKind::JobAttachment,

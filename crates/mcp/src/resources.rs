@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use localats_core::models::{CalendarEventFilter, JobStatus};
 use localats_core::services::ats;
@@ -8,12 +8,11 @@ use rmcp::ErrorData as McpProtocolError;
 use serde::Serialize;
 
 use crate::dto::{
-    paginate_vec, truncate_chars, CandidateBoardCardDto, CandidateDetailsResponse,
-    CustomSkillAliasDto, GetClientResponse, GetJobBoardResponse, GetJobResponse,
-    GetOverviewResponse, JobSummaryDto, ListCalendarEventsResponse, ListClientsResponse,
-    ListJobsResponse, ListSourcesResponse, ListTagsResponse, OverviewBoardDto, OverviewStageDto,
-    SkillCategoryDto, DEFAULT_GET_RESUME_TEXT_CHARS, DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS,
-    MAX_LIST_LIMIT,
+    paginate_vec, truncate_chars, CandidateDetailsResponse, CustomSkillAliasDto, GetClientResponse,
+    GetJobBoardResponse, GetJobResponse, GetOverviewResponse, JobSummaryDto,
+    ListCalendarEventsResponse, ListClientsResponse, ListJobsResponse, ListSourcesResponse,
+    ListTagsResponse, OverviewBoardDto, SkillCategoryDto, DEFAULT_GET_RESUME_TEXT_CHARS,
+    DEFAULT_LIST_LIMIT, DEFAULT_MAX_RESUME_CHARS, MAX_LIST_LIMIT,
 };
 use crate::error::McpAppError;
 use crate::state::McpState;
@@ -78,11 +77,15 @@ pub fn list_resource_templates() -> Vec<ResourceTemplate> {
             "Candidate Latest Resume Text",
         )
         .with_title("Candidate Latest Resume Text")
-        .with_description("Full extracted plain text of the candidate's most recent resume.")
+        .with_description(
+            "Extracted plain text of the candidate's most recent resume (capped at 12,000 characters with a truncation indicator; use get_resume_text for paginated reading).",
+        )
         .with_mime_type("text/plain"),
         ResourceTemplate::new("localats://resumes/{resume_id}/text", "Resume Text by ID")
             .with_title("Resume Text by ID")
-            .with_description("Full extracted plain text for a specific resume ID.")
+            .with_description(
+                "Extracted plain text for a specific resume ID (capped at 12,000 characters with a truncation indicator; use get_resume_text for paginated reading).",
+            )
             .with_mime_type("text/plain"),
     ]
 }
@@ -104,14 +107,43 @@ struct SkillTaxonomyResource<'a> {
     has_more: bool,
 }
 
+fn is_valid_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
 fn parse_resource_id(raw: &str, entity_label: &str) -> Result<String, McpAppError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if !is_valid_uuid(trimmed) {
         return Err(McpAppError::validation(format!(
-            "Invalid {entity_label} ID '{raw}': expected a non-empty UUID string."
+            "Invalid {entity_label} ID '{raw}': expected a canonical UUID string."
         )));
     }
     Ok(trimmed.to_string())
+}
+
+fn format_bounded_resume_text(text: &str) -> String {
+    let total_chars = text.chars().count();
+    let (bounded, truncated) = truncate_chars(text, DEFAULT_GET_RESUME_TEXT_CHARS);
+    if truncated {
+        format!(
+            "{bounded}\n\n[Truncated at {DEFAULT_GET_RESUME_TEXT_CHARS} of {total_chars} characters. Use the get_resume_text tool with offset_chars={DEFAULT_GET_RESUME_TEXT_CHARS} to read more.]"
+        )
+    } else {
+        bounded
+    }
 }
 
 fn json_resource(uri: &str, payload: &impl Serialize) -> Result<ReadResourceResult, McpAppError> {
@@ -199,30 +231,7 @@ async fn read_overview(state: &McpState, uri: &str) -> Result<ReadResourceResult
 
             let mut boards = BTreeMap::new();
             for (job_id, board) in overview.boards {
-                let mut counts_by_stage: HashMap<String, usize> = HashMap::new();
-                for card in &board.cards {
-                    *counts_by_stage.entry(card.stage_id.clone()).or_insert(0) += 1;
-                }
-                let stages = board
-                    .stages
-                    .into_iter()
-                    .map(|s| OverviewStageDto {
-                        candidate_count: counts_by_stage.get(&s.id).copied().unwrap_or(0),
-                        id: s.id,
-                        name: s.name,
-                        position: s.position,
-                        stage_type: s.stage_type.into(),
-                    })
-                    .collect();
-                let cards: Vec<CandidateBoardCardDto> =
-                    board.cards.into_iter().map(Into::into).collect();
-                boards.insert(
-                    job_id.to_string(),
-                    OverviewBoardDto {
-                        stages,
-                        cards: Some(cards),
-                    },
-                );
+                boards.insert(job_id.to_string(), OverviewBoardDto::from_core(board, true));
             }
 
             Ok(GetOverviewResponse {
@@ -241,17 +250,12 @@ async fn read_jobs(state: &McpState, uri: &str) -> Result<ReadResourceResult, Mc
     let response = state
         .run_blocking(|db| {
             let jobs = ats::list_jobs(&db, None, Some("active"))?;
-            let (page, has_more) = paginate_vec(jobs, DEFAULT_LIST_LIMIT, 0);
-            let projected: Vec<JobSummaryDto> = page
-                .iter()
-                .map(|j| JobSummaryDto::from_job(j, false))
-                .collect();
-            let total_returned = projected.len();
-            Ok(ListJobsResponse {
-                jobs: projected,
-                total_returned,
-                has_more,
-            })
+            Ok(ListJobsResponse::from_page(
+                jobs,
+                false,
+                DEFAULT_LIST_LIMIT,
+                0,
+            ))
         })
         .await?;
 
@@ -262,14 +266,11 @@ async fn read_clients(state: &McpState, uri: &str) -> Result<ReadResourceResult,
     let response = state
         .run_blocking(|db| {
             let clients = ats::list_clients(&db, Some("active"))?;
-            let (page, has_more) = paginate_vec(clients, DEFAULT_LIST_LIMIT, 0);
-            let projected: Vec<_> = page.into_iter().map(Into::into).collect();
-            let total_returned = projected.len();
-            Ok(ListClientsResponse {
-                clients: projected,
-                total_returned,
-                has_more,
-            })
+            Ok(ListClientsResponse::from_page(
+                clients,
+                DEFAULT_LIST_LIMIT,
+                0,
+            ))
         })
         .await?;
 
@@ -283,14 +284,11 @@ async fn read_calendar_events(
     let response = state
         .run_blocking(|db| {
             let events = ats::list_calendar_events(&db, &CalendarEventFilter::default())?;
-            let (page, has_more) = paginate_vec(events, DEFAULT_LIST_LIMIT, 0);
-            let projected: Vec<_> = page.into_iter().map(Into::into).collect();
-            let total_returned = projected.len();
-            Ok(ListCalendarEventsResponse {
-                events: projected,
-                total_returned,
-                has_more,
-            })
+            Ok(ListCalendarEventsResponse::from_page(
+                events,
+                DEFAULT_LIST_LIMIT,
+                0,
+            ))
         })
         .await?;
 
@@ -386,11 +384,7 @@ async fn read_job_board(
         .run_blocking(move |db| {
             let job = ats::get_job(&db, &job_id)?;
             let board = ats::get_job_board(&db, &job_id)?;
-            Ok(GetJobBoardResponse {
-                job: JobSummaryDto::from_job(&job, false),
-                stages: board.stages.into_iter().map(Into::into).collect(),
-                cards: board.cards.into_iter().map(Into::into).collect(),
-            })
+            Ok(GetJobBoardResponse::from_core(&job, board))
         })
         .await?;
 
@@ -454,8 +448,7 @@ async fn read_candidate_resume_text(
                     resume.id
                 )));
             }
-            let (bounded, _) = truncate_chars(&text, DEFAULT_GET_RESUME_TEXT_CHARS);
-            Ok(bounded)
+            Ok(format_bounded_resume_text(&text))
         })
         .await?;
 
@@ -476,10 +469,52 @@ async fn read_resume_text(
                     "Resume {resume_id} has no extracted text."
                 )));
             }
-            let (bounded, _) = truncate_chars(&text, DEFAULT_GET_RESUME_TEXT_CHARS);
-            Ok(bounded)
+            Ok(format_bounded_resume_text(&text))
         })
         .await?;
 
     Ok(text_resource(uri, raw_text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_resource_id_requires_canonical_uuid() {
+        let valid_v7 = "01950000-0000-7000-8000-000000000001";
+        assert_eq!(parse_resource_id(valid_v7, "job").unwrap(), valid_v7);
+        assert_eq!(
+            parse_resource_id(&format!("  {valid_v7}  "), "job").unwrap(),
+            valid_v7
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            "0",
+            "-1",
+            "999999",
+            "job-1",
+            "01950000000070008000000000000001",
+            "01950000-0000-7000-8000-00000000000g",
+            "01950000-0000-7000-8000-000000000001-extra",
+        ] {
+            assert!(
+                parse_resource_id(invalid, "job").is_err(),
+                "expected '{invalid}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn format_bounded_resume_text_marks_truncation() {
+        let short = "Short resume text";
+        assert_eq!(format_bounded_resume_text(short), short);
+
+        let long = "a".repeat(DEFAULT_GET_RESUME_TEXT_CHARS + 50);
+        let formatted = format_bounded_resume_text(&long);
+        assert!(formatted.contains("[Truncated at 12000 of 12050 characters."));
+        assert!(formatted.contains("offset_chars=12000"));
+    }
 }

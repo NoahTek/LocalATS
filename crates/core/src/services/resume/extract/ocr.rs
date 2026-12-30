@@ -4,6 +4,10 @@ use std::time::Duration;
 
 use super::process::{find_cli_binary, run_command_with_timeout};
 use super::quality::clean_extracted_text;
+use super::{
+    atomic_copy_regular_file_bounded, read_file_to_string_bounded, validate_regular_file_size,
+    MAX_EXTRACTED_TEXT_BYTES,
+};
 use crate::services::resume::{AuditFlag, AuditSeverity, OcrEngine};
 
 pub(super) const MAX_OCR_PDF_PAGES: usize = 8;
@@ -32,7 +36,12 @@ fn collect_sorted_files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
     };
     let mut files: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some(ext))
+        .filter(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some(ext)
+                && fs::symlink_metadata(p)
+                    .map(|m| m.file_type().is_file())
+                    .unwrap_or(false)
+        })
         .collect();
     files.sort();
     files
@@ -69,6 +78,12 @@ pub(super) fn screenshot_pdf_pages(
     path: &Path,
     out_dir: &Path,
 ) -> ScreenshotOutcome {
+    if validate_regular_file_size(path, MAX_OCR_INPUT_BYTES).is_err() {
+        return ScreenshotOutcome {
+            pages: Vec::new(),
+            truncated_from: None,
+        };
+    }
     let known_pages = pdf_page_count(path);
     if known_pages == Some(0) {
         return ScreenshotOutcome {
@@ -163,7 +178,11 @@ pub(super) fn read_combined_txt_dir(dir: &Path) -> Option<String> {
     }
     let mut combined = String::new();
     for p in files {
-        if let Ok(page_txt) = fs::read_to_string(&p) {
+        let remaining = (MAX_EXTRACTED_TEXT_BYTES as usize).saturating_sub(combined.len());
+        if remaining == 0 {
+            break;
+        }
+        if let Ok(page_txt) = read_file_to_string_bounded(&p, remaining as u64) {
             if !page_txt.trim().is_empty() {
                 if !combined.is_empty() {
                     combined.push('\n');
@@ -184,6 +203,7 @@ pub(super) fn run_lit_ocr_with_audit(
     path: &Path,
     backend: &str,
 ) -> Option<(String, Vec<AuditFlag>)> {
+    validate_regular_file_size(path, MAX_OCR_INPUT_BYTES).ok()?;
     let lit_bin = find_cli_binary("lit")?;
     let in_tmp = tempfile::tempdir().ok()?;
     let out_tmp = tempfile::tempdir().ok()?;
@@ -204,11 +224,11 @@ pub(super) fn run_lit_ocr_with_audit(
 }
 
 pub(super) fn run_indra_ocr(path: &Path) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_OCR_INPUT_BYTES {
-        return None;
-    }
+    validate_regular_file_size(path, MAX_OCR_INPUT_BYTES).ok()?;
     let indra_bin = find_cli_binary("indra-ocr")?;
+    let in_tmp = tempfile::tempdir().ok()?;
+    let staged = in_tmp.path().join("input.pdf");
+    atomic_copy_regular_file_bounded(path, &staged, MAX_OCR_INPUT_BYTES).ok()?;
     let mut indra_cmd = std::process::Command::new(&indra_bin);
     indra_cmd
         .arg("--format")
@@ -217,7 +237,7 @@ pub(super) fn run_indra_ocr(path: &Path) -> Option<String> {
         .arg("ocr")
         .arg("--keep-furniture")
         .arg("--")
-        .arg(path);
+        .arg(&staged);
     let out = run_command_with_timeout(&mut indra_cmd, Duration::from_secs(60)).ok()?;
     if !out.status.success() {
         return None;
@@ -271,6 +291,28 @@ mod tests {
         drop(file);
         assert!(run_indra_ocr(&big).is_none());
         assert!(run_indra_ocr(dir.path()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ocr_rejects_symlinks_and_oversized_text_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.md");
+        fs::write(&target, "real content").unwrap();
+        let link = dir.path().join("link.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let files = collect_sorted_files_with_ext(dir.path(), "md");
+        assert_eq!(files, vec![target]);
+
+        assert!(run_indra_ocr(&link).is_none());
+
+        let big_dir = tempfile::tempdir().unwrap();
+        let big_md = big_dir.path().join("huge.md");
+        let f = fs::File::create(&big_md).unwrap();
+        f.set_len(MAX_EXTRACTED_TEXT_BYTES + 1).unwrap();
+        drop(f);
+        assert!(read_combined_txt_dir(big_dir.path()).is_none());
     }
 
     #[test]

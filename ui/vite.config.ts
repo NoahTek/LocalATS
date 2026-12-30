@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const rootPkg = JSON.parse(
-  readFileSync(resolve(__dirname, "../package.json"), "utf-8")
+  readFileSync(resolve(import.meta.dirname, "../package.json"), "utf-8")
 ) as { version: string };
 
 const apiProxyTarget =

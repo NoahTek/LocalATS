@@ -394,6 +394,16 @@ export async function runStorageRepair(
         else if (entry.outcome === "unrepairable") report.unrepairable.push(entry);
         else report.failed.push(entry);
       }
+    } else if (options.deleteOrphans) {
+      report = { repaired: [], skipped: [], unrepairable: [], failed: [] };
+      ctx.lastRepairReport = report;
+      ctx.showNotice(
+        "info",
+        ctx.serverAudit
+          ? "No orphaned server files found to delete."
+          : "Run a storage audit first to detect orphaned server files."
+      );
+      return report;
     } else {
       report = { repaired: [], skipped: [], unrepairable: [], failed: [] };
       ctx.lastRepairReport = report;

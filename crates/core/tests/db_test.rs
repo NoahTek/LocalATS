@@ -672,7 +672,7 @@ fn test_v4_database_upgrades_to_v6_with_rfc3339_timestamps() -> Result<()> {
 
     let conn = rusqlite::Connection::open(&db_path)?;
     let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    assert_eq!(user_version, 6);
+    assert_eq!(user_version, 7);
 
     let fk_violations: i64 =
         conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
@@ -798,7 +798,7 @@ fn test_intermediate_text_keyed_db_missing_v5_columns_migrates_cleanly() -> Resu
 
     let conn = rusqlite::Connection::open(&db_path)?;
     let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    assert_eq!(user_version, 6);
+    assert_eq!(user_version, 7);
 
     let has_deleted_at: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('candidate_profiles') WHERE name = 'deleted_at')",

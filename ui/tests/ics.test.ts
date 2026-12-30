@@ -75,3 +75,27 @@ test("buildCalendarEventIcs escapes special ICS characters and newlines", () => 
     /\r\nDESCRIPTION:Candidate: Ada Lovelace\\nJob: Staff Rust Engineer\\nClient: Acme Corp\\n\\nLine 1\\nLine 2\\; comma\\, slash\\\\\r\n/
   );
 });
+
+test("buildCalendarEventIcs escapes bare CR and CRLF newlines", () => {
+  const ics = buildCalendarEventIcs(
+    makeEvent({
+      title: "Line1\rLine2\r\nLine3",
+      description: "A\rB\r\nC\nD",
+    })
+  );
+  assert.match(ics, /\r\nSUMMARY:Line1\\nLine2\\nLine3\r\n/);
+  assert.match(ics, /\r\nDESCRIPTION:.*A\\nB\\nC\\nD\r\n/);
+});
+
+test("buildCalendarEventIcs skips events with invalid dates", () => {
+  const invalidStart = buildCalendarEventIcs(makeEvent({ starts_at: "not-a-date" }));
+  assert.doesNotMatch(invalidStart, /BEGIN:VEVENT/);
+
+  const invalidEnd = buildCalendarEventIcs(makeEvent({ ends_at: "invalid-end" }));
+  assert.doesNotMatch(invalidEnd, /BEGIN:VEVENT/);
+
+  const invalidAllDay = buildCalendarEventIcs(
+    makeEvent({ all_day: true, starts_at: "bad-date" })
+  );
+  assert.doesNotMatch(invalidAllDay, /BEGIN:VEVENT/);
+});

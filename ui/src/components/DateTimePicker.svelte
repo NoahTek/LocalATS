@@ -154,6 +154,8 @@
       {id}
       type="button"
       onclick={toggleOpen}
+      aria-haspopup="dialog"
+      aria-expanded={open}
       class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition outline-none ${
         allowClear && value ? "pr-12" : ""
       } ${
@@ -184,6 +186,8 @@
 
   {#if open}
     <div
+      role="dialog"
+      aria-label={allDay ? "Date picker" : "Date and time picker"}
       class={`absolute top-full z-50 mt-1.5 overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl ${
         align === "right" ? "right-0" : "left-0"
       }`}
@@ -238,6 +242,7 @@
               {@const isToday = key === todayKey}
               <button
                 type="button"
+                aria-pressed={isSelected}
                 onclick={() => selectDate(day)}
                 class={`flex h-7 w-7 cursor-pointer items-center justify-center rounded text-[0.6875rem] transition ${
                   isSelected

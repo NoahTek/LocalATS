@@ -41,9 +41,9 @@
       }
       token = "";
       open = true;
-      return new Promise<string | null>((resolve) => {
-        pendingResolve = resolve;
-      });
+      const { promise, resolve } = Promise.withResolvers<string | null>();
+      pendingResolve = resolve;
+      return promise;
     });
 
     return () => {

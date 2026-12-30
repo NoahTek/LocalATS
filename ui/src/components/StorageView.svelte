@@ -67,7 +67,7 @@
     });
 
     const dir = sortDir === "asc" ? 1 : -1;
-    return [...items].sort((a, b) => {
+    return items.toSorted((a, b) => {
       if (sortKey === "file_size") {
         return (a.file_size - b.file_size) * dir;
       }

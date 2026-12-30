@@ -24,6 +24,132 @@ pub mod taxonomy;
 
 const SANITIZED_INTERNAL_ERROR: &str = "Internal server error";
 
+/// Defense-in-depth cap on serialized tool argument payloads (18 MiB,
+/// accommodating a 16 MiB `commit_ingest_resumes` batch plus JSON overhead on stdio).
+pub(crate) const MAX_TOOL_ARGS_BYTES: usize = 18 * 1024 * 1024;
+
+/// Per-field size caps for non-resume tool inputs.
+pub(crate) const MAX_SHORT_TEXT_BYTES: usize = 1_024;
+pub(crate) const MAX_MEDIUM_TEXT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_LARGE_TEXT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_LIST_INPUT_ITEMS: usize = 200;
+
+pub(crate) fn check_max_bytes(
+    value: &str,
+    max_bytes: usize,
+    field: &str,
+) -> Result<(), McpAppError> {
+    if value.len() > max_bytes {
+        return Err(McpAppError::validation(format!(
+            "'{field}' exceeds maximum allowed size of {max_bytes} bytes (got {}).",
+            value.len()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_opt_max_bytes(
+    value: Option<&str>,
+    max_bytes: usize,
+    field: &str,
+) -> Result<(), McpAppError> {
+    if let Some(s) = value {
+        check_max_bytes(s, max_bytes, field)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_opt_patch_max_bytes(
+    value: Option<&Option<String>>,
+    max_bytes: usize,
+    field: &str,
+) -> Result<(), McpAppError> {
+    if let Some(Some(s)) = value {
+        check_max_bytes(s, max_bytes, field)?;
+    }
+    Ok(())
+}
+
+/// Short-circuiting lower-bound estimator for JSON byte length.
+/// Returns `true` if `value` fits within `limit` bytes.
+fn json_value_within_limit(value: &serde_json::Value, remaining: &mut usize) -> bool {
+    let cost = match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(b) => {
+            if *b {
+                4
+            } else {
+                5
+            }
+        }
+        serde_json::Value::Number(n) => n.to_string().len(),
+        serde_json::Value::String(s) => s.len().saturating_add(2),
+        serde_json::Value::Array(items) => {
+            if *remaining < 2 {
+                return false;
+            }
+            *remaining -= 2;
+            for item in items {
+                if !json_value_within_limit(item, remaining) {
+                    return false;
+                }
+                *remaining = remaining.saturating_sub(1);
+            }
+            return true;
+        }
+        serde_json::Value::Object(map) => {
+            if *remaining < 2 {
+                return false;
+            }
+            *remaining -= 2;
+            for (k, v) in map {
+                let key_cost = k.len().saturating_add(3);
+                if *remaining < key_cost {
+                    return false;
+                }
+                *remaining -= key_cost;
+                if !json_value_within_limit(v, remaining) {
+                    return false;
+                }
+                *remaining = remaining.saturating_sub(1);
+            }
+            return true;
+        }
+    };
+    if *remaining < cost {
+        return false;
+    }
+    *remaining -= cost;
+    true
+}
+
+fn check_tool_args_size(arguments: Option<&JsonObject>) -> Result<(), McpAppError> {
+    let Some(map) = arguments else {
+        return Ok(());
+    };
+    let mut remaining = MAX_TOOL_ARGS_BYTES;
+    if map.len() > MAX_LIST_INPUT_ITEMS {
+        return Err(McpAppError::validation(format!(
+            "Tool arguments object exceeds maximum allowed keys ({MAX_LIST_INPUT_ITEMS})."
+        )));
+    }
+    for (k, v) in map {
+        let key_cost = k.len().saturating_add(3);
+        if remaining < key_cost {
+            return Err(McpAppError::validation(format!(
+                "Tool arguments payload exceeds maximum allowed size of {MAX_TOOL_ARGS_BYTES} bytes."
+            )));
+        }
+        remaining -= key_cost;
+        if !json_value_within_limit(v, &mut remaining) {
+            return Err(McpAppError::validation(format!(
+                "Tool arguments payload exceeds maximum allowed size of {MAX_TOOL_ARGS_BYTES} bytes."
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn tool_def<T: JsonSchema + 'static>(
     name: &'static str,
     description: &'static str,
@@ -608,6 +734,10 @@ pub async fn call_tool(
         if let Err(err) = state.ensure_writable() {
             return err.into_tool_result();
         }
+    }
+
+    if let Err(err) = check_tool_args_size(request.arguments.as_ref()) {
+        return err.into_tool_result();
     }
 
     let args = request.arguments;

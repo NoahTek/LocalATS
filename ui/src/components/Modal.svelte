@@ -1,5 +1,18 @@
 <script module lang="ts">
   const modalStack: symbol[] = [];
+
+  export function pushModal(id: symbol): void {
+    modalStack.push(id);
+  }
+
+  export function popModal(id: symbol): void {
+    const idx = modalStack.lastIndexOf(id);
+    if (idx !== -1) modalStack.splice(idx, 1);
+  }
+
+  export function isTopModal(id: symbol): boolean {
+    return modalStack[modalStack.length - 1] === id;
+  }
 </script>
 
 <script lang="ts">
@@ -46,7 +59,7 @@
 
   $effect(() => {
     const modalId = Symbol("modal");
-    modalStack.push(modalId);
+    pushModal(modalId);
     const previouslyFocused = document.activeElement as HTMLElement | null;
 
     if (dialogEl && !dialogEl.contains(document.activeElement)) {
@@ -59,7 +72,7 @@
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (modalStack[modalStack.length - 1] !== modalId) return;
+      if (!isTopModal(modalId)) return;
 
       if (e.key === "Escape" && closeOnEscape) {
         e.preventDefault();
@@ -95,9 +108,12 @@
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      const idx = modalStack.lastIndexOf(modalId);
-      if (idx !== -1) modalStack.splice(idx, 1);
-      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+      popModal(modalId);
+      if (
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        typeof previouslyFocused.focus === "function"
+      ) {
         previouslyFocused.focus();
       }
     };

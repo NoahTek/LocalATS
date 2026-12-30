@@ -39,32 +39,32 @@ export const candidatesApi = {
   updateCandidate: (candidateId: string, profile: UpdateCandidateProfile) =>
     isTauri
       ? tauriInvoke<CandidateProfile>("update_candidate", { candidateId, profile })
-      : apiJson<CandidateProfile>(`/api/candidates/${candidateId}`, "PUT", profile),
+      : apiJson<CandidateProfile>(`/api/candidates/${encodeURIComponent(candidateId)}`, "PUT", profile),
 
   deleteCandidate: (candidateId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_candidate", { candidateId })
-      : apiFetch<void>(`/api/candidates/${candidateId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/candidates/${encodeURIComponent(candidateId)}`, { method: "DELETE" }),
 
   updateApplicationRating: (applicationId: string, rating: number | null) =>
     isTauri
       ? tauriInvoke<void>("update_application_rating", { applicationId, rating })
-      : apiJson<void>(`/api/applications/${applicationId}/rating`, "PATCH", { rating }),
+      : apiJson<void>(`/api/applications/${encodeURIComponent(applicationId)}/rating`, "PATCH", { rating }),
 
   updateApplicationStatus: (applicationId: string, status: string) =>
     isTauri
       ? tauriInvoke<void>("update_application_status", { applicationId, status })
-      : apiJson<void>(`/api/applications/${applicationId}/status`, "PATCH", { status }),
+      : apiJson<void>(`/api/applications/${encodeURIComponent(applicationId)}/status`, "PATCH", { status }),
 
   deleteJobApplication: (applicationId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_job_application", { applicationId })
-      : apiFetch<void>(`/api/applications/${applicationId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/applications/${encodeURIComponent(applicationId)}`, { method: "DELETE" }),
 
   deleteCandidateResume: (resumeId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_candidate_resume", { resumeId })
-      : apiFetch<void>(`/api/resumes/${resumeId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/resumes/${encodeURIComponent(resumeId)}`, { method: "DELETE" }),
 
   listSources: () =>
     isTauri
@@ -79,12 +79,12 @@ export const candidatesApi = {
   updateSource: (sourceId: string, label: string) =>
     isTauri
       ? tauriInvoke<CandidateSource>("update_source", { sourceId, label })
-      : apiJson<CandidateSource>(`/api/sources/${sourceId}`, "PATCH", { label }),
+      : apiJson<CandidateSource>(`/api/sources/${encodeURIComponent(sourceId)}`, "PATCH", { label }),
 
   deleteSource: (sourceId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_source", { sourceId })
-      : apiFetch<void>(`/api/sources/${sourceId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/sources/${encodeURIComponent(sourceId)}`, { method: "DELETE" }),
 
   listTags: () =>
     isTauri
@@ -99,17 +99,17 @@ export const candidatesApi = {
   updateTag: (tagId: string, name: string) =>
     isTauri
       ? tauriInvoke<TagRecord>("update_tag", { tagId, name })
-      : apiJson<TagRecord>(`/api/tags/${tagId}`, "PATCH", { name }),
+      : apiJson<TagRecord>(`/api/tags/${encodeURIComponent(tagId)}`, "PATCH", { name }),
 
   deleteTag: (tagId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_tag", { tagId })
-      : apiFetch<void>(`/api/tags/${tagId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/tags/${encodeURIComponent(tagId)}`, { method: "DELETE" }),
 
   getCandidateDetails: (candidateId: string) =>
     isTauri
       ? tauriInvoke<CandidateDetails | null>("get_candidate_details", { candidateId })
-      : apiFetch<CandidateDetails | null>(`/api/candidates/${candidateId}`),
+      : apiFetch<CandidateDetails | null>(`/api/candidates/${encodeURIComponent(candidateId)}`),
 
   addNote: (
     candidateId: string,
@@ -124,7 +124,7 @@ export const candidatesApi = {
           content,
           pinned,
         })
-      : apiJson<CandidateNote>(`/api/candidates/${candidateId}/notes`, "POST", {
+      : apiJson<CandidateNote>(`/api/candidates/${encodeURIComponent(candidateId)}/notes`, "POST", {
           job_application_id: jobApplicationId ?? null,
           content,
           pinned,
@@ -143,7 +143,7 @@ export const candidatesApi = {
           jobApplicationId: jobApplicationId ?? null,
           pinned,
         })
-      : apiJson<CandidateNote>(`/api/notes/${noteId}`, "PATCH", {
+      : apiJson<CandidateNote>(`/api/notes/${encodeURIComponent(noteId)}`, "PATCH", {
           content,
           job_application_id: jobApplicationId ?? null,
           pinned,
@@ -152,5 +152,5 @@ export const candidatesApi = {
   deleteNote: (noteId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_note", { noteId })
-      : apiFetch<void>(`/api/notes/${noteId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" }),
 };

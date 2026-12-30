@@ -8,7 +8,12 @@ use localats_core::models::{
 use localats_core::services::ats::{self, CandidateDetails};
 use serde::Deserialize;
 
-use crate::common::{map_db_err, run_blocking, ApiError, ServerState, UpdateNoteBody};
+use crate::common::{
+    map_db_err, run_blocking, run_heavy_blocking, ApiError, ServerState, UpdateNoteBody,
+};
+
+const DEFAULT_SEARCH_CANDIDATES_LIMIT: usize = 50;
+const MAX_SEARCH_CANDIDATES_LIMIT: usize = 500;
 
 #[derive(Deserialize)]
 pub(crate) struct MoveStageBody {
@@ -133,7 +138,12 @@ pub(crate) async fn search_candidates(
     Query(query): Query<SearchCandidatesQuery>,
 ) -> Result<Json<Vec<CandidateProfile>>, ApiError> {
     let q = query.q.unwrap_or_default();
-    let limit = query.limit.map(|l| l.clamp(1, 500));
+    let limit = Some(
+        query
+            .limit
+            .unwrap_or(DEFAULT_SEARCH_CANDIDATES_LIMIT)
+            .clamp(1, MAX_SEARCH_CANDIDATES_LIMIT),
+    );
     let res = run_blocking(&state.db, move |db| {
         ats::search_candidates(&db, &q, limit).map_err(ApiError::from)
     })
@@ -205,7 +215,7 @@ pub(crate) async fn delete_candidate(
 pub(crate) async fn retag_all_candidates_handler(
     State(state): State<ServerState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let updated = run_blocking(&state.db, move |db| {
+    let updated = run_heavy_blocking(&state.db, move |db| {
         db.retag_all_candidates().map_err(map_db_err)
     })
     .await?;
@@ -357,4 +367,76 @@ pub(crate) async fn delete_tag(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use localats_core::db::Database;
+
+    #[tokio::test]
+    async fn test_search_candidates_defaults_and_caps_limit() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        for i in 0..60 {
+            db.create_candidate_profile(&NewCandidateProfile {
+                first_name: "Candidate".to_string(),
+                last_name: format!("{i:02}"),
+                email: None,
+                phone: None,
+                linkedin_url: None,
+                current_company: None,
+                current_title: None,
+                location: None,
+                highest_education: None,
+                educations_json: None,
+                total_experience_years: None,
+                experiences_json: None,
+                additional_links_json: None,
+                certifications_json: None,
+                languages_json: None,
+                source: None,
+                tags: None,
+                notes: None,
+            })
+            .expect("create candidate");
+        }
+        let state = ServerState {
+            db,
+            auth_token: None,
+            loopback_only: true,
+        };
+
+        let Json(default_res) = search_candidates(
+            State(state.clone()),
+            Query(SearchCandidatesQuery {
+                q: None,
+                limit: None,
+            }),
+        )
+        .await
+        .expect("default search");
+        assert_eq!(default_res.len(), DEFAULT_SEARCH_CANDIDATES_LIMIT);
+
+        let Json(zero_res) = search_candidates(
+            State(state.clone()),
+            Query(SearchCandidatesQuery {
+                q: None,
+                limit: Some(0),
+            }),
+        )
+        .await
+        .expect("zero-clamped search");
+        assert_eq!(zero_res.len(), 1);
+
+        let Json(large_res) = search_candidates(
+            State(state),
+            Query(SearchCandidatesQuery {
+                q: None,
+                limit: Some(10_000),
+            }),
+        )
+        .await
+        .expect("large-capped search");
+        assert_eq!(large_res.len(), 60);
+    }
 }

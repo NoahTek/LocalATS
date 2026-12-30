@@ -30,6 +30,7 @@ pub async fn create_source(
     req: CreateSourceRequest,
 ) -> Result<CandidateSourceDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.label, super::MAX_SHORT_TEXT_BYTES, "label")?;
     state
         .run_blocking(move |db| {
             let source = ats::create_source(&db, &req.label)?;
@@ -43,6 +44,7 @@ pub async fn update_source(
     req: UpdateSourceRequest,
 ) -> Result<CandidateSourceDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.label, super::MAX_SHORT_TEXT_BYTES, "label")?;
     state
         .run_blocking(move |db| {
             let source = ats::update_source(&db, &req.source_id, &req.label)?;
@@ -87,6 +89,7 @@ pub async fn create_tag(
     req: CreateTagRequest,
 ) -> Result<TagRecordDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.name, super::MAX_SHORT_TEXT_BYTES, "name")?;
     state
         .run_blocking(move |db| {
             let tag = ats::create_tag(&db, &req.name)?;
@@ -100,6 +103,7 @@ pub async fn update_tag(
     req: UpdateTagRequest,
 ) -> Result<TagRecordDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.name, super::MAX_SHORT_TEXT_BYTES, "name")?;
     state
         .run_blocking(move |db| {
             let tag = ats::update_tag(&db, &req.tag_id, &req.name)?;
@@ -144,6 +148,16 @@ pub async fn upsert_skill_alias(
     req: UpsertSkillAliasRequest,
 ) -> Result<CustomSkillAliasDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(
+        &req.surface_form,
+        super::MAX_SHORT_TEXT_BYTES,
+        "surface_form",
+    )?;
+    super::check_max_bytes(
+        &req.canonical_name,
+        super::MAX_SHORT_TEXT_BYTES,
+        "canonical_name",
+    )?;
     state
         .run_blocking(move |db| {
             let category = req.category.unwrap_or_default();
@@ -162,6 +176,11 @@ pub async fn delete_skill_alias(
     req: DeleteSkillAliasRequest,
 ) -> Result<DeleteSkillAliasResponse, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(
+        &req.surface_form,
+        super::MAX_SHORT_TEXT_BYTES,
+        "surface_form",
+    )?;
     state
         .run_blocking(move |db| {
             let deleted = ats::delete_skill_alias(&db, &req.surface_form)?;
@@ -188,6 +207,19 @@ pub async fn normalize_skills(
             "At least one of 'skills' or 'text' must be provided.",
         ));
     }
+    if let Some(ref skills) = req.skills {
+        if skills.len() > super::MAX_LIST_INPUT_ITEMS {
+            return Err(McpAppError::validation(format!(
+                "'skills' must contain at most {} entries (got {}).",
+                super::MAX_LIST_INPUT_ITEMS,
+                skills.len()
+            )));
+        }
+        for (idx, s) in skills.iter().enumerate() {
+            super::check_max_bytes(s, super::MAX_SHORT_TEXT_BYTES, &format!("skills[{idx}]"))?;
+        }
+    }
+    super::check_opt_max_bytes(req.text.as_deref(), super::MAX_LARGE_TEXT_BYTES, "text")?;
 
     state
         .run_blocking(move |db| {

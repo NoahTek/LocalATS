@@ -1,5 +1,5 @@
 mod commands;
-mod sync;
+pub mod sync;
 
 use localats_core::db::Database;
 use localats_core::run_startup_maintenance;
@@ -110,7 +110,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building LocalATS Tauri application")
         .run(|app_handle, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
                 if let Some(manager) = app_handle.try_state::<sync::worker::SyncManager>() {
                     manager.shutdown();
                 }

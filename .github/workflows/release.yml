@@ -29,8 +29,85 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-version:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Assert tag matches manifest versions
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${REF_NAME#v}"
+          node -e '
+            const fs = require("fs");
+            const expected = process.argv[1];
+            const mismatches = [];
+
+            for (const file of ["package.json", "ui/package.json", "src-tauri/tauri.conf.json"]) {
+              const actual = JSON.parse(fs.readFileSync(file, "utf8")).version;
+              if (actual !== expected) mismatches.push(`${file}: ${actual} !== ${expected}`);
+            }
+
+            for (const file of [
+              "crates/core/Cargo.toml",
+              "crates/server/Cargo.toml",
+              "crates/mcp/Cargo.toml",
+              "src-tauri/Cargo.toml",
+            ]) {
+              const text = fs.readFileSync(file, "utf8");
+              const m = text.match(/\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
+              const actual = m ? m[1] : "<missing>";
+              if (actual !== expected) mismatches.push(`${file}: ${actual} !== ${expected}`);
+            }
+
+            if (mismatches.length > 0) {
+              console.error("::error::Tag version mismatch:\n" + mismatches.join("\n"));
+              process.exit(1);
+            }
+            console.log(`Version check passed: all manifests match ${expected}`);
+          ' "$TAG_VERSION"
+
+  build-mcp-windows:
+    needs: verify-version
+    if: |
+      !cancelled() &&
+      needs.verify-version.result != 'failure' &&
+      (github.event_name == 'push' || contains(fromJSON('["all", "windows", "nsis", "msi"]'), inputs.target))
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v2-release-rust
+          shared-key: win-mcp
+
+      - name: Build localats-mcp sidecar
+        run: cargo build --locked -p localats-mcp --release
+
+      - name: Upload Windows sidecar artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: localats-mcp-windows
+          if-no-files-found: error
+          retention-days: 1
+          path: target/release/localats-mcp.exe
+
   build-windows:
-    if: github.event_name == 'push' || contains(fromJSON('["all", "windows", "nsis", "msi"]'), inputs.target)
+    needs: verify-version
+    if: |
+      !cancelled() &&
+      needs.verify-version.result != 'failure' &&
+      (github.event_name == 'push' || contains(fromJSON('["all", "windows", "nsis", "msi"]'), inputs.target))
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -53,10 +130,78 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-release-rust
+          shared-key: win-app
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build Tauri app (no bundle)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          CONFIG_ARGS=""
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            node -e '
+              const fs = require("fs");
+              fs.writeFileSync("tauri-build-override.json", JSON.stringify({ version: process.argv[1] }, null, 2));
+            ' "${REF_NAME#v}"
+            CONFIG_ARGS="--config tauri-build-override.json"
+          fi
+          read -r -a ARGS <<< "--no-bundle ${CONFIG_ARGS}"
+          pnpm tauri build "${ARGS[@]}"
+
+      - name: Upload Windows app binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: localats-app-windows
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            target/release/localats-desktop.exe
+            ui/dist
+
+  bundle-windows:
+    needs: [build-windows, build-mcp-windows]
+    if: |
+      !cancelled() &&
+      needs.build-windows.result == 'success' &&
+      needs.build-mcp-windows.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download Windows app binary
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: localats-app-windows
+          path: .
+
+      - name: Download Windows sidecar binary
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: localats-mcp-windows
+          path: src-tauri/binaries
 
       - name: Determine bundle args & version override
         id: args
@@ -76,7 +221,7 @@ jobs:
           echo "value=$BUNDLE_ARGS" >> "$GITHUB_OUTPUT"
 
           TARGET_TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }')
-          echo "target_triple=$TARGET_TRIPLE" >> "$GITHUB_OUTPUT"
+          mv src-tauri/binaries/localats-mcp.exe "src-tauri/binaries/localats-mcp-${TARGET_TRIPLE}.exe"
           node -e '
             const fs = require("fs");
             const cfg = { bundle: { externalBin: ["binaries/localats-mcp"] } };
@@ -85,19 +230,16 @@ jobs:
           ' "$EVENT_NAME" "${REF_NAME#v}"
           echo "config=--config tauri-build-override.json" >> "$GITHUB_OUTPUT"
 
-      - name: Build localats-mcp sidecar
-        shell: bash
-        run: |
-          cargo build --locked -p localats-mcp --release
-          mkdir -p src-tauri/binaries
-          cp target/release/localats-mcp.exe "src-tauri/binaries/localats-mcp-${{ steps.args.outputs.target_triple }}.exe"
-
-      - name: Build & sign Tauri app
+      - name: Bundle & sign Tauri app
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build ${{ steps.args.outputs.value }} ${{ steps.args.outputs.config }}
+          BUNDLE_ARGS: ${{ steps.args.outputs.value }}
+          CONFIG_ARGS: ${{ steps.args.outputs.config }}
+        run: |
+          read -r -a ARGS <<< "${BUNDLE_ARGS} ${CONFIG_ARGS}"
+          pnpm tauri bundle "${ARGS[@]}"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -111,8 +253,43 @@ jobs:
             target/release/bundle/msi/*.msi.sig
             src-tauri/binaries/localats-mcp-*.exe
 
+  build-mcp-linux:
+    needs: verify-version
+    if: |
+      !cancelled() &&
+      needs.verify-version.result != 'failure' &&
+      ((github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v2-release-rust
+          shared-key: linux-mcp
+
+      - name: Build localats-mcp sidecar
+        run: cargo build --locked -p localats-mcp --release
+
+      - name: Upload Linux sidecar artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: localats-mcp-linux
+          if-no-files-found: error
+          retention-days: 1
+          path: target/release/localats-mcp
+
   build-linux:
-    if: (github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target)
+    needs: verify-version
+    if: |
+      !cancelled() &&
+      needs.verify-version.result != 'failure' &&
+      ((github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target))
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -135,7 +312,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-release-rust
+          shared-key: linux-app
 
       - name: Install Linux dependencies
         run: |
@@ -144,6 +322,78 @@ jobs:
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build Tauri app (no bundle)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          CONFIG_ARGS=""
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            node -e '
+              const fs = require("fs");
+              fs.writeFileSync("tauri-build-override.json", JSON.stringify({ version: process.argv[1] }, null, 2));
+            ' "${REF_NAME#v}"
+            CONFIG_ARGS="--config tauri-build-override.json"
+          fi
+          read -r -a ARGS <<< "--no-bundle ${CONFIG_ARGS}"
+          pnpm tauri build "${ARGS[@]}"
+
+      - name: Upload Linux app binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: localats-app-linux
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            target/release/localats-desktop
+            ui/dist
+
+  bundle-linux:
+    needs: [build-linux, build-mcp-linux]
+    if: |
+      !cancelled() &&
+      needs.build-linux.result == 'success' &&
+      needs.build-mcp-linux.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download Linux app binary
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: localats-app-linux
+          path: .
+
+      - name: Download Linux sidecar binary
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: localats-mcp-linux
+          path: src-tauri/binaries
 
       - name: Determine bundle args & version override
         id: args
@@ -160,7 +410,8 @@ jobs:
           fi
 
           TARGET_TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }')
-          echo "target_triple=$TARGET_TRIPLE" >> "$GITHUB_OUTPUT"
+          mv src-tauri/binaries/localats-mcp "src-tauri/binaries/localats-mcp-${TARGET_TRIPLE}"
+          chmod +x target/release/localats-desktop "src-tauri/binaries/localats-mcp-${TARGET_TRIPLE}"
           node -e '
             const fs = require("fs");
             const cfg = { bundle: { externalBin: ["binaries/localats-mcp"] } };
@@ -169,19 +420,16 @@ jobs:
           ' "$EVENT_NAME" "${REF_NAME#v}"
           echo "config=--config tauri-build-override.json" >> "$GITHUB_OUTPUT"
 
-      - name: Build localats-mcp sidecar
-        shell: bash
-        run: |
-          cargo build --locked -p localats-mcp --release
-          mkdir -p src-tauri/binaries
-          cp target/release/localats-mcp "src-tauri/binaries/localats-mcp-${{ steps.args.outputs.target_triple }}"
-
-      - name: Build & sign Tauri app
+      - name: Bundle & sign Tauri app
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build ${{ steps.args.outputs.value }} ${{ steps.args.outputs.config }}
+          BUNDLE_ARGS: ${{ steps.args.outputs.value }}
+          CONFIG_ARGS: ${{ steps.args.outputs.config }}
+        run: |
+          read -r -a ARGS <<< "${BUNDLE_ARGS} ${CONFIG_ARGS}"
+          pnpm tauri bundle "${ARGS[@]}"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -198,12 +446,23 @@ jobs:
             src-tauri/binaries/localats-mcp-*
 
   create-release:
-    needs: [build-windows, build-linux]
+    needs:
+      - build-windows
+      - build-mcp-windows
+      - bundle-windows
+      - build-linux
+      - build-mcp-linux
+      - bundle-linux
+    environment: release
     if: |
       !cancelled() &&
       needs.build-windows.result != 'failure' &&
+      needs.build-mcp-windows.result != 'failure' &&
+      needs.bundle-windows.result != 'failure' &&
       needs.build-linux.result != 'failure' &&
-      (needs.build-windows.result == 'success' || needs.build-linux.result == 'success')
+      needs.build-mcp-linux.result != 'failure' &&
+      needs.bundle-linux.result != 'failure' &&
+      (needs.bundle-windows.result == 'success' || needs.bundle-linux.result == 'success')
     permissions:
       contents: write
     runs-on: ubuntu-22.04
@@ -212,9 +471,19 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download build artifacts
+      - name: Download Windows bundle artifacts
+        if: needs.bundle-windows.result == 'success'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
+          pattern: localats-windows-*
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Download Linux bundle artifacts
+        if: needs.bundle-linux.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: localats-linux-*
           path: dist-artifacts
           merge-multiple: true
 
@@ -238,6 +507,32 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             IS_PRERELEASE=true
           fi
+
+          extract_changelog_notes() {
+            rm -f release-notes.md
+            if [[ ! -f CHANGELOG.md ]]; then
+              return 1
+            fi
+            node -e '
+              const fs = require("fs");
+              const version = process.argv[1];
+              const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const headingRe = new RegExp(`^##\\s+(?:LocalATS\\s+)?v?${escaped}(?:\\s|$|\\()`);
+              const lines = fs.readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+              const start = lines.findIndex((line) => headingRe.test(line));
+              if (start === -1) process.exit(1);
+              let end = lines.length;
+              for (let i = start + 1; i < lines.length; i++) {
+                if (/^##\s+/.test(lines[i])) {
+                  end = i;
+                  break;
+                }
+              }
+              const body = lines.slice(start + 1, end).join("\n").trim();
+              if (!body) process.exit(1);
+              fs.writeFileSync("release-notes.md", body + "\n");
+            ' "$VERSION"
+          }
 
           generate_git_notes() {
             local prev_tag
@@ -270,7 +565,7 @@ jobs:
             RELEASE_EXISTS=true
           fi
 
-          # RELEASE_NOTES.md is an optional manual override file; release-notes.md is generated from git log.
+          # Notes precedence: RELEASE_NOTES.md (manual override) -> matching CHANGELOG.md section -> git log.
           NOTES_ARGS=()
           if [[ "$RELEASE_EXISTS" == "false" ]]; then
             if [[ "$IS_PRERELEASE" == "true" ]]; then
@@ -288,7 +583,9 @@ jobs:
               if [[ -s RELEASE_NOTES.md ]]; then
                 NOTES_ARGS=(--notes-file RELEASE_NOTES.md)
               else
-                generate_git_notes
+                if ! extract_changelog_notes; then
+                  generate_git_notes
+                fi
                 if [[ -s release-notes.md ]]; then
                   NOTES_ARGS=(--notes-file release-notes.md)
                 else
@@ -309,7 +606,9 @@ jobs:
               fi
             fi
             if [[ ! -s RELEASE_NOTES.md && "$HAS_EXISTING_NOTES" == "false" ]]; then
-              generate_git_notes
+              if ! extract_changelog_notes; then
+                generate_git_notes
+              fi
             fi
           fi
 
@@ -319,8 +618,15 @@ jobs:
             exit 1
           fi
 
+          : > SHA256SUMS
+          while IFS= read -r file; do
+            hash=$(sha256sum "$file" | awk '{print $1}')
+            name=$(basename "$file")
+            printf '%s  %s\n' "$hash" "$name" >> SHA256SUMS
+          done < <(printf '%s\n' "${ASSETS[@]}" | sort)
+
           if [[ "$IS_PRERELEASE" == "true" ]]; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" SHA256SUMS --clobber
             exit 0
           fi
 
@@ -405,4 +711,4 @@ jobs:
             console.log("Generated latest.json:", JSON.stringify(manifest, null, 2));
           ' "$VERSION"
 
-          gh release upload "$TAG" "${ASSETS[@]}" latest.json --clobber
+          gh release upload "$TAG" "${ASSETS[@]}" latest.json SHA256SUMS --clobber

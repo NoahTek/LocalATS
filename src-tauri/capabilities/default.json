@@ -8,6 +8,6 @@
     "dialog:default",
     "updater:default",
     "process:allow-restart",
-    "opener:default"
+    "opener:allow-open-url"
   ]
 }

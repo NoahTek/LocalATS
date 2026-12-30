@@ -1,59 +1,17 @@
+mod common;
+
 use std::io::Write;
-use tokio::sync::{Mutex, MutexGuard};
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use localats_core::db::Database;
-use localats_core::seed::seed_sample_data_if_empty;
 use localats_core::services::resume::{CommitIngestResult, PreviewIngestResult};
-use tempfile::TempDir;
 use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
 
-use localats_server::{build_router, ServerState};
-
-static DATA_DIR_LOCK: Mutex<()> = Mutex::const_new(());
-
-struct EnvVarGuard {
-    key: &'static str,
-    prev: Option<std::ffi::OsString>,
-    _lock: MutexGuard<'static, ()>,
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        if let Some(val) = self.prev.take() {
-            std::env::set_var(self.key, val);
-        } else {
-            std::env::remove_var(self.key);
-        }
-    }
-}
-
-async fn setup_test_app(
-    auth_token: Option<&str>,
-    loopback_only: bool,
-) -> (axum::Router, Database, TempDir, EnvVarGuard) {
-    let lock = DATA_DIR_LOCK.lock().await;
-    let prev = std::env::var_os("LOCALATS_DATA_DIR");
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::env::set_var("LOCALATS_DATA_DIR", dir.path());
-    let guard = EnvVarGuard {
-        key: "LOCALATS_DATA_DIR",
-        prev,
-        _lock: lock,
-    };
-
-    let db = Database::open_in_memory().expect("in-memory db");
-    seed_sample_data_if_empty(&db).expect("seed");
-    let app = build_router(ServerState {
-        db: db.clone(),
-        auth_token: auth_token.map(str::to_string),
-        loopback_only,
-    });
-    (app, db, dir, guard)
-}
+use common::setup_test_app;
+use localats_server::ServerState;
 
 fn build_multipart_body(
     boundary: &str,
@@ -82,7 +40,13 @@ async fn test_spa_and_crud_endpoints() {
     // 1. Static SPA index
     let res = app
         .clone()
-        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -1282,6 +1246,97 @@ async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_trav
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_spa_fallback_host_validation() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+
+    // Missing Host header rejected
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Disallowed non-loopback Host rejected
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::HOST, "evil.example:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // Valid loopback Host allowed without bearer auth
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn serve_resume_file_sets_sandbox_csp_header() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let candidate = db
+        .create_candidate_profile(&localats_core::models::NewCandidateProfile {
+            first_name: "Alice".to_string(),
+            last_name: "Sandbox".to_string(),
+            email: Some("alice.sandbox@example.com".to_string()),
+            ..Default::default()
+        })
+        .expect("create candidate");
+
+    let storage_dir =
+        localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
+    std::fs::create_dir_all(&storage_dir).expect("create storage dir");
+    let file_name = format!("sandbox_csp_{}.pdf", uuid::Uuid::new_v4());
+    let file_path = storage_dir.join(&file_name);
+    std::fs::write(&file_path, b"%PDF-1.4 ok").expect("write valid pdf");
+
+    let resume = db
+        .add_resume(
+            &candidate.id,
+            &file_name,
+            file_path.to_str().unwrap(),
+            Some(11),
+            Some("ok text"),
+        )
+        .expect("create resume");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/resumes/{}/file", resume.id))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let _ = std::fs::remove_file(&file_path);
+
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("sandbox"),
+        "expected sandbox CSP header on inline resume file response"
+    );
 }
 
 #[tokio::test]

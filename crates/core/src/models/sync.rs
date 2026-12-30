@@ -289,6 +289,7 @@ impl SyncTable {
                 "rating",
                 "status",
                 "applied_at",
+                "stage_entered_at",
                 "updated_at",
                 "deleted_at",
                 "sync_seq",
@@ -428,6 +429,10 @@ pub struct SyncApplyPullResult {
     pub conflicts: Vec<SyncConflict>,
 }
 
+fn default_conflict_direction() -> String {
+    "push".to_string()
+}
+
 /// Persisted record of a quarantined terminal sync conflict (`sync_conflicts` table).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConflictRecord {
@@ -437,6 +442,10 @@ pub struct SyncConflictRecord {
     pub incoming_updated_at: String,
     pub existing_updated_at: String,
     pub quarantined_at: String,
+    #[serde(default = "default_conflict_direction")]
+    pub direction: String,
+    #[serde(default)]
+    pub retry_count: u32,
 }
 
 /// Snapshot of sync cursor and pending dirty-row count.

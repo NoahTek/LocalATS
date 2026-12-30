@@ -36,30 +36,30 @@ export const calendarApi = {
   updateCalendarEvent: (eventId: string, patch: UpdateCalendarEvent) =>
     isTauri
       ? tauriInvoke<CalendarEventItem>("update_calendar_event", { eventId, patch })
-      : apiJson<CalendarEventItem>(`/api/calendar-events/${eventId}`, "PATCH", patch),
+      : apiJson<CalendarEventItem>(`/api/calendar-events/${encodeURIComponent(eventId)}`, "PATCH", patch),
 
   deleteCalendarEvent: (eventId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_calendar_event", { eventId })
-      : apiFetch<void>(`/api/calendar-events/${eventId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/calendar-events/${encodeURIComponent(eventId)}`, { method: "DELETE" }),
 
   listEventNotes: (eventId: string) =>
     isTauri
       ? tauriInvoke<EventNote[]>("list_event_notes", { eventId })
-      : apiFetch<EventNote[]>(`/api/calendar-events/${eventId}/notes`),
+      : apiFetch<EventNote[]>(`/api/calendar-events/${encodeURIComponent(eventId)}/notes`),
 
   addEventNote: (eventId: string, content: string, pinned = false) =>
     isTauri
       ? tauriInvoke<EventNote>("add_event_note", { eventId, content, pinned })
-      : apiJson<EventNote>(`/api/calendar-events/${eventId}/notes`, "POST", { content, pinned }),
+      : apiJson<EventNote>(`/api/calendar-events/${encodeURIComponent(eventId)}/notes`, "POST", { content, pinned }),
 
   updateEventNote: (noteId: string, content: string, pinned = false) =>
     isTauri
       ? tauriInvoke<EventNote>("update_event_note", { noteId, content, pinned })
-      : apiJson<EventNote>(`/api/event-notes/${noteId}`, "PATCH", { content, pinned }),
+      : apiJson<EventNote>(`/api/event-notes/${encodeURIComponent(noteId)}`, "PATCH", { content, pinned }),
 
   deleteEventNote: (noteId: string) =>
     isTauri
       ? tauriInvoke<void>("delete_event_note", { noteId })
-      : apiFetch<void>(`/api/event-notes/${noteId}`, { method: "DELETE" }),
+      : apiFetch<void>(`/api/event-notes/${encodeURIComponent(noteId)}`, { method: "DELETE" }),
 };

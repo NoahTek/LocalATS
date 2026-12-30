@@ -9,14 +9,15 @@ use localats_core::db::new_uuid_v7;
 use localats_core::models::sync::{
     SyncPullResponse, SyncPushRequest, SyncPushResult, SyncStatusInfo,
 };
+pub use localats_core::services::storage::StorageUploadResponse;
 use localats_core::services::storage::{
-    FileKind, OrphanFileTarget, StorageAuditReport, StorageOrphanCleanupReport,
-    StorageOrphanCleanupRequest,
+    validate_file_id, FileKind, OrphanFileTarget, StorageAuditReport, StorageOrphanCleanupReport,
+    StorageOrphanCleanupRequest, MAX_STORAGE_UPLOAD_BYTES,
 };
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::redirect::Policy;
-use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
-use serde::{Deserialize, Serialize};
+use reqwest::{Body, Client, RequestBuilder, Response, StatusCode, Url};
+use serde::Deserialize;
 use tauri::Emitter;
 
 use super::config::SyncConfig;
@@ -26,21 +27,10 @@ use super::SyncRuntimeStatus;
 pub const SYNC_STATUS_EVENT: &str = "sync:status";
 const LOCAL_SHA256_HEADER: &str = "X-LocalATS-Local-Sha256";
 const MAX_ERROR_BODY_BYTES: usize = 4096;
-pub(crate) const MAX_STORAGE_UPLOAD_BYTES: u64 = 25 * 1024 * 1024;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_FILE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
-
-/// Server response returned by `PUT /api/storage/files/{kind}/{id}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StorageUploadResponse {
-    pub id: String,
-    pub kind: FileKind,
-    pub sha256: String,
-    pub file_size: i64,
-    pub verified_at: String,
-}
 
 #[derive(Deserialize)]
 struct ServerErrorBody {
@@ -237,13 +227,8 @@ impl SyncClient {
             bail!("local_sha256 must not be empty");
         }
 
-        let path_owned = file_path.to_path_buf();
-        let bytes = tauri::async_runtime::spawn_blocking(move || {
-            fs::read(&path_owned)
-                .with_context(|| format!("Failed to read file for upload: {:?}", path_owned))
-        })
-        .await
-        .context("Upload file read task failed")??;
+        let (file, file_len) =
+            open_upload_file(file_path, MAX_STORAGE_UPLOAD_BYTES as u64, kind, valid_id).await?;
 
         let encoded_id = encode_path_segment(valid_id);
         let url = format!(
@@ -256,7 +241,8 @@ impl SyncClient {
                     .put(&url)
                     .timeout(DEFAULT_FILE_TRANSFER_TIMEOUT)
                     .header(CONTENT_TYPE, "application/octet-stream")
-                    .body(bytes),
+                    .header(CONTENT_LENGTH, file_len)
+                    .body(Body::from(file)),
             )
             .send()
             .await
@@ -294,7 +280,14 @@ impl SyncClient {
             .with_context(|| format!("Failed to download {kind} '{valid_id}' from {url}"))?;
 
         let resp = ensure_success(resp, "Download storage file").await?;
-        download_response_bounded(resp, dest_path, MAX_STORAGE_UPLOAD_BYTES, kind, valid_id).await
+        download_response_bounded(
+            resp,
+            dest_path,
+            MAX_STORAGE_UPLOAD_BYTES as u64,
+            kind,
+            valid_id,
+        )
+        .await
     }
 
     /// Delete a remote file copy via `DELETE /api/storage/files/{kind}/{id}`.
@@ -399,17 +392,49 @@ pub fn emit_sync_status(app: &tauri::AppHandle, status: &SyncRuntimeStatus) {
     }
 }
 
-fn validate_file_id(id: &str) -> Result<&str> {
-    let trimmed = id.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains('\0')
-        || trimmed.contains("..")
-    {
-        bail!("Invalid file id: '{id}'");
+async fn open_upload_file(
+    file_path: &Path,
+    max_bytes: u64,
+    kind: FileKind,
+    valid_id: &str,
+) -> Result<(tokio::fs::File, u64)> {
+    let link_meta = tokio::fs::symlink_metadata(file_path)
+        .await
+        .with_context(|| format!("Failed to stat file for upload: {:?}", file_path))?;
+    if !link_meta.file_type().is_file() {
+        bail!(
+            "Refusing to upload non-regular file (symlinks and directories are not allowed): {:?}",
+            file_path
+        );
     }
-    Ok(trimmed)
+    let link_len = link_meta.len();
+    if link_len > max_bytes {
+        bail!(
+            "Upload {kind} '{valid_id}' exceeds maximum allowed size ({link_len} > {max_bytes} bytes)"
+        );
+    }
+
+    let file = tokio::fs::File::open(file_path)
+        .await
+        .with_context(|| format!("Failed to open file for upload: {:?}", file_path))?;
+    let opened_meta = file
+        .metadata()
+        .await
+        .with_context(|| format!("Failed to inspect opened file for upload: {:?}", file_path))?;
+    if !opened_meta.file_type().is_file() {
+        bail!(
+            "Refusing to upload non-regular file (symlinks and directories are not allowed): {:?}",
+            file_path
+        );
+    }
+    let opened_len = opened_meta.len();
+    if opened_len > max_bytes {
+        bail!(
+            "Upload {kind} '{valid_id}' exceeds maximum allowed size ({opened_len} > {max_bytes} bytes)"
+        );
+    }
+
+    Ok((file, opened_len))
 }
 
 fn encode_path_segment(segment: &str) -> String {
@@ -986,7 +1011,7 @@ mod tests {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut req_buf = [0u8; 1024];
             let _ = stream.read(&mut req_buf);
-            let declared = MAX_STORAGE_UPLOAD_BYTES + 1;
+            let declared = (MAX_STORAGE_UPLOAD_BYTES as u64) + 1;
             let resp_headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
             );
@@ -1035,5 +1060,47 @@ mod tests {
         );
         assert!(!dest_chunked.exists());
         let _ = handle.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upload_file_rejects_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("real.pdf");
+        let link = dir.path().join("link.pdf");
+        fs::write(&target, b"real content").expect("write target");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        let client = SyncClient::new("http://127.0.0.1:1", None).expect("client");
+        let err = tauri::async_runtime::block_on(client.upload_file(
+            FileKind::Resume,
+            "res-link",
+            &link,
+            "deadbeef",
+        ))
+        .expect_err("symlink must be rejected");
+        assert!(err.to_string().contains("non-regular file"), "{err}");
+    }
+
+    #[test]
+    fn upload_file_rejects_oversized_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let oversized = dir.path().join("huge.pdf");
+        let file = fs::File::create(&oversized).expect("create oversized");
+        file.set_len((MAX_STORAGE_UPLOAD_BYTES as u64) + 1)
+            .expect("set_len");
+
+        let client = SyncClient::new("http://127.0.0.1:1", None).expect("client");
+        let err = tauri::async_runtime::block_on(client.upload_file(
+            FileKind::Resume,
+            "res-huge",
+            &oversized,
+            "deadbeef",
+        ))
+        .expect_err("oversized file must be rejected");
+        assert!(
+            err.to_string().contains("exceeds maximum allowed size"),
+            "{err}"
+        );
     }
 }

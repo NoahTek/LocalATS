@@ -20,6 +20,9 @@ use crate::common::{
     ClientJobNoteBody, ServerState, TempDirGuard,
 };
 
+const MAX_JOB_UPLOAD_FILES: usize = 50;
+const MAX_JOB_MULTIPART_FIELDS: usize = 100;
+
 #[derive(Deserialize)]
 pub(crate) struct ListJobsQuery {
     client_id: Option<String>,
@@ -165,25 +168,43 @@ pub(crate) async fn upload_job_attachments(
     AxumPath(job_id): AxumPath<String>,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<JobAttachment>>, ApiError> {
-    let batch_dir = localats_core::get_app_data_dir()
-        .join("tmp")
-        .join(format!("localats-jd-{}", Uuid::new_v4()));
-    tokio::fs::create_dir_all(&batch_dir)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to create temp dir: {e}")))?;
-    let _guard = TempDirGuard::new(batch_dir.clone());
+    let permit = acquire_heavy_work_permit().await?;
+
+    let batch_dir = tokio::task::spawn_blocking(|| {
+        let dir = localats_core::get_app_data_dir()
+            .join("tmp")
+            .join(format!("localats-jd-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| ApiError::internal(format!("Failed to create temp dir: {e}")))?;
+        Ok::<PathBuf, ApiError>(dir)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
+    let mut guard = TempDirGuard::new(batch_dir.clone());
 
     let mut staged: Vec<(PathBuf, String)> = Vec::new();
     let mut index = 0usize;
+    let mut field_count = 0usize;
 
     while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?
     {
+        field_count += 1;
+        if field_count > MAX_JOB_MULTIPART_FIELDS {
+            return Err(ApiError::bad_request(format!(
+                "Too many multipart fields (maximum {MAX_JOB_MULTIPART_FIELDS})"
+            )));
+        }
         let Some(raw_name) = field.file_name().map(str::to_string) else {
             continue;
         };
+        if index >= MAX_JOB_UPLOAD_FILES {
+            return Err(ApiError::bad_request(format!(
+                "Too many files uploaded (maximum {MAX_JOB_UPLOAD_FILES} per request)"
+            )));
+        }
         let safe_name = job_attachments::sanitize_job_filename(&raw_name);
         job_attachments::validate_job_attachment_extension(&safe_name)
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -226,11 +247,14 @@ pub(crate) async fn upload_job_attachments(
         return Err(ApiError::bad_request("No files uploaded."));
     }
 
-    let _permit = acquire_heavy_work_permit().await?;
-
-    let attachments = run_blocking(&state.db, move |db| {
-        let out = job_attachments::attach_job_files_from_paths(&db, &job_id, &staged)
-            .map_err(map_db_err)?;
+    let batch_dir = guard.disarm();
+    let db = state.db.clone();
+    let attachments = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let out_res =
+            job_attachments::attach_job_files_from_paths(&db, &job_id, &staged).map_err(map_db_err);
+        let _ = std::fs::remove_dir_all(&batch_dir);
+        let out = out_res?;
         let verified_at = now_sync_timestamp();
         for att in &out {
             let sha = compute_file_sha256(Path::new(&att.file_path)).map_err(|e| {
@@ -251,9 +275,10 @@ pub(crate) async fn upload_job_attachments(
                     ApiError::internal(msg)
                 })?;
         }
-        Ok(out)
+        Ok::<_, ApiError>(out)
     })
-    .await?;
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
 
     Ok(Json(attachments))
 }
@@ -270,22 +295,31 @@ pub(crate) async fn serve_job_attachment_file(
     .await?
     .ok_or_else(|| ApiError::not_found(format!("Job attachment #{attachment_id} not found")))?;
 
-    let storage_dir = job_attachments::get_job_description_storage_dir()
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    let resolved_path = resolve_stored_blob_path(
-        &storage_dir,
-        FileKind::JobAttachment,
-        &record.id,
-        &record.file_name,
-        Path::new(&record.file_path),
-    );
+    let record_id = record.id;
+    let record_file_name = record.file_name;
+    let record_file_name_for_task = record_file_name.clone();
+    let record_file_path = record.file_path;
+    let (resolved_path, storage_dir) = tokio::task::spawn_blocking(move || {
+        let storage_dir = job_attachments::get_job_description_storage_dir()
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let resolved_path = resolve_stored_blob_path(
+            &storage_dir,
+            FileKind::JobAttachment,
+            &record_id,
+            &record_file_name_for_task,
+            Path::new(&record_file_path),
+        );
+        Ok::<_, ApiError>((resolved_path, storage_dir))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
     let (content_type, disposition_type) =
-        job_attachments::content_disposition_for_job_attachment(&record.file_name);
-    let safe_name = job_attachments::sanitize_job_filename(&record.file_name);
+        job_attachments::content_disposition_for_job_attachment(&record_file_name);
+    let safe_name = job_attachments::sanitize_job_filename(&record_file_name);
 
     serve_managed_file(
         resolved_path,
-        job_attachments::get_job_description_storage_dir,
+        move || Ok(storage_dir),
         "Job attachment file is missing from disk",
         "Job attachment file is outside managed storage",
         content_type,

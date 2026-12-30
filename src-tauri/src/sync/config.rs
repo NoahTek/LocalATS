@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const SYNC_CONFIG_FILENAME: &str = "sync_config.json";
 pub const SYNC_TOKEN_FILENAME: &str = "sync_token";
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
+pub const MIN_SYNC_INTERVAL_SECS: u64 = 5;
 pub const MAX_SYNC_INTERVAL_SECS: u64 = 86_400;
 
 const KEYRING_SERVICE: &str = "com.localats.desktop";
@@ -224,6 +225,44 @@ pub fn clamp_sync_interval_secs(secs: u64) -> u64 {
     secs.min(MAX_SYNC_INTERVAL_SECS)
 }
 
+/// Validate user-supplied sync configuration inputs before persisting them.
+///
+/// - When `server_url` is non-empty, requires a valid `http` or `https` URL with a host.
+/// - Requires `sync_interval_secs` within `MIN_SYNC_INTERVAL_SECS..=MAX_SYNC_INTERVAL_SECS`.
+pub fn validate_sync_config_inputs(server_url: &str, sync_interval_secs: u64) -> Result<()> {
+    let trimmed_url = server_url.trim();
+    if !trimmed_url.is_empty() {
+        let parsed = reqwest::Url::parse(trimmed_url)
+            .with_context(|| format!("Invalid sync server URL '{trimmed_url}'"))?;
+        let scheme = parsed.scheme();
+        if scheme != "http" && scheme != "https" {
+            bail!("Sync server URL must use http or https scheme (got '{scheme}')");
+        }
+        if parsed.host_str().is_none() {
+            bail!("Sync server URL must include a host");
+        }
+    }
+
+    if !(MIN_SYNC_INTERVAL_SECS..=MAX_SYNC_INTERVAL_SECS).contains(&sync_interval_secs) {
+        bail!(
+            "Sync interval must be between {MIN_SYNC_INTERVAL_SECS} and {MAX_SYNC_INTERVAL_SECS} seconds (got {sync_interval_secs})"
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn warn_windows_acl_gap(path: &Path) {
+    // Unix 0600 mode bits do not apply on Windows. The fallback token file inherits
+    // the parent app-data directory ACL (typically user-profile scoped), rather than
+    // applying an explicit per-file DACL.
+    eprintln!(
+        "[localats-sync] Warning: OS keychain unavailable on Windows; fallback token file {:?} inherits app-data directory ACLs instead of an explicit owner-only DACL",
+        path
+    );
+}
+
 #[cfg(unix)]
 fn tighten_config_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -346,6 +385,62 @@ fn read_keyring_token() -> Result<Option<String>> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyringFailureKind {
+    /// Temporary condition (e.g., locked keychain, daemon timeout, busy store).
+    /// Must NOT silently downgrade to plaintext fallback storage.
+    Transient,
+    /// Permanent inability to use the OS keyring on this host/account or for this payload.
+    Permanent,
+}
+
+fn classify_keyring_error(err: &keyring::Error) -> KeyringFailureKind {
+    match err {
+        keyring::Error::TooLong(_, _)
+        | keyring::Error::Invalid(_, _)
+        | keyring::Error::BadEncoding(_) => KeyringFailureKind::Permanent,
+        keyring::Error::NoEntry | keyring::Error::Ambiguous(_) => KeyringFailureKind::Transient,
+        keyring::Error::PlatformFailure(inner) | keyring::Error::NoStorageAccess(inner) => {
+            let msg = inner.to_string().to_ascii_lowercase();
+            let permanent_markers = [
+                "serviceunknown",
+                "no such interface",
+                "cannot autolaunch",
+                "no secret service",
+                "dbus_session_bus_address",
+                "not available",
+                "not supported",
+                "no backend",
+                "unknown method",
+                "org.freedesktop.dbus.error.spawn",
+            ];
+            if permanent_markers.iter().any(|m| msg.contains(m)) {
+                KeyringFailureKind::Permanent
+            } else {
+                KeyringFailureKind::Transient
+            }
+        }
+        _ => KeyringFailureKind::Transient,
+    }
+}
+
+fn write_keyring_token(token: &str) -> std::result::Result<(), (KeyringFailureKind, String)> {
+    let entry = keyring_entry().map_err(|err| {
+        let msg = err.to_string();
+        let lower = msg.to_ascii_lowercase();
+        let kind = if lower.contains("not available") || lower.contains("not supported") {
+            KeyringFailureKind::Permanent
+        } else {
+            KeyringFailureKind::Transient
+        };
+        (kind, msg)
+    })?;
+    entry
+        .set_password(token)
+        .map_err(|err| (classify_keyring_error(&err), err.to_string()))
+}
+
+#[cfg(test)]
 fn load_token_with_reader<F>(
     read_keyring: Option<F>,
     fallback_path: &Path,
@@ -353,10 +448,43 @@ fn load_token_with_reader<F>(
 where
     F: FnOnce() -> Result<Option<String>>,
 {
+    load_token_with_io(read_keyring, None::<fn(&str) -> Result<()>>, fallback_path)
+}
+
+fn load_token_with_io<F, M>(
+    read_keyring: Option<F>,
+    migrate_keyring: Option<M>,
+    fallback_path: &Path,
+) -> Result<Option<String>>
+where
+    F: FnOnce() -> Result<Option<String>>,
+    M: FnOnce(&str) -> Result<()>,
+{
     // Any successful keyring write removes the fallback file, and clear removes both,
     // so a present non-empty fallback file is guaranteed to be newer than any stale
     // keyring entry (and checking it first avoids unnecessary keyring prompts).
     if let Some(token) = read_secret_file(fallback_path)? {
+        if let Some(migrate) = migrate_keyring {
+            match migrate(&token) {
+                Ok(()) => {
+                    eprintln!(
+                        "[localats-sync] Re-migrated sync auth token from fallback file back to OS keychain"
+                    );
+                    if let Err(err) = remove_file_if_exists(fallback_path) {
+                        eprintln!(
+                            "[localats-sync] Failed to remove fallback token file {:?} after keychain re-migration: {err}",
+                            fallback_path
+                        );
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[localats-sync] Keeping fallback token file {:?}; OS keychain re-migration unavailable: {err}",
+                        fallback_path
+                    );
+                }
+            }
+        }
         return Ok(Some(token));
     }
 
@@ -370,48 +498,68 @@ where
 }
 
 fn load_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<Option<String>> {
-    let reader = if use_keyring {
-        Some(read_keyring_token)
+    if use_keyring {
+        load_token_with_io(
+            Some(read_keyring_token),
+            Some(|token: &str| {
+                write_keyring_token(token)
+                    .map_err(|(_, msg)| anyhow::anyhow!("OS keychain write failed: {msg}"))
+            }),
+            fallback_path,
+        )
     } else {
-        None
-    };
-    load_token_with_reader(reader, fallback_path)
+        load_token_with_io(
+            None::<fn() -> Result<Option<String>>>,
+            None::<fn(&str) -> Result<()>>,
+            fallback_path,
+        )
+    }
 }
 
-fn store_token_with_backend(token: &str, use_keyring: bool, fallback_path: &Path) -> Result<()> {
+fn store_token_with_writer<W, D>(
+    token: &str,
+    write_keyring: Option<W>,
+    cleanup_keyring: Option<D>,
+    fallback_path: &Path,
+) -> Result<()>
+where
+    W: FnOnce(&str) -> std::result::Result<(), (KeyringFailureKind, String)>,
+    D: FnOnce() -> Result<()>,
+{
     let trimmed = token.trim();
     if trimmed.is_empty() {
-        return clear_token_with_backend(use_keyring, fallback_path);
+        return remove_file_if_exists(fallback_path);
     }
-    let mut failed_entry: Option<keyring::Entry> = None;
-    if use_keyring {
-        match keyring_entry() {
-            Ok(entry) => match entry.set_password(trimmed) {
-                Ok(()) => {
-                    let _ = remove_file_if_exists(fallback_path);
-                    return Ok(());
-                }
-                Err(err) => {
-                    eprintln!(
-                        "[localats-sync] OS keychain unavailable ({err}); storing sync auth token in restricted fallback file {:?}",
-                        fallback_path
-                    );
-                    failed_entry = Some(entry);
-                }
-            },
-            Err(err) => {
+
+    let mut had_keyring_failure = false;
+    if let Some(write) = write_keyring {
+        match write(trimmed) {
+            Ok(()) => {
+                let _ = remove_file_if_exists(fallback_path);
+                return Ok(());
+            }
+            Err((KeyringFailureKind::Transient, msg)) => {
+                bail!(
+                    "OS keychain is temporarily unavailable ({msg}); refusing to downgrade sync auth token to plaintext fallback file"
+                );
+            }
+            Err((KeyringFailureKind::Permanent, msg)) => {
+                had_keyring_failure = true;
                 eprintln!(
-                    "[localats-sync] OS keychain init unavailable ({err}); storing sync auth token in restricted fallback file {:?}",
+                    "[localats-sync] OS keychain permanently unavailable ({msg}); storing sync auth token in restricted fallback file {:?}",
                     fallback_path
                 );
             }
         }
     }
+
     write_file_atomic(fallback_path, trimmed.as_bytes(), SYNC_TOKEN_FILENAME)?;
-    if let Some(entry) = failed_entry {
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(err) => {
+    #[cfg(windows)]
+    warn_windows_acl_gap(fallback_path);
+
+    if had_keyring_failure {
+        if let Some(cleanup) = cleanup_keyring {
+            if let Err(err) = cleanup() {
                 eprintln!(
                     "[localats-sync] Best-effort OS keychain cleanup failed after fallback write ({err}); a stale keyring entry may remain"
                 );
@@ -419,6 +567,34 @@ fn store_token_with_backend(token: &str, use_keyring: bool, fallback_path: &Path
         }
     }
     Ok(())
+}
+
+fn store_token_with_backend(token: &str, use_keyring: bool, fallback_path: &Path) -> Result<()> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return clear_token_with_backend(use_keyring, fallback_path);
+    }
+    if use_keyring {
+        store_token_with_writer(
+            trimmed,
+            Some(write_keyring_token),
+            Some(|| {
+                let entry = keyring_entry()?;
+                match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                    Err(err) => Err(anyhow::Error::new(err)),
+                }
+            }),
+            fallback_path,
+        )
+    } else {
+        store_token_with_writer(
+            trimmed,
+            None::<fn(&str) -> std::result::Result<(), (KeyringFailureKind, String)>>,
+            None::<fn() -> Result<()>>,
+            fallback_path,
+        )
+    }
 }
 
 fn clear_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<()> {
@@ -438,17 +614,26 @@ fn clear_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<(
 }
 
 fn load_config_json_unlocked(path: &Path) -> Result<(SyncConfig, bool, Option<String>)> {
-    let raw = match fs::read_to_string(path) {
-        Ok(content) => content,
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
         Err(err) if err.kind() == ErrorKind::NotFound => {
             let cfg = SyncConfig::default();
             save_config_json_unlocked(path, &cfg)?;
             return Ok((cfg, true, None));
         }
         Err(err) => {
-            return Err(err).with_context(|| format!("Failed to read sync config at {:?}", path));
+            return Err(err).with_context(|| format!("Failed to stat sync config at {:?}", path));
         }
     };
+    if !meta.file_type().is_file() {
+        bail!(
+            "Refusing to read non-regular sync config file at {:?}",
+            path
+        );
+    }
+
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read sync config at {:?}", path))?;
 
     #[cfg(unix)]
     tighten_config_permissions(path);
@@ -1096,5 +1281,136 @@ mod tests {
             .expect("fallback takes precedence over stale keyring entry"),
             Some("fallback-tok".to_string())
         );
+    }
+
+    #[test]
+    fn store_token_distinguishes_transient_and_permanent_keyring_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        // Transient error must fail without creating a plaintext fallback file.
+        let err = store_token_with_writer(
+            "secret-1",
+            Some(|_: &str| Err((KeyringFailureKind::Transient, "keychain locked".to_string()))),
+            None::<fn() -> Result<()>>,
+            &fallback,
+        )
+        .expect_err("transient keyring error must not downgrade to plaintext");
+        assert!(err.to_string().contains("temporarily unavailable"));
+        assert!(!fallback.exists());
+
+        // Permanent error falls back to restricted file and attempts stale keyring cleanup.
+        let cleaned = std::sync::atomic::AtomicBool::new(false);
+        store_token_with_writer(
+            "secret-2",
+            Some(|_: &str| {
+                Err((
+                    KeyringFailureKind::Permanent,
+                    "no secret service".to_string(),
+                ))
+            }),
+            Some(|| {
+                cleaned.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }),
+            &fallback,
+        )
+        .expect("permanent keyring error should fall back");
+        assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            fs::read_to_string(&fallback).expect("read fallback"),
+            "secret-2"
+        );
+    }
+
+    #[test]
+    fn load_token_remigrates_fallback_token_when_keyring_recovers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+        fs::write(&fallback, "fallback-secret").expect("write fallback");
+
+        // When migration still fails, fallback file stays intact and token is still returned.
+        let loaded = load_token_with_io(
+            Some(|| panic!("reader should not run when fallback exists")),
+            Some(|_: &str| Err(anyhow::anyhow!("still locked"))),
+            &fallback,
+        )
+        .expect("load with failing migration");
+        assert_eq!(loaded.as_deref(), Some("fallback-secret"));
+        assert!(fallback.exists());
+
+        // When migration succeeds, token is written to keyring and fallback file is removed.
+        let migrated = std::cell::RefCell::new(None::<String>);
+        let loaded = load_token_with_io(
+            Some(|| panic!("reader should not run when fallback exists")),
+            Some(|tok: &str| {
+                *migrated.borrow_mut() = Some(tok.to_string());
+                Ok(())
+            }),
+            &fallback,
+        )
+        .expect("load with succeeding migration");
+        assert_eq!(loaded.as_deref(), Some("fallback-secret"));
+        assert_eq!(migrated.into_inner().as_deref(), Some("fallback-secret"));
+        assert!(!fallback.exists());
+    }
+
+    #[test]
+    fn classify_keyring_error_separates_locked_from_unavailable() {
+        let locked = keyring::Error::NoStorageAccess("user keychain is locked".into());
+        assert_eq!(
+            classify_keyring_error(&locked),
+            KeyringFailureKind::Transient
+        );
+
+        let no_service = keyring::Error::PlatformFailure(
+            "org.freedesktop.DBus.Error.ServiceUnknown: no secret service".into(),
+        );
+        assert_eq!(
+            classify_keyring_error(&no_service),
+            KeyringFailureKind::Permanent
+        );
+
+        let too_long = keyring::Error::TooLong("password".into(), 1024);
+        assert_eq!(
+            classify_keyring_error(&too_long),
+            KeyringFailureKind::Permanent
+        );
+    }
+
+    #[test]
+    fn validate_sync_config_inputs_checks_scheme_and_interval_bounds() {
+        assert!(validate_sync_config_inputs("", 60).is_ok());
+        assert!(
+            validate_sync_config_inputs("http://localhost:3131", MIN_SYNC_INTERVAL_SECS).is_ok()
+        );
+        assert!(
+            validate_sync_config_inputs("https://ats.example.com", MAX_SYNC_INTERVAL_SECS).is_ok()
+        );
+
+        assert!(validate_sync_config_inputs("ftp://ats.example.com", 60).is_err());
+        assert!(validate_sync_config_inputs("file:///etc/passwd", 60).is_err());
+        assert!(validate_sync_config_inputs("not-a-url", 60).is_err());
+        assert!(
+            validate_sync_config_inputs("https://ats.example.com", MIN_SYNC_INTERVAL_SECS - 1)
+                .is_err()
+        );
+        assert!(
+            validate_sync_config_inputs("https://ats.example.com", MAX_SYNC_INTERVAL_SECS + 1)
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_config_json_unlocked_rejects_non_regular_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("real.json");
+        let link = dir.path().join(SYNC_CONFIG_FILENAME);
+        fs::write(&target, r#"{ "enabled": false, "device_id": "dev-1" }"#).expect("write target");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        let err = load_config_json_unlocked(&link).expect_err("symlink must be rejected");
+        assert!(err.to_string().contains("non-regular"));
     }
 }

@@ -5,10 +5,27 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
-/// Maximum bytes copied from an unstaged path during direct commit (`require_staged_dir == false`).
+/// Maximum bytes copied from a source path during resume commit/ingest.
 const MAX_RESUME_COPY_BYTES: u64 = 25 * 1024 * 1024;
+/// Maximum UTF-8 bytes accepted for `CommitResumeItem.raw_text`.
+const MAX_RAW_TEXT_BYTES: usize = 5 * 1024 * 1024;
+
+fn validate_regular_non_symlink(src: &Path, max_bytes: u64) -> Result<()> {
+    let lmeta = fs::symlink_metadata(src)?;
+    if lmeta.file_type().is_symlink() {
+        anyhow::bail!("refusing to read symlink");
+    }
+    if !lmeta.is_file() {
+        anyhow::bail!("not a regular file");
+    }
+    if lmeta.len() > max_bytes {
+        anyhow::bail!("exceeds {} MB limit", max_bytes / (1024 * 1024));
+    }
+    Ok(())
+}
 
 fn copy_file_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
+    validate_regular_non_symlink(src, max_bytes)?;
     let mut file = fs::File::open(src)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -17,23 +34,33 @@ fn copy_file_bounded(src: &Path, dest: &Path, max_bytes: u64) -> Result<()> {
     if meta.len() > max_bytes {
         anyhow::bail!("exceeds {} MB limit", max_bytes / (1024 * 1024));
     }
+    let parent = dest
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("destination path has no parent directory: {:?}", dest))?;
+    let tmp_path = parent.join(format!(".commit-{}.tmp", Uuid::new_v4()));
     let mut out = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(dest)?;
+        .open(&tmp_path)?;
     let copy_res = std::io::copy(
         &mut file.by_ref().take(max_bytes.saturating_add(1)),
         &mut out,
     );
     drop(out);
     match copy_res {
-        Ok(copied) if copied <= max_bytes => Ok(()),
+        Ok(copied) if copied <= max_bytes => {
+            if let Err(err) = fs::rename(&tmp_path, dest) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err.into());
+            }
+            Ok(())
+        }
         Ok(_) => {
-            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&tmp_path);
             anyhow::bail!("exceeds {} MB limit", max_bytes / (1024 * 1024));
         }
         Err(err) => {
-            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&tmp_path);
             Err(err.into())
         }
     }
@@ -130,12 +157,8 @@ fn update_existing_and_attach_resume(
         Some(attach.raw_text),
     )?;
     if let Some(ref method) = item.parse_method {
-        if let Err(err) = db.update_resume_parse_method(&resume.id, method) {
-            eprintln!(
-                "[localats] warning: failed to update resume parse method for {}: {err:#}",
-                resume.id
-            );
-        }
+        db.update_resume_parse_method(&resume.id, method)
+            .with_context(|| format!("Failed to update resume parse method for {}", resume.id))?;
         resume.parse_method = method.clone();
     }
 
@@ -263,6 +286,17 @@ pub fn commit_reviewed_resumes_checked(
             continue;
         }
 
+        if let Some(ref cached) = item.raw_text {
+            if cached.len() > MAX_RAW_TEXT_BYTES {
+                errors.push(format!(
+                    "{}: raw_text exceeds {} MB limit",
+                    item.file_name,
+                    MAX_RAW_TEXT_BYTES / (1024 * 1024)
+                ));
+                continue;
+            }
+        }
+
         let raw_text = match item
             .raw_text
             .as_ref()
@@ -289,13 +323,7 @@ pub fn commit_reviewed_resumes_checked(
 
         let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_file_name);
         let target_path = storage_dir.join(&unique_filename);
-        let copy_res = if require_staged_dir {
-            fs::copy(src_path, &target_path)
-                .map(|_| ())
-                .map_err(anyhow::Error::from)
-        } else {
-            copy_file_bounded(src_path, &target_path, MAX_RESUME_COPY_BYTES)
-        };
+        let copy_res = copy_file_bounded(src_path, &target_path, MAX_RESUME_COPY_BYTES);
         if let Err(err) = copy_res {
             errors.push(format!(
                 "{}: failed to store file ({})",
@@ -490,6 +518,7 @@ pub fn ingest_resume_file(
     db: &Database,
     file_path: &Path,
 ) -> Result<(CandidateProfile, CandidateResume)> {
+    validate_regular_non_symlink(file_path, MAX_RESUME_COPY_BYTES)?;
     let original_name = file_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -522,8 +551,6 @@ pub fn ingest_resume_file(
             let file_size = fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
             (raw_text, parsed, docx_name, docx_target, file_size)
         } else {
-            let file_size = fs::metadata(file_path).map(|m| m.len() as i64).ok();
-
             // 1. Extract text from PDF / DOCX / DOC
             let raw_text = extract_text_from_file_with_ocr(file_path, resolve_ocr_engine(db))?;
             if !has_usable_resume_text(&raw_text) {
@@ -534,11 +561,12 @@ pub fn ingest_resume_file(
             let aliases = db.list_skill_aliases().unwrap_or_default();
             let parsed = parse_candidate_metadata_with_aliases(&raw_text, original_name, &aliases);
 
-            // 3. Save copy to persistent resume directory
+            // 3. Save bounded atomic copy to persistent resume directory
             let unique_filename = format!("{}_{}", Uuid::new_v4(), safe_name);
             let target_path = storage_dir.join(&unique_filename);
-            fs::copy(file_path, &target_path)
+            copy_file_bounded(file_path, &target_path, MAX_RESUME_COPY_BYTES)
                 .with_context(|| format!("Failed to copy resume to {:?}", target_path))?;
+            let file_size = fs::metadata(&target_path).map(|m| m.len() as i64).ok();
 
             (raw_text, parsed, safe_name, target_path, file_size)
         };
@@ -649,39 +677,12 @@ pub fn open_resume_in_external_viewer(resume_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn delete_stored_resume_files_in_dir(storage_dir: &Path, paths: &[String]) {
-    let Ok(canonical_storage) = storage_dir.canonicalize() else {
-        return;
-    };
-
-    for raw in paths {
-        let path = Path::new(raw);
-        let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
-            continue;
-        };
-        let Ok(canonical_parent) = parent.canonicalize() else {
-            continue;
-        };
-        if !canonical_parent.starts_with(&canonical_storage) {
-            continue;
-        }
-        let candidate = canonical_parent.join(file_name);
-        let Ok(meta) = fs::symlink_metadata(&candidate) else {
-            continue;
-        };
-        let file_type = meta.file_type();
-        if file_type.is_symlink() || file_type.is_file() {
-            let _ = fs::remove_file(&candidate);
-        }
-    }
-}
-
 /// Delete resume files that live inside LocalATS's managed resume storage directory.
 pub fn delete_stored_resume_files(paths: &[String]) {
     let Ok(storage_dir) = get_resume_storage_dir() else {
         return;
     };
-    delete_stored_resume_files_in_dir(&storage_dir, paths);
+    crate::services::files::delete_stored_files_in_dir(&storage_dir, paths);
 }
 
 #[cfg(test)]
@@ -757,7 +758,7 @@ mod tests {
         let regular = storage.path().join("regular.pdf");
         fs::write(&regular, b"regular content").unwrap();
 
-        delete_stored_resume_files_in_dir(
+        crate::services::files::delete_stored_files_in_dir(
             storage.path(),
             &[
                 link.to_string_lossy().into_owned(),
@@ -778,5 +779,61 @@ mod tests {
         );
         assert!(outside_target.exists(), "outside target must remain");
         assert!(!regular.exists(), "regular managed file should be deleted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_file_bounded_refuses_symlink_and_oversize() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.pdf");
+        let link = dir.path().join("link.pdf");
+        let dest = dir.path().join("dest.pdf");
+        fs::write(&target, b"%PDF-1.4 content").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = copy_file_bounded(&link, &dest, 1024).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "unexpected err: {err}");
+        assert!(!dest.exists());
+
+        let err = copy_file_bounded(&target, &dest, 4).unwrap_err();
+        assert!(err.to_string().contains("limit"), "unexpected err: {err}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn commit_reviewed_resumes_rejects_oversized_raw_text() {
+        let db = Database::open_in_memory().unwrap();
+        let item = CommitResumeItem {
+            staged_path: "/nonexistent/resume.pdf".to_string(),
+            file_name: "huge.pdf".to_string(),
+            first_name: "Ada".to_string(),
+            last_name: "Lovelace".to_string(),
+            email: Some("ada@example.com".to_string()),
+            phone: None,
+            linkedin_url: None,
+            current_title: None,
+            current_company: None,
+            location: None,
+            highest_education: None,
+            educations: vec![],
+            experiences: vec![],
+            total_experience_years: None,
+            additional_links: vec![],
+            certifications: vec![],
+            languages: vec![],
+            tags: None,
+            update_if_duplicate: false,
+            raw_text: Some("a".repeat(MAX_RAW_TEXT_BYTES + 1)),
+            parse_method: None,
+        };
+
+        let result = commit_reviewed_resumes_checked(&db, &[item], None, None, false);
+        assert_eq!(result.created, 0);
+        assert_eq!(result.errors.len(), 1);
+        assert!(
+            result.errors[0].contains("raw_text exceeds"),
+            "unexpected error: {:?}",
+            result.errors
+        );
     }
 }

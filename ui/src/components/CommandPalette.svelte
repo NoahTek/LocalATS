@@ -16,6 +16,7 @@
   import { onMount, tick } from "svelte";
   import { api, type CandidateProfile, type Client, type Job } from "../lib/api";
   import { ats, type AppTab } from "../lib/state.svelte";
+  import { isTopModal, popModal, pushModal } from "./Modal.svelte";
 
   type CommandItem =
     | { kind: "candidate"; id: string; label: string; sub: string }
@@ -49,6 +50,7 @@
   let requestSeq = 0;
   let jobsRequestSeq = 0;
   let previouslyFocused: HTMLElement | null = null;
+  let paletteModalId: symbol | null = null;
 
   async function refreshQuickJumpJobs() {
     const seq = ++jobsRequestSeq;
@@ -88,6 +90,9 @@
 
   $effect(() => {
     if (open) {
+      const modalId = Symbol("command-palette");
+      paletteModalId = modalId;
+      pushModal(modalId);
       previouslyFocused =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       activeIndex = 0;
@@ -96,6 +101,10 @@
         inputEl?.focus();
         inputEl?.select();
       });
+      return () => {
+        popModal(modalId);
+        if (paletteModalId === modalId) paletteModalId = null;
+      };
     }
   });
 
@@ -235,7 +244,9 @@
 
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
+      if (paletteModalId && !isTopModal(paletteModalId)) return;
       e.preventDefault();
+      e.stopPropagation();
       close();
       return;
     }
@@ -286,10 +297,17 @@
 
   onMount(() => {
     const onGlobalKeydown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && open && paletteModalId && isTopModal(paletteModalId)) {
+        e.preventDefault();
+        close();
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (open) {
-          close();
+          if (!paletteModalId || isTopModal(paletteModalId)) {
+            close();
+          }
         } else {
           open = true;
         }

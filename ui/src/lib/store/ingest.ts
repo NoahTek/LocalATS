@@ -12,18 +12,28 @@ import {
 } from "../store-types";
 import type { AtsStoreContext } from "./context";
 
+const ingestProgressDepth = new WeakMap<AtsStoreContext, number>();
+
 async function withIngestProgress<T>(
   ctx: AtsStoreContext,
   message: string,
   fn: () => Promise<T>
 ): Promise<T> {
+  const nextDepth = (ingestProgressDepth.get(ctx) ?? 0) + 1;
+  ingestProgressDepth.set(ctx, nextDepth);
   ctx.ingesting = true;
   ctx.ingestingMessage = message;
   try {
     return await fn();
   } finally {
-    ctx.ingesting = false;
-    ctx.ingestingMessage = null;
+    const remaining = Math.max(0, (ingestProgressDepth.get(ctx) ?? 1) - 1);
+    if (remaining === 0) {
+      ingestProgressDepth.delete(ctx);
+      ctx.ingesting = false;
+      ctx.ingestingMessage = null;
+    } else {
+      ingestProgressDepth.set(ctx, remaining);
+    }
   }
 }
 
@@ -115,8 +125,11 @@ export async function commitReviewedIngest(
     () =>
       ctx.runAction("Batch ingest failed", async () => {
         const res = await api.commitIngestResumes(items, source, jobId);
-        ctx.reviewModal = null;
-        ctx.pendingReview = null;
+        const failedCompletely = res.errors.length > 0 && res.ingested.length === 0;
+        if (!failedCompletely) {
+          ctx.reviewModal = null;
+          ctx.pendingReview = null;
+        }
         await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshTags()]);
         const summary = [
           res.created > 0 ? `${res.created} created` : null,
@@ -128,7 +141,7 @@ export async function commitReviewedIngest(
           .filter(Boolean)
           .join(" • ");
         ctx.showNotice(
-          res.errors.length > 0 && res.ingested.length === 0 ? "error" : "success",
+          failedCompletely ? "error" : "success",
           summary || "Batch ingest complete."
         );
       })

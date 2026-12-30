@@ -1,7 +1,6 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,11 +19,12 @@ use localats_core::services::storage::{
     TOMBSTONE_BLOB_RETENTION_DAYS,
 };
 use tauri::Manager;
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 
 use super::client::{emit_sync_status, SyncClient};
 use super::config::{
     load_sync_config, update_sync_config, DefaultStorageMode, SyncConfig, MAX_SYNC_INTERVAL_SECS,
+    MIN_SYNC_INTERVAL_SECS,
 };
 use super::{SyncConnectionState, SyncRuntimeStatus};
 
@@ -32,7 +32,6 @@ pub(crate) const PUSH_BATCH_SIZE: usize = 100;
 const MAX_PUSH_BATCH_BYTES: usize = 24 * 1024 * 1024;
 const PULL_PAGE_LIMIT: usize = 200;
 const MAX_PULL_PAGES: usize = 1000;
-const MIN_SYNC_INTERVAL_SECS: u64 = 5;
 const AUTH_BACKOFF_MIN_SECS: u64 = 300;
 const MAX_BACKOFF_SECS: u64 = 3600;
 const TOMBSTONE_GC_INTERVAL_SECS: i64 = 24 * 3600;
@@ -40,15 +39,54 @@ const TOMBSTONE_GC_FAILURE_COOLDOWN_SECS: i64 = 3600;
 const LAST_TOMBSTONE_GC_SETTING_KEY: &str = "last_tombstone_gc_at";
 const LAST_SERVER_URL_SETTING_KEY: &str = "last_server_url";
 
+#[derive(Debug)]
+struct SyncCancelled;
+
+impl std::fmt::Display for SyncCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sync cancelled due to application shutdown")
+    }
+}
+
+impl std::error::Error for SyncCancelled {}
+
+async fn run_cancellable<T>(
+    manager: &SyncManager,
+    fut: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    if manager.is_shutting_down() {
+        return Err(SyncCancelled.into());
+    }
+    tokio::select! {
+        biased;
+        _ = manager.shutdown_notified() => Err(SyncCancelled.into()),
+        res = fut => res,
+    }
+}
+
 /// Shared runtime state for the desktop background sync worker.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SyncManager {
     status: Arc<StdMutex<SyncRuntimeStatus>>,
     trigger: Arc<Notify>,
-    shutdown: Arc<Notify>,
-    shutting_down: Arc<AtomicBool>,
+    shutdown_tx: Arc<watch::Sender<bool>>,
+    shutdown_rx: watch::Receiver<bool>,
     last_server_url: Arc<StdMutex<Option<String>>>,
     cycle_lock: Arc<AsyncMutex<()>>,
+}
+
+impl Default for SyncManager {
+    fn default() -> Self {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        Self {
+            status: Arc::new(StdMutex::new(SyncRuntimeStatus::default())),
+            trigger: Arc::new(Notify::new()),
+            shutdown_tx: Arc::new(shutdown_tx),
+            shutdown_rx,
+            last_server_url: Arc::new(StdMutex::new(None)),
+            cycle_lock: Arc::new(AsyncMutex::new(())),
+        }
+    }
 }
 
 impl SyncManager {
@@ -86,23 +124,20 @@ impl SyncManager {
         self.trigger.notified().await;
     }
 
-    /// Request graceful shutdown of the background sync worker loop.
+    /// Request graceful shutdown of the background sync worker loop and cancel in-flight HTTP calls.
     pub fn shutdown(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
-        self.shutdown.notify_waiters();
+        let _ = self.shutdown_tx.send(true);
     }
 
     /// Returns `true` after `shutdown()` has been called.
     pub fn is_shutting_down(&self) -> bool {
-        self.shutting_down.load(Ordering::SeqCst)
+        *self.shutdown_rx.borrow()
     }
 
-    /// Wait until `shutdown()` is called.
+    /// Wait until `shutdown()` is called (race-free via `tokio::sync::watch`).
     pub async fn shutdown_notified(&self) {
-        if self.is_shutting_down() {
-            return;
-        }
-        self.shutdown.notified().await;
+        let mut rx = self.shutdown_rx.clone();
+        let _ = rx.wait_for(|shutting_down| *shutting_down).await;
     }
 
     /// Track the last normalized server URL and return `true` if it changed.
@@ -198,17 +233,22 @@ fn read_sync_counts(db: &Database) -> (usize, usize, usize) {
     (pending_changes, pending_uploads, quarantined_conflicts)
 }
 
-fn make_status(
+async fn make_status_async(
     state: SyncConnectionState,
-    config: &SyncConfig,
     db: &Database,
     server_seq: i64,
     last_synced_at: Option<String>,
     last_error: Option<String>,
     cycle_conflict_count: usize,
 ) -> SyncRuntimeStatus {
-    let (pending_changes, pending_uploads, quarantined_conflicts) = read_sync_counts(db);
-    let _ = config;
+    let db_owned = db.clone();
+    let (pending_changes, pending_uploads, quarantined_conflicts) =
+        tauri::async_runtime::spawn_blocking(move || read_sync_counts(&db_owned))
+            .await
+            .unwrap_or_else(|err| {
+                eprintln!("[localats-sync] Failed to read sync counts: {err}");
+                (0, 0, 0)
+            });
     SyncRuntimeStatus {
         state,
         last_synced_at,
@@ -476,10 +516,50 @@ pub async fn run_sync_cycle(
     config: &SyncConfig,
 ) -> SyncRuntimeStatus {
     let manager = app.state::<SyncManager>();
-    let _guard = manager.cycle_lock().lock().await;
+    let _guard = tokio::select! {
+        biased;
+        _ = manager.shutdown_notified() => return manager.status(),
+        guard = manager.cycle_lock().lock() => guard,
+    };
+    if manager.is_shutting_down() {
+        return manager.status();
+    }
 
-    // Reload config after acquiring cycle_lock so queued cycles never run with stale settings.
-    let mut active_config = load_sync_config().unwrap_or_else(|_| config.clone());
+    // Reload config off the async runtime after acquiring cycle_lock so queued cycles
+    // never run with stale settings or swallow keyring/config errors.
+    let mut active_config = match tauri::async_runtime::spawn_blocking(load_sync_config).await {
+        Ok(Ok(cfg)) => cfg,
+        Ok(Err(err)) => {
+            let msg = format!("Failed to load sync config: {err}");
+            eprintln!("[localats-sync] {msg}");
+            let status = make_status_async(
+                SyncConnectionState::Error,
+                db,
+                config.last_sync_seq,
+                config.last_synced_at.clone(),
+                Some(msg),
+                0,
+            )
+            .await;
+            manager.set_status(app, status.clone());
+            return status;
+        }
+        Err(err) => {
+            let msg = format!("Sync config load task failed: {err}");
+            eprintln!("[localats-sync] {msg}");
+            let status = make_status_async(
+                SyncConnectionState::Error,
+                db,
+                config.last_sync_seq,
+                config.last_synced_at.clone(),
+                Some(msg),
+                0,
+            )
+            .await;
+            manager.set_status(app, status.clone());
+            return status;
+        }
+    };
     let normalized_url = normalize_server_url(&active_config.server_url);
 
     let db_url_changed = if !normalized_url.is_empty() {
@@ -511,70 +591,109 @@ pub async fn run_sync_cycle(
         eprintln!("[localats-sync] Server URL changed; resetting pull cursor to 0");
         if mem_url_changed && !db_url_changed {
             let db_for_reset = db.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || db_for_reset.set_last_pull_seq(0))
-                .await;
+            match tauri::async_runtime::spawn_blocking(move || db_for_reset.set_last_pull_seq(0))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    eprintln!("[localats-sync] Failed to reset pull cursor in SQLite: {err}");
+                }
+                Err(err) => {
+                    eprintln!("[localats-sync] Pull cursor reset task failed: {err}");
+                }
+            }
         }
         active_config.last_sync_seq = 0;
         active_config.last_synced_at = None;
         let expected_url = normalized_url.clone();
-        let _ = update_sync_config(|cfg| {
-            if normalize_server_url(&cfg.server_url) != expected_url {
-                return false;
+        match tauri::async_runtime::spawn_blocking(move || {
+            update_sync_config(|cfg| {
+                if normalize_server_url(&cfg.server_url) != expected_url {
+                    return false;
+                }
+                cfg.last_sync_seq = 0;
+                cfg.last_synced_at = None;
+                true
+            })
+        })
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                eprintln!("[localats-sync] Failed to reset persisted sync cursor: {err}");
             }
-            cfg.last_sync_seq = 0;
-            cfg.last_synced_at = None;
-            true
-        });
+            Err(err) => {
+                eprintln!("[localats-sync] Reset persisted sync cursor task failed: {err}");
+            }
+        }
         0
     } else {
-        db.get_last_pull_seq()
-            .unwrap_or(active_config.last_sync_seq)
-            .max(active_config.last_sync_seq)
+        let db_for_seq = db.clone();
+        let persisted_seq = match tauri::async_runtime::spawn_blocking(move || {
+            db_for_seq.get_last_pull_seq()
+        })
+        .await
+        {
+            Ok(Ok(seq)) => seq,
+            Ok(Err(err)) => {
+                eprintln!(
+                    "[localats-sync] Failed to read SQLite pull cursor ({err}); using config cursor"
+                );
+                active_config.last_sync_seq
+            }
+            Err(err) => {
+                eprintln!(
+                    "[localats-sync] Pull cursor read task failed ({err}); using config cursor"
+                );
+                active_config.last_sync_seq
+            }
+        };
+        persisted_seq.max(active_config.last_sync_seq)
     };
 
     if !active_config.enabled || normalized_url.is_empty() {
-        let status = make_status(
+        let status = make_status_async(
             SyncConnectionState::Offline,
-            &active_config,
             db,
             initial_seq,
             active_config.last_synced_at.clone(),
             None,
             0,
-        );
+        )
+        .await;
         manager.set_status(app, status.clone());
         return status;
     }
 
-    let syncing = make_status(
+    let syncing = make_status_async(
         SyncConnectionState::ConnectedSyncing,
-        &active_config,
         db,
         initial_seq,
         active_config.last_synced_at.clone(),
         None,
         0,
-    );
+    )
+    .await;
     manager.set_status(app, syncing);
 
     let client = match SyncClient::from_config(&active_config) {
         Ok(c) => c,
         Err(err) => {
-            let status = make_status(
+            let status = make_status_async(
                 SyncConnectionState::Error,
-                &active_config,
                 db,
                 initial_seq,
                 active_config.last_synced_at.clone(),
                 Some(err.to_string()),
                 0,
-            );
+            )
+            .await;
             manager.set_status(app, status.clone());
             return status;
         }
     };
 
-    match execute_sync_phases(db, &active_config, &client, initial_seq).await {
+    match execute_sync_phases(db, &active_config, &client, manager.inner(), initial_seq).await {
         Ok((new_seq, synced_at, conflict_count, upload_errors)) => {
             if conflict_count > 0 {
                 eprintln!("[localats-sync] Sync cycle resolved {conflict_count} conflict(s)");
@@ -589,17 +708,21 @@ pub async fn run_sync_cycle(
             } else {
                 SyncConnectionState::Synced
             };
-            let status = make_status(
+            let status = make_status_async(
                 state,
-                &active_config,
                 db,
                 new_seq,
                 Some(synced_at),
                 last_error,
                 conflict_count,
-            );
+            )
+            .await;
             manager.set_status(app, status.clone());
             status
+        }
+        Err(err) if err.downcast_ref::<SyncCancelled>().is_some() => {
+            eprintln!("[localats-sync] Sync cycle cancelled due to application shutdown");
+            manager.status()
         }
         Err(err) => {
             let msg = err.to_string();
@@ -611,15 +734,15 @@ pub async fn run_sync_cycle(
             if url_changed {
                 initial_seq = 0;
             }
-            let status = make_status(
+            let status = make_status_async(
                 state,
-                &active_config,
                 db,
                 initial_seq,
                 active_config.last_synced_at.clone(),
                 Some(msg),
                 0,
-            );
+            )
+            .await;
             manager.set_status(app, status.clone());
             status
         }
@@ -630,6 +753,7 @@ async fn push_dirty_changes_batched(
     db: &Database,
     config: &SyncConfig,
     client: &SyncClient,
+    manager: &SyncManager,
     mut observed_server_seq: i64,
 ) -> Result<(i64, usize)> {
     // Collect once with no limit because rows stay `sync_seq = 0` until pulled back.
@@ -646,7 +770,7 @@ async fn push_dirty_changes_batched(
                 device_id: Some(config.device_id.clone()),
                 changes: batch.to_vec(),
             };
-            let push_res = client.push_changes(&push_req).await?;
+            let push_res = run_cancellable(manager, client.push_changes(&push_req)).await?;
             observed_server_seq = observed_server_seq.max(push_res.server_seq);
             conflicts += push_res.conflicts.len();
 
@@ -674,34 +798,48 @@ async fn push_dirty_changes_batched(
     Ok((observed_server_seq, conflicts))
 }
 
-fn persist_cursor_if_same_server(expected_config: &SyncConfig, cursor: i64, synced_at: &str) {
+async fn persist_cursor_if_same_server(expected_config: &SyncConfig, cursor: i64, synced_at: &str) {
     let expected_url = normalize_server_url(&expected_config.server_url);
-    let _ = update_sync_config(|cfg| {
-        if normalize_server_url(&cfg.server_url) != expected_url {
-            return false;
+    let synced_at_owned = synced_at.to_string();
+    match tauri::async_runtime::spawn_blocking(move || {
+        update_sync_config(|cfg| {
+            if normalize_server_url(&cfg.server_url) != expected_url {
+                return false;
+            }
+            cfg.last_sync_seq = cursor;
+            cfg.last_synced_at = Some(synced_at_owned);
+            true
+        })
+    })
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            eprintln!("[localats-sync] Failed to persist sync cursor ({cursor}): {err}");
         }
-        cfg.last_sync_seq = cursor;
-        cfg.last_synced_at = Some(synced_at.to_string());
-        true
-    });
+        Err(err) => {
+            eprintln!("[localats-sync] Sync cursor persistence task failed ({cursor}): {err}");
+        }
+    }
 }
 
 async fn execute_sync_phases(
     db: &Database,
     config: &SyncConfig,
     client: &SyncClient,
+    manager: &SyncManager,
     initial_seq: i64,
 ) -> Result<(i64, String, usize, Vec<String>)> {
     // 1. Collect and push dirty local rows in bounded, byte-size-aware batches.
     let (mut observed_server_seq, mut conflict_count) =
-        push_dirty_changes_batched(db, config, client, initial_seq).await?;
+        push_dirty_changes_batched(db, config, client, manager, initial_seq).await?;
 
     // 2. Pull remote changes in pages of 200 and apply locally.
     let mut cursor = initial_seq;
     let mut pages_pulled = 0usize;
     loop {
         pages_pulled += 1;
-        let page = client.pull_changes(cursor, PULL_PAGE_LIMIT).await?;
+        let page = run_cancellable(manager, client.pull_changes(cursor, PULL_PAGE_LIMIT)).await?;
         observed_server_seq = observed_server_seq.max(page.server_seq);
 
         let changes = page.changes;
@@ -716,7 +854,7 @@ async fn execute_sync_phases(
         .context("Failed to join apply_sync_pull task")??;
 
         conflict_count += applied.conflicts.len();
-        let new_cursor = applied.cursor_seq.max(next_seq);
+        let new_cursor = applied.cursor_seq;
         let progressed = new_cursor > cursor;
         cursor = new_cursor;
 
@@ -733,24 +871,50 @@ async fn execute_sync_phases(
         }
     }
 
+    // Replay out-of-order FK conflicts from earlier pull pages once later pages deliver their parents.
+    let db_for_replay = db.clone();
+    match tauri::async_runtime::spawn_blocking(move || db_for_replay.replay_pull_conflicts()).await
+    {
+        Ok(Ok(replayed)) => {
+            if replayed.applied > 0 || !replayed.conflicts.is_empty() {
+                eprintln!(
+                    "[localats-sync] Replayed pull conflicts: applied={}, remaining_conflicts={}",
+                    replayed.applied,
+                    replayed.conflicts.len()
+                );
+            }
+            conflict_count += replayed.conflicts.len();
+        }
+        Ok(Err(err)) => {
+            eprintln!("[localats-sync] Failed to replay pull conflicts: {err}");
+        }
+        Err(err) => {
+            eprintln!("[localats-sync] Pull conflict replay task failed: {err}");
+        }
+    }
+
     let synced_at = now_sync_timestamp();
 
     // Persist cursor + last_synced_at in sync_config.json without clobbering user settings.
-    persist_cursor_if_same_server(config, cursor, &synced_at);
+    persist_cursor_if_same_server(config, cursor, &synced_at).await;
 
     // 3. Drain pending_upload queue with SHA-256 verification and optional server_only cleanup.
-    let (uploaded_count, mut upload_errors) = drain_pending_uploads(db, config, client).await;
+    let (uploaded_count, mut upload_errors) =
+        drain_pending_uploads(db, config, client, manager).await;
+    if manager.is_shutting_down() {
+        return Err(SyncCancelled.into());
+    }
 
     // Push updated `has_remote = 1` / storage metadata immediately when any upload succeeded.
     if uploaded_count > 0 {
-        match push_dirty_changes_batched(db, config, client, observed_server_seq).await {
+        match push_dirty_changes_batched(db, config, client, manager, observed_server_seq).await {
             Ok((seq, follow_up_conflicts)) => {
                 observed_server_seq = seq;
                 conflict_count += follow_up_conflicts;
 
                 // Pull echo so newly pushed upload metadata receives its server `sync_seq`
                 // and `pending_changes` clears right after uploads finish.
-                match client.pull_changes(cursor, PULL_PAGE_LIMIT).await {
+                match run_cancellable(manager, client.pull_changes(cursor, PULL_PAGE_LIMIT)).await {
                     Ok(page) => {
                         observed_server_seq = observed_server_seq.max(page.server_seq);
                         let changes = page.changes;
@@ -763,10 +927,10 @@ async fn execute_sync_phases(
                         {
                             Ok(Ok(applied)) => {
                                 conflict_count += applied.conflicts.len();
-                                let new_cursor = applied.cursor_seq.max(next_seq);
+                                let new_cursor = applied.cursor_seq;
                                 if new_cursor > cursor {
                                     cursor = new_cursor;
-                                    persist_cursor_if_same_server(config, cursor, &synced_at);
+                                    persist_cursor_if_same_server(config, cursor, &synced_at).await;
                                 }
                             }
                             Ok(Err(err)) => {
@@ -779,10 +943,16 @@ async fn execute_sync_phases(
                             }
                         }
                     }
+                    Err(err) if err.downcast_ref::<SyncCancelled>().is_some() => {
+                        return Err(err);
+                    }
                     Err(err) => {
                         upload_errors.push(format!("Post-upload pull echo failed: {err}"));
                     }
                 }
+            }
+            Err(err) if err.downcast_ref::<SyncCancelled>().is_some() => {
+                return Err(err);
             }
             Err(err) => {
                 upload_errors.push(format!("Post-upload metadata push failed: {err}"));
@@ -802,6 +972,7 @@ async fn drain_pending_uploads(
     db: &Database,
     config: &SyncConfig,
     client: &SyncClient,
+    manager: &SyncManager,
 ) -> (usize, Vec<String>) {
     let db_for_list = db.clone();
     let pending = match tauri::async_runtime::spawn_blocking(move || {
@@ -817,9 +988,13 @@ async fn drain_pending_uploads(
     let mut succeeded = 0usize;
     let mut errors = Vec::new();
     for item in pending {
+        if manager.is_shutting_down() {
+            break;
+        }
         match upload_single_pending_item(
             db,
             client,
+            manager,
             item.kind,
             &item.id,
             item.sha256.as_deref(),
@@ -828,6 +1003,7 @@ async fn drain_pending_uploads(
         .await
         {
             Ok(()) => succeeded += 1,
+            Err(err) if err.downcast_ref::<SyncCancelled>().is_some() => break,
             Err(err) => {
                 let err_msg = err.to_string();
                 errors.push(format!("{} '{}': {err_msg}", item.kind, item.id));
@@ -846,6 +1022,7 @@ async fn drain_pending_uploads(
 async fn upload_single_pending_item(
     db: &Database,
     client: &SyncClient,
+    manager: &SyncManager,
     kind: FileKind,
     id: &str,
     expected_sha256: Option<&str>,
@@ -878,7 +1055,11 @@ async fn upload_single_pending_item(
     }
 
     // Upload verifies server-computed SHA-256 matches `local_sha`.
-    let uploaded = client.upload_file(kind, id, &file_path, &local_sha).await?;
+    let uploaded = run_cancellable(
+        manager,
+        client.upload_file(kind, id, &file_path, &local_sha),
+    )
+    .await?;
 
     let id_for_db = id.to_string();
     let sha_for_db = uploaded.sha256.clone();
@@ -931,19 +1112,41 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                 break;
             }
 
-            let cfg = match load_sync_config() {
-                Ok(cfg) => cfg,
-                Err(err) => {
+            let cfg = match tauri::async_runtime::spawn_blocking(load_sync_config).await {
+                Ok(Ok(cfg)) => cfg,
+                Ok(Err(err)) => {
                     consecutive_failures = consecutive_failures.saturating_add(1);
-                    let status = make_status(
+                    let status = make_status_async(
                         SyncConnectionState::Error,
-                        &SyncConfig::default(),
                         &db,
                         0,
                         None,
                         Some(format!("Failed to load sync config: {err}")),
                         0,
-                    );
+                    )
+                    .await;
+                    manager.set_status(&app_handle, status);
+                    let delay = compute_retry_delay_secs(60, consecutive_failures, false);
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                        _ = manager.notified() => {
+                            consecutive_failures = 0;
+                        }
+                        _ = manager.shutdown_notified() => break,
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
+                    let status = make_status_async(
+                        SyncConnectionState::Error,
+                        &db,
+                        0,
+                        None,
+                        Some(format!("Sync config load task failed: {err}")),
+                        0,
+                    )
+                    .await;
                     manager.set_status(&app_handle, status);
                     let delay = compute_retry_delay_secs(60, consecutive_failures, false);
                     tokio::select! {
@@ -960,6 +1163,9 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
             let mut auth_failure = false;
             if cfg.enabled && !cfg.server_url.trim().is_empty() {
                 let status = run_sync_cycle(&app_handle, &db, &cfg).await;
+                if manager.is_shutting_down() {
+                    break;
+                }
                 match status.state {
                     SyncConnectionState::Synced => {
                         consecutive_failures = 0;
@@ -976,19 +1182,35 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                 }
             } else {
                 consecutive_failures = 0;
-                let seq = db
-                    .get_last_pull_seq()
-                    .unwrap_or(cfg.last_sync_seq)
-                    .max(cfg.last_sync_seq);
-                let status = make_status(
+                let db_for_seq = db.clone();
+                let seq = match tauri::async_runtime::spawn_blocking(move || {
+                    db_for_seq.get_last_pull_seq()
+                })
+                .await
+                {
+                    Ok(Ok(s)) => s.max(cfg.last_sync_seq),
+                    Ok(Err(err)) => {
+                        eprintln!(
+                            "[localats-sync] Failed to read SQLite pull cursor ({err}); using config cursor"
+                        );
+                        cfg.last_sync_seq
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[localats-sync] Pull cursor read task failed ({err}); using config cursor"
+                        );
+                        cfg.last_sync_seq
+                    }
+                };
+                let status = make_status_async(
                     SyncConnectionState::Offline,
-                    &cfg,
                     &db,
                     seq,
                     cfg.last_synced_at.clone(),
                     None,
                     0,
-                );
+                )
+                .await;
                 manager.set_status(&app_handle, status);
             }
 

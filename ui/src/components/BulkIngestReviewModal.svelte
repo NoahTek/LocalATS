@@ -3,6 +3,7 @@
   import { api, type CommitResumeItem, type Job } from "../lib/api";
   import { formatError } from "../lib/format";
   import { ats, type EditablePreviewItem } from "../lib/state.svelte";
+  import { toAutoCommitItems } from "../lib/store-types";
   import Modal from "./Modal.svelte";
   import Select from "./Select.svelte";
   import IngestBatchList from "./ingest/IngestBatchList.svelte";
@@ -28,7 +29,11 @@
   const selectedCount = $derived(items.filter((i) => i.selected && i.status !== "error").length);
 
   $effect(() => {
-    if (!ats.reviewModal) return;
+    if (!ats.reviewModal) {
+      viewingItemId = null;
+      return;
+    }
+    viewingItemId = null;
     source = "bulk_sourcing";
     customSource = "";
     selectedClientId = "all";
@@ -64,7 +69,7 @@
   }
 
   function getRowEngine(id: string): string {
-    return rowOcrEngine[id] ?? "indra-ocr";
+    return rowOcrEngine[id] ?? "ocria-nano";
   }
 
   async function reparseRow(item: EditablePreviewItem, engine?: string) {
@@ -74,6 +79,7 @@
     reparsingId = item.id;
     try {
       const updated = await api.reparseStagedResume(item.staged_path, item.file_name, chosen);
+      if (!ats.reviewModal) return;
       ats.reviewModal.items = ats.reviewModal.items.map((row) =>
         row.id === item.id
           ? {
@@ -97,31 +103,13 @@
 
   async function confirmIngest() {
     if (!ats.reviewModal) return;
-    const toCommit: CommitResumeItem[] = ats.reviewModal.items
-      .filter((i) => i.selected && i.status !== "error")
-      .map((i) => ({
-        staged_path: i.staged_path,
-        file_name: i.file_name,
-        first_name: i.first_name.trim() || "Candidate",
-        last_name: i.last_name.trim(),
-        email: i.email?.trim() || null,
-        phone: i.phone?.trim() || null,
-        linkedin_url: i.linkedin_url?.trim() || null,
-        current_title: i.current_title?.trim() || null,
-        current_company: i.current_company?.trim() || null,
-        location: i.location?.trim() || null,
-        highest_education: i.highest_education?.trim() || null,
-        educations: i.educations ?? [],
-        experiences: i.experiences ?? [],
-        total_experience_years: i.total_experience_years ?? null,
-        additional_links: i.additional_links ?? [],
-        certifications: i.certifications ?? [],
-        languages: i.languages ?? [],
-        tags: i.tags.trim() || null,
-        update_if_duplicate: i.update_if_duplicate,
-        raw_text: i.raw_text || null,
-        parse_method: i.parse_method || null,
-      }));
+    const selectedItems = ats.reviewModal.items.filter(
+      (i) => i.selected && i.status !== "error"
+    );
+    const toCommit: CommitResumeItem[] = toAutoCommitItems(selectedItems).map((item, idx) => ({
+      ...item,
+      update_if_duplicate: selectedItems[idx].update_if_duplicate,
+    }));
 
     if (toCommit.length === 0) {
       ats.showNotice("info", "Select at least one candidate to ingest.");

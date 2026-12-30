@@ -44,7 +44,10 @@ impl From<AtsError> for String {
 
 /// Classify an `anyhow::Error` from `Database` or `services::resume` into `AtsError`.
 pub fn map_db_err(err: anyhow::Error) -> AtsError {
-    if let Some(sqlite_err) = err.downcast_ref::<rusqlite::Error>() {
+    if let Some(sqlite_err) = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+    {
         match sqlite_err {
             rusqlite::Error::QueryReturnedNoRows => {
                 return AtsError::NotFound(format!("{err:#}"));
@@ -105,5 +108,40 @@ pub(super) fn merge_opt_copy<T>(existing: Option<T>, patch: Option<Option<T>>) -
     match patch {
         None => existing,
         Some(val) => val,
+    }
+}
+
+#[cfg(test)]
+mod chain_tests {
+    use super::*;
+
+    #[test]
+    fn map_db_err_inspects_wrapped_error_chain() {
+        let wrapped_no_rows =
+            anyhow::Error::new(rusqlite::Error::QueryReturnedNoRows).context("loading record");
+        assert!(matches!(map_db_err(wrapped_no_rows), AtsError::NotFound(_)));
+
+        let wrapped_constraint = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+            },
+            None,
+        ))
+        .context("inserting candidate");
+        assert!(matches!(
+            map_db_err(wrapped_constraint),
+            AtsError::Validation(_)
+        ));
+
+        let wrapped_busy = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseBusy,
+                extended_code: rusqlite::ffi::SQLITE_BUSY,
+            },
+            None,
+        ))
+        .context("updating resume");
+        assert!(matches!(map_db_err(wrapped_busy), AtsError::Internal(_)));
     }
 }

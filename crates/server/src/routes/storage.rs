@@ -12,19 +12,22 @@ use localats_core::db::now_sync_timestamp;
 use localats_core::services::job_attachments;
 use localats_core::services::resume;
 use localats_core::services::storage::{
-    compute_file_sha256, resolve_stored_blob_path, safe_name_for_kind, storage_blob_path, FileKind,
-    StorageAuditReport, StorageAuditScope, StorageItem, StorageLocation,
-    StorageOrphanCleanupReport, StorageOrphanCleanupRequest, StorageSummary,
+    compute_file_sha256, resolve_stored_blob_path, safe_name_for_kind, storage_blob_path,
+    validate_file_id, FileKind, StorageAuditReport, StorageAuditScope, StorageItem,
+    StorageLocation, StorageOrphanCleanupReport, StorageOrphanCleanupRequest, StorageSummary,
+    StorageUploadResponse, MAX_STORAGE_UPLOAD_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
-use crate::common::{map_db_err, run_blocking, serve_managed_file, ApiError, ServerState};
+use crate::common::{
+    acquire_heavy_work_permit, constant_time_eq, map_db_err, run_blocking, serve_managed_file,
+    ApiError, ServerState,
+};
 
-/// Maximum allowed size for a single managed storage file upload (25 MiB).
-pub(crate) const MAX_STORAGE_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
+const MAX_STORAGE_MULTIPART_FIELDS: usize = 10;
 
 type StorageLockKey = (FileKind, String);
 
@@ -67,15 +70,6 @@ pub(crate) struct DeleteStorageFileQuery {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct StorageUploadResponse {
-    id: String,
-    kind: FileKind,
-    sha256: String,
-    file_size: i64,
-    verified_at: String,
-}
-
-#[derive(Debug, Serialize)]
 pub(crate) struct StorageDeleteResponse {
     ok: bool,
 }
@@ -91,19 +85,6 @@ fn parse_file_kind(raw: &str) -> Result<FileKind, ApiError> {
 
 fn parse_storage_location(raw: &str) -> Result<StorageLocation, ApiError> {
     StorageLocation::from_str(raw).map_err(|e| ApiError::bad_request(e.to_string()))
-}
-
-fn validate_file_id(id: &str) -> Result<&str, ApiError> {
-    let trimmed = id.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains('\0')
-        || trimmed.contains("..")
-    {
-        return Err(ApiError::bad_request("Invalid file id"));
-    }
-    Ok(trimmed)
 }
 
 fn storage_dir_for_kind(kind: FileKind) -> anyhow::Result<PathBuf> {
@@ -173,22 +154,25 @@ fn is_multipart(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-async fn stream_upload_to_temp_file(req: Request, tmp_path: &Path) -> Result<i64, ApiError> {
-    let mut file = tokio::fs::File::create(tmp_path)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to create temp upload file: {e}")))?;
-
-    let write_res: Result<i64, ApiError> = if is_multipart(req.headers()) {
+async fn stream_request_to_file(req: Request, file: &mut tokio::fs::File) -> Result<i64, ApiError> {
+    if is_multipart(req.headers()) {
         let mut multipart = Multipart::from_request(req, &())
             .await
             .map_err(|e| ApiError::bad_request(format!("Invalid multipart payload: {e}")))?;
         let mut found = false;
         let mut written: usize = 0;
+        let mut field_count: usize = 0;
         while let Some(mut field) = multipart
             .next_field()
             .await
             .map_err(|e| ApiError::bad_request(format!("Invalid multipart field: {e}")))?
         {
+            field_count += 1;
+            if field_count > MAX_STORAGE_MULTIPART_FIELDS {
+                return Err(ApiError::bad_request(format!(
+                    "Too many multipart fields (maximum {MAX_STORAGE_MULTIPART_FIELDS})"
+                )));
+            }
             if field.file_name().is_some() || field.name() == Some("file") {
                 found = true;
                 while let Some(chunk) = field
@@ -238,7 +222,15 @@ async fn stream_upload_to_temp_file(req: Request, tmp_path: &Path) -> Result<i64
             }
         }
         Ok(written as i64)
-    };
+    }
+}
+
+async fn stream_upload_to_temp_file(req: Request, tmp_path: &Path) -> Result<i64, ApiError> {
+    let mut file = tokio::fs::File::create(tmp_path)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to create temp upload file: {e}")))?;
+
+    let write_res = stream_request_to_file(req, &mut file).await;
 
     let file_size = match write_res {
         Ok(n) => n,
@@ -360,9 +352,16 @@ fn redact_storage_path(
             }
         }
     }
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path_str.to_string())
+    let fallback = path_str.rsplit(['/', '\\']).find(|seg| {
+        !seg.is_empty()
+            && *seg != "."
+            && *seg != ".."
+            && !(seg.len() == 2 && seg.as_bytes()[0].is_ascii_alphabetic() && seg.ends_with(':'))
+    });
+    match fallback {
+        Some(name) => name.to_string(),
+        None => "[redacted]".to_string(),
+    }
 }
 
 pub(crate) async fn audit_storage_files(
@@ -516,15 +515,22 @@ pub(crate) async fn upload_storage_file(
     req: Request,
 ) -> Result<Json<StorageUploadResponse>, ApiError> {
     let kind = parse_file_kind(&kind_raw)?;
-    let id = validate_file_id(&id_raw)?.to_string();
+    let id = validate_file_id(&id_raw)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+        .to_string();
     let record = lookup_record(&state, kind, &id).await?;
+    let permit = acquire_heavy_work_permit().await?;
 
-    let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
-    let canonical_storage = tokio::fs::canonicalize(&storage_dir)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to resolve storage directory: {e}")))?;
+    let canonical_storage = tokio::task::spawn_blocking(move || {
+        let storage_dir =
+            storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
+        std::fs::canonicalize(&storage_dir)
+            .map_err(|e| ApiError::internal(format!("Failed to resolve storage directory: {e}")))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
     let dest = storage_blob_path(&canonical_storage, kind, &id, &record.file_name);
-    if !dest.starts_with(&canonical_storage) {
+    if dest.parent() != Some(canonical_storage.as_path()) {
         return Err(ApiError::forbidden(
             "Target path is outside managed storage",
         ));
@@ -535,10 +541,15 @@ pub(crate) async fn upload_storage_file(
     let file_size = stream_upload_to_temp_file(req, &tmp_path).await?;
 
     let tmp_for_hash = tmp_path.clone();
-    let sha256 = tokio::task::spawn_blocking(move || compute_file_sha256(&tmp_for_hash))
-        .await
-        .map_err(|e| ApiError::internal(format!("Hash worker failed: {e}")))?
-        .map_err(|e| ApiError::internal(format!("Failed to hash uploaded file: {e}")))?;
+    let (hash_res, permit) = tokio::task::spawn_blocking(move || {
+        let permit = permit;
+        let res = compute_file_sha256(&tmp_for_hash);
+        (res, permit)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Hash worker failed: {e}")))?;
+    let sha256 =
+        hash_res.map_err(|e| ApiError::internal(format!("Failed to hash uploaded file: {e}")))?;
     let verified_at = now_sync_timestamp();
 
     // Serialize finalizing this (kind, id) blob with concurrent PUT/DELETE operations.
@@ -563,11 +574,22 @@ pub(crate) async fn upload_storage_file(
     let id_for_db = id.clone();
     let sha_for_db = sha256.clone();
     let verified_for_db = verified_at.clone();
-    let db_res = run_blocking(&state.db, move |db| {
-        db.mark_file_uploaded_with_size(kind, &id_for_db, &sha_for_db, &verified_for_db, file_size)
-            .map_err(map_db_err)
+    let db = state.db.clone();
+    let (db_res, _permit) = tokio::task::spawn_blocking(move || {
+        let permit = permit;
+        let res = db
+            .mark_file_uploaded_with_size(
+                kind,
+                &id_for_db,
+                &sha_for_db,
+                &verified_for_db,
+                file_size,
+            )
+            .map_err(map_db_err);
+        (res, permit)
     })
-    .await;
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))?;
 
     if let Err(err) = db_res {
         upload_guard.rollback().await;
@@ -592,24 +614,36 @@ pub(crate) async fn download_storage_file(
     AxumPath((kind_raw, id_raw)): AxumPath<(String, String)>,
 ) -> Result<Response, ApiError> {
     let kind = parse_file_kind(&kind_raw)?;
-    let id = validate_file_id(&id_raw)?.to_string();
+    let id = validate_file_id(&id_raw)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+        .to_string();
     let record = lookup_record(&state, kind, &id).await?;
 
-    let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
-    let raw_path = resolve_stored_blob_path(
-        &storage_dir,
-        kind,
-        &id,
-        &record.file_name,
-        &record.file_path,
-    );
+    let id_for_resolve = id.clone();
+    let record_file_name = record.file_name;
+    let record_file_name_for_task = record_file_name.clone();
+    let record_file_path = record.file_path;
+    let (raw_path, storage_dir) = tokio::task::spawn_blocking(move || {
+        let storage_dir =
+            storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
+        let raw_path = resolve_stored_blob_path(
+            &storage_dir,
+            kind,
+            &id_for_resolve,
+            &record_file_name_for_task,
+            &record_file_path,
+        );
+        Ok::<_, ApiError>((raw_path, storage_dir))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
 
-    let (content_type, disposition_type) = content_disposition_for_kind(kind, &record.file_name);
-    let safe_name = safe_name_for_kind(kind, &record.file_name);
+    let (content_type, disposition_type) = content_disposition_for_kind(kind, &record_file_name);
+    let safe_name = safe_name_for_kind(kind, &record_file_name);
 
     serve_managed_file(
         raw_path,
-        move || storage_dir_for_kind(kind),
+        move || Ok(storage_dir),
         "Stored file is missing from disk",
         "Stored file is outside managed storage",
         content_type,
@@ -626,7 +660,9 @@ pub(crate) async fn delete_storage_file(
     headers: HeaderMap,
 ) -> Result<Json<StorageDeleteResponse>, ApiError> {
     let kind = parse_file_kind(&kind_raw)?;
-    let id = validate_file_id(&id_raw)?.to_string();
+    let id = validate_file_id(&id_raw)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+        .to_string();
     let local_sha_header = parse_local_sha256_header(&headers)?;
 
     // Serialize mark + re-check + unlink with concurrent PUT/DELETE operations for this (kind, id).
@@ -644,10 +680,10 @@ pub(crate) async fn delete_storage_file(
             .ok_or_else(|| ApiError::not_found(format!("{kind} '{id_for_db}' not found")))?;
 
         if let Some(provided) = &local_sha_header {
-            let matches = item
-                .sha256
-                .as_deref()
-                .is_some_and(|stored| provided == &stored.trim().to_ascii_lowercase());
+            let matches = item.sha256.as_deref().is_some_and(|stored| {
+                let stored_norm = stored.trim().to_ascii_lowercase();
+                constant_time_eq(provided.as_bytes(), stored_norm.as_bytes())
+            });
             if !matches {
                 return Err(ApiError::conflict(
                     "X-LocalATS-Local-Sha256 does not match the stored file digest",
@@ -678,10 +714,14 @@ pub(crate) async fn delete_storage_file(
     })
     .await?;
 
-    let storage_dir = storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
-    let canonical_storage = tokio::fs::canonicalize(&storage_dir)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to resolve storage directory: {e}")))?;
+    let canonical_storage = tokio::task::spawn_blocking(move || {
+        let storage_dir =
+            storage_dir_for_kind(kind).map_err(|e| ApiError::internal(e.to_string()))?;
+        std::fs::canonicalize(&storage_dir)
+            .map_err(|e| ApiError::internal(format!("Failed to resolve storage directory: {e}")))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))??;
     let managed_path = storage_blob_path(&canonical_storage, kind, &id, &record.file_name);
     if managed_path.parent() != Some(canonical_storage.as_path()) {
         return Err(ApiError::forbidden(
@@ -737,4 +777,84 @@ pub(crate) async fn delete_storage_file(
     }
 
     Ok(Json(StorageDeleteResponse { ok: true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+
+    #[test]
+    fn test_redact_storage_path_fallbacks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let resume_dir = dir.path().join("resumes");
+        let jd_dir = dir.path().join("job_descriptions");
+        std::fs::create_dir_all(&resume_dir).expect("mkdir resumes");
+        std::fs::create_dir_all(&jd_dir).expect("mkdir jds");
+
+        let managed = resume_dir.join("abc_cv.pdf");
+        assert_eq!(
+            redact_storage_path(
+                &managed.to_string_lossy(),
+                FileKind::Resume,
+                &resume_dir,
+                &jd_dir
+            ),
+            "resumes/abc_cv.pdf"
+        );
+        assert_eq!(
+            redact_storage_path(
+                "/secret/dir/outside.pdf",
+                FileKind::Resume,
+                &resume_dir,
+                &jd_dir
+            ),
+            "outside.pdf"
+        );
+        assert_eq!(
+            redact_storage_path(
+                r"C:\Users\alice\secret.pdf",
+                FileKind::Resume,
+                &resume_dir,
+                &jd_dir
+            ),
+            "secret.pdf"
+        );
+        for raw in ["/", "", ".", "..", r"C:\"] {
+            assert_eq!(
+                redact_storage_path(raw, FileKind::Resume, &resume_dir, &jd_dir),
+                "[redacted]",
+                "expected redacted fallback for {raw:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_stream_upload_rejects_excessive_multipart_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tmp_path = dir.path().join("upload.tmp");
+        let boundary = "----localats-test-boundary";
+        let mut payload = String::new();
+        for i in 0..=MAX_STORAGE_MULTIPART_FIELDS {
+            payload.push_str(&format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"extra_{i}\"\r\n\r\nval\r\n"
+            ));
+        }
+        payload.push_str(&format!("--{boundary}--\r\n"));
+
+        let req = Request::builder()
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(payload))
+            .unwrap();
+
+        let err = stream_upload_to_temp_file(req, &tmp_path)
+            .await
+            .expect_err("expected too many fields error");
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(err.message.contains("Too many multipart fields"));
+        assert!(!tmp_path.exists(), "temp upload file should be cleaned up");
+    }
 }

@@ -108,14 +108,61 @@ fn ensure_active_calendar_parents(
     if let Some(id) = candidate_profile_id {
         ensure_active_parent(conn, "candidate_profiles", "Candidate profile", id)?;
     }
-    if let Some(id) = job_id {
-        ensure_active_parent(conn, "jobs", "Job", id)?;
-    }
-    if let Some(id) = job_application_id {
-        ensure_active_parent(conn, "job_applications", "Job application", id)?;
-    }
+    let job_client_id: Option<String> = if let Some(id) = job_id {
+        let owner_client_id: Option<String> = conn
+            .query_row(
+                "SELECT client_id FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match owner_client_id {
+            None => anyhow::bail!("Job {id} not found"),
+            Some(c) => Some(c),
+        }
+    } else {
+        None
+    };
+    let app_owners: Option<(String, String)> = if let Some(id) = job_application_id {
+        let owners: Option<(String, String)> = conn
+            .query_row(
+                "SELECT candidate_profile_id, job_id FROM job_applications WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match owners {
+            None => anyhow::bail!("Job application {id} not found"),
+            Some(o) => Some(o),
+        }
+    } else {
+        None
+    };
     if let Some(id) = client_id {
         ensure_active_parent(conn, "clients", "Client", id)?;
+    }
+
+    if let (Some(app_id), Some((app_candidate_id, app_job_id))) = (job_application_id, &app_owners)
+    {
+        if let Some(candidate_id) = candidate_profile_id {
+            if app_candidate_id != candidate_id {
+                anyhow::bail!(
+                    "Job application {app_id} does not belong to candidate profile {candidate_id}"
+                );
+            }
+        }
+        if let Some(jid) = job_id {
+            if app_job_id != jid {
+                anyhow::bail!("Job application {app_id} does not belong to job {jid}");
+            }
+        }
+    }
+    if let (Some(jid), Some(owner_client_id)) = (job_id, &job_client_id) {
+        if let Some(cid) = client_id {
+            if owner_client_id != cid {
+                anyhow::bail!("Job {jid} does not belong to client {cid}");
+            }
+        }
     }
     Ok(())
 }
@@ -142,18 +189,19 @@ impl Database {
         let mut values: Vec<Value> = Vec::new();
 
         if let Some(start) = filter.start {
-            values.push(Value::Text(start.to_rfc3339()));
+            values.push(Value::Text(
+                start.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            ));
             conditions.push(format!(
-                "datetime(COALESCE(e.ends_at, e.starts_at)) >= datetime(?{})",
+                "COALESCE(e.ends_at, e.starts_at) >= ?{}",
                 values.len()
             ));
         }
         if let Some(end) = filter.end {
-            values.push(Value::Text(end.to_rfc3339()));
-            conditions.push(format!(
-                "datetime(e.starts_at) <= datetime(?{})",
-                values.len()
+            values.push(Value::Text(
+                end.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
             ));
+            conditions.push(format!("e.starts_at <= ?{}", values.len()));
         }
         if let Some(event_type) = filter.event_type {
             values.push(Value::Text(event_type.as_str().to_string()));
@@ -232,6 +280,9 @@ impl Database {
 
         let id = super::new_uuid_v7();
         let now = super::now_sync_timestamp();
+        let starts_at_str =
+            starts_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        let ends_at_str = ends_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
         {
             let conn = self.write_conn();
             ensure_active_calendar_parents(
@@ -255,8 +306,8 @@ impl Database {
                     title,
                     input.event_type.as_str(),
                     status.as_str(),
-                    starts_at,
-                    ends_at,
+                    starts_at_str,
+                    ends_at_str,
                     input.all_day as i64,
                     location,
                     description,
@@ -361,18 +412,24 @@ impl Database {
             None => existing.client_id,
         };
 
-        ensure_active_calendar_parents(
-            &tx,
-            patch
-                .candidate_profile_id
-                .as_ref()
-                .and_then(|v| v.as_deref()),
-            patch.job_id.as_ref().and_then(|v| v.as_deref()),
-            patch.job_application_id.as_ref().and_then(|v| v.as_deref()),
-            patch.client_id.as_ref().and_then(|v| v.as_deref()),
-        )?;
+        if patch.candidate_profile_id.is_some()
+            || patch.job_id.is_some()
+            || patch.job_application_id.is_some()
+            || patch.client_id.is_some()
+        {
+            ensure_active_calendar_parents(
+                &tx,
+                candidate_profile_id.as_deref(),
+                job_id.as_deref(),
+                job_application_id.as_deref(),
+                client_id.as_deref(),
+            )?;
+        }
 
         let now = super::now_sync_timestamp();
+        let starts_at_str =
+            starts_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        let ends_at_str = ends_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
         let affected = tx.execute(
             r#"
             UPDATE calendar_events
@@ -396,8 +453,8 @@ impl Database {
                 title,
                 event_type.as_str(),
                 status.as_str(),
-                starts_at,
-                ends_at,
+                starts_at_str,
+                ends_at_str,
                 all_day as i64,
                 location,
                 description,
@@ -682,5 +739,166 @@ mod tests {
         assert_eq!(reverted.status, CalendarEventStatus::Unscheduled);
         assert_eq!(reverted.starts_at, None);
         assert_eq!(reverted.ends_at, None);
+    }
+
+    #[test]
+    fn calendar_event_validates_cross_entity_parent_ownership() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let now = Utc::now();
+
+        {
+            let conn = db.write_conn();
+            conn.execute(
+                "INSERT INTO clients (id, name) VALUES ('c1', 'Client One'), ('c2', 'Client Two')",
+                [],
+            )
+            .expect("insert clients");
+            conn.execute(
+                "INSERT INTO jobs (id, client_id, title) VALUES ('j1', 'c1', 'Job One'), ('j2', 'c2', 'Job Two')",
+                [],
+            )
+            .expect("insert jobs");
+            conn.execute(
+                "INSERT INTO candidate_profiles (id, first_name, last_name) VALUES ('p1', 'Alice', 'One'), ('p2', 'Bob', 'Two')",
+                [],
+            )
+            .expect("insert candidates");
+            conn.execute(
+                "INSERT INTO job_applications (id, job_id, candidate_profile_id) VALUES ('a1', 'j1', 'p1'), ('a2', 'j2', 'p2')",
+                [],
+            )
+            .expect("insert apps");
+        }
+
+        let base = |candidate_profile_id: Option<&str>,
+                    job_id: Option<&str>,
+                    job_application_id: Option<&str>,
+                    client_id: Option<&str>| NewCalendarEvent {
+            title: "Interview".to_string(),
+            event_type: CalendarEventType::Interview,
+            status: CalendarEventStatus::Scheduled,
+            starts_at: Some(now + Duration::hours(1)),
+            ends_at: Some(now + Duration::hours(2)),
+            all_day: false,
+            location: None,
+            description: None,
+            candidate_profile_id: candidate_profile_id.map(str::to_string),
+            job_id: job_id.map(str::to_string),
+            job_application_id: job_application_id.map(str::to_string),
+            client_id: client_id.map(str::to_string),
+        };
+
+        // Valid full parent chain succeeds.
+        let event = db
+            .create_calendar_event(&base(Some("p1"), Some("j1"), Some("a1"), Some("c1")))
+            .expect("valid parent chain should succeed");
+
+        // Mismatched job_application vs candidate fails.
+        let err = db
+            .create_calendar_event(&base(Some("p2"), None, Some("a1"), None))
+            .expect_err("mismatched app/candidate should fail");
+        assert!(
+            err.to_string()
+                .contains("Job application a1 does not belong to candidate profile p2"),
+            "unexpected error: {err}"
+        );
+
+        // Mismatched job_application vs job fails.
+        let err = db
+            .create_calendar_event(&base(None, Some("j2"), Some("a1"), None))
+            .expect_err("mismatched app/job should fail");
+        assert!(
+            err.to_string()
+                .contains("Job application a1 does not belong to job j2"),
+            "unexpected error: {err}"
+        );
+
+        // Mismatched job vs client fails.
+        let err = db
+            .create_calendar_event(&base(None, Some("j1"), None, Some("c2")))
+            .expect_err("mismatched job/client should fail");
+        assert!(
+            err.to_string()
+                .contains("Job j1 does not belong to client c2"),
+            "unexpected error: {err}"
+        );
+
+        // Update patching a single parent to create a mismatch against existing parents fails.
+        let err = db
+            .update_calendar_event(
+                &event.id,
+                &UpdateCalendarEvent {
+                    candidate_profile_id: Some(Some("p2".to_string())),
+                    ..Default::default()
+                },
+            )
+            .expect_err("partial update mismatching app/candidate should fail");
+        assert!(
+            err.to_string()
+                .contains("Job application a1 does not belong to candidate profile p2"),
+            "unexpected error: {err}"
+        );
+
+        let err = db
+            .update_calendar_event(
+                &event.id,
+                &UpdateCalendarEvent {
+                    client_id: Some(Some("c2".to_string())),
+                    ..Default::default()
+                },
+            )
+            .expect_err("partial update mismatching job/client should fail");
+        assert!(
+            err.to_string()
+                .contains("Job j1 does not belong to client c2"),
+            "unexpected error: {err}"
+        );
+
+        // Update switching all parents together to another valid chain succeeds.
+        let updated = db
+            .update_calendar_event(
+                &event.id,
+                &UpdateCalendarEvent {
+                    candidate_profile_id: Some(Some("p2".to_string())),
+                    job_id: Some(Some("j2".to_string())),
+                    job_application_id: Some(Some("a2".to_string())),
+                    client_id: Some(Some("c2".to_string())),
+                    ..Default::default()
+                },
+            )
+            .expect("valid full parent switch should succeed");
+        assert_eq!(updated.candidate_profile_id.as_deref(), Some("p2"));
+        assert_eq!(updated.job_id.as_deref(), Some("j2"));
+        assert_eq!(updated.job_application_id.as_deref(), Some("a2"));
+        assert_eq!(updated.client_id.as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn calendar_event_list_explain_query_plan() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let conn = db.read_conn();
+        let sql = format!(
+            "EXPLAIN QUERY PLAN {SELECT_CALENDAR_EVENT_SQL} \
+             WHERE e.deleted_at IS NULL \
+             AND COALESCE(e.ends_at, e.starts_at) >= ?1 \
+             AND e.starts_at <= ?2 \
+             ORDER BY e.starts_at IS NULL ASC, e.starts_at ASC, e.id ASC"
+        );
+        let mut stmt = conn.prepare(&sql).expect("prepare explain query plan");
+        let details: Vec<String> = stmt
+            .query_map(
+                params!["2026-01-01T00:00:00.000000Z", "2026-12-31T23:59:59.000000Z"],
+                |row| row.get::<_, String>(3),
+            )
+            .expect("query explain plan")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("collect explain plan rows");
+
+        assert!(!details.is_empty(), "expected EXPLAIN QUERY PLAN output");
+        let joined = details.join("\n");
+        assert!(
+            joined.contains("idx_calendar_events_starts_at"),
+            "expected plan to use idx_calendar_events_starts_at, got:\n{joined}"
+        );
     }
 }

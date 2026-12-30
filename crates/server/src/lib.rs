@@ -9,9 +9,11 @@ use axum::middleware;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 
+use localats_core::services::storage::MAX_STORAGE_UPLOAD_BYTES;
+
 pub use common::ServerState;
 use common::{
-    security_guard, AuthRateLimiter, SecurityGuardState, DEFAULT_REQUEST_TIMEOUT,
+    host_guard, security_guard, AuthRateLimiter, SecurityGuardState, DEFAULT_REQUEST_TIMEOUT,
     UPLOAD_REQUEST_TIMEOUT,
 };
 use routes::{assets, calendar, candidates, clients, jobs, resumes, storage, sync};
@@ -26,7 +28,6 @@ async fn api_not_found() -> (StatusCode, Json<serde_json::Value>) {
 /// Build the Axum router with all `/api/*` endpoints and embedded static SPA fallback.
 pub fn build_router(state: ServerState) -> Router {
     let api_routes = Router::new()
-        .route("/health", get(assets::health))
         .route("/overview", get(assets::get_overview_data))
         .route(
             "/clients",
@@ -188,12 +189,16 @@ pub fn build_router(state: ServerState) -> Router {
             "/storage/files/{kind}/{id}",
             put(storage::upload_storage_file)
                 .layer(DefaultBodyLimit::max(
-                    storage::MAX_STORAGE_UPLOAD_BYTES + 1024 * 1024,
+                    MAX_STORAGE_UPLOAD_BYTES + 1024 * 1024,
                 ))
                 .get(storage::download_storage_file)
                 .delete(storage::delete_storage_file),
         )
         .fallback(api_not_found)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            promote_after_mutation,
+        ))
         .layer(middleware::from_fn_with_state(
             SecurityGuardState {
                 server: state.clone(),
@@ -205,7 +210,112 @@ pub fn build_router(state: ServerState) -> Router {
         ));
 
     Router::new()
+        .route("/api/health", get(assets::health))
         .nest("/api", api_routes)
         .fallback(assets::serve_spa)
+        .layer(middleware::from_fn_with_state(state.clone(), host_guard))
         .with_state(state)
+}
+
+async fn promote_after_mutation(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let method = req.method().clone();
+    let is_mutation = matches!(
+        method,
+        axum::http::Method::POST
+            | axum::http::Method::PUT
+            | axum::http::Method::PATCH
+            | axum::http::Method::DELETE
+    );
+    let is_sync_route = req.uri().path().starts_with("/sync");
+    let res = next.run(req).await;
+    if is_mutation && !is_sync_route && res.status().is_success() {
+        let _ = common::run_blocking(&state.db, |db| {
+            db.promote_unsequenced_changes()
+                .map_err(|e| common::ApiError::internal(e.to_string()))
+        })
+        .await;
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use localats_core::db::Database;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn health_bypasses_auth_while_other_api_routes_require_it() {
+        let state = ServerState {
+            db: Database::open_in_memory().expect("in-memory db"),
+            auth_token: Some("strong-test-token-0123456789".to_string()),
+            loopback_only: false,
+        };
+        let app = build_router(state);
+
+        let health_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health_res.status(), StatusCode::OK);
+
+        let protected_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .header(header::HOST, "example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(protected_res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn health_still_enforces_loopback_host_guard() {
+        let state = ServerState {
+            db: Database::open_in_memory().expect("in-memory db"),
+            auth_token: None,
+            loopback_only: true,
+        };
+        let app = build_router(state);
+
+        let bad_host = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .header(header::HOST, "evil.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+
+        let good_host = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .header(header::HOST, "127.0.0.1:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_host.status(), StatusCode::OK);
+    }
 }

@@ -511,7 +511,8 @@ impl Database {
                 params![attachment_id],
                 |row| row.get(0),
             )
-            .map_err(|_| anyhow::anyhow!("Job attachment {} not found", attachment_id))?;
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("Job attachment {} not found", attachment_id))?;
 
         tx.execute(
             "UPDATE job_attachments SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
@@ -702,6 +703,7 @@ impl Database {
                     r#"
                     UPDATE job_applications
                     SET current_stage_id = ?1,
+                        stage_entered_at = ?3,
                         status = CASE WHEN status = 'withdrawn' THEN status ELSE ?2 END,
                         updated_at = ?3,
                         sync_seq = 0
@@ -714,6 +716,7 @@ impl Database {
                     r#"
                     UPDATE job_applications
                     SET current_stage_id = ?1,
+                        stage_entered_at = ?2,
                         updated_at = ?2,
                         sync_seq = 0
                     WHERE current_stage_id = ?3 AND job_id = ?4 AND deleted_at IS NULL
@@ -838,5 +841,39 @@ impl Database {
         tx.commit()?;
         drop(conn);
         self.list_stages_for_job(job_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_delete_job_attachment_error_propagation() -> Result<()> {
+        let db = Database::open_in_memory()?;
+
+        let not_found_err = db
+            .delete_job_attachment("nonexistent-attachment-id")
+            .expect_err("missing attachment should return not found");
+        assert!(
+            not_found_err.to_string().contains("not found"),
+            "unexpected error: {not_found_err}"
+        );
+
+        db.write_conn()
+            .execute_batch("DROP TABLE job_attachments;")?;
+        let db_err = db
+            .delete_job_attachment("any-id")
+            .expect_err("SQLite error should propagate");
+        assert!(
+            !db_err.to_string().contains("not found"),
+            "real SQLite error was masked as not found: {db_err}"
+        );
+        assert!(
+            db_err.to_string().contains("no such table"),
+            "unexpected SQLite error: {db_err}"
+        );
+
+        Ok(())
     }
 }

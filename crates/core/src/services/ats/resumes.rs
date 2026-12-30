@@ -44,7 +44,7 @@ pub fn update_candidate_resume_text(
     }
 
     db.update_resume_raw_text(resume_id, raw_text, "manual")
-        .map_err(|e| AtsError::Validation(format!("{e:#}")))?;
+        .map_err(map_db_err)?;
 
     get_candidate_details(db, candidate_id)?
         .ok_or_else(|| AtsError::NotFound("Candidate not found".to_string()))
@@ -133,4 +133,34 @@ pub fn set_ocr_engine(db: &Database, engine: &str) -> Result<OcrEngine, AtsError
     db.set_setting("ocr_engine", parsed.as_str())
         .map_err(map_db_err)?;
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_ocr_engine_enforces_strict_values() {
+        let db = Database::open_in_memory().unwrap();
+
+        for (input, expected) in [
+            ("ocria-nano", OcrEngine::OcriaNano),
+            ("tesseract", OcrEngine::Tesseract),
+            ("indra-ocr", OcrEngine::IndraOcr),
+            ("off", OcrEngine::Off),
+            ("  TESSERACT  ", OcrEngine::Tesseract),
+        ] {
+            assert_eq!(set_ocr_engine(&db, input).unwrap(), expected);
+            assert_eq!(get_ocr_engine(&db), expected);
+        }
+
+        for invalid in ["", "   ", "indra", "none", "disabled", "unknown"] {
+            assert!(
+                matches!(set_ocr_engine(&db, invalid), Err(AtsError::Validation(_))),
+                "expected Validation error for '{invalid}'"
+            );
+        }
+        // Last valid value remains persisted.
+        assert_eq!(get_ocr_engine(&db), OcrEngine::Tesseract);
+    }
 }

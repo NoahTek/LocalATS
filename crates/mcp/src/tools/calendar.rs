@@ -82,6 +82,17 @@ pub async fn create_calendar_event(
     req: CreateCalendarEventRequest,
 ) -> Result<CalendarEventDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_max_bytes(&req.title, super::MAX_SHORT_TEXT_BYTES, "title")?;
+    super::check_opt_max_bytes(
+        req.location.as_deref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "location",
+    )?;
+    super::check_opt_max_bytes(
+        req.description.as_deref(),
+        super::MAX_MEDIUM_TEXT_BYTES,
+        "description",
+    )?;
     let input = NewCalendarEvent::try_from(req)?;
     state
         .run_blocking(move |db| {
@@ -96,6 +107,17 @@ pub async fn update_calendar_event(
     req: UpdateCalendarEventRequest,
 ) -> Result<CalendarEventDto, McpAppError> {
     state.ensure_writable()?;
+    super::check_opt_max_bytes(req.title.as_deref(), super::MAX_SHORT_TEXT_BYTES, "title")?;
+    super::check_opt_patch_max_bytes(
+        req.location.as_ref(),
+        super::MAX_SHORT_TEXT_BYTES,
+        "location",
+    )?;
+    super::check_opt_patch_max_bytes(
+        req.description.as_ref(),
+        super::MAX_MEDIUM_TEXT_BYTES,
+        "description",
+    )?;
     let event_id = req.event_id.clone();
     let patch = PatchCalendarEvent::try_from(req)?;
     state

@@ -99,6 +99,19 @@ export async function deleteClient(ctx: AtsStoreContext, clientId: string) {
   );
 }
 
+async function refreshOpenClientNotes(ctx: AtsStoreContext, clientId: string) {
+  if (!ctx.openClientIds.includes(clientId)) return;
+  const reqId = nextRequestId(ctx, `client-notes:${clientId}`);
+  const notes = await api.listClientNotes(clientId);
+  if (
+    !isCurrentRequest(ctx, `client-notes:${clientId}`, reqId) ||
+    !ctx.openClientIds.includes(clientId)
+  ) {
+    return;
+  }
+  ctx.clientNotesCache = { ...ctx.clientNotesCache, [clientId]: notes };
+}
+
 export async function addClientNote(
   ctx: AtsStoreContext,
   clientId: string,
@@ -109,10 +122,7 @@ export async function addClientNote(
     "Failed to save client note",
     async () => {
       await api.addClientNote(clientId, content, pinned);
-      ctx.clientNotesCache = {
-        ...ctx.clientNotesCache,
-        [clientId]: await api.listClientNotes(clientId),
-      };
+      await refreshOpenClientNotes(ctx, clientId);
     },
     { successMessage: "Client note saved." }
   );
@@ -129,10 +139,7 @@ export async function updateClientNote(
     "Failed to update client note",
     async () => {
       await api.updateClientNote(noteId, content, pinned);
-      ctx.clientNotesCache = {
-        ...ctx.clientNotesCache,
-        [clientId]: await api.listClientNotes(clientId),
-      };
+      await refreshOpenClientNotes(ctx, clientId);
     },
     { successMessage: "Client note updated." }
   );
@@ -147,10 +154,7 @@ export async function deleteClientNote(
     "Failed to delete client note",
     async () => {
       await api.deleteClientNote(noteId);
-      ctx.clientNotesCache = {
-        ...ctx.clientNotesCache,
-        [clientId]: await api.listClientNotes(clientId),
-      };
+      await refreshOpenClientNotes(ctx, clientId);
     },
     { successMessage: "Client note deleted." }
   );

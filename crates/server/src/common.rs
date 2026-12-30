@@ -23,6 +23,30 @@ pub(crate) const AUTH_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 pub(crate) const AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
 pub(crate) const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const UPLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const DEFAULT_LIST_LIMIT: usize = 500;
+pub(crate) const MAX_LIST_LIMIT: usize = 1000;
+
+/// Resolve optional `limit` and `offset` query parameters against default/max caps.
+///
+/// `limit` is clamped into `1..=max_limit` (defaulting to `default_limit` when omitted).
+/// `offset` defaults to `0`.
+pub(crate) fn resolve_pagination(
+    limit: Option<usize>,
+    offset: Option<usize>,
+    default_limit: usize,
+    max_limit: usize,
+) -> (usize, usize) {
+    let clamped_limit = limit.unwrap_or(default_limit).clamp(1, max_limit);
+    let resolved_offset = offset.unwrap_or(0);
+    (clamped_limit, resolved_offset)
+}
+
+/// Apply `(offset, limit)` slicing to an already-fetched `Vec<T>`.
+///
+/// Returns an empty `Vec` when `offset >= items.len()`.
+pub(crate) fn paginate_vec<T>(items: Vec<T>, offset: usize, limit: usize) -> Vec<T> {
+    items.into_iter().skip(offset).take(limit).collect()
+}
 
 fn heavy_work_semaphore() -> &'static Arc<Semaphore> {
     static SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -1267,5 +1291,34 @@ mod tests {
             redact_response_error("Invalid staged file reference"),
             "Invalid staged file reference"
         );
+    }
+
+    #[test]
+    fn resolve_pagination_defaults_and_clamps() {
+        assert_eq!(
+            resolve_pagination(None, None, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT),
+            (DEFAULT_LIST_LIMIT, 0)
+        );
+        assert_eq!(
+            resolve_pagination(Some(0), Some(5), DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT),
+            (1, 5)
+        );
+        assert_eq!(
+            resolve_pagination(Some(10_000), Some(20), DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT),
+            (MAX_LIST_LIMIT, 20)
+        );
+        assert_eq!(
+            resolve_pagination(Some(25), Some(10), DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT),
+            (25, 10)
+        );
+    }
+
+    #[test]
+    fn paginate_vec_slices_and_handles_past_end() {
+        let items = vec![10, 20, 30, 40, 50];
+        assert_eq!(paginate_vec(items.clone(), 0, 2), vec![10, 20]);
+        assert_eq!(paginate_vec(items.clone(), 2, 2), vec![30, 40]);
+        assert_eq!(paginate_vec(items.clone(), 4, 10), vec![50]);
+        assert_eq!(paginate_vec(items, 5, 2), Vec::<i32>::new());
     }
 }

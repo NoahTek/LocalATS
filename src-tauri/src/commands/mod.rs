@@ -89,37 +89,57 @@ pub(crate) async fn ensure_local_file_for_open(
 ) -> Result<PathBuf, String> {
     let db_lookup = db.clone();
     let id_lookup = id.to_string();
-    let (file_name, local_path) = tauri::async_runtime::spawn_blocking(move || {
-        resolve_local_file_record(&db_lookup, kind, &id_lookup).map_err(err_str)
+    let storage_dir_lookup = storage_dir.clone();
+    enum LocalFileCheck {
+        Found(PathBuf),
+        Missing {
+            file_name: String,
+            canonical_storage: PathBuf,
+        },
+    }
+    let check = tauri::async_runtime::spawn_blocking(move || -> Result<LocalFileCheck, String> {
+        let (file_name, local_path) =
+            resolve_local_file_record(&db_lookup, kind, &id_lookup).map_err(err_str)?;
+
+        let canonical_storage = storage_dir_lookup
+            .canonicalize()
+            .map_err(|e| format!("Failed to resolve managed storage directory: {e}"))?;
+
+        match fs::symlink_metadata(&local_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err("Refusing to open symlinked file".to_string());
+                }
+                if !meta.file_type().is_file() {
+                    return Err("Refusing to open non-regular file".to_string());
+                }
+                let canonical_path = local_path
+                    .canonicalize()
+                    .map_err(|e| format!("Failed to resolve file path: {e}"))?;
+                if !canonical_path.starts_with(&canonical_storage) {
+                    return Err(
+                        "Refusing to open file outside managed storage directory".to_string()
+                    );
+                }
+                Ok(LocalFileCheck::Found(canonical_path))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(LocalFileCheck::Missing {
+                file_name,
+                canonical_storage,
+            }),
+            Err(err) => Err(format!("Failed to inspect local file: {err}")),
+        }
     })
     .await
     .map_err(|e| e.to_string())??;
 
-    let canonical_storage = storage_dir
-        .canonicalize()
-        .map_err(|e| format!("Failed to resolve managed storage directory: {e}"))?;
-
-    match fs::symlink_metadata(&local_path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("Refusing to open symlinked file".to_string());
-            }
-            if !meta.file_type().is_file() {
-                return Err("Refusing to open non-regular file".to_string());
-            }
-            let canonical_path = local_path
-                .canonicalize()
-                .map_err(|e| format!("Failed to resolve file path: {e}"))?;
-            if !canonical_path.starts_with(&canonical_storage) {
-                return Err("Refusing to open file outside managed storage directory".to_string());
-            }
-            return Ok(canonical_path);
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(format!("Failed to inspect local file: {err}"));
-        }
-    }
+    let (file_name, canonical_storage) = match check {
+        LocalFileCheck::Found(canonical_path) => return Ok(canonical_path),
+        LocalFileCheck::Missing {
+            file_name,
+            canonical_storage,
+        } => (file_name, canonical_storage),
+    };
 
     // Local file is missing; check whether a remote copy is available for on-demand download.
     let db_meta = db.clone();
@@ -150,7 +170,15 @@ pub(crate) async fn ensure_local_file_for_open(
     let using_override = dest_override.is_some();
     let dest_path = match dest_override {
         Some(p) => p,
-        None => managed_download_path(kind, id, &file_name).map_err(err_str)?,
+        None => {
+            let id_dl = id.to_string();
+            let file_name_dl = file_name.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                managed_download_path(kind, &id_dl, &file_name_dl).map_err(err_str)
+            })
+            .await
+            .map_err(|e| e.to_string())??
+        }
     };
 
     let bytes_len = client
@@ -164,35 +192,36 @@ pub(crate) async fn ensure_local_file_for_open(
     let db_mark = db.clone();
     let id_mark = id.to_string();
     let dest_for_verify = dest_path.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        let actual_sha = compute_file_sha256(&dest_for_verify).map_err(err_str)?;
-        if let Some(expected) = expected_sha
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-        {
-            if actual_sha != expected {
-                let _ = fs::remove_file(&dest_for_verify);
-                return Err(format!(
-                    "Downloaded file checksum mismatch: expected {expected}, got {actual_sha}"
-                ));
+    let canonical_dest =
+        tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
+            let actual_sha = compute_file_sha256(&dest_for_verify).map_err(err_str)?;
+            if let Some(expected) = expected_sha
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+            {
+                if actual_sha != expected {
+                    let _ = fs::remove_file(&dest_for_verify);
+                    return Err(format!(
+                        "Downloaded file checksum mismatch: expected {expected}, got {actual_sha}"
+                    ));
+                }
             }
-        }
-        let path_str = dest_for_verify.to_string_lossy().into_owned();
-        db_mark
-            .mark_file_local_present(kind, &id_mark, &path_str, bytes_len as i64, &actual_sha)
-            .map_err(err_str)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    let canonical_dest = dest_path
-        .canonicalize()
-        .map_err(|e| format!("Failed to resolve downloaded file path: {e}"))?;
-    if !using_override && !canonical_dest.starts_with(&canonical_storage) {
-        let _ = fs::remove_file(&canonical_dest);
-        return Err("Refusing to open file outside managed storage directory".to_string());
-    }
+            let canonical_dest = dest_for_verify
+                .canonicalize()
+                .map_err(|e| format!("Failed to resolve downloaded file path: {e}"))?;
+            if !using_override && !canonical_dest.starts_with(&canonical_storage) {
+                let _ = fs::remove_file(&canonical_dest);
+                return Err("Refusing to open file outside managed storage directory".to_string());
+            }
+            let path_str = dest_for_verify.to_string_lossy().into_owned();
+            db_mark
+                .mark_file_local_present(kind, &id_mark, &path_str, bytes_len as i64, &actual_sha)
+                .map_err(err_str)?;
+            Ok(canonical_dest)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
 
     Ok(canonical_dest)
 }

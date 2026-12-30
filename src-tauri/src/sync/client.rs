@@ -1,7 +1,7 @@
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -452,6 +452,51 @@ fn encode_path_segment(segment: &str) -> String {
     out
 }
 
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_download_temp_file(dest: &Path) -> Result<(PathBuf, fs::File)> {
+    let parent = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent)
+        .with_context(|| format!("Failed to create destination directory {:?}", parent))?;
+
+    let tmp_path = parent.join(format!(".download-{}.tmp", new_uuid_v7()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts
+        .open(&tmp_path)
+        .with_context(|| format!("Failed to create temp file {:?}", tmp_path))?;
+    Ok((tmp_path, file))
+}
+
 async fn download_response_bounded(
     mut resp: Response,
     dest_path: &Path,
@@ -467,33 +512,62 @@ async fn download_response_bounded(
         }
     }
 
-    let initial_cap = resp
-        .content_length()
-        .map(|n| n.min(max_bytes).min(64 * 1024) as usize)
-        .unwrap_or(0);
-    let mut bytes = Vec::with_capacity(initial_cap);
+    let dest = dest_path.to_path_buf();
+    let dest_for_create = dest.clone();
+    let (tmp_path, file) =
+        tauri::async_runtime::spawn_blocking(move || create_download_temp_file(&dest_for_create))
+            .await
+            .context("Download temp file creation task failed")??;
+
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+    let mut file = Some(file);
+    let mut total_written: u64 = 0;
+
     while let Some(chunk) = resp
         .chunk()
         .await
         .with_context(|| format!("Failed to read response body for {kind} '{valid_id}'"))?
     {
-        let next_len = (bytes.len() as u64).saturating_add(chunk.len() as u64);
+        let next_len = total_written.saturating_add(chunk.len() as u64);
         if next_len > max_bytes {
+            drop(file.take());
             bail!(
                 "Downloaded {kind} '{valid_id}' exceeds maximum allowed size (>{max_bytes} bytes)"
             );
         }
-        bytes.extend_from_slice(&chunk);
-    }
 
-    let len = bytes.len() as u64;
-    let dest = dest_path.to_path_buf();
-
-    tauri::async_runtime::spawn_blocking(move || write_bytes_atomic(&dest, &bytes))
+        let mut f = file.take().expect("download temp file open");
+        let tmp_for_err = tmp_path.clone();
+        f = tauri::async_runtime::spawn_blocking(move || -> Result<fs::File> {
+            f.write_all(&chunk)
+                .with_context(|| format!("Failed to write temp file {:?}", tmp_for_err))?;
+            Ok(f)
+        })
         .await
         .context("Download file write task failed")??;
+        file = Some(f);
+        total_written = next_len;
+    }
 
-    Ok(len)
+    let f = file.take().expect("download temp file open");
+    let tmp_for_commit = tmp_path;
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        f.sync_all()
+            .with_context(|| format!("Failed to sync temp file {:?}", tmp_for_commit))?;
+        drop(f);
+        fs::rename(&tmp_for_commit, &dest).with_context(|| {
+            format!(
+                "Failed to atomically move {:?} into {:?}",
+                tmp_for_commit, dest
+            )
+        })?;
+        Ok(())
+    })
+    .await
+    .context("Download file commit task failed")??;
+
+    guard.disarm();
+    Ok(total_written)
 }
 
 async fn read_bounded_body(mut resp: Response, limit: usize) -> String {
@@ -544,47 +618,6 @@ async fn ensure_success(resp: Response, action: &str) -> Result<Response> {
         bail!("{action} failed (403 Forbidden): {detail}");
     }
     bail!("{action} failed ({}): {detail}", status);
-}
-
-fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = match dest.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    fs::create_dir_all(parent)
-        .with_context(|| format!("Failed to create destination directory {:?}", parent))?;
-
-    let tmp_path = parent.join(format!(".download-{}.tmp", new_uuid_v7()));
-    let write_res = (|| -> Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(&tmp_path)
-            .with_context(|| format!("Failed to create temp file {:?}", tmp_path))?;
-        file.write_all(bytes)
-            .with_context(|| format!("Failed to write temp file {:?}", tmp_path))?;
-        file.sync_all()
-            .with_context(|| format!("Failed to sync temp file {:?}", tmp_path))?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, dest) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err)
-            .with_context(|| format!("Failed to atomically move {:?} into {:?}", tmp_path, dest));
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -992,12 +1025,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_bytes_atomic_sets_0600_mode() {
+    fn download_response_bounded_sets_0600_mode() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let dest = dir.path().join("secret.bin");
-        write_bytes_atomic(&dest, b"payload").expect("write_bytes_atomic");
+        let (url, handle) =
+            spawn_single_response_server("200 OK", "application/octet-stream", b"payload".to_vec());
+        let client = SyncClient::new(&url, None).expect("client");
+        tauri::async_runtime::block_on(client.download_file(FileKind::Resume, "res-sec", &dest))
+            .expect("download_file");
+        let _ = handle.join();
         let mode = fs::metadata(&dest).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
@@ -1059,6 +1097,53 @@ mod tests {
             "{err}"
         );
         assert!(!dest_chunked.exists());
+        let leftover: Vec<_> = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "temp files must be cleaned up on overflow: {leftover:?}"
+        );
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn download_file_cleans_up_temp_file_on_stream_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("local_addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            // Send Content-Length larger than actual bytes and close abruptly.
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 100\r\nConnection: close\r\n\r\npartial",
+            );
+            let _ = stream.flush();
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("truncated.bin");
+        let client = SyncClient::new(&format!("http://{addr}"), None).expect("client");
+        let err = tauri::async_runtime::block_on(client.download_file(
+            FileKind::Resume,
+            "res-trunc",
+            &dest,
+        ))
+        .expect_err("truncated stream must fail");
+        assert!(!err.to_string().is_empty());
+        assert!(!dest.exists());
+        let leftover: Vec<_> = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "temp files must be cleaned up on stream error: {leftover:?}"
+        );
         let _ = handle.join();
     }
 

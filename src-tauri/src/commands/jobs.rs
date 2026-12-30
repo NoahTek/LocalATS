@@ -216,10 +216,13 @@ pub async fn open_job_attachment_external(
     db: State<'_, Database>,
     attachment_id: String,
 ) -> Result<(), String> {
-    let storage_dir = job_attachments::get_job_description_storage_dir().map_err(err_str)?;
-    let config = tauri::async_runtime::spawn_blocking(|| load_sync_config().map_err(err_str))
-        .await
-        .map_err(|e| e.to_string())??;
+    let (storage_dir, config) = tauri::async_runtime::spawn_blocking(|| {
+        let storage_dir = job_attachments::get_job_description_storage_dir().map_err(err_str)?;
+        let config = load_sync_config().map_err(err_str)?;
+        Ok::<_, String>((storage_dir, config))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let canonical_path = ensure_local_file_for_open(
         db.inner(),
         FileKind::JobAttachment,

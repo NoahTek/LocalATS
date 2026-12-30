@@ -134,10 +134,13 @@ pub async fn open_resume_external(
     db: State<'_, Database>,
     resume_id: String,
 ) -> Result<(), String> {
-    let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
-    let config = tauri::async_runtime::spawn_blocking(|| load_sync_config().map_err(err_str))
-        .await
-        .map_err(|e| e.to_string())??;
+    let (storage_dir, config) = tauri::async_runtime::spawn_blocking(|| {
+        let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
+        let config = load_sync_config().map_err(err_str)?;
+        Ok::<_, String>((storage_dir, config))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let canonical_path = ensure_local_file_for_open(
         db.inner(),
         FileKind::Resume,

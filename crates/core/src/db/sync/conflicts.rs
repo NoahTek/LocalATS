@@ -578,19 +578,24 @@ impl Database {
         }
 
         let mut pending: Vec<SyncChange> = Vec::with_capacity(rows.len());
+        let mut skipped = 0_usize;
         for (table_name, record_id, change_json, _) in rows {
             match serde_json::from_str::<SyncChange>(&change_json) {
                 Ok(change) if change.sync_seq > 0 => pending.push(change),
                 _ => {
                     eprintln!(
-                        "Warning: skipping invalid pull conflict payload during replay for {table_name}:{record_id}"
+                        "Warning: quarantining invalid pull conflict payload during replay for {table_name}:{record_id}"
                     );
+                    tx.execute(
+                        "UPDATE sync_conflicts SET retry_count = ?1 WHERE table_name = ?2 AND record_id = ?3",
+                        params![MAX_PULL_FK_RETRIES, &table_name, &record_id],
+                    )?;
+                    skipped += 1;
                 }
             }
         }
 
         let mut applied = 0_usize;
-        let mut skipped = 0_usize;
         let mut affected_candidates: HashSet<String> = HashSet::new();
         let mut final_conflicts: Vec<SyncConflict> = Vec::new();
         let mut failed_rows: BTreeMap<(SyncTable, String), (SyncChange, SyncConflict)> =

@@ -33,13 +33,13 @@
 
 <Modal
   {onClose}
-  ariaLabel="CV Raw Text Preview"
+  ariaLabelledBy="ingest-cv-preview-modal-title"
   class="flex max-h-[85vh] max-w-3xl flex-col"
   zClass="z-[55]"
 >
   <div class="flex flex-wrap items-center justify-between gap-2 border-b border-surface-0 px-4 py-3">
     <div class="min-w-0">
-      <h3 class="truncate text-sm font-bold text-text">{item.file_name}</h3>
+      <h3 id="ingest-cv-preview-modal-title" class="truncate text-sm font-bold text-text">{item.file_name}</h3>
       <p class="text-[0.6875rem] text-subtext-0">
         {item.first_name} {item.last_name} • {item.email || "No email"} • {item.phone || "No phone"} • Parsed with: <span class="font-semibold text-text">{formatParseMethod(item.parse_method)}</span>
       </p>

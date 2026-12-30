@@ -261,19 +261,19 @@ fn test_query_talent_pool_paged() {
     }
 
     assert!(matches!(
-        query_talent_pool_paged(&db, "", None, None, 0, 0),
+        query_talent_pool_paged(&db, "", None, None, None, 0, 0),
         Err(AtsError::Validation(_))
     ));
 
-    let (page1, more1) = query_talent_pool_paged(&db, "", None, None, 2, 0).expect("page 1");
+    let (page1, more1) = query_talent_pool_paged(&db, "", None, None, None, 2, 0).expect("page 1");
     assert_eq!(page1.len(), 2);
     assert!(more1);
 
-    let (page2, more2) = query_talent_pool_paged(&db, "", None, None, 2, 2).expect("page 2");
+    let (page2, more2) = query_talent_pool_paged(&db, "", None, None, None, 2, 2).expect("page 2");
     assert_eq!(page2.len(), 2);
     assert!(more2);
 
-    let (page3, more3) = query_talent_pool_paged(&db, "", None, None, 2, 4).expect("page 3");
+    let (page3, more3) = query_talent_pool_paged(&db, "", None, None, None, 2, 4).expect("page 3");
     assert_eq!(page3.len(), 1);
     assert!(!more3);
 
@@ -288,9 +288,18 @@ fn test_query_talent_pool_paged() {
     assert_eq!(ids.len(), 5);
 
     let (fts_page, fts_more) =
-        query_talent_pool_paged(&db, "rust", None, None, 3, 2).expect("fts page");
+        query_talent_pool_paged(&db, "rust", None, None, None, 3, 2).expect("fts page");
     assert_eq!(fts_page.len(), 3);
     assert!(!fts_more);
+
+    let (tag_page, tag_more) =
+        query_talent_pool_paged(&db, "", None, None, Some(" RUST "), 3, 0).expect("tag page");
+    assert_eq!(tag_page.len(), 3);
+    assert!(tag_more);
+
+    let (no_tag_page, _) = query_talent_pool_paged(&db, "", None, None, Some("nonexistent"), 3, 0)
+        .expect("empty tag page");
+    assert!(no_tag_page.is_empty());
 }
 
 #[test]

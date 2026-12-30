@@ -5,18 +5,31 @@ use localats_core::models::{
     CalendarEventFilter, CalendarEventItem, EventNote, NewCalendarEvent, UpdateCalendarEvent,
 };
 use localats_core::services::ats;
+use serde::Deserialize;
 
-use crate::common::{map_db_err, run_blocking, ApiError, ClientJobNoteBody, ServerState};
+use crate::common::{
+    map_db_err, paginate_vec, resolve_pagination, run_blocking, ApiError, ClientJobNoteBody,
+    ServerState, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
+};
+
+#[derive(Deserialize)]
+pub(crate) struct PaginationQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
 
 pub(crate) async fn list_calendar_events_handler(
     State(state): State<ServerState>,
     Query(filter): Query<CalendarEventFilter>,
+    Query(page): Query<PaginationQuery>,
 ) -> Result<Json<Vec<CalendarEventItem>>, ApiError> {
+    let (limit, offset) =
+        resolve_pagination(page.limit, page.offset, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT);
     let events = run_blocking(&state.db, move |db| {
         db.list_calendar_events(&filter).map_err(map_db_err)
     })
     .await?;
-    Ok(Json(events))
+    Ok(Json(paginate_vec(events, offset, limit)))
 }
 
 pub(crate) async fn create_calendar_event_handler(
@@ -98,4 +111,78 @@ pub(crate) async fn delete_event_note_handler(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use localats_core::db::Database;
+
+    #[tokio::test]
+    async fn test_list_calendar_events_pagination_and_clamping() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        for i in 0..5 {
+            let new_event: NewCalendarEvent = serde_json::from_value(serde_json::json!({
+                "title": format!("Event {i:02}"),
+                "starts_at": format!("2026-01-0{}T10:00:00Z", i + 1),
+            }))
+            .expect("build event");
+            db.create_calendar_event(&new_event).expect("create event");
+        }
+        let state = ServerState {
+            db,
+            auth_token: None,
+            loopback_only: true,
+        };
+
+        let Json(all) = list_calendar_events_handler(
+            State(state.clone()),
+            Query(CalendarEventFilter::default()),
+            Query(PaginationQuery {
+                limit: None,
+                offset: None,
+            }),
+        )
+        .await
+        .expect("default list");
+        assert_eq!(all.len(), 5);
+
+        let Json(page) = list_calendar_events_handler(
+            State(state.clone()),
+            Query(CalendarEventFilter::default()),
+            Query(PaginationQuery {
+                limit: Some(2),
+                offset: Some(1),
+            }),
+        )
+        .await
+        .expect("paged list");
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].title, "Event 01");
+        assert_eq!(page[1].title, "Event 02");
+
+        let Json(clamped_zero) = list_calendar_events_handler(
+            State(state.clone()),
+            Query(CalendarEventFilter::default()),
+            Query(PaginationQuery {
+                limit: Some(0),
+                offset: None,
+            }),
+        )
+        .await
+        .expect("zero limit clamped to 1");
+        assert_eq!(clamped_zero.len(), 1);
+
+        let Json(past_end) = list_calendar_events_handler(
+            State(state),
+            Query(CalendarEventFilter::default()),
+            Query(PaginationQuery {
+                limit: Some(10),
+                offset: Some(50),
+            }),
+        )
+        .await
+        .expect("offset past end");
+        assert!(past_end.is_empty());
+    }
 }

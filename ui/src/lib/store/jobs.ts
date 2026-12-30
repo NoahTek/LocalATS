@@ -26,7 +26,11 @@ export async function refreshJobs(ctx: AtsStoreContext) {
 
 export async function selectJob(ctx: AtsStoreContext, jobId: string) {
   ctx.selectedJobId = jobId;
-  await ctx.refreshBoard();
+  try {
+    await ctx.refreshBoard();
+  } catch (e) {
+    ctx.showNotice("error", `Failed to load job board: ${formatError(e)}`);
+  }
 }
 
 export async function jumpToBoard(
@@ -40,8 +44,12 @@ export async function jumpToBoard(
   ctx.selectedJobId = jobId;
   ctx.pendingFocusCandidateId = candidateId ?? null;
   ctx.pendingFocusStageId = stageId ?? null;
-  await ctx.refreshJobs();
-  ctx.currentTab = "pipeline";
+  try {
+    await ctx.refreshJobs();
+    ctx.currentTab = "pipeline";
+  } catch (e) {
+    ctx.showNotice("error", `Failed to open pipeline board: ${formatError(e)}`);
+  }
 }
 
 export async function refreshBoard(ctx: AtsStoreContext) {

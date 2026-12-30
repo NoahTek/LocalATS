@@ -23,8 +23,8 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::common::{
-    acquire_heavy_work_permit, constant_time_eq, map_db_err, run_blocking, serve_managed_file,
-    ApiError, ServerState,
+    acquire_heavy_work_permit, constant_time_eq, map_db_err, paginate_vec, resolve_pagination,
+    run_blocking, serve_managed_file, ApiError, ServerState, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
 };
 
 const MAX_STORAGE_MULTIPART_FIELDS: usize = 10;
@@ -62,6 +62,8 @@ async fn acquire_storage_file_lock(kind: FileKind, id: &str) -> OwnedMutexGuard<
 pub(crate) struct ListStorageItemsQuery {
     kind: Option<String>,
     location: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize, Default)]
@@ -283,6 +285,12 @@ pub(crate) async fn list_storage_items(
     State(state): State<ServerState>,
     Query(query): Query<ListStorageItemsQuery>,
 ) -> Result<Json<Vec<StorageItem>>, ApiError> {
+    let (limit, offset) = resolve_pagination(
+        query.limit,
+        query.offset,
+        DEFAULT_LIST_LIMIT,
+        MAX_LIST_LIMIT,
+    );
     let kind_filter = match query.kind.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(parse_file_kind(raw)?),
         _ => None,
@@ -296,7 +304,7 @@ pub(crate) async fn list_storage_items(
             .map_err(map_db_err)
     })
     .await?;
-    Ok(Json(items))
+    Ok(Json(paginate_vec(items, offset, limit)))
 }
 
 pub(crate) async fn get_storage_summary(

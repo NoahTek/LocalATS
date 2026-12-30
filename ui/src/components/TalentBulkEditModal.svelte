@@ -48,11 +48,11 @@
 
 <Modal
   onClose={onClose}
-  ariaLabel={`Bulk Edit ${selectedIds.length} Candidate${selectedIds.length === 1 ? "" : "s"}`}
+  ariaLabelledBy="talent-bulk-edit-modal-title"
   class="max-w-md"
 >
     <div class="flex items-center justify-between border-b border-surface-0 px-4 py-3">
-      <h2 class="text-sm font-bold text-text">
+      <h2 id="talent-bulk-edit-modal-title" class="text-sm font-bold text-text">
         Bulk Edit {selectedIds.length} Candidate{selectedIds.length === 1 ? "" : "s"}
       </h2>
       <button

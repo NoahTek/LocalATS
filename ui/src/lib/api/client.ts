@@ -60,6 +60,42 @@ function promptForAuthToken(): Promise<string | null> {
   return authPromptPromise;
 }
 
+export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+
+export async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const callerSignal = init?.signal;
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (callerSignal) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+}
+
 async function apiFetchRaw(
   path: string,
   init?: RequestInit,
@@ -71,7 +107,7 @@ async function apiFetchRaw(
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetchWithTimeout(path, { ...init, headers });
   if (res.status === 401 && allowAuthPrompt && typeof window !== "undefined") {
     const currentToken = getStoredAuthToken();
     const resolvedToken =

@@ -30,11 +30,67 @@
 
   let allJobs = $state<Job[]>([]);
   let candidates = $state<CandidatePoolEntry[]>([]);
+  let knownCandidateLabels = $state<Record<string, string>>({});
   let candidateSubmissions = $state<SubmissionDetail[]>([]);
+  let candidateFetchSeq = 0;
+  let lastCandidateSearchQuery = "";
+  let candidateSearchTimer: ReturnType<typeof setTimeout> | null = null;
   let saving = $state(false);
   let deleting = $state(false);
   let confirmDelete = $state(false);
   let errorMsg = $state<string | null>(null);
+
+  function formatCandidateOptionLabel(c: CandidatePoolEntry): string {
+    return `${c.first_name} ${c.last_name}`.trim() || c.email || `#${c.id}`;
+  }
+
+  function fetchCandidates(query: string, isCancelled?: () => boolean) {
+    const reqId = ++candidateFetchSeq;
+    void api
+      .queryTalentPool(query, null, 200)
+      .then((pool) => {
+        if (isCancelled?.() || reqId !== candidateFetchSeq) return;
+        candidates = pool;
+        const nextLabels = { ...knownCandidateLabels };
+        for (const c of pool) {
+          nextLabels[String(c.id)] = formatCandidateOptionLabel(c);
+        }
+        knownCandidateLabels = nextLabels;
+      })
+      .catch(() => {
+        if (isCancelled?.() || reqId !== candidateFetchSeq) return;
+        if (!query.trim()) {
+          candidates = ats.talentPool;
+        }
+      });
+  }
+
+  function handleCandidateSearch(query: string) {
+    const trimmed = query.trim();
+    if (trimmed === lastCandidateSearchQuery) return;
+    if (candidateSearchTimer) clearTimeout(candidateSearchTimer);
+    candidateSearchTimer = setTimeout(() => {
+      if (!ats.calendarModal) return;
+      lastCandidateSearchQuery = trimmed;
+      fetchCandidates(trimmed);
+    }, 180);
+  }
+
+  const candidateOptions = $derived.by(() => {
+    const opts = candidates.map((c) => ({
+      value: String(c.id),
+      label: formatCandidateOptionLabel(c),
+    }));
+    if (candidateId && !opts.some((o) => o.value === candidateId)) {
+      const label =
+        knownCandidateLabels[candidateId] ??
+        editingEvent?.candidate_name ??
+        modal?.candidateName ??
+        `#${candidateId}`;
+      opts.unshift({ value: candidateId, label });
+    }
+    return [{ value: "", label: "None" }, ...opts];
+  });
 
   function toLocalDateTimeInput(iso: string): string {
     const d = new Date(iso);
@@ -62,18 +118,19 @@
     const m = ats.calendarModal;
     if (!m) return;
 
+    let cancelled = false;
     errorMsg = null;
     confirmDelete = false;
-    void api.listJobs(null).then((jobs) => {
-      allJobs = jobs;
-    }).catch(() => {
-      allJobs = ats.jobs;
-    });
-    void api.queryTalentPool("", null, 200).then((pool) => {
-      candidates = pool;
-    }).catch(() => {
-      candidates = ats.talentPool;
-    });
+    void api
+      .listJobs(null)
+      .then((jobs) => {
+        if (!cancelled) allJobs = jobs;
+      })
+      .catch(() => {
+        if (!cancelled) allJobs = ats.jobs;
+      });
+    fetchCandidates("", () => cancelled);
+    lastCandidateSearchQuery = "";
 
     if (m.event) {
       const ev = m.event;
@@ -135,6 +192,15 @@
       clientId = m.clientId != null ? String(m.clientId) : "";
       jobId = m.jobId != null ? String(m.jobId) : "";
     }
+
+    return () => {
+      cancelled = true;
+      candidateFetchSeq += 1;
+      if (candidateSearchTimer) {
+        clearTimeout(candidateSearchTimer);
+        candidateSearchTimer = null;
+      }
+    };
   });
 
   $effect(() => {
@@ -308,13 +374,13 @@
 {#if modal}
   <Modal
     onClose={() => ats.closeCalendarEventModal()}
-    ariaLabel={editingEvent ? "Edit calendar event" : "Schedule calendar event"}
+    ariaLabelledBy="calendar-event-modal-title"
     class="flex max-h-[90vh] max-w-lg flex-col"
   >
       <div class="flex items-center justify-between border-b border-surface-0 px-5 py-3.5">
         <div class="flex items-center gap-2">
           <Calendar class="size-4 text-blue" />
-          <h2 class="text-sm font-semibold text-text">
+          <h2 id="calendar-event-modal-title" class="text-sm font-semibold text-text">
             {editingEvent ? "Edit Event" : "Schedule Event"}
           </h2>
         </div>
@@ -330,7 +396,7 @@
 
       <form onsubmit={handleSubmit} class="max-h-[90vh] flex-1 space-y-3.5 overflow-y-auto p-5">
         {#if errorMsg}
-          <div class="rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
+          <div role="alert" class="rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
             {errorMsg}
           </div>
         {/if}
@@ -433,7 +499,7 @@
           </div>
 
           {#if isStartInPast}
-            <div class="text-[0.6875rem] text-yellow">
+            <div role="status" aria-live="polite" class="text-[0.6875rem] text-yellow">
               This time is in the past — you can still save it to log an earlier event.
             </div>
           {/if}
@@ -461,13 +527,8 @@
               id="cal-candidate"
               bind:value={candidateId}
               searchable={true}
-              options={[
-                { value: "", label: "None" },
-                ...candidates.map((c) => ({
-                  value: String(c.id),
-                  label: `${c.first_name} ${c.last_name}`.trim() || c.email || `#${c.id}`,
-                })),
-              ]}
+              onsearch={handleCandidateSearch}
+              options={candidateOptions}
             />
           </div>
 
@@ -531,15 +592,28 @@
         <div class="flex items-center justify-between border-t border-surface-0 pt-3">
           {#if editingEvent}
             {#if confirmDelete}
-              <button
-                type="button"
-                disabled={deleting || saving}
-                onclick={() => void handleDelete()}
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-red px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 disabled:opacity-50"
-              >
-                <Trash2 class="size-3.5" />
-                <span>{deleting ? "Deleting..." : "Confirm?"}</span>
-              </button>
+              <div class="inline-flex items-center gap-1.5">
+                <span class="sr-only" role="status" aria-live="polite">
+                  Confirm deletion of this event
+                </span>
+                <button
+                  type="button"
+                  disabled={deleting || saving}
+                  onclick={() => void handleDelete()}
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-red px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+                >
+                  <Trash2 class="size-3.5" />
+                  <span>{deleting ? "Deleting..." : "Confirm?"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onclick={() => (confirmDelete = false)}
+                  class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
             {:else}
               <button
                 type="button"

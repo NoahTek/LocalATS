@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { GripVertical } from "@lucide/svelte";
+  import { ChevronDown, ChevronUp, GripVertical, X } from "@lucide/svelte";
   import Select from "./Select.svelte";
   import type { StageType } from "../lib/api";
 
@@ -68,6 +68,7 @@
   let didInitNewStageType = false;
   let dragIndex = $state<number | null>(null);
   let dragOverIndex = $state<number | null>(null);
+  let reorderAnnouncement = $state("");
 
   $effect(() => {
     if (!didInitNewStageType) {
@@ -85,16 +86,20 @@
     newStageType = firstUnusedType(next);
   }
 
-  function handleDrop(targetIndex: number) {
-    if (dragIndex === null || dragIndex === targetIndex) {
-      dragIndex = null;
-      dragOverIndex = null;
-      return;
-    }
+  function moveStage(fromIndex: number, toIndex: number) {
+    if (toIndex < 0 || toIndex >= stages.length || fromIndex === toIndex) return;
     const copy = [...stages];
-    const [item] = copy.splice(dragIndex, 1);
-    copy.splice(targetIndex, 0, item);
+    const [item] = copy.splice(fromIndex, 1);
+    copy.splice(toIndex, 0, item);
     stages = copy;
+    const label = item.name.trim() || "Stage";
+    reorderAnnouncement = `Moved ${label} to position ${toIndex + 1} of ${copy.length}`;
+  }
+
+  function handleDrop(targetIndex: number) {
+    if (dragIndex !== null && dragIndex !== targetIndex) {
+      moveStage(dragIndex, targetIndex);
+    }
     dragIndex = null;
     dragOverIndex = null;
   }
@@ -116,18 +121,14 @@
     <span class="rounded bg-muted px-1.5 py-0.5 text-[0.625rem] uppercase tracking-wide">Locked</span>
   </div>
 
+  <div class="sr-only" role="status" aria-live="polite">
+    {reorderAnnouncement}
+  </div>
+
   <!-- Customizable middle stages -->
   <div class="space-y-1.5">
     {#each stages as stage, idx (idx)}
       <div
-        draggable="true"
-        ondragstart={(e) => {
-          dragIndex = idx;
-          if (e.dataTransfer) {
-            e.dataTransfer.effectAllowed = "move";
-            e.dataTransfer.setData("text/plain", String(idx));
-          }
-        }}
         ondragover={(e) => {
           e.preventDefault();
           dragOverIndex = idx;
@@ -136,14 +137,29 @@
           e.preventDefault();
           handleDrop(idx);
         }}
-        ondragend={() => {
-          dragIndex = null;
-          dragOverIndex = null;
-        }}
         class="flex items-center gap-2 rounded-md border {STAGE_BORDER[stage.stage_type] ?? 'border-border'} bg-card px-2.5 py-1.5 transition {dragOverIndex === idx && dragIndex !== idx ? `ring-1 ${STAGE_DROP_RING[stage.stage_type] ?? 'ring-primary'}` : ''} {dragIndex === idx ? 'opacity-50' : ''}"
         role="listitem"
       >
-        <GripVertical class="size-3.5 shrink-0 cursor-grab text-muted-foreground active:cursor-grabbing" />
+        <button
+          type="button"
+          draggable="true"
+          ondragstart={(e) => {
+            dragIndex = idx;
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", String(idx));
+            }
+          }}
+          ondragend={() => {
+            dragIndex = null;
+            dragOverIndex = null;
+          }}
+          class="shrink-0 cursor-grab rounded p-0.5 text-muted-foreground hover:text-foreground active:cursor-grabbing"
+          title="Drag to reorder"
+          aria-label={`Drag to reorder ${stage.name || "stage"}`}
+        >
+          <GripVertical class="size-3.5" />
+        </button>
         <Select
           bind:value={stage.stage_type}
           ariaLabel="Stage type"
@@ -167,15 +183,37 @@
           </span>
         {/if}
 
-        <button
-          type="button"
-          onclick={() => removeStage(idx)}
-          class="rounded p-1 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-          title="Remove stage"
-          aria-label="Remove stage"
-        >
-          ✕
-        </button>
+        <div class="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            disabled={idx === 0}
+            onclick={() => moveStage(idx, idx - 1)}
+            class="rounded p-1 text-muted-foreground hover:bg-surface-0 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            title="Move stage up"
+            aria-label={`Move ${stage.name || "stage"} up`}
+          >
+            <ChevronUp class="size-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={idx === stages.length - 1}
+            onclick={() => moveStage(idx, idx + 1)}
+            class="rounded p-1 text-muted-foreground hover:bg-surface-0 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            title="Move stage down"
+            aria-label={`Move ${stage.name || "stage"} down`}
+          >
+            <ChevronDown class="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onclick={() => removeStage(idx)}
+            class="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            title="Remove stage"
+            aria-label="Remove stage"
+          >
+            <X class="size-3.5" />
+          </button>
+        </div>
       </div>
     {/each}
   </div>

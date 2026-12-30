@@ -31,9 +31,12 @@ registerHooks({
 
 const { bulkSetCandidateStatus, bulkUpdateCandidates } = await import("../src/lib/store/bulk.ts");
 const { deleteEventNote, loadEventNotes } = await import("../src/lib/store/calendar.ts");
-const { addClientNote } = await import("../src/lib/store/clients.ts");
+const { addClientNote, selectClient } = await import("../src/lib/store/clients.ts");
 const { commitReviewedIngest, handleResumeFileObjects } = await import("../src/lib/store/ingest.ts");
-const { refreshBoard } = await import("../src/lib/store/jobs.ts");
+const { jumpToBoard, refreshBoard, selectJob } = await import("../src/lib/store/jobs.ts");
+const { refreshTalentPool, setSourceFilter, setTagFilter, setTalentStatusFilter } = await import(
+  "../src/lib/store/talent.ts"
+);
 const { runStorageRepair } = await import("../src/lib/store/sync.ts");
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -408,4 +411,84 @@ test("sync runStorageRepair web-mode messages when deleteOrphans=true with 0 orp
     crossSideCtx.notices.at(-1)?.message ?? "",
     /only available in the desktop app/
   );
+});
+
+test("selectClient, selectJob, and jumpToBoard surface errors as notices", async () => {
+  const clientCtx = makeAtsCtx({
+    async refreshJobs() {
+      throw new Error("network down");
+    },
+  });
+  await selectClient(clientCtx, "client-1");
+  assert.equal(clientCtx.selectedClientId, "client-1");
+  assert.equal(getNotices(clientCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(clientCtx).at(-1)?.message ?? "", /Failed to load jobs for client/);
+
+  const jobCtx = makeAtsCtx({
+    async refreshBoard() {
+      throw new Error("board error");
+    },
+  });
+  await selectJob(jobCtx, "job-1");
+  assert.equal(jobCtx.selectedJobId, "job-1");
+  assert.equal(getNotices(jobCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(jobCtx).at(-1)?.message ?? "", /Failed to load job board/);
+
+  const jumpCtx = makeAtsCtx({
+    currentTab: "overview",
+    async refreshJobs() {
+      throw new Error("jobs error");
+    },
+  });
+  await jumpToBoard(jumpCtx, "client-1", "job-1");
+  assert.equal(jumpCtx.currentTab, "overview");
+  assert.equal(getNotices(jumpCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(jumpCtx).at(-1)?.message ?? "", /Failed to open pipeline board/);
+});
+
+test("talent filter setters surface errors and pass tagFilter server-side", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const errCtx = makeAtsCtx({
+    async refreshTalentPool() {
+      throw new Error("pool unavailable");
+    },
+  });
+
+  await setTalentStatusFilter(errCtx, "archived");
+  assert.equal(errCtx.talentStatusFilter, "archived");
+  assert.equal(getNotices(errCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(errCtx).at(-1)?.message ?? "", /Failed to filter candidates by status/);
+
+  await setSourceFilter(errCtx, "referral");
+  assert.equal(errCtx.sourceFilter, "referral");
+  assert.equal(getNotices(errCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(errCtx).at(-1)?.message ?? "", /Failed to filter candidates by source/);
+
+  await setTagFilter(errCtx, "rust");
+  assert.equal(errCtx.tagFilter, "rust");
+  assert.equal(getNotices(errCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(errCtx).at(-1)?.message ?? "", /Failed to filter candidates by tag/);
+
+  const urls: string[] = [];
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    input: RequestInfo | URL
+  ) => {
+    urls.push(String(input));
+    return jsonResponse([]);
+  }) as typeof fetch;
+
+  const queryCtx = makeAtsCtx({
+    searchQuery: "dev",
+    sourceFilter: "direct",
+    talentStatusFilter: "active",
+    tagFilter: "svelte",
+  });
+  await refreshTalentPool(queryCtx);
+  assert.equal(urls.length, 1);
+  const parsed = new URL(urls[0], "http://localhost");
+  assert.equal(parsed.searchParams.get("tag"), "svelte");
 });

@@ -163,6 +163,7 @@ struct HttpSecurityState {
     effective_allowed_hosts: Vec<NormalizedAuthority>,
     auth_limiter: Arc<AuthRateLimiter>,
     request_timeout: Duration,
+    trust_proxy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -746,6 +747,7 @@ fn build_http_router_with_session_manager(
         effective_allowed_hosts,
         auth_limiter,
         request_timeout,
+        trust_proxy: trust_proxy_from_env(),
     };
 
     if tokio::runtime::Handle::try_current().is_ok() {
@@ -997,16 +999,19 @@ fn rate_limited_response(retry_after: Duration) -> Response {
     resp
 }
 
+fn parse_trust_proxy_value(raw: Option<&str>) -> bool {
+    raw.map(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+    .unwrap_or(false)
+}
+
 fn trust_proxy_from_env() -> bool {
-    std::env::var("LOCALATS_TRUST_PROXY")
-        .ok()
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
+    let val = std::env::var("LOCALATS_TRUST_PROXY").ok();
+    parse_trust_proxy_value(val.as_deref())
 }
 
 fn parse_valid_ip(raw: &str) -> Option<std::net::IpAddr> {
@@ -1034,10 +1039,6 @@ fn forwarded_client_ip(headers: &HeaderMap) -> Option<std::net::IpAddr> {
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
         .and_then(parse_valid_ip)
-}
-
-fn peer_key_from_request(req: &Request) -> String {
-    peer_key_from_request_with_trust(req, trust_proxy_from_env())
 }
 
 fn peer_key_from_request_with_trust(req: &Request, trust_proxy: bool) -> String {
@@ -1084,7 +1085,7 @@ async fn security_guard(
     req: Request,
     next: Next,
 ) -> Response {
-    let peer_key = peer_key_from_request(&req);
+    let peer_key = peer_key_from_request_with_trust(&req, state.trust_proxy);
     let headers = req.headers();
 
     if !state.effective_allowed_hosts.is_empty() {
@@ -1842,5 +1843,40 @@ mod tests {
             .await
             .expect_err("oversized line must fail");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn trust_proxy_parsing_and_peer_key_extraction() {
+        for truthy in ["1", "true", "TRUE", "Yes", " on "] {
+            assert!(
+                parse_trust_proxy_value(Some(truthy)),
+                "expected '{truthy}' to be truthy"
+            );
+        }
+        for falsy in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("no"),
+            Some("off"),
+            Some("invalid"),
+        ] {
+            assert!(
+                !parse_trust_proxy_value(falsy),
+                "expected {falsy:?} to be falsy"
+            );
+        }
+
+        let mut req = Request::builder()
+            .uri("/mcp")
+            .header("x-forwarded-for", "198.51.100.1, 203.0.113.7")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let socket_addr: SocketAddr = "127.0.0.1:43210".parse().expect("socket addr");
+        req.extensions_mut().insert(ConnectInfo(socket_addr));
+
+        assert_eq!(peer_key_from_request_with_trust(&req, false), "127.0.0.1");
+        assert_eq!(peer_key_from_request_with_trust(&req, true), "203.0.113.7");
     }
 }

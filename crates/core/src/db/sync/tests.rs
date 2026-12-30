@@ -2837,3 +2837,205 @@ fn canonical_payload_pk_mismatch_and_promote_clears_origin() -> Result<()> {
     assert!(origin_after.is_none());
     Ok(())
 }
+
+#[test]
+fn prepare_write_columns_sanitizes_blob_metadata_symmetrically() -> Result<()> {
+    let att_id = "01950000-0000-7000-8000-000000040001";
+    let job_id = "01950000-0000-7000-8000-000000040002";
+    let pk_vals = vec![att_id.to_string()];
+
+    let incoming = make_change(
+        SyncTable::JobAttachments,
+        att_id,
+        obj(json!({
+            "id": att_id,
+            "job_id": job_id,
+            "file_name": "spec.pdf",
+            "file_path": "/remote/server/spec.pdf",
+            "file_size": 512,
+            "sha256": "sha_new",
+            "has_local": 1,
+            "has_remote": 1,
+            "pending_upload": 1,
+            "remote_verified_at": "2025-01-02T10:00:00Z",
+            "uploaded_at": "2025-01-02T10:00:00Z",
+        })),
+        "2025-01-02T10:00:00Z",
+        None,
+    );
+
+    let find_col = |cols: &[(&'static str, SqlValue)], name: &str| -> Option<SqlValue> {
+        cols.iter()
+            .find(|(c, _)| *c == name)
+            .map(|(_, v)| v.clone())
+    };
+
+    // 1. Client pull for new row must NOT copy server file_path, has_local, or pending_upload.
+    let pull_new = prepare_write_columns(
+        SyncTable::JobAttachments,
+        &pk_vals,
+        &incoming,
+        10,
+        true,
+        None,
+    );
+    assert_eq!(
+        find_col(&pull_new, "file_path"),
+        Some(SqlValue::Text(String::new()))
+    );
+    assert_eq!(find_col(&pull_new, "has_local"), Some(SqlValue::Integer(0)));
+    assert_eq!(
+        find_col(&pull_new, "pending_upload"),
+        Some(SqlValue::Integer(0))
+    );
+
+    // 2. Client pull for SHA-changed row must clear file_path, has_local, and pending_upload.
+    let existing_local = make_change(
+        SyncTable::JobAttachments,
+        att_id,
+        obj(json!({
+            "id": att_id,
+            "job_id": job_id,
+            "file_name": "spec.pdf",
+            "file_path": "/local/old/spec.pdf",
+            "sha256": "sha_old",
+            "has_local": 1,
+            "pending_upload": 1,
+        })),
+        "2025-01-01T10:00:00Z",
+        None,
+    );
+    let pull_changed = prepare_write_columns(
+        SyncTable::JobAttachments,
+        &pk_vals,
+        &incoming,
+        11,
+        true,
+        Some(&existing_local),
+    );
+    assert_eq!(
+        find_col(&pull_changed, "file_path"),
+        Some(SqlValue::Text(String::new()))
+    );
+    assert_eq!(
+        find_col(&pull_changed, "has_local"),
+        Some(SqlValue::Integer(0))
+    );
+    assert_eq!(
+        find_col(&pull_changed, "pending_upload"),
+        Some(SqlValue::Integer(0))
+    );
+
+    // 3. Server push for new row must NOT persist client-supplied has_local or pending_upload.
+    let push_new = prepare_write_columns(
+        SyncTable::JobAttachments,
+        &pk_vals,
+        &incoming,
+        12,
+        false,
+        None,
+    );
+    assert_eq!(
+        find_col(&push_new, "file_path"),
+        Some(SqlValue::Text(String::new()))
+    );
+    assert_eq!(find_col(&push_new, "has_local"), Some(SqlValue::Integer(0)));
+    assert_eq!(
+        find_col(&push_new, "pending_upload"),
+        Some(SqlValue::Integer(0))
+    );
+    assert_eq!(
+        find_col(&push_new, "has_remote"),
+        Some(SqlValue::Integer(0))
+    );
+    assert_eq!(
+        find_col(&push_new, "remote_verified_at"),
+        Some(SqlValue::Null)
+    );
+
+    // 4. Server push for existing row preserves server-side has_local/pending_upload (0/0) instead of trusting client (1/1).
+    let existing_server = make_change(
+        SyncTable::JobAttachments,
+        att_id,
+        obj(json!({
+            "id": att_id,
+            "job_id": job_id,
+            "file_name": "spec.pdf",
+            "file_path": "/server/spec.pdf",
+            "sha256": "sha_new",
+            "has_local": 0,
+            "has_remote": 1,
+            "pending_upload": 0,
+            "remote_verified_at": "2025-01-01T11:00:00Z",
+        })),
+        "2025-01-01T11:00:00Z",
+        None,
+    );
+    let push_existing = prepare_write_columns(
+        SyncTable::JobAttachments,
+        &pk_vals,
+        &incoming,
+        13,
+        false,
+        Some(&existing_server),
+    );
+    assert_eq!(
+        find_col(&push_existing, "has_local"),
+        Some(SqlValue::Integer(0))
+    );
+    assert_eq!(
+        find_col(&push_existing, "pending_upload"),
+        Some(SqlValue::Integer(0))
+    );
+    assert_eq!(
+        find_col(&push_existing, "file_path"),
+        Some(SqlValue::Text("/server/spec.pdf".to_string()))
+    );
+    assert_eq!(
+        find_col(&push_existing, "has_remote"),
+        Some(SqlValue::Integer(1))
+    );
+    Ok(())
+}
+
+#[test]
+fn replay_pull_conflicts_quarantines_invalid_payloads_without_looping() -> Result<()> {
+    let client_db = Database::open_in_memory()?;
+    let bad_json_id = "01950000-0000-7000-8000-000000040101";
+    let bad_seq_id = "01950000-0000-7000-8000-000000040102";
+    let mut zero_seq_change = make_change(
+        SyncTable::Jobs,
+        bad_seq_id,
+        obj(json!({"id": bad_seq_id, "client_id": "missing", "title": "Bad Seq"})),
+        "2025-01-02T10:00:00Z",
+        None,
+    );
+    zero_seq_change.sync_seq = 0;
+    let zero_seq_json = serde_json::to_string(&zero_seq_change)?;
+
+    client_db.write_conn().execute(
+        "INSERT INTO sync_conflicts (
+             table_name, record_id, reason, incoming_updated_at, existing_updated_at,
+             quarantined_at, direction, change_json, retry_count
+         ) VALUES
+         ('jobs', ?1, 'foreign_key_constraint_conflict', '2025-01-02T10:00:00Z', '', '2025-01-02T10:00:00Z', 'pull', '{not-json', 0),
+         ('jobs', ?2, 'foreign_key_constraint_conflict', '2025-01-02T10:00:00Z', '', '2025-01-02T10:00:00Z', 'pull', ?3, 0)",
+        params![bad_json_id, bad_seq_id, zero_seq_json],
+    )?;
+
+    let first = client_db.replay_pull_conflicts()?;
+    assert_eq!(first.applied, 0);
+    assert_eq!(first.skipped, 2);
+
+    let conflicts = client_db.list_sync_conflicts()?;
+    assert_eq!(conflicts.len(), 2);
+    for c in &conflicts {
+        assert_eq!(c.retry_count, MAX_PULL_FK_RETRIES);
+    }
+
+    // Second call skips both immediately without re-processing them.
+    let second = client_db.replay_pull_conflicts()?;
+    assert_eq!(second.applied, 0);
+    assert_eq!(second.skipped, 0);
+    Ok(())
+}

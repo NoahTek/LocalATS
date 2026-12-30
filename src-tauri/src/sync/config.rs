@@ -101,6 +101,12 @@ pub fn sync_config_path() -> PathBuf {
 }
 
 /// Resolve the restricted fallback token file path used when the OS keychain is unavailable.
+///
+/// Security note:
+/// - On Unix, the fallback file is created with mode `0600` and lax permissions are tightened
+///   on subsequent reads.
+/// - On Windows, Unix mode bits do not apply; the file inherits the parent app-data directory
+///   ACL (typically user-profile scoped) rather than an explicit per-file owner-only DACL.
 pub fn sync_token_path() -> PathBuf {
     get_app_data_dir().join(SYNC_TOKEN_FILENAME)
 }
@@ -353,7 +359,9 @@ pub fn validate_sync_config_inputs(server_url: &str, sync_interval_secs: u64) ->
 fn warn_windows_acl_gap(path: &Path) {
     // Unix 0600 mode bits do not apply on Windows. The fallback token file inherits
     // the parent app-data directory ACL (typically user-profile scoped), rather than
-    // applying an explicit per-file DACL.
+    // applying an explicit per-file owner-only DACL via Windows security APIs.
+    // Callers relying on multi-user Windows hosts should ensure the app-data directory
+    // itself restricts access to the current user account.
     eprintln!(
         "[localats-sync] Warning: OS keychain unavailable on Windows; fallback token file {:?} inherits app-data directory ACLs instead of an explicit owner-only DACL",
         path
@@ -858,6 +866,28 @@ fn raw_json_has_auth_token_key(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn snapshot_config_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err)
+            .with_context(|| format!("Failed to snapshot existing sync config at {:?}", path)),
+    }
+}
+
+fn restore_config_bytes(path: &Path, prev_bytes: Option<Vec<u8>>) {
+    let res = match prev_bytes {
+        Some(bytes) => write_file_atomic(path, &bytes, SYNC_CONFIG_FILENAME),
+        None => remove_file_if_exists(path),
+    };
+    if let Err(err) = res {
+        eprintln!(
+            "[localats-sync] Failed to roll back {:?} after token update failure: {err}",
+            path
+        );
+    }
+}
+
 #[cfg(test)]
 fn save_sync_config_with_backend(
     path: &Path,
@@ -865,15 +895,18 @@ fn save_sync_config_with_backend(
     use_keyring: bool,
     fallback_path: &Path,
 ) -> Result<()> {
-    match config.auth_token.as_deref().map(str::trim) {
-        Some(tok) if !tok.is_empty() => {
-            store_token_with_backend(tok, use_keyring, fallback_path)?;
-        }
-        _ => {
-            clear_token_with_backend(use_keyring, fallback_path)?;
-        }
+    let prev_bytes = snapshot_config_bytes(path)?;
+    save_config_json_unlocked(path, config)?;
+
+    let token_res = match config.auth_token.as_deref().map(str::trim) {
+        Some(tok) if !tok.is_empty() => store_token_with_backend(tok, use_keyring, fallback_path),
+        _ => clear_token_with_backend(use_keyring, fallback_path),
+    };
+    if let Err(err) = token_res {
+        restore_config_bytes(path, prev_bytes);
+        return Err(err);
     }
-    save_config_json_unlocked(path, config)
+    Ok(())
 }
 
 fn update_sync_config_and_token_with_backend<F>(
@@ -886,35 +919,98 @@ fn update_sync_config_and_token_with_backend<F>(
 where
     F: FnOnce(&mut SyncConfig) -> bool,
 {
+    update_sync_config_and_token_inner(
+        path,
+        token_update,
+        f,
+        save_config_json_unlocked,
+        |tok| store_token_with_backend(tok, use_keyring, fallback_path),
+        || clear_token_with_backend(use_keyring, fallback_path),
+        || load_token_with_backend(use_keyring, fallback_path),
+    )
+}
+
+fn update_sync_config_and_token_inner<F, S, K, C, L>(
+    path: &Path,
+    token_update: TokenUpdate<'_>,
+    f: F,
+    save_config: S,
+    store_token: K,
+    clear_token: C,
+    load_token: L,
+) -> Result<(SyncConfig, bool)>
+where
+    F: FnOnce(&mut SyncConfig) -> bool,
+    S: Fn(&Path, &SyncConfig) -> Result<()>,
+    K: FnOnce(&str) -> Result<()>,
+    C: FnOnce() -> Result<()>,
+    L: FnOnce() -> Result<Option<String>>,
+{
     let (mut cfg, _, legacy_token) = load_config_json_unlocked(path)?;
     let had_legacy_key = legacy_token.is_some() || raw_json_has_auth_token_key(path);
+
+    let changed = f(&mut cfg);
+    if changed {
+        cfg.sync_interval_secs = clamp_sync_interval_secs(cfg.sync_interval_secs);
+    }
+    let should_save = changed || had_legacy_key;
 
     let has_token = match token_update {
         TokenUpdate::Keep => {
             if let Some(tok) = legacy_token {
-                // Preserve any unmigrated legacy token before stripping it from JSON.
-                store_token_with_backend(&tok, use_keyring, fallback_path)?;
+                // Store any unmigrated legacy token BEFORE stripping it from JSON so a
+                // failed keychain/fallback write can never lose the secret.
+                store_token(&tok)?;
+                if should_save {
+                    save_config(path, &cfg)?;
+                }
                 true
             } else {
-                load_token_with_backend(use_keyring, fallback_path)?.is_some()
+                if should_save {
+                    save_config(path, &cfg)?;
+                }
+                load_token()?.is_some()
             }
         }
         TokenUpdate::Set(token) => {
             let trimmed = token.trim();
-            store_token_with_backend(trimmed, use_keyring, fallback_path)?;
+            // Write sync_config.json atomically first so a config write failure leaves
+            // the keyring/fallback token untouched. Snapshot the prior JSON bytes so we
+            // can roll back if the subsequent token update fails.
+            let prev_bytes = if should_save {
+                snapshot_config_bytes(path)?
+            } else {
+                None
+            };
+            if should_save {
+                save_config(path, &cfg)?;
+            }
+            if let Err(err) = store_token(trimmed) {
+                if should_save {
+                    restore_config_bytes(path, prev_bytes);
+                }
+                return Err(err);
+            }
             !trimmed.is_empty()
         }
         TokenUpdate::Clear => {
-            clear_token_with_backend(use_keyring, fallback_path)?;
+            let prev_bytes = if should_save {
+                snapshot_config_bytes(path)?
+            } else {
+                None
+            };
+            if should_save {
+                save_config(path, &cfg)?;
+            }
+            if let Err(err) = clear_token() {
+                if should_save {
+                    restore_config_bytes(path, prev_bytes);
+                }
+                return Err(err);
+            }
             false
         }
     };
-
-    let changed = f(&mut cfg);
-    if changed || had_legacy_key {
-        cfg.sync_interval_secs = clamp_sync_interval_secs(cfg.sync_interval_secs);
-        save_config_json_unlocked(path, &cfg)?;
-    }
 
     Ok((cfg, has_token))
 }
@@ -1661,5 +1757,110 @@ mod tests {
 
         let err = load_config_json_unlocked(&link).expect_err("symlink must be rejected");
         assert!(err.to_string().contains("non-regular"));
+    }
+
+    #[test]
+    fn update_sync_config_and_token_leaves_token_untouched_when_config_write_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+        let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        let initial = SyncConfig {
+            enabled: true,
+            server_url: "https://old.example.com".to_string(),
+            auth_token: Some("existing-token".to_string()),
+            device_id: "dev-1".to_string(),
+            ..SyncConfig::default()
+        };
+        save_sync_config_to_path(&path, &initial).expect("save initial");
+
+        // Simulate a failed config JSON write on TokenUpdate::Set.
+        let err = update_sync_config_and_token_inner(
+            &path,
+            TokenUpdate::Set("replacement-token"),
+            |cfg| {
+                cfg.server_url = "https://new.example.com".to_string();
+                true
+            },
+            |_, _| bail!("simulated config write failure"),
+            |tok| store_token_with_backend(tok, false, &token_path),
+            || clear_token_with_backend(false, &token_path),
+            || load_token_with_backend(false, &token_path),
+        )
+        .expect_err("config write failure must propagate");
+        assert!(err.to_string().contains("simulated config write failure"));
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("token unchanged"),
+            "existing-token"
+        );
+
+        // Simulate a failed config JSON write on TokenUpdate::Clear.
+        let err = update_sync_config_and_token_inner(
+            &path,
+            TokenUpdate::Clear,
+            |cfg| {
+                cfg.enabled = false;
+                true
+            },
+            |_, _| bail!("simulated config write failure on clear"),
+            |tok| store_token_with_backend(tok, false, &token_path),
+            || clear_token_with_backend(false, &token_path),
+            || load_token_with_backend(false, &token_path),
+        )
+        .expect_err("config write failure on clear must propagate");
+        assert!(err.to_string().contains("simulated config write failure"));
+        assert_eq!(
+            fs::read_to_string(&token_path).expect("token unchanged on clear"),
+            "existing-token"
+        );
+    }
+
+    #[test]
+    fn update_sync_config_and_token_rolls_back_config_when_token_update_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SYNC_CONFIG_FILENAME);
+
+        let initial_raw = r#"{ "enabled": true, "server_url": "https://old.example.com", "device_id": "dev-1", "sync_interval_secs": 60, "default_storage_mode": "both", "last_sync_seq": 0 }"#;
+        fs::write(&path, initial_raw).expect("write initial json");
+
+        let err = update_sync_config_and_token_inner(
+            &path,
+            TokenUpdate::Set("new-secret"),
+            |cfg| {
+                cfg.server_url = "https://new.example.com".to_string();
+                true
+            },
+            save_config_json_unlocked,
+            |_| bail!("simulated keyring failure"),
+            || Ok(()),
+            || Ok(None),
+        )
+        .expect_err("token store failure must propagate");
+        assert!(err.to_string().contains("simulated keyring failure"));
+
+        let restored_raw = fs::read_to_string(&path).expect("read restored config");
+        assert_eq!(restored_raw, initial_raw);
+
+        // Rollback also restores a legacy auth_token key if present.
+        let legacy_raw = r#"{ "enabled": true, "server_url": "https://old.example.com", "auth_token": "legacy-secret", "device_id": "dev-1" }"#;
+        fs::write(&path, legacy_raw).expect("write legacy json");
+
+        let err = update_sync_config_and_token_inner(
+            &path,
+            TokenUpdate::Clear,
+            |cfg| {
+                cfg.enabled = false;
+                true
+            },
+            save_config_json_unlocked,
+            |_| Ok(()),
+            || bail!("simulated keyring delete failure"),
+            || Ok(None),
+        )
+        .expect_err("token clear failure must propagate");
+        assert!(err.to_string().contains("simulated keyring delete failure"));
+
+        let restored_legacy = fs::read_to_string(&path).expect("read restored legacy config");
+        assert_eq!(restored_legacy, legacy_raw);
     }
 }

@@ -421,8 +421,15 @@ async fn prompt_screen_candidates(
                     .map(|c| c.candidate_profile_id.clone())
                     .collect();
                 let fetch_limit = limit.saturating_add(submitted_ids.len());
-                let (entries, _) =
-                    ats::query_talent_pool_paged(&db, query, None, Some("active"), fetch_limit, 0)?;
+                let (entries, _) = ats::query_talent_pool_paged(
+                    &db,
+                    query,
+                    None,
+                    Some("active"),
+                    None,
+                    fetch_limit,
+                    0,
+                )?;
                 entries
                     .into_iter()
                     .filter(|e| !submitted_ids.contains(&e.profile.id))

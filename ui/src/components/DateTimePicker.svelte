@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Calendar, ChevronLeft, ChevronRight, Clock, X } from "@lucide/svelte";
   import { dateKey as toDateKey, startOfWeekMonday } from "../lib/calendar-utils";
+  import { computeFloatingPosition, type FloatingPosition } from "../lib/utils/floating";
 
   interface Props {
     id?: string;
@@ -21,8 +22,39 @@
   }: Props = $props();
 
   let open = $state(false);
+  let popoverPos = $state<FloatingPosition | null>(null);
   let containerEl: HTMLDivElement | null = null;
+  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let dialogEl = $state<HTMLDivElement | null>(null);
   let viewMonth = $state(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+
+  function updatePopoverPosition() {
+    if (!containerEl) {
+      popoverPos = null;
+      return;
+    }
+    const rect = containerEl.getBoundingClientRect();
+    const estimatedWidth = allDay ? 224 : 384;
+    popoverPos = computeFloatingPosition(
+      rect,
+      { width: window.innerWidth, height: window.innerHeight },
+      { align, gap: 6, padding: 8, preferredHeight: 320, minWidth: estimatedWidth }
+    );
+  }
+
+  const dayLabelFormatter = new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+
+  function closePicker(restoreFocus = false) {
+    open = false;
+    if (restoreFocus) {
+      triggerEl?.focus();
+    }
+  }
 
   function parseParts(val: string): { datePart: string; timePart: string } {
     if (!val) return { datePart: "", timePart: "" };
@@ -71,6 +103,9 @@
         const now = new Date();
         viewMonth = new Date(now.getFullYear(), now.getMonth(), 1);
       }
+      updatePopoverPosition();
+    } else {
+      popoverPos = null;
     }
   }
 
@@ -107,6 +142,14 @@
   }
 
   $effect(() => {
+    if (!open || !dialogEl) return;
+    const target =
+      dialogEl.querySelector<HTMLElement>('button[aria-pressed="true"]') ??
+      dialogEl.querySelector<HTMLElement>("button");
+    target?.focus();
+  });
+
+  $effect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
       if (containerEl && !containerEl.contains(e.target as Node)) {
@@ -117,14 +160,33 @@
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        closePicker(true);
+      }
+    };
+    const onFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget as Node | null;
+      if (containerEl && (!next || !containerEl.contains(next))) {
         open = false;
       }
     };
+    const onViewportChange = (e: Event) => {
+      if (e.type === "scroll" && dialogEl && e.target instanceof Node && dialogEl.contains(e.target)) {
+        return;
+      }
+      updatePopoverPosition();
+    };
+    const el = containerEl;
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
+    el?.addEventListener("focusout", onFocusOut);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+      el?.removeEventListener("focusout", onFocusOut);
     };
   });
 
@@ -132,7 +194,7 @@
     const nextDate = toDateKey(d);
     if (allDay) {
       value = nextDate;
-      open = false;
+      closePicker(true);
       return;
     }
     const nextTime = parsed.timePart || "10:00";
@@ -145,12 +207,16 @@
     selectDate(now);
   }
 
-  const todayKey = toDateKey(new Date());
+  const todayKey = $derived.by(() => {
+    void open;
+    return toDateKey(new Date());
+  });
 </script>
 
 <div bind:this={containerEl} class="relative">
   <div class="relative flex items-center">
     <button
+      bind:this={triggerEl}
       {id}
       type="button"
       onclick={toggleOpen}
@@ -186,11 +252,13 @@
 
   {#if open}
     <div
+      bind:this={dialogEl}
       role="dialog"
       aria-label={allDay ? "Date picker" : "Date and time picker"}
-      class={`absolute top-full z-50 mt-1.5 overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl ${
-        align === "right" ? "right-0" : "left-0"
-      }`}
+      class="fixed z-[60] overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl"
+      style={popoverPos
+        ? `left: ${popoverPos.left}px; top: ${popoverPos.top}px;`
+        : undefined}
     >
       <div class="flex">
         <!-- Mini Calendar -->
@@ -242,6 +310,7 @@
               {@const isToday = key === todayKey}
               <button
                 type="button"
+                aria-label={dayLabelFormatter.format(day)}
                 aria-pressed={isSelected}
                 onclick={() => selectDate(day)}
                 class={`flex h-7 w-7 cursor-pointer items-center justify-center rounded text-[0.6875rem] transition ${
@@ -393,7 +462,7 @@
         </button>
         <button
           type="button"
-          onclick={() => (open = false)}
+          onclick={() => closePicker(true)}
           class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] font-medium text-text hover:bg-surface-1"
         >
           Done

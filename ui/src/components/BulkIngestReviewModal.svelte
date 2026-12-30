@@ -141,14 +141,14 @@
 {#if modal}
   <Modal
     onClose={() => (ats.reviewModal = null)}
-    ariaLabel="Bulk CV Ingest Review"
+    ariaLabelledBy="bulk-ingest-review-modal-title"
     class="flex max-h-[90vh] max-w-6xl flex-col"
     closeOnEscape={!viewingItem}
   >
     <!-- Header -->
     <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
       <div>
-        <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
+        <h2 id="bulk-ingest-review-modal-title" class="inline-flex items-center gap-2 text-sm font-bold text-text">
           <FolderUp class="size-4 text-blue" />
           <span>Review Parsed Resumes ({items.length})</span>
         </h2>

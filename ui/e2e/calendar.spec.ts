@@ -15,7 +15,7 @@ test("Calendar: switch views, schedule event, and add event note", async ({ page
 
   // Create a new event
   await page.getByRole("button", { name: "New Event" }).click();
-  const dialog = page.getByRole("dialog", { name: "Schedule calendar event" });
+  const dialog = page.getByRole("dialog", { name: "Schedule Event" });
   await expect(dialog).toBeVisible();
 
   await dialog.locator("#cal-title").fill("E2E System Design Interview");

@@ -79,7 +79,7 @@ test.describe("Bulk Ingest & Review Modal", () => {
     await expect(reviewSidebarBtn).toBeVisible();
     await reviewSidebarBtn.click();
 
-    const reviewModal = page.getByRole("dialog", { name: "Bulk CV Ingest Review" });
+    const reviewModal = page.getByRole("dialog", { name: "Review Parsed Resumes (1)" });
     await expect(reviewModal).toBeVisible();
     await expect(reviewModal.getByText("Review Parsed Resumes (1)")).toBeVisible();
 

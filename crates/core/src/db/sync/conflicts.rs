@@ -23,7 +23,7 @@ fn is_unique_constraint_error(err: &anyhow::Error) -> bool {
             cause.downcast_ref::<rusqlite::Error>(),
             Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
                 if matches!(
-                    sqlite_err.extended_code,
+                    sqlite_err.extended_code.get(),
                     rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
                         | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
                 )
@@ -36,7 +36,7 @@ fn is_foreign_key_constraint_error(err: &anyhow::Error) -> bool {
         matches!(
             cause.downcast_ref::<rusqlite::Error>(),
             Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
-                if sqlite_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+                if sqlite_err.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
         )
     })
 }
@@ -46,7 +46,7 @@ fn is_not_null_constraint_error(err: &anyhow::Error) -> bool {
         matches!(
             cause.downcast_ref::<rusqlite::Error>(),
             Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
-                if sqlite_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL
+                if sqlite_err.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL
         )
     })
 }

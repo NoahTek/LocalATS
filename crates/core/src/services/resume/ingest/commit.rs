@@ -90,7 +90,7 @@ fn is_unique_constraint_error(err: &anyhow::Error) -> bool {
         .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
     {
         return matches!(
-            sqlite_err.extended_code,
+            sqlite_err.extended_code.get(),
             rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
         );
     }
@@ -691,21 +691,24 @@ mod tests {
         let unique_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code: rusqlite::ErrorCode::ConstraintViolation,
-                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+                extended_code: std::num::NonZero::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+                    .expect("non-zero"),
             },
             None,
         ));
         let pk_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code: rusqlite::ErrorCode::ConstraintViolation,
-                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY,
+                extended_code: std::num::NonZero::new(rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY)
+                    .expect("non-zero"),
             },
             None,
         ));
         let check_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code: rusqlite::ErrorCode::ConstraintViolation,
-                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_CHECK,
+                extended_code: std::num::NonZero::new(rusqlite::ffi::SQLITE_CONSTRAINT_CHECK)
+                    .expect("non-zero"),
             },
             None,
         ));

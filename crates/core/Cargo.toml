@@ -6,7 +6,7 @@ description = "Core business logic, database, models, and resume extraction for 
 
 [dependencies]
 # Embedded SQLite with bundled full features (FTS5, JSON1)
-rusqlite = { version = "0.33", features = ["bundled", "bundled-full", "chrono"] }
+rusqlite = { version = "0.44", features = ["bundled", "bundled-full", "chrono"] }
 
 # Serialization & IDs
 serde = { version = "1.0", features = ["derive"] }

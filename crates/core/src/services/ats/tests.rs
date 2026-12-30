@@ -85,7 +85,7 @@ fn test_map_db_err_classification() {
     let unique_err: anyhow::Error = rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error {
             code: rusqlite::ErrorCode::ConstraintViolation,
-            extended_code: 2067,
+            extended_code: std::num::NonZero::new(2067).expect("non-zero"),
         },
         Some("UNIQUE constraint failed: candidate_profiles.email".to_string()),
     )
@@ -95,7 +95,7 @@ fn test_map_db_err_classification() {
     let fk_err: anyhow::Error = rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error {
             code: rusqlite::ErrorCode::ConstraintViolation,
-            extended_code: 787,
+            extended_code: std::num::NonZero::new(787).expect("non-zero"),
         },
         Some("FOREIGN KEY constraint failed".to_string()),
     )

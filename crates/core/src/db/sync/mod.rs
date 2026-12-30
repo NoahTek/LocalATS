@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::types::{ToSqlOutput, Value as SqlValue};
+use rusqlite::types::{Assign, Value as SqlValue};
 use rusqlite::{
     params, params_from_iter, Connection, OptionalExtension, Row, Savepoint, ToSql, Transaction,
     TransactionBehavior,
@@ -84,8 +84,8 @@ pub(super) fn json_to_sql_value(val: &Value) -> SqlValue {
 pub(super) struct SqlParam(SqlValue);
 
 impl ToSql for SqlParam {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::Borrowed((&self.0).into()))
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        self.0.to_sql(a)
     }
 }
 

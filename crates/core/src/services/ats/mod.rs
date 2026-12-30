@@ -124,7 +124,8 @@ mod chain_tests {
         let wrapped_constraint = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code: rusqlite::ErrorCode::ConstraintViolation,
-                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+                extended_code: std::num::NonZero::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+                    .expect("non-zero"),
             },
             None,
         ))
@@ -137,7 +138,8 @@ mod chain_tests {
         let wrapped_busy = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code: rusqlite::ErrorCode::DatabaseBusy,
-                extended_code: rusqlite::ffi::SQLITE_BUSY,
+                extended_code: std::num::NonZero::new(rusqlite::ffi::SQLITE_BUSY)
+                    .expect("non-zero"),
             },
             None,
         ))

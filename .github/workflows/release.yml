@@ -471,9 +471,19 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download build artifacts
+      - name: Download Windows bundle artifacts
+        if: needs.bundle-windows.result == 'success'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
+          pattern: localats-windows-*
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Download Linux bundle artifacts
+        if: needs.bundle-linux.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: localats-linux-*
           path: dist-artifacts
           merge-multiple: true
 

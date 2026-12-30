@@ -8,6 +8,7 @@
     type UpdateProgress,
   } from "../../lib/api";
   import { formatBytes, isSafeHttpUrl } from "../../lib/format";
+  import { renderMarkdownHtml } from "../../lib/utils/markdown";
 
   const RELEASES_FALLBACK_URL = "https://github.com/NoahTek/LocalATS/releases";
   const FALLBACK_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.5";
@@ -32,6 +33,10 @@
 
   const safeReleaseUrl = $derived(
     isSafeHttpUrl(updateResult?.releaseUrl) ? updateResult!.releaseUrl : RELEASES_FALLBACK_URL
+  );
+
+  const releaseNotesHtml = $derived(
+    updateResult?.notes?.trim() ? renderMarkdownHtml(updateResult.notes.trim()) : ""
   );
 
   async function handleCheckUpdates() {
@@ -191,12 +196,14 @@
             </div>
           {/if}
 
-          {#if updateResult.notes?.trim()}
+          {#if releaseNotesHtml}
             <details class="mt-2 text-[0.6875rem] text-text/90">
               <summary class="cursor-pointer font-medium text-green hover:underline">
                 Release notes
               </summary>
-              <pre class="mt-1.5 whitespace-pre-wrap rounded border border-green/20 bg-base/60 p-2 font-sans text-[0.6875rem] text-subtext-0">{updateResult.notes.trim()}</pre>
+              <div class="cv-markdown mt-1.5 rounded border border-green/20 bg-base/60 p-2.5 text-[0.6875rem] leading-relaxed text-subtext-0 select-text">
+                {@html releaseNotesHtml}
+              </div>
             </details>
           {/if}
         </div>

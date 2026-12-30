@@ -183,7 +183,7 @@
     <button
       type="button"
       onclick={() => ats.openClientModal(client)}
-      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:flex-none @[460px]:px-3.5"
     >
       <Pencil class="size-3.5" />
       <span>Edit</span>

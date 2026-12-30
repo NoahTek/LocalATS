@@ -77,10 +77,11 @@
   });
 </script>
 
-<div class={`flex items-center gap-2 ${extraClass}`}>
-  {@render children()}
+<div class={`@container ${extraClass}`}>
+  <div class="flex items-center gap-2 @[460px]:justify-end">
+    {@render children()}
 
-  {#if overflowItems.length > 0}
+    {#if overflowItems.length > 0}
     <div class="relative shrink-0" bind:this={menuWrapEl}>
       <button
         type="button"
@@ -148,5 +149,6 @@
         </div>
       {/if}
     </div>
-  {/if}
+    {/if}
+  </div>
 </div>

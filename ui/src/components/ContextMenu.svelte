@@ -79,6 +79,11 @@
     const firstItem = menuEl?.querySelector<HTMLElement>('[role="menuitem"]');
     firstItem?.focus();
 
+    function handleWindowPointerDown(e: PointerEvent) {
+      if (!menuEl?.contains(e.target as Node)) {
+        onClose();
+      }
+    }
     function handleWindowClick() {
       onClose();
     }
@@ -89,9 +94,11 @@
         onClose();
       }
     }
+    window.addEventListener("pointerdown", handleWindowPointerDown, true);
     window.addEventListener("click", handleWindowClick);
     window.addEventListener("keydown", handleKeydown, true);
     return () => {
+      window.removeEventListener("pointerdown", handleWindowPointerDown, true);
       window.removeEventListener("click", handleWindowClick);
       window.removeEventListener("keydown", handleKeydown, true);
       if (
@@ -106,6 +113,13 @@
     };
   });
 
+  function handleMenuFocusOut(e: FocusEvent) {
+    const next = e.relatedTarget as Node | null;
+    if (next && !menuEl?.contains(next)) {
+      onClose();
+    }
+  }
+
   function handleMenuKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -113,10 +127,18 @@
       onClose();
       return;
     }
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
     const menuItems = Array.from(menuEl?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
     if (menuItems.length === 0) return;
     e.preventDefault();
+    if (e.key === "Home") {
+      menuItems[0]?.focus();
+      return;
+    }
+    if (e.key === "End") {
+      menuItems[menuItems.length - 1]?.focus();
+      return;
+    }
     const currentIndex = menuItems.indexOf(document.activeElement as HTMLElement);
     const nextIndex =
       e.key === "ArrowDown"
@@ -131,12 +153,18 @@
   class="fixed z-50 min-w-[160px] rounded-md border border-surface-1 bg-base p-1 shadow-xl focus:outline-none"
   style="left: {clampedPos?.x ?? x}px; top: {clampedPos?.y ?? y}px;"
   onclick={(e) => e.stopPropagation()}
+  onfocusout={handleMenuFocusOut}
   onkeydown={handleMenuKeydown}
   oncontextmenu={(e) => e.preventDefault()}
   role="menu"
   tabindex="-1"
 >
-  {#each resolvedItems as item, idx (item.label)}
+  <div class="sr-only" role="status" aria-live="polite">
+    {#if confirmingIndex !== null && resolvedItems[confirmingIndex]}
+      Press Enter again to confirm {resolvedItems[confirmingIndex].label}
+    {/if}
+  </div>
+  {#each resolvedItems as item, idx (`${item.label}-${idx}`)}
     {@const isConfirming = item.danger && confirmingIndex === idx}
     <button
       type="button"

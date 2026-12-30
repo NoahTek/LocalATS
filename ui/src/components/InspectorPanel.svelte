@@ -50,29 +50,78 @@
   }
 
   function startResize(e: PointerEvent) {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
     e.preventDefault();
     cleanupResize?.();
+    const handle = e.currentTarget as HTMLElement | null;
+    const pointerId = e.pointerId;
+    try {
+      handle?.setPointerCapture?.(pointerId);
+    } catch {
+      // Ignore environments that do not support pointer capture
+    }
     isResizing = true;
     const startX = e.clientX;
     const startWidth = inspectorWidth;
 
     const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
       const delta = startX - moveEvent.clientX;
       inspectorWidth = clampWidth(startWidth + delta);
     };
 
-    const stopResize = () => {
+    const stopResize = (endEvent?: PointerEvent) => {
+      if (endEvent && endEvent.pointerId !== pointerId) return;
       isResizing = false;
+      try {
+        if (handle?.hasPointerCapture?.(pointerId)) {
+          handle.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore environments that do not support pointer capture
+      }
+      handle?.removeEventListener("lostpointercapture", stopResize);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", stopResize);
       window.removeEventListener("pointercancel", stopResize);
       cleanupResize = null;
     };
 
-    cleanupResize = stopResize;
+    cleanupResize = () => stopResize();
+    handle?.addEventListener("lostpointercapture", stopResize);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", stopResize);
     window.addEventListener("pointercancel", stopResize);
+  }
+
+  function handleTablistKeydown(e: KeyboardEvent) {
+    if (
+      e.key !== "ArrowLeft" &&
+      e.key !== "ArrowRight" &&
+      e.key !== "Home" &&
+      e.key !== "End"
+    ) {
+      return;
+    }
+    const tablist = e.currentTarget as HTMLElement | null;
+    const tabs = Array.from(
+      tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]:not([disabled])') ?? []
+    );
+    if (tabs.length === 0) return;
+    const currentIndex = tabs.indexOf(document.activeElement as HTMLButtonElement);
+    if (currentIndex === -1) return;
+    e.preventDefault();
+    let nextIndex = currentIndex;
+    if (e.key === "ArrowRight") {
+      nextIndex = (currentIndex + 1) % tabs.length;
+    } else if (e.key === "ArrowLeft") {
+      nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    } else if (e.key === "Home") {
+      nextIndex = 0;
+    } else if (e.key === "End") {
+      nextIndex = tabs.length - 1;
+    }
+    tabs[nextIndex]?.focus();
   }
 
   onDestroy(() => {
@@ -309,7 +358,7 @@
         tabindex="0"
         onpointerdown={startResize}
         onkeydown={handleResizeKeyDown}
-        class="absolute inset-y-0 left-0 z-10 hidden w-1.5 cursor-col-resize transition-colors hover:bg-blue/40 focus-visible:bg-blue/60 focus-visible:outline-none lg:block"
+        class="absolute inset-y-0 left-0 z-10 hidden w-1.5 cursor-col-resize touch-none transition-colors hover:bg-blue/40 focus-visible:bg-blue/60 focus-visible:outline-none lg:block"
       ></div>
     {/if}
 
@@ -323,7 +372,9 @@
         <div
           role="tablist"
           aria-label="Inspector entity categories"
+          tabindex="-1"
           onwheel={handleHorizontalWheel}
+          onkeydown={handleTablistKeydown}
           class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {#each visibleCategories as cat (cat.id)}
@@ -339,6 +390,7 @@
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabindex={active ? 0 : -1}
                 onclick={() => (ats.inspectorEntity = cat.id)}
                 class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap"
               >
@@ -426,7 +478,9 @@
         <div
           role="tablist"
           aria-label="Open inspector records"
+          tabindex="-1"
           onwheel={handleHorizontalWheel}
+          onkeydown={handleTablistKeydown}
           class="flex items-center gap-1 overflow-x-auto border-b border-surface-0 bg-crust/40 px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {#each activeEntityTabs as tab (tab.id)}
@@ -441,6 +495,7 @@
                 type="button"
                 role="tab"
                 aria-selected={tab.active}
+                tabindex={tab.active ? 0 : -1}
                 onclick={() => tab.open()}
                 class="min-w-0 cursor-pointer truncate text-left"
                 title={tab.label}

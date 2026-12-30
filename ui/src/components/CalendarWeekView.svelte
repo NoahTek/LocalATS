@@ -4,6 +4,12 @@
   import CalendarEventCard from "./calendar/CalendarEventCard.svelte";
 
   const HOURS = Array.from({ length: 12 }, (_, i) => i + 8); // 08:00 - 19:00
+  const shortWeekdayFormatter = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+  const slotDayFormatter = new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
 
   interface Props {
     weekDays: Date[];
@@ -56,7 +62,7 @@
         title="Click to schedule event on this day"
       >
         <span class="text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
-          {new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(day)}
+          {shortWeekdayFormatter.format(day)}
         </span>
         <span
           class={`mt-0.5 flex size-6 items-center justify-center rounded-full text-xs font-semibold ${
@@ -111,8 +117,14 @@
         <div
           role="button"
           tabindex="0"
+          aria-label={`Schedule event on ${slotDayFormatter.format(day)} at ${String(hour).padStart(2, "0")}:00`}
           onclick={() => onOpenNewAt(day, hour)}
-          onkeydown={(e) => e.key === "Enter" && onOpenNewAt(day, hour)}
+          onkeydown={(e) => {
+            if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              onOpenNewAt(day, hour);
+            }
+          }}
           ondragover={(e) => {
             if (draggedEventId !== null) {
               e.preventDefault();

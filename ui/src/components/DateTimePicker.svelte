@@ -21,8 +21,25 @@
   }: Props = $props();
 
   let open = $state(false);
+  let openUpward = $state(false);
   let containerEl: HTMLDivElement | null = null;
+  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let dialogEl = $state<HTMLDivElement | null>(null);
   let viewMonth = $state(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+
+  const dayLabelFormatter = new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+
+  function closePicker(restoreFocus = false) {
+    open = false;
+    if (restoreFocus) {
+      triggerEl?.focus();
+    }
+  }
 
   function parseParts(val: string): { datePart: string; timePart: string } {
     if (!val) return { datePart: "", timePart: "" };
@@ -71,6 +88,15 @@
         const now = new Date();
         viewMonth = new Date(now.getFullYear(), now.getMonth(), 1);
       }
+      if (containerEl) {
+        const rect = containerEl.getBoundingClientRect();
+        const estimatedHeight = 320;
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const spaceAbove = rect.top;
+        openUpward = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+      } else {
+        openUpward = false;
+      }
     }
   }
 
@@ -107,6 +133,14 @@
   }
 
   $effect(() => {
+    if (!open || !dialogEl) return;
+    const target =
+      dialogEl.querySelector<HTMLElement>('button[aria-pressed="true"]') ??
+      dialogEl.querySelector<HTMLElement>("button");
+    target?.focus();
+  });
+
+  $effect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
       if (containerEl && !containerEl.contains(e.target as Node)) {
@@ -117,14 +151,23 @@
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        closePicker(true);
+      }
+    };
+    const onFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget as Node | null;
+      if (containerEl && (!next || !containerEl.contains(next))) {
         open = false;
       }
     };
+    const el = containerEl;
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown, true);
+    el?.addEventListener("focusout", onFocusOut);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown, true);
+      el?.removeEventListener("focusout", onFocusOut);
     };
   });
 
@@ -132,7 +175,7 @@
     const nextDate = toDateKey(d);
     if (allDay) {
       value = nextDate;
-      open = false;
+      closePicker(true);
       return;
     }
     const nextTime = parsed.timePart || "10:00";
@@ -145,12 +188,16 @@
     selectDate(now);
   }
 
-  const todayKey = toDateKey(new Date());
+  const todayKey = $derived.by(() => {
+    void open;
+    return toDateKey(new Date());
+  });
 </script>
 
 <div bind:this={containerEl} class="relative">
   <div class="relative flex items-center">
     <button
+      bind:this={triggerEl}
       {id}
       type="button"
       onclick={toggleOpen}
@@ -186,11 +233,12 @@
 
   {#if open}
     <div
+      bind:this={dialogEl}
       role="dialog"
       aria-label={allDay ? "Date picker" : "Date and time picker"}
-      class={`absolute top-full z-50 mt-1.5 overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl ${
-        align === "right" ? "right-0" : "left-0"
-      }`}
+      class={`absolute z-50 overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl ${
+        openUpward ? "bottom-full mb-1.5" : "top-full mt-1.5"
+      } ${align === "right" ? "right-0" : "left-0"}`}
     >
       <div class="flex">
         <!-- Mini Calendar -->
@@ -242,6 +290,7 @@
               {@const isToday = key === todayKey}
               <button
                 type="button"
+                aria-label={dayLabelFormatter.format(day)}
                 aria-pressed={isSelected}
                 onclick={() => selectDate(day)}
                 class={`flex h-7 w-7 cursor-pointer items-center justify-center rounded text-[0.6875rem] transition ${
@@ -393,7 +442,7 @@
         </button>
         <button
           type="button"
-          onclick={() => (open = false)}
+          onclick={() => closePicker(true)}
           class="cursor-pointer rounded bg-surface-0 px-2 py-0.5 text-[0.6875rem] font-medium text-text hover:bg-surface-1"
         >
           Done

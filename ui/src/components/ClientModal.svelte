@@ -93,54 +93,89 @@
       </div>
 
       <div class="grid grid-cols-2 gap-3 p-5 text-xs">
-        <input
-          required
-          aria-label="Client company name"
-          bind:value={name}
-          placeholder="Client company name *"
-          class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          aria-label="Contact name"
-          bind:value={contactName}
-          placeholder="Contact name"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          aria-label="Contact email"
-          bind:value={contactEmail}
-          placeholder="Contact email"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          aria-label="Contact phone"
-          bind:value={contactPhone}
-          placeholder="Contact phone"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          aria-label="Website"
-          bind:value={website}
-          placeholder="Website"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        {#if editingClient}
-          <Select
-            bind:value={status}
-            ariaLabel="Client status"
-            options={[
-              { value: "active", label: "Active" },
-              { value: "archived", label: "Archived" },
-            ]}
+        <div class="col-span-2">
+          <label for="client-name" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Client company name *
+          </label>
+          <input
+            id="client-name"
+            required
+            bind:value={name}
+            placeholder="Client company name *"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
           />
+        </div>
+        <div>
+          <label for="client-contact-name" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Contact name
+          </label>
+          <input
+            id="client-contact-name"
+            bind:value={contactName}
+            placeholder="Contact name"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="client-contact-email" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Contact email
+          </label>
+          <input
+            id="client-contact-email"
+            bind:value={contactEmail}
+            placeholder="Contact email"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="client-contact-phone" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Contact phone
+          </label>
+          <input
+            id="client-contact-phone"
+            bind:value={contactPhone}
+            placeholder="Contact phone"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="client-website" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Website
+          </label>
+          <input
+            id="client-website"
+            bind:value={website}
+            placeholder="Website"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        {#if editingClient}
+          <div>
+            <label for="client-status" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+              Status
+            </label>
+            <Select
+              id="client-status"
+              bind:value={status}
+              options={[
+                { value: "active", label: "Active" },
+                { value: "archived", label: "Archived" },
+              ]}
+            />
+          </div>
         {/if}
-        <textarea
-          rows="2"
-          aria-label="Account notes"
-          bind:value={notes}
-          placeholder="Account notes..."
-          class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        ></textarea>
+        <div class="col-span-2">
+          <label for="client-notes" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Account notes
+          </label>
+          <textarea
+            id="client-notes"
+            rows="2"
+            bind:value={notes}
+            placeholder="Account notes..."
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          ></textarea>
+        </div>
       </div>
 
       <div class="flex justify-end gap-2.5 border-t border-surface-0 bg-base px-5 py-3">

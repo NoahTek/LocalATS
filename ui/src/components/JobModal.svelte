@@ -312,81 +312,129 @@
 
       <div class="grid flex-1 grid-cols-2 gap-3 overflow-y-auto p-5 text-xs">
         <div class="col-span-2">
+          <label for="job-client" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Client account
+          </label>
           <Select
+            id="job-client"
             bind:value={clientIdStr}
-            ariaLabel="Client account"
             options={ats.clients.map((c) => ({ value: String(c.id), label: c.name }))}
           />
         </div>
-        <input
-          required
-          aria-label="Job title"
-          bind:value={title}
-          placeholder="Job title *"
-          class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          aria-label="Department"
-          bind:value={department}
-          placeholder="Department"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          aria-label="Location"
-          bind:value={location}
-          placeholder="Location (e.g. Remote, Bengaluru)"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <Select
-          bind:value={employmentType}
-          ariaLabel="Employment type"
-          options={[
-            { value: "full_time", label: "Full-time" },
-            { value: "contract", label: "Contract" },
-            { value: "part_time", label: "Part-time" },
-            { value: "internship", label: "Internship" },
-          ]}
-        />
-        <Select
-          bind:value={status}
-          ariaLabel="Job status"
-          options={[
-            { value: "open", label: "Open" },
-            { value: "draft", label: "Draft" },
-            { value: "closed", label: "Closed" },
-            { value: "archived", label: "Archived" },
-          ]}
-        />
-        <input
-          type="number"
-          aria-label="Minimum salary"
-          bind:value={salaryMin}
-          placeholder="Min salary"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          type="number"
-          aria-label="Maximum salary"
-          bind:value={salaryMax}
-          placeholder="Max salary"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          aria-label="Currency"
-          bind:value={currency}
-          placeholder="Currency (e.g. INR, USD)"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
-        <input
-          type="number"
-          step="0.5"
-          min="0"
-          max="100"
-          aria-label="Fee percentage"
-          bind:value={feePercentage}
-          placeholder="Fee % (overrides client default)"
-          class="rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        />
+        <div class="col-span-2">
+          <label for="job-title" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Job title *
+          </label>
+          <input
+            id="job-title"
+            required
+            bind:value={title}
+            placeholder="Job title *"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="job-department" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Department
+          </label>
+          <input
+            id="job-department"
+            bind:value={department}
+            placeholder="Department"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="job-location" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Location
+          </label>
+          <input
+            id="job-location"
+            bind:value={location}
+            placeholder="Location (e.g. Remote, Bengaluru)"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="job-employment-type" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Employment type
+          </label>
+          <Select
+            id="job-employment-type"
+            bind:value={employmentType}
+            options={[
+              { value: "full_time", label: "Full-time" },
+              { value: "contract", label: "Contract" },
+              { value: "part_time", label: "Part-time" },
+              { value: "internship", label: "Internship" },
+            ]}
+          />
+        </div>
+        <div>
+          <label for="job-status" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Job status
+          </label>
+          <Select
+            id="job-status"
+            bind:value={status}
+            options={[
+              { value: "open", label: "Open" },
+              { value: "draft", label: "Draft" },
+              { value: "closed", label: "Closed" },
+              { value: "archived", label: "Archived" },
+            ]}
+          />
+        </div>
+        <div>
+          <label for="job-salary-min" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Min salary
+          </label>
+          <input
+            id="job-salary-min"
+            type="number"
+            bind:value={salaryMin}
+            placeholder="Min salary"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="job-salary-max" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Max salary
+          </label>
+          <input
+            id="job-salary-max"
+            type="number"
+            bind:value={salaryMax}
+            placeholder="Max salary"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="job-currency" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Currency
+          </label>
+          <input
+            id="job-currency"
+            bind:value={currency}
+            placeholder="Currency (e.g. INR, USD)"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
+        <div>
+          <label for="job-fee-percentage" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Fee %
+          </label>
+          <input
+            id="job-fee-percentage"
+            type="number"
+            step="0.5"
+            min="0"
+            max="100"
+            bind:value={feePercentage}
+            placeholder="Fee % (overrides client default)"
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          />
+        </div>
         <label class="col-span-2 flex cursor-pointer items-center gap-2 text-subtext-1 select-none">
           <input
             type="checkbox"
@@ -395,13 +443,18 @@
           />
           <span>Save fee % as client default</span>
         </label>
-        <textarea
-          rows="3"
-          aria-label="Role description"
-          bind:value={description}
-          placeholder="Role description / requirements..."
-          class="col-span-2 rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
-        ></textarea>
+        <div class="col-span-2">
+          <label for="job-description" class="mb-1 block text-[0.6875rem] font-medium text-subtext-0">
+            Description
+          </label>
+          <textarea
+            id="job-description"
+            rows="3"
+            bind:value={description}
+            placeholder="Role description / requirements..."
+            class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
+          ></textarea>
+        </div>
 
         <div
           class="col-span-2 space-y-1.5"
@@ -504,7 +557,7 @@
           {/if}
 
           {#if fileError}
-            <p class="text-[11px] text-red">{fileError}</p>
+            <p role="alert" class="text-[11px] text-red">{fileError}</p>
           {/if}
         </div>
 

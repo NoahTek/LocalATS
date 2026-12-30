@@ -396,7 +396,7 @@
 
       <form onsubmit={handleSubmit} class="max-h-[90vh] flex-1 space-y-3.5 overflow-y-auto p-5">
         {#if errorMsg}
-          <div class="rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
+          <div role="alert" class="rounded-md border border-red/40 bg-red/10 px-3 py-2 text-xs text-red">
             {errorMsg}
           </div>
         {/if}
@@ -499,7 +499,7 @@
           </div>
 
           {#if isStartInPast}
-            <div class="text-[0.6875rem] text-yellow">
+            <div role="status" aria-live="polite" class="text-[0.6875rem] text-yellow">
               This time is in the past — you can still save it to log an earlier event.
             </div>
           {/if}
@@ -592,15 +592,28 @@
         <div class="flex items-center justify-between border-t border-surface-0 pt-3">
           {#if editingEvent}
             {#if confirmDelete}
-              <button
-                type="button"
-                disabled={deleting || saving}
-                onclick={() => void handleDelete()}
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-red px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 disabled:opacity-50"
-              >
-                <Trash2 class="size-3.5" />
-                <span>{deleting ? "Deleting..." : "Confirm?"}</span>
-              </button>
+              <div class="inline-flex items-center gap-1.5">
+                <span class="sr-only" role="status" aria-live="polite">
+                  Confirm deletion of this event
+                </span>
+                <button
+                  type="button"
+                  disabled={deleting || saving}
+                  onclick={() => void handleDelete()}
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-red px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+                >
+                  <Trash2 class="size-3.5" />
+                  <span>{deleting ? "Deleting..." : "Confirm?"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onclick={() => (confirmDelete = false)}
+                  class="cursor-pointer rounded-md border border-surface-1 bg-surface-0 px-2.5 py-1.5 text-xs font-medium text-subtext-0 transition hover:text-text disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
             {:else}
               <button
                 type="button"

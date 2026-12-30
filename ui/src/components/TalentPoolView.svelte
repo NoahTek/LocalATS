@@ -214,12 +214,13 @@
   <DataTable
     layout="grid"
     fill
+    ariaLabel="Talent pool candidates"
     minWidthClass="min-w-[980px]"
     gridColsClass="grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px]"
     empty={displayedCandidates.length === 0}
   >
     {#snippet header()}
-      <div class="flex items-center">
+      <div role="columnheader" class="flex items-center">
         <DataTableCheckbox
           checked={allVisibleSelected}
           indeterminate={someVisibleSelected}
@@ -229,13 +230,13 @@
           ariaLabel="Select all visible candidates"
         />
       </div>
-      <div>Candidate</div>
-      <div>Contact</div>
-      <div>Exp</div>
-      <div>Location</div>
-      <div>Education</div>
-      <div>Skills & Tags</div>
-      <div>Source</div>
+      <div role="columnheader">Candidate</div>
+      <div role="columnheader">Contact</div>
+      <div role="columnheader">Exp</div>
+      <div role="columnheader">Location</div>
+      <div role="columnheader">Education</div>
+      <div role="columnheader">Skills & Tags</div>
+      <div role="columnheader">Source</div>
     {/snippet}
 
     {#snippet emptyContent()}

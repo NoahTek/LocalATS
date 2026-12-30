@@ -264,18 +264,24 @@ fn sync_seq_reset_only_for_remote_availability_changes() {
             .unwrap()
     };
 
-    // Pretend row is already synced at seq 42.
+    // Pretend row is already synced at seq 42 with matching sha256.
     db.write_conn()
         .execute(
-            "UPDATE candidate_resumes SET sync_seq = 42 WHERE id = ?1",
-            params![&resume_id],
+            "UPDATE candidate_resumes SET sha256 = ?1, sync_seq = 42 WHERE id = ?2",
+            params![&hash, &resume_id],
         )
         .unwrap();
 
-    // mark_file_pending_upload is device-local -> sync_seq stays 42.
+    // mark_file_pending_upload with unchanged sha256 is device-local -> sync_seq stays 42.
     db.mark_file_pending_upload(FileKind::Resume, &resume_id, &hash)
         .unwrap();
     assert_eq!(read_seq(&db, &resume_id), 42);
+
+    // mark_file_pending_upload with changed sha256 mutates a synced column -> sync_seq resets to 0.
+    let other_hash = compute_bytes_sha256(b"resume-v2");
+    db.mark_file_pending_upload(FileKind::Resume, &resume_id, &other_hash)
+        .unwrap();
+    assert_eq!(read_seq(&db, &resume_id), 0);
 
     // mark_file_uploaded updates remote availability -> sync_seq resets to 0.
     db.mark_file_uploaded(FileKind::Resume, &resume_id, &hash, "2026-12-26T00:00:00Z")
@@ -293,10 +299,15 @@ fn sync_seq_reset_only_for_remote_availability_changes() {
         .unwrap();
     assert_eq!(read_seq(&db, &resume_id), 50);
 
-    // mark_file_local_present stays device-local.
+    // mark_file_local_present with unchanged file_size and sha256 stays device-local.
     db.mark_file_local_present(FileKind::Resume, &resume_id, "/tmp/ada_cv.pdf", 1024, &hash)
         .unwrap();
     assert_eq!(read_seq(&db, &resume_id), 50);
+
+    // mark_file_local_present with changed file_size resets sync_seq to 0.
+    db.mark_file_local_present(FileKind::Resume, &resume_id, "/tmp/ada_cv.pdf", 2048, &hash)
+        .unwrap();
+    assert_eq!(read_seq(&db, &resume_id), 0);
 
     // mark_file_remote_removed updates remote availability -> sync_seq resets to 0.
     db.mark_file_remote_removed(FileKind::Resume, &resume_id)
@@ -608,53 +619,93 @@ fn get_storage_item_and_soft_deleted_parent_fallback() {
 }
 
 #[test]
-fn device_local_mutations_use_rfc3339_timestamp() {
+fn device_local_mutations_do_not_bump_updated_at_without_synced_change() {
     let db = Database::open_in_memory().unwrap();
     let (_, _, resume_id, _) = seed_fixture(&db);
     let hash = compute_bytes_sha256(b"resume");
 
-    let read_updated_at = |db: &Database, id: &str| -> String {
+    let read_updated_and_seq = |db: &Database, id: &str| -> (String, i64) {
         db.read_conn()
             .query_row(
-                "SELECT updated_at FROM candidate_resumes WHERE id = ?1",
+                "SELECT updated_at, sync_seq FROM candidate_resumes WHERE id = ?1",
                 params![id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap()
     };
 
-    let assert_rfc3339 = |ts: &str| {
-        assert!(
-            ts.contains('T') && ts.ends_with('Z'),
-            "expected now_sync_timestamp() RFC3339 format, got '{ts}'"
-        );
-    };
+    let sentinel = "2020-01-01T00:00:00.000000Z";
+    db.write_conn()
+        .execute(
+            "UPDATE candidate_resumes SET sha256 = ?1, file_size = 1024, has_remote = 1, remote_verified_at = '2026-12-26T00:00:00Z', updated_at = ?2, sync_seq = 42 WHERE id = ?3",
+            params![&hash, sentinel, &resume_id],
+        )
+        .unwrap();
 
     db.mark_file_pending_upload(FileKind::Resume, &resume_id, &hash)
         .unwrap();
-    assert_rfc3339(&read_updated_at(&db, &resume_id));
+    assert_eq!(
+        read_updated_and_seq(&db, &resume_id),
+        (sentinel.to_string(), 42)
+    );
 
-    db.mark_file_uploaded(FileKind::Resume, &resume_id, &hash, "2026-12-26T00:00:00Z")
-        .unwrap();
-    db.write_conn()
-        .execute(
-            "UPDATE candidate_resumes SET updated_at = '2020-01-01 00:00:00' WHERE id = ?1",
-            params![&resume_id],
-        )
-        .unwrap();
     db.mark_file_local_removed(FileKind::Resume, &resume_id)
         .unwrap();
-    assert_rfc3339(&read_updated_at(&db, &resume_id));
+    assert_eq!(
+        read_updated_and_seq(&db, &resume_id),
+        (sentinel.to_string(), 42)
+    );
 
-    db.write_conn()
-        .execute(
-            "UPDATE candidate_resumes SET updated_at = '2020-01-01 00:00:00' WHERE id = ?1",
-            params![&resume_id],
-        )
-        .unwrap();
     db.mark_file_local_present(FileKind::Resume, &resume_id, "/tmp/ada_cv.pdf", 1024, &hash)
         .unwrap();
-    assert_rfc3339(&read_updated_at(&db, &resume_id));
+    assert_eq!(
+        read_updated_and_seq(&db, &resume_id),
+        (sentinel.to_string(), 42)
+    );
+}
+
+#[test]
+fn storage_mark_methods_do_not_mask_sqlite_errors_as_not_found() {
+    let db = Database::open_in_memory().unwrap();
+    let (_, _, resume_id, _) = seed_fixture(&db);
+    db.write_conn()
+        .execute_batch("DROP TABLE candidate_resumes;")
+        .unwrap();
+
+    let err_local = db
+        .mark_file_local_removed(FileKind::Resume, &resume_id)
+        .unwrap_err();
+    assert!(
+        !err_local.to_string().contains("not found"),
+        "expected sqlite error, got: {err_local}"
+    );
+    let err_remote = db
+        .mark_file_remote_removed(FileKind::Resume, &resume_id)
+        .unwrap_err();
+    assert!(
+        !err_remote.to_string().contains("not found"),
+        "expected sqlite error, got: {err_remote}"
+    );
+    let err_pending = db
+        .mark_file_pending_upload(FileKind::Resume, &resume_id, &compute_bytes_sha256(b"x"))
+        .unwrap_err();
+    assert!(
+        !err_pending.to_string().contains("not found"),
+        "expected sqlite error, got: {err_pending}"
+    );
+    let err_present = db
+        .mark_file_local_present(
+            FileKind::Resume,
+            &resume_id,
+            "/tmp/x.pdf",
+            1,
+            &compute_bytes_sha256(b"x"),
+        )
+        .unwrap_err();
+    assert!(
+        !err_present.to_string().contains("not found"),
+        "expected sqlite error, got: {err_present}"
+    );
 }
 
 #[cfg(unix)]

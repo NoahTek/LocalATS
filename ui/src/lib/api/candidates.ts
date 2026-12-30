@@ -15,7 +15,8 @@ export const candidatesApi = {
     query: string,
     sourceFilter?: string | null,
     limit = 200,
-    statusFilter?: string | null
+    statusFilter?: string | null,
+    tagFilter?: string | null
   ) => {
     if (isTauri) {
       return tauriInvoke<CandidatePoolEntry[]>("query_talent_pool", {
@@ -23,11 +24,13 @@ export const candidatesApi = {
         sourceFilter: sourceFilter ?? null,
         limit,
         statusFilter: statusFilter ?? null,
+        tagFilter: tagFilter ?? null,
       });
     }
     const params = new URLSearchParams({ q: query, limit: String(limit) });
     if (sourceFilter) params.set("source", sourceFilter);
     if (statusFilter) params.set("status", statusFilter);
+    if (tagFilter) params.set("tag", tagFilter);
     return apiFetch<CandidatePoolEntry[]>(`/api/talent-pool?${params.toString()}`);
   },
 

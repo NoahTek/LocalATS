@@ -16,6 +16,7 @@
     ariaLabel?: string;
     class?: string;
     onchange?: (value: string) => void;
+    onsearch?: (query: string) => void;
   }
 
   let {
@@ -28,6 +29,7 @@
     ariaLabel,
     class: extraClass = "",
     onchange,
+    onsearch,
   }: Props = $props();
 
   let open = $state(false);
@@ -72,8 +74,11 @@
   });
 
   $effect(() => {
-    void searchQuery;
+    const q = searchQuery;
     activeIndex = 0;
+    if (open && searchable && onsearch) {
+      onsearch(q);
+    }
   });
 
   $effect(() => {
@@ -107,12 +112,14 @@
         e.stopPropagation();
         open = false;
       } else if (e.key === "ArrowDown") {
+        if (!containerEl || !containerEl.contains(document.activeElement)) return;
         e.preventDefault();
         if (filteredOptions.length > 0) {
           activeIndex = (activeIndex + 1) % filteredOptions.length;
           scrollActiveIntoView();
         }
       } else if (e.key === "ArrowUp") {
+        if (!containerEl || !containerEl.contains(document.activeElement)) return;
         e.preventDefault();
         if (filteredOptions.length > 0) {
           activeIndex = (activeIndex - 1 + filteredOptions.length) % filteredOptions.length;

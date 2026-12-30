@@ -651,18 +651,43 @@ impl Database {
     }
 
     /// Mark a file as queued for upload to the remote server.
+    ///
+    /// Only updates `updated_at` and resets `sync_seq = 0` when the synced `sha256` column changes.
     pub fn mark_file_pending_upload(&self, kind: FileKind, id: &str, sha256: &str) -> Result<()> {
         let sha = normalize_sha256(sha256)?;
-        let now = now_sync_timestamp();
-        let sql = format!(
-            "UPDATE {} SET sha256 = ?1, pending_upload = 1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
-            kind.table_name()
+        let table = kind.table_name();
+        let select_sql = format!(
+            "SELECT sha256 FROM {} WHERE id = ?1 AND deleted_at IS NULL",
+            table
         );
-        let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![sha, now, id])?;
-        if affected == 0 {
-            anyhow::bail!("{} '{}' not found", kind, id);
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let existing_sha: Option<String> = tx
+            .query_row(&select_sql, params![id], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("{} '{}' not found", kind, id))?;
+        let sha_changed = existing_sha
+            .as_deref()
+            .and_then(|s| normalize_sha256(s).ok())
+            .as_deref()
+            != Some(sha.as_str());
+
+        if sha_changed {
+            let now = now_sync_timestamp();
+            let sql = format!(
+                "UPDATE {} SET sha256 = ?1, pending_upload = 1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
+                table
+            );
+            tx.execute(&sql, params![sha, now, id])?;
+            clear_sync_conflict_for_row(&tx, kind.sync_table(), id)?;
+        } else {
+            let sql = format!(
+                "UPDATE {} SET pending_upload = 1 WHERE id = ?1 AND deleted_at IS NULL",
+                table
+            );
+            tx.execute(&sql, params![id])?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -676,9 +701,8 @@ impl Database {
             "SELECT has_remote, sha256, remote_verified_at FROM {} WHERE id = ?1 AND deleted_at IS NULL",
             table
         );
-        let now = now_sync_timestamp();
         let update_sql = format!(
-            "UPDATE {} SET has_local = 0, pending_upload = 0, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+            "UPDATE {} SET has_local = 0, pending_upload = 0 WHERE id = ?1 AND deleted_at IS NULL",
             table
         );
 
@@ -688,7 +712,8 @@ impl Database {
             .query_row(&select_sql, params![id], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
-            .map_err(|_| anyhow::anyhow!("{} '{}' not found", kind, id))?;
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("{} '{}' not found", kind, id))?;
 
         if has_remote == 0 {
             anyhow::bail!(
@@ -712,7 +737,7 @@ impl Database {
             );
         }
 
-        tx.execute(&update_sql, params![now, id])?;
+        tx.execute(&update_sql, params![id])?;
         tx.commit()?;
         Ok(())
     }
@@ -736,7 +761,8 @@ impl Database {
         let tx = conn.transaction()?;
         let has_local: i64 = tx
             .query_row(&select_sql, params![id], |row| row.get(0))
-            .map_err(|_| anyhow::anyhow!("{} '{}' not found", kind, id))?;
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("{} '{}' not found", kind, id))?;
 
         if has_local == 0 {
             anyhow::bail!(
@@ -773,6 +799,8 @@ impl Database {
     }
 
     /// Record that a local copy of the file is present on disk with the given path, size, and hash.
+    ///
+    /// Only updates `updated_at` and resets `sync_seq = 0` when synced metadata (`file_size` or `sha256`) changes.
     pub fn mark_file_local_present(
         &self,
         kind: FileKind,
@@ -782,16 +810,43 @@ impl Database {
         sha256: &str,
     ) -> Result<()> {
         let sha = normalize_sha256(sha256)?;
-        let now = now_sync_timestamp();
-        let sql = format!(
-            "UPDATE {} SET file_path = ?1, file_size = ?2, sha256 = ?3, has_local = 1, updated_at = ?4 WHERE id = ?5 AND deleted_at IS NULL",
-            kind.table_name()
+        let clamped_size = file_size.max(0);
+        let table = kind.table_name();
+        let select_sql = format!(
+            "SELECT COALESCE(file_size, 0), sha256 FROM {} WHERE id = ?1 AND deleted_at IS NULL",
+            table
         );
-        let conn = self.write_conn();
-        let affected = conn.execute(&sql, params![file_path, file_size.max(0), sha, now, id])?;
-        if affected == 0 {
-            anyhow::bail!("{} '{}' not found", kind, id);
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        let (existing_size, existing_sha): (i64, Option<String>) = tx
+            .query_row(&select_sql, params![id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("{} '{}' not found", kind, id))?;
+        let sha_changed = existing_sha
+            .as_deref()
+            .and_then(|s| normalize_sha256(s).ok())
+            .as_deref()
+            != Some(sha.as_str());
+        let synced_changed = existing_size != clamped_size || sha_changed;
+
+        if synced_changed {
+            let now = now_sync_timestamp();
+            let sql = format!(
+                "UPDATE {} SET file_path = ?1, file_size = ?2, sha256 = ?3, has_local = 1, updated_at = ?4, sync_seq = 0 WHERE id = ?5 AND deleted_at IS NULL",
+                table
+            );
+            tx.execute(&sql, params![file_path, clamped_size, sha, now, id])?;
+            clear_sync_conflict_for_row(&tx, kind.sync_table(), id)?;
+        } else {
+            let sql = format!(
+                "UPDATE {} SET file_path = ?1, has_local = 1 WHERE id = ?2 AND deleted_at IS NULL",
+                table
+            );
+            tx.execute(&sql, params![file_path, id])?;
         }
+        tx.commit()?;
         Ok(())
     }
 

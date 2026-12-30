@@ -259,6 +259,7 @@ pub fn query_talent_pool_paged(
     query: &str,
     source: Option<&str>,
     status: Option<&str>,
+    tag: Option<&str>,
     limit: usize,
     offset: usize,
 ) -> Result<(Vec<CandidatePoolEntry>, bool), AtsError> {
@@ -279,8 +280,15 @@ pub fn query_talent_pool_paged(
         }
         None => None,
     };
-    db.query_talent_pool_paged(query, source, normalized_status.as_deref(), limit, offset)
-        .map_err(map_db_err)
+    db.query_talent_pool_paged(
+        query,
+        source,
+        normalized_status.as_deref(),
+        tag,
+        limit,
+        offset,
+    )
+    .map_err(map_db_err)
 }
 
 pub fn submit_candidate_to_job(
@@ -347,15 +355,15 @@ mod tests {
             .unwrap();
 
         for raw in ["ARCHIVED", " archived "] {
-            let (rows, _) =
-                query_talent_pool_paged(&db, "", None, Some(raw), 10, 0).expect("valid status");
+            let (rows, _) = query_talent_pool_paged(&db, "", None, Some(raw), None, 10, 0)
+                .expect("valid status");
             assert_eq!(rows.len(), 1, "expected 1 archived row for status {raw:?}");
             assert_eq!(rows[0].profile.id, archived.id);
         }
 
         for raw in ["ACTIVE", " active "] {
-            let (rows, _) =
-                query_talent_pool_paged(&db, "", None, Some(raw), 10, 0).expect("valid status");
+            let (rows, _) = query_talent_pool_paged(&db, "", None, Some(raw), None, 10, 0)
+                .expect("valid status");
             assert_eq!(rows.len(), 1, "expected 1 active row for status {raw:?}");
             assert_eq!(rows[0].profile.id, active.id);
         }

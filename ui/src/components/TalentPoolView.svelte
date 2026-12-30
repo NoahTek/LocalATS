@@ -2,9 +2,7 @@
   import { onDestroy } from "svelte";
   import type { CandidateProfile } from "../lib/api";
   import { exportCandidatesCsv } from "../lib/csv-export";
-  import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
-  import { TALENT_POOL_LIMIT } from "../lib/store/context";
   import ContextMenu from "./ContextMenu.svelte";
   import DataTable from "./DataTable.svelte";
   import DataTableCheckbox from "./DataTableCheckbox.svelte";
@@ -24,7 +22,6 @@
   });
 
   let selectedIds = $state<Set<string>>(new Set());
-  let tagFilter = $state<string | null>(null);
   let talentSearchTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAnchorId = $state<string | null>(null);
   let focusedCandidateId = $state<string | null>(null);
@@ -51,13 +48,7 @@
     if (talentSearchTimer) clearTimeout(talentSearchTimer);
   });
 
-  const displayedCandidates = $derived(
-    tagFilter
-      ? ats.talentPool.filter((c) =>
-          parseTags(c.tags).some((t) => t.toLowerCase() === tagFilter!.toLowerCase())
-        )
-      : ats.talentPool
-  );
+  const displayedCandidates = $derived(ats.talentPool);
 
   const visibleIds = $derived(displayedCandidates.map((c) => c.id));
   const selectionActive = $derived(selectedIds.size > 0);
@@ -179,14 +170,15 @@
 
 <div class="flex h-full flex-1 flex-col gap-4 overflow-hidden p-5">
   <TalentPoolToolbar
-    {tagFilter}
+    tagFilter={ats.tagFilter}
     {availableSources}
     displayedCount={displayedCandidates.length}
-    tagFilterTruncated={Boolean(tagFilter) && ats.talentPool.length >= TALENT_POOL_LIMIT}
-    talentPoolLimit={TALENT_POOL_LIMIT}
     onSearchInput={handleTalentSearchInput}
     onClearSearch={clearTalentSearch}
-    onTagFilterChange={(v) => (tagFilter = v)}
+    onTagFilterChange={(v) => {
+      clearSelection();
+      void ats.setTagFilter(v);
+    }}
     onToggleArchived={toggleArchivedTalent}
   />
 

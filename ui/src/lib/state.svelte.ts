@@ -151,6 +151,7 @@ class AtsStoreState {
 
   searchQuery = $state("");
   sourceFilter = $state<string | null>(null);
+  tagFilter = $state<string | null>(null);
   talentStatusFilter = $state<"active" | "archived">("active");
 
   submitModal = $state<SubmitModalState | null>(null);

@@ -16,8 +16,9 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::common::{
-    acquire_heavy_work_permit, map_db_err, run_blocking, serve_managed_file, ApiError,
-    ClientJobNoteBody, ServerState, TempDirGuard,
+    acquire_heavy_work_permit, map_db_err, paginate_vec, resolve_pagination, run_blocking,
+    serve_managed_file, ApiError, ClientJobNoteBody, ServerState, TempDirGuard, DEFAULT_LIST_LIMIT,
+    MAX_LIST_LIMIT,
 };
 
 const MAX_JOB_UPLOAD_FILES: usize = 50;
@@ -26,29 +27,43 @@ const MAX_JOB_MULTIPART_FIELDS: usize = 100;
 #[derive(Deserialize)]
 pub(crate) struct ListJobsQuery {
     client_id: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
 }
 
 pub(crate) async fn list_jobs(
     State(state): State<ServerState>,
     Query(query): Query<ListJobsQuery>,
 ) -> Result<Json<Vec<Job>>, ApiError> {
+    let (limit, offset) = resolve_pagination(
+        query.limit,
+        query.offset,
+        DEFAULT_LIST_LIMIT,
+        MAX_LIST_LIMIT,
+    );
     let res = run_blocking(&state.db, move |db| {
         db.list_jobs(query.client_id.as_deref()).map_err(map_db_err)
     })
     .await?;
-    Ok(Json(res))
+    Ok(Json(paginate_vec(res, offset, limit)))
 }
 
 pub(crate) async fn list_archived_jobs(
     State(state): State<ServerState>,
     Query(query): Query<ListJobsQuery>,
 ) -> Result<Json<Vec<Job>>, ApiError> {
+    let (limit, offset) = resolve_pagination(
+        query.limit,
+        query.offset,
+        DEFAULT_LIST_LIMIT,
+        MAX_LIST_LIMIT,
+    );
     let res = run_blocking(&state.db, move |db| {
         db.list_archived_jobs(query.client_id.as_deref())
             .map_err(map_db_err)
     })
     .await?;
-    Ok(Json(res))
+    Ok(Json(paginate_vec(res, offset, limit)))
 }
 
 pub(crate) async fn create_job(
@@ -337,4 +352,101 @@ pub(crate) async fn delete_job_attachment(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use localats_core::db::Database;
+    use localats_core::models::NewClient;
+
+    #[tokio::test]
+    async fn test_list_jobs_pagination_and_clamping() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let client = db
+            .create_client(&NewClient {
+                name: "Acme".to_string(),
+                website: None,
+                contact_name: None,
+                contact_email: None,
+                contact_phone: None,
+                fee_percentage: None,
+                notes: None,
+            })
+            .expect("create client");
+        for i in 0..5 {
+            db.create_job(&NewJob {
+                client_id: client.id.clone(),
+                title: format!("Role {i:02}"),
+                department: None,
+                location: None,
+                employment_type: None,
+                salary_min: None,
+                salary_max: None,
+                currency: None,
+                fee_percentage: None,
+                save_fee_as_client_default: None,
+                status: None,
+                description: None,
+                pipeline_stages: None,
+                save_as_client_default: None,
+            })
+            .expect("create job");
+        }
+        let state = ServerState {
+            db,
+            auth_token: None,
+            loopback_only: true,
+        };
+
+        let Json(all) = list_jobs(
+            State(state.clone()),
+            Query(ListJobsQuery {
+                client_id: None,
+                limit: None,
+                offset: None,
+            }),
+        )
+        .await
+        .expect("default list");
+        assert_eq!(all.len(), 5);
+
+        let Json(page) = list_jobs(
+            State(state.clone()),
+            Query(ListJobsQuery {
+                client_id: Some(client.id.clone()),
+                limit: Some(2),
+                offset: Some(1),
+            }),
+        )
+        .await
+        .expect("paged list");
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].id, all[1].id);
+        assert_eq!(page[1].id, all[2].id);
+
+        let Json(clamped_zero) = list_jobs(
+            State(state.clone()),
+            Query(ListJobsQuery {
+                client_id: None,
+                limit: Some(0),
+                offset: None,
+            }),
+        )
+        .await
+        .expect("zero limit clamped to 1");
+        assert_eq!(clamped_zero.len(), 1);
+
+        let Json(past_end) = list_jobs(
+            State(state),
+            Query(ListJobsQuery {
+                client_id: None,
+                limit: Some(10),
+                offset: Some(50),
+            }),
+        )
+        .await
+        .expect("offset past end");
+        assert!(past_end.is_empty());
+    }
 }

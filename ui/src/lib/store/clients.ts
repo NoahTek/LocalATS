@@ -1,4 +1,5 @@
 import { api, type NewClient, type UpdateClient } from "../api";
+import { formatError } from "../format";
 import { omitKey } from "../store-types";
 import { isCurrentRequest, nextRequestId, type AtsStoreContext } from "./context";
 
@@ -19,7 +20,11 @@ export async function refreshClients(ctx: AtsStoreContext, autoSelectFirst = fal
 export async function selectClient(ctx: AtsStoreContext, clientId: string | null) {
   ctx.selectedClientId = clientId;
   ctx.selectedJobId = null;
-  await ctx.refreshJobs();
+  try {
+    await ctx.refreshJobs();
+  } catch (e) {
+    ctx.showNotice("error", `Failed to load jobs for client: ${formatError(e)}`);
+  }
 }
 
 export async function archiveClient(ctx: AtsStoreContext, clientId: string) {

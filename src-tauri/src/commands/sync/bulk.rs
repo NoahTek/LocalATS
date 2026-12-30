@@ -79,6 +79,23 @@ fn index_storage_items(db: &Database) -> Result<HashMap<(FileKind, String), Stor
         .collect())
 }
 
+fn check_regular_file_before_hash(path: &Path) -> anyhow::Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(err).with_context(|| format!("Failed to inspect local file {:?}", path));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        anyhow::bail!("Refusing to hash symlinked local file {:?}", path);
+    }
+    if !meta.file_type().is_file() {
+        anyhow::bail!("Refusing to hash non-regular local file {:?}", path);
+    }
+    Ok(true)
+}
+
 /// Core implementation for `bulk_backup_files`, testable with any `SyncClient`.
 pub(crate) async fn run_bulk_backup(
     db: &Database,
@@ -116,7 +133,7 @@ pub(crate) async fn run_bulk_backup(
         let prep =
             tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<(PathBuf, String)> {
                 let (_, path) = resolve_local_file_record(&db_path, kind, &id)?;
-                if !path.exists() {
+                if !check_regular_file_before_hash(&path)? {
                     anyhow::bail!("Local file not found at {:?}", path);
                 }
                 let sha = compute_file_sha256(&path)?;
@@ -519,6 +536,31 @@ mod tests {
         remove_verified_managed_file(&canonical, fp2).expect("matching fingerprint removes file");
         assert!(!valid.exists());
     }
+
+    #[test]
+    fn check_regular_file_before_hash_rejects_symlinks_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let missing = dir.path().join("missing.pdf");
+        assert!(!check_regular_file_before_hash(&missing).expect("missing returns Ok(false)"));
+
+        let subdir = dir.path().join("subdir");
+        fs::create_dir(&subdir).unwrap();
+        let err = check_regular_file_before_hash(&subdir).expect_err("directory must be rejected");
+        assert!(err.to_string().contains("non-regular"));
+
+        let regular = dir.path().join("resume.pdf");
+        fs::write(&regular, b"content").unwrap();
+        assert!(check_regular_file_before_hash(&regular).expect("regular file returns Ok(true)"));
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.pdf");
+            std::os::unix::fs::symlink(&regular, &link).unwrap();
+            let err = check_regular_file_before_hash(&link).expect_err("symlink must be rejected");
+            assert!(err.to_string().contains("symlink"));
+        }
+    }
 }
 
 /// Core implementation for `bulk_remove_remote_files`, enforcing the last-copy guard
@@ -566,7 +608,7 @@ pub(crate) async fn run_bulk_remove_remote(
         let local_sha =
             tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Option<String>> {
                 let (_, path) = resolve_local_file_record(&db_sha, kind, &id)?;
-                if !path.exists() {
+                if !check_regular_file_before_hash(&path)? {
                     return Ok(None);
                 }
                 Ok(Some(compute_file_sha256(&path)?))

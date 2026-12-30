@@ -21,10 +21,33 @@
   const DEFAULT_WIDTH = 384;
   const MIN_WIDTH = 320;
   const MAX_WIDTH = 720;
+  const RESIZE_STEP = 16;
+  const RESIZE_STEP_LARGE = 48;
 
   let inspectorWidth = $state(DEFAULT_WIDTH);
   let isResizing = $state(false);
   let cleanupResize: (() => void) | null = null;
+
+  function clampWidth(width: number): number {
+    return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width));
+  }
+
+  function handleResizeKeyDown(e: KeyboardEvent) {
+    const step = e.shiftKey ? RESIZE_STEP_LARGE : RESIZE_STEP;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      inspectorWidth = clampWidth(inspectorWidth + step);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      inspectorWidth = clampWidth(inspectorWidth - step);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      inspectorWidth = MIN_WIDTH;
+    } else if (e.key === "End") {
+      e.preventDefault();
+      inspectorWidth = MAX_WIDTH;
+    }
+  }
 
   function startResize(e: PointerEvent) {
     e.preventDefault();
@@ -35,7 +58,7 @@
 
     const onMove = (moveEvent: PointerEvent) => {
       const delta = startX - moveEvent.clientX;
-      inspectorWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + delta));
+      inspectorWidth = clampWidth(startWidth + delta);
     };
 
     const stopResize = () => {
@@ -273,13 +296,20 @@
     style:--inspector-width={ats.inspectorMaximized ? undefined : `${inspectorWidth}px`}
   >
     {#if !ats.inspectorMaximized}
-      <!-- Left-edge resize handle -->
+      <!-- Left-edge resize handle (WAI-ARIA Window Splitter pattern) -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize inspector"
+        aria-valuemin={MIN_WIDTH}
+        aria-valuemax={MAX_WIDTH}
+        aria-valuenow={inspectorWidth}
+        tabindex="0"
         onpointerdown={startResize}
-        class="absolute inset-y-0 left-0 z-10 hidden w-1.5 cursor-col-resize transition-colors hover:bg-blue/40 lg:block"
+        onkeydown={handleResizeKeyDown}
+        class="absolute inset-y-0 left-0 z-10 hidden w-1.5 cursor-col-resize transition-colors hover:bg-blue/40 focus-visible:bg-blue/60 focus-visible:outline-none lg:block"
       ></div>
     {/if}
 

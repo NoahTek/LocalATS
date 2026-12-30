@@ -270,17 +270,10 @@
           });
 
       if (savedJob && hasQueuedFiles) {
-        try {
-          if (isTauri) {
-            await ats.attachJobFilePaths(savedJob.id, queuedPaths);
-          } else {
-            await ats.uploadJobAttachmentFiles(savedJob.id, queuedFiles);
-          }
-        } catch (attachErr) {
-          ats.showNotice(
-            "error",
-            `Job saved, but failed to attach JD file(s): ${formatError(attachErr)}`
-          );
+        if (isTauri) {
+          await ats.attachJobFilePaths(savedJob.id, queuedPaths);
+        } else {
+          await ats.uploadJobAttachmentFiles(savedJob.id, queuedFiles);
         }
       }
       ats.closeJobModal();

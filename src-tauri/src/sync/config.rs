@@ -516,8 +516,13 @@ fn warn_windows_acl_gap(path: &Path, err: &std::io::Error) {
 #[cfg(windows)]
 fn tighten_windows_token_permissions(path: &Path) {
     use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::GENERIC_WRITE;
 
-    let file = match OpenOptions::new().access_mode(WRITE_DAC).open(path) {
+    let file = match OpenOptions::new()
+        .write(true)
+        .access_mode(GENERIC_WRITE | WRITE_DAC)
+        .open(path)
+    {
         Ok(f) => f,
         Err(err) => {
             warn_windows_acl_gap(path, &err);

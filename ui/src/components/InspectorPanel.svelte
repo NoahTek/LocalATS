@@ -200,7 +200,7 @@
                 <X class="size-2.5" />
               </button>
               <span
-                class="leading-none transition-opacity group-hover:opacity-0 peer-focus-visible:opacity-0"
+                class="pointer-events-none leading-none transition-opacity group-hover:opacity-0 peer-focus-visible:opacity-0"
               >
                 {cat.count}
               </span>
@@ -334,7 +334,7 @@
                   <X class="size-3" />
                 </button>
                 <span
-                  class="rounded-full bg-mantle px-1 text-[0.625rem] leading-4 font-semibold text-subtext-1 transition-opacity group-hover:opacity-0 peer-focus-visible:opacity-0"
+                  class="pointer-events-none rounded-full bg-mantle px-1 text-[0.625rem] leading-4 font-semibold text-subtext-1 transition-opacity group-hover:opacity-0 peer-focus-visible:opacity-0"
                 >
                   {cat.count}
                 </span>

@@ -25,8 +25,8 @@ test("Calendar: switch views, schedule event, and add event note", async ({ page
   const eventBtn = page.getByRole("button", { name: /E2E System Design Interview/ }).first();
   await expect(eventBtn).toBeVisible();
 
-  // Double-click to open EventInspector and add a note
-  await eventBtn.dblclick();
+  // Click event card to open EventInspector and add a note
+  await eventBtn.click();
   const noteInput = page.getByPlaceholder("Add an event note (feedback, outcome, follow-up)...");
   await expect(noteInput).toBeVisible();
   await noteInput.fill("E2E event note: candidate confirmed slot.");

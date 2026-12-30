@@ -122,6 +122,10 @@ fn token_fallback_path_for(config_path: &Path) -> PathBuf {
 }
 
 static KEYRING_STORE: Mutex<Option<Arc<keyring_core::CredentialStore>>> = Mutex::new(None);
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 const KEYRING_CONNECT_TIMEOUT_SECS: &str = "5";
 const REMIGRATION_COOLDOWN: Duration = Duration::from_secs(60);
 static LAST_REMIGRATION_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);

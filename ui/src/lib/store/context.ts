@@ -297,6 +297,8 @@ export interface AtsStoreContext {
   init(): Promise<void>;
 }
 
+export const TALENT_POOL_LIMIT = 200;
+
 const requestIdsByContext = new WeakMap<object, Map<string, number>>();
 
 /** Advance and return a monotonic request ID for a named async operation on a store instance. */

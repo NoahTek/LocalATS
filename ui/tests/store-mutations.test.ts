@@ -29,6 +29,7 @@ registerHooks({
   },
 });
 
+const { bulkSetCandidateStatus, bulkUpdateCandidates } = await import("../src/lib/store/bulk.ts");
 const { deleteEventNote, loadEventNotes } = await import("../src/lib/store/calendar.ts");
 const { addClientNote } = await import("../src/lib/store/clients.ts");
 const { commitReviewedIngest, handleResumeFileObjects } = await import("../src/lib/store/ingest.ts");
@@ -45,6 +46,9 @@ function jsonResponse(body: unknown, status = 200): Response {
 function makeAtsCtx(overrides: Partial<AtsStoreContext> = {}): AtsStoreContext {
   const notices: Array<{ kind: string; message: string }> = [];
   const ctx: Partial<AtsStoreContext> = {
+    talentPool: [],
+    candidateDetailsCache: {},
+    async refreshCachedCandidate() {},
     openEventIds: [],
     eventNotesCache: {},
     openClientIds: [],
@@ -142,6 +146,116 @@ test("calendar loadEventNotes caches notes for event", async (t) => {
   await loadEventNotes(ctx, "evt-1");
 
   assert.deepEqual(ctx.eventNotesCache["evt-1"], sampleNotes);
+});
+
+test("calendar loadEventNotes does not repopulate cache if event tab closes in-flight", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  let resolveNotes!: () => void;
+  const sampleNotes = [
+    {
+      id: "note-1",
+      event_id: "evt-1",
+      content: "Prep questions",
+      pinned: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    },
+  ];
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async () => {
+    await new Promise<void>((resolve) => {
+      resolveNotes = resolve;
+    });
+    return jsonResponse(sampleNotes);
+  }) as typeof fetch;
+
+  const ctx = makeAtsCtx({ openEventIds: ["evt-1"], eventNotesCache: {} });
+  const pending = loadEventNotes(ctx, "evt-1");
+
+  // Close the event tab before the fetch resolves
+  ctx.openEventIds = [];
+  resolveNotes();
+  await pending;
+
+  assert.equal("evt-1" in ctx.eventNotesCache, false);
+});
+
+test("bulk updates fetch candidates missing from talentPool and report missing IDs", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const remoteProfile = {
+    id: "cand-201",
+    first_name: "Ada",
+    last_name: "Lovelace",
+    email: "ada@example.com",
+    phone: null,
+    linkedin_url: null,
+    current_company: "Babbage Labs",
+    current_title: "Mathematician",
+    location: null,
+    highest_education: null,
+    educations_json: null,
+    total_experience_years: null,
+    experiences_json: null,
+    additional_links_json: null,
+    certifications_json: null,
+    languages_json: null,
+    source: "direct",
+    tags: "rust",
+    notes: null,
+    status: "active",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+
+  const putBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (method === "GET" && url.endsWith("/api/candidates/cand-201")) {
+      return jsonResponse({ profile: remoteProfile, resumes: [], applications: [], notes: [] });
+    }
+    if (method === "GET" && url.endsWith("/api/candidates/cand-missing")) {
+      return jsonResponse(null);
+    }
+    if (method === "PUT" && url.endsWith("/api/candidates/cand-201")) {
+      putBodies.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+      return jsonResponse({ ...remoteProfile, ...JSON.parse(String(init?.body ?? "{}")) });
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const ctx = makeAtsCtx({ talentPool: [] });
+  await bulkUpdateCandidates(ctx, ["cand-201"], {
+    tags: "svelte",
+    tagMode: "append",
+    source: "referral",
+  });
+
+  assert.equal(putBodies.length, 1);
+  assert.equal(putBodies[0].body.tags, "rust, svelte");
+  assert.equal(putBodies[0].body.source, "referral");
+  assert.equal(getNotices(ctx).at(-1)?.kind, "success");
+
+  await bulkSetCandidateStatus(ctx, ["cand-201"], "archived");
+  assert.equal(putBodies.length, 2);
+  assert.equal(putBodies[1].body.status, "archived");
+  assert.equal(getNotices(ctx).at(-1)?.kind, "success");
+
+  await assert.rejects(
+    () => bulkUpdateCandidates(ctx, ["cand-missing"], { source: "referral" }),
+    /Candidate not found \(cand-missing\)/
+  );
+  assert.equal(getNotices(ctx).at(-1)?.kind, "error");
 });
 
 test("clients addClientNote does not refresh notes cache when client tab is closed", async (t) => {

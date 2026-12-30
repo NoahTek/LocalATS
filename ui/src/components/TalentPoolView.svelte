@@ -4,6 +4,7 @@
   import { exportCandidatesCsv } from "../lib/csv-export";
   import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
+  import { TALENT_POOL_LIMIT } from "../lib/store/context";
   import ContextMenu from "./ContextMenu.svelte";
   import DataTable from "./DataTable.svelte";
   import DataTableCheckbox from "./DataTableCheckbox.svelte";
@@ -181,6 +182,8 @@
     {tagFilter}
     {availableSources}
     displayedCount={displayedCandidates.length}
+    tagFilterTruncated={Boolean(tagFilter) && ats.talentPool.length >= TALENT_POOL_LIMIT}
+    talentPoolLimit={TALENT_POOL_LIMIT}
     onSearchInput={handleTalentSearchInput}
     onClearSearch={clearTalentSearch}
     onTagFilterChange={(v) => (tagFilter = v)}

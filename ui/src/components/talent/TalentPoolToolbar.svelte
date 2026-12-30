@@ -7,6 +7,8 @@
     tagFilter: string | null;
     availableSources: { value: string; label: string }[];
     displayedCount: number;
+    tagFilterTruncated?: boolean;
+    talentPoolLimit?: number;
     onSearchInput: (value: string) => void;
     onClearSearch: () => void;
     onTagFilterChange: (value: string | null) => void;
@@ -17,6 +19,8 @@
     tagFilter,
     availableSources,
     displayedCount,
+    tagFilterTruncated = false,
+    talentPoolLimit = 200,
     onSearchInput,
     onClearSearch,
     onTagFilterChange,
@@ -130,6 +134,11 @@
     Showing {displayedCount} candidate{displayedCount === 1 ? "" : "s"}
     {#if ats.searchQuery.trim()}
       for "{ats.searchQuery.trim()}"
+    {/if}
+    {#if tagFilterTruncated}
+      <span class="text-yellow">
+        (filtered locally from first {talentPoolLimit} loaded — use search to narrow)
+      </span>
     {/if}
     • Tip: drop PDF, Word, or ZIP files anywhere to ingest
   </span>

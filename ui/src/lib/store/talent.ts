@@ -2,6 +2,7 @@ import { api, type NewCandidateProfile, type UpdateCandidateProfile } from "../a
 import {
   isCurrentRequest,
   nextRequestId,
+  TALENT_POOL_LIMIT,
   toUpdateCandidateProfile,
   type AtsStoreContext,
 } from "./context";
@@ -11,7 +12,7 @@ export async function refreshTalentPool(ctx: AtsStoreContext) {
   const result = await api.queryTalentPool(
     ctx.searchQuery,
     ctx.sourceFilter,
-    200,
+    TALENT_POOL_LIMIT,
     ctx.talentStatusFilter
   );
   if (!isCurrentRequest(ctx, "talentPool", reqId)) return;

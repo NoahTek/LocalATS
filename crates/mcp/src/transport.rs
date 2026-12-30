@@ -24,7 +24,6 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::ServiceExt;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, ReadBuf};
-use tokio::sync::Semaphore;
 
 use crate::server::LocalAtsMcpServer;
 use crate::state::McpState;
@@ -50,8 +49,8 @@ pub const SESSION_EVICT_INTERVAL: Duration = Duration::from_secs(60);
 /// Maximum duration to wait for `initialize` after HTTP session creation.
 pub const SESSION_INIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Maximum number of concurrent heavy HTTP MCP requests (`POST /mcp`).
-pub const MAX_CONCURRENT_HEAVY_WORK: usize = 2;
+/// Maximum number of concurrent heavy MCP tool operations (shared with [`McpState`]).
+pub const MAX_CONCURRENT_HEAVY_WORK: usize = crate::state::MAX_CONCURRENT_HEAVY_WORK;
 
 /// Default timeout applied to HTTP MCP requests.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -164,7 +163,6 @@ struct HttpSecurityState {
     effective_allowed_hosts: Vec<NormalizedAuthority>,
     auth_limiter: Arc<AuthRateLimiter>,
     request_timeout: Duration,
-    heavy_work_semaphore: Arc<Semaphore>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -715,6 +713,21 @@ fn spawn_session_eviction_task(session_manager: &Arc<BoundedSessionManager>) {
     });
 }
 
+fn normalize_auth_token(auth_token: Option<String>) -> anyhow::Result<Option<String>> {
+    match auth_token {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                anyhow::bail!(
+                    "Authentication token (--token / LOCALATS_TOKEN) must not be empty or whitespace-only"
+                );
+            }
+            Ok(Some(trimmed))
+        }
+    }
+}
+
 fn build_http_router_with_session_manager(
     state: McpState,
     auth_token: Option<String>,
@@ -725,16 +738,14 @@ fn build_http_router_with_session_manager(
     request_timeout: Duration,
 ) -> Router {
     let state = state.with_require_ingest_roots(true);
-    let normalized_token = auth_token
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let normalized_token = normalize_auth_token(auth_token)
+        .expect("empty or whitespace-only auth_token passed to build_http_router");
 
     let security_state = HttpSecurityState {
         auth_token: normalized_token,
         effective_allowed_hosts,
         auth_limiter,
         request_timeout,
-        heavy_work_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HEAVY_WORK)),
     };
 
     if tokio::runtime::Handle::try_current().is_ok() {
@@ -774,9 +785,7 @@ pub async fn serve_http(
         .map_err(|e| anyhow::anyhow!("Invalid HTTP bind address '{bind}': {e}"))?;
     let loopback_only = addr.ip().is_loopback();
 
-    let normalized_token = auth_token
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let normalized_token = normalize_auth_token(auth_token)?;
 
     if !loopback_only && normalized_token.is_none() {
         if !allow_insecure_bind {
@@ -1161,21 +1170,14 @@ async fn security_guard(
         state.auth_limiter.reset(&peer_key);
     }
 
-    let is_post = req.method() == Method::POST;
-    let sem = state.heavy_work_semaphore.clone();
-    let timeout = state.request_timeout;
+    // Exempt GET /mcp SSE streams from the per-request timeout so long-lived event streams
+    // are not killed after DEFAULT_REQUEST_TIMEOUT.
+    if req.method() == Method::GET {
+        return CURRENT_PEER_KEY.scope(peer_key, next.run(req)).await;
+    }
 
-    let run = async move {
-        let _permit = if is_post {
-            match sem.acquire_owned().await {
-                Ok(permit) => Some(permit),
-                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-            }
-        } else {
-            None
-        };
-        CURRENT_PEER_KEY.scope(peer_key, next.run(req)).await
-    };
+    let timeout = state.request_timeout;
+    let run = CURRENT_PEER_KEY.scope(peer_key, next.run(req));
 
     match tokio::time::timeout(timeout, run).await {
         Ok(resp) => resp,
@@ -1514,6 +1516,31 @@ mod tests {
             .await
             .expect_err("should refuse unauthenticated non-loopback bind");
         assert!(err.to_string().contains("non-loopback"));
+    }
+
+    #[tokio::test]
+    async fn serve_http_rejects_empty_or_whitespace_token() {
+        for bad in ["", "   ", "\t\n"] {
+            let err = serve_http(
+                test_state(),
+                "127.0.0.1:0",
+                Some(bad.to_string()),
+                false,
+                Vec::new(),
+            )
+            .await
+            .expect_err("empty/whitespace token must be rejected");
+            assert!(
+                err.to_string().contains("must not be empty"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "empty or whitespace-only auth_token")]
+    fn build_http_router_panics_on_whitespace_token() {
+        let _ = build_http_router(test_state(), Some("   ".to_string()), true);
     }
 
     #[tokio::test]

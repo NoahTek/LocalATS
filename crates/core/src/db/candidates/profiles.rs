@@ -105,7 +105,7 @@ impl Database {
         Ok(profile)
     }
 
-    pub(in crate::db) fn update_candidate_profile_conn(
+    pub(crate) fn update_candidate_profile_conn(
         tx: &Connection,
         id: &str,
         patch: &UpdateCandidateProfile,

@@ -1,8 +1,17 @@
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use localats_core::db::Database;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::McpAppError;
+
+/// Maximum number of concurrent heavy MCP tool operations (ingestion, reparsing, bulk retagging).
+pub const MAX_CONCURRENT_HEAVY_WORK: usize = 2;
+
+/// Maximum duration to wait for a heavy-work permit before returning a busy error.
+pub const HEAVY_WORK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Shared state for the LocalATS MCP server.
 #[derive(Clone)]
@@ -11,6 +20,7 @@ pub struct McpState {
     pub read_only: bool,
     pub ingest_roots: Vec<PathBuf>,
     pub require_ingest_roots: bool,
+    heavy_work_semaphore: Arc<Semaphore>,
 }
 
 impl McpState {
@@ -26,6 +36,7 @@ impl McpState {
             read_only,
             ingest_roots: Vec::new(),
             require_ingest_roots: false,
+            heavy_work_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HEAVY_WORK)),
         }
     }
 
@@ -122,6 +133,25 @@ impl McpState {
             ));
         }
         Ok(())
+    }
+
+    /// Acquire a concurrency permit for expensive tool operations (ingestion, reparsing,
+    /// bulk retagging) so slow jobs cannot starve lightweight reads or protocol requests.
+    pub async fn acquire_heavy_work_permit(&self) -> Result<OwnedSemaphorePermit, McpAppError> {
+        match tokio::time::timeout(
+            HEAVY_WORK_ACQUIRE_TIMEOUT,
+            self.heavy_work_semaphore.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(_)) => Err(McpAppError::internal(
+                "Heavy-work concurrency limiter is unavailable.",
+            )),
+            Err(_) => Err(McpAppError::validation(
+                "Server is busy processing other heavy operations; please retry shortly.",
+            )),
+        }
     }
 
     /// Offload synchronous SQLite / filesystem work onto Tokio's blocking thread pool.

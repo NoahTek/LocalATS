@@ -3,6 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use localats_core::db::new_uuid_v7;
@@ -113,6 +114,9 @@ fn token_fallback_path_for(config_path: &Path) -> PathBuf {
 }
 
 static KEYRING_STORE: Mutex<Option<Arc<keyring_core::CredentialStore>>> = Mutex::new(None);
+const KEYRING_CONNECT_TIMEOUT_SECS: &str = "5";
+const REMIGRATION_COOLDOWN: Duration = Duration::from_secs(60);
+static LAST_REMIGRATION_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn init_keyring_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
     #[cfg(target_os = "macos")]
@@ -128,7 +132,9 @@ fn init_keyring_store() -> keyring_core::Result<Arc<keyring_core::CredentialStor
         not(any(target_os = "macos", target_os = "ios", target_os = "android"))
     ))]
     {
-        Ok(dbus_secret_service_keyring_store::Store::new()?)
+        let config =
+            std::collections::HashMap::from([("connect-timeout", KEYRING_CONNECT_TIMEOUT_SECS)]);
+        Ok(dbus_secret_service_keyring_store::Store::new_with_configuration(&config)?)
     }
     #[cfg(not(any(
         target_os = "macos",
@@ -140,6 +146,42 @@ fn init_keyring_store() -> keyring_core::Result<Arc<keyring_core::CredentialStor
     )))]
     {
         Err(keyring_core::Error::NoDefaultStore)
+    }
+}
+
+fn invalidate_keyring_store() {
+    let mut guard = KEYRING_STORE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    *guard = None;
+}
+
+fn is_keyring_connection_error(err: &keyring_core::Error) -> bool {
+    let inner = match err {
+        keyring_core::Error::PlatformFailure(inner)
+        | keyring_core::Error::NoStorageAccess(inner) => inner,
+        _ => return false,
+    };
+    let msg = inner.to_string().to_ascii_lowercase();
+    let markers = [
+        "disconnect",
+        "connection closed",
+        "connection reset",
+        "broken pipe",
+        "peer closed",
+        "name has no owner",
+        "serviceunknown",
+        "timed out",
+        "timeout",
+        "socket",
+        "eof",
+    ];
+    markers.iter().any(|m| msg.contains(m))
+}
+
+fn handle_keyring_error(err: &keyring_core::Error) {
+    if is_keyring_connection_error(err) {
+        invalidate_keyring_store();
     }
 }
 
@@ -156,8 +198,20 @@ fn keyring_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
 }
 
 fn keyring_entry() -> keyring_core::Result<keyring_core::Entry> {
-    let store = keyring_store()?;
+    let store = keyring_store().inspect_err(handle_keyring_error)?;
     keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, KEYRING_ACCOUNT)
+        .inspect_err(handle_keyring_error)
+}
+
+fn should_attempt_remigration(
+    last_failure: Option<Instant>,
+    now: Instant,
+    cooldown: Duration,
+) -> bool {
+    match last_failure {
+        None => true,
+        Some(prev) => now.saturating_duration_since(prev) >= cooldown,
+    }
 }
 
 /// Load the stored sync bearer token from the OS keychain (or restricted fallback file).
@@ -426,6 +480,7 @@ fn read_keyring_token() -> Result<Option<String>> {
         }
         Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(err) => {
+            handle_keyring_error(&err);
             Err(anyhow::Error::new(err).context("Failed to read sync auth token from OS keychain"))
         }
     }
@@ -436,7 +491,10 @@ enum KeyringFailureKind {
     /// Temporary condition (e.g., locked keychain, daemon timeout, busy store).
     /// Must NOT silently downgrade to plaintext fallback storage.
     Transient,
-    /// Permanent inability to use the OS keyring on this host/account or for this payload.
+    /// Input/encoding error (e.g., oversized or invalid token/attribute).
+    /// Must NOT silently downgrade to plaintext fallback storage.
+    InvalidInput,
+    /// Permanent inability to use the OS keyring on this host/account.
     Permanent,
 }
 
@@ -444,9 +502,10 @@ fn classify_keyring_error(err: &keyring_core::Error) -> KeyringFailureKind {
     match err {
         keyring_core::Error::TooLong(_, _)
         | keyring_core::Error::Invalid(_, _)
-        | keyring_core::Error::BadEncoding(_)
-        | keyring_core::Error::NoDefaultStore
-        | keyring_core::Error::NotSupportedByStore(_) => KeyringFailureKind::Permanent,
+        | keyring_core::Error::BadEncoding(_) => KeyringFailureKind::InvalidInput,
+        keyring_core::Error::NoDefaultStore | keyring_core::Error::NotSupportedByStore(_) => {
+            KeyringFailureKind::Permanent
+        }
         keyring_core::Error::NoEntry | keyring_core::Error::Ambiguous(_) => {
             KeyringFailureKind::Transient
         }
@@ -478,9 +537,10 @@ fn classify_keyring_error(err: &keyring_core::Error) -> KeyringFailureKind {
 
 fn write_keyring_token(token: &str) -> std::result::Result<(), (KeyringFailureKind, String)> {
     let entry = keyring_entry().map_err(|err| (classify_keyring_error(&err), err.to_string()))?;
-    entry
-        .set_password(token)
-        .map_err(|err| (classify_keyring_error(&err), err.to_string()))
+    entry.set_password(token).map_err(|err| {
+        handle_keyring_error(&err);
+        (classify_keyring_error(&err), err.to_string())
+    })
 }
 
 #[cfg(test)]
@@ -542,14 +602,26 @@ where
 
 fn load_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<Option<String>> {
     if use_keyring {
-        load_token_with_io(
-            Some(read_keyring_token),
-            Some(|token: &str| {
-                write_keyring_token(token)
-                    .map_err(|(_, msg)| anyhow::anyhow!("OS keychain write failed: {msg}"))
-            }),
-            fallback_path,
-        )
+        let should_migrate = {
+            let guard = LAST_REMIGRATION_FAILURE
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            should_attempt_remigration(*guard, Instant::now(), REMIGRATION_COOLDOWN)
+        };
+        let migrate = should_migrate.then_some(|token: &str| {
+            let res = write_keyring_token(token)
+                .map_err(|(_, msg)| anyhow::anyhow!("OS keychain write failed: {msg}"));
+            let mut guard = LAST_REMIGRATION_FAILURE
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if res.is_ok() {
+                *guard = None;
+            } else {
+                *guard = Some(Instant::now());
+            }
+            res
+        });
+        load_token_with_io(Some(read_keyring_token), migrate, fallback_path)
     } else {
         load_token_with_io(
             None::<fn() -> Result<Option<String>>>,
@@ -584,6 +656,11 @@ where
             Err((KeyringFailureKind::Transient, msg)) => {
                 bail!(
                     "OS keychain is temporarily unavailable ({msg}); refusing to downgrade sync auth token to plaintext fallback file"
+                );
+            }
+            Err((KeyringFailureKind::InvalidInput, msg)) => {
+                bail!(
+                    "Sync auth token could not be stored in the OS keychain ({msg}); refusing to downgrade to plaintext fallback file"
                 );
             }
             Err((KeyringFailureKind::Permanent, msg)) => {
@@ -628,7 +705,10 @@ fn store_token_with_backend(token: &str, use_keyring: bool, fallback_path: &Path
                 })?;
                 match entry.delete_credential() {
                     Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-                    Err(err) => Err(anyhow::Error::new(err)),
+                    Err(err) => {
+                        handle_keyring_error(&err);
+                        Err(anyhow::Error::new(err))
+                    }
                 }
             }),
             fallback_path,
@@ -643,20 +723,49 @@ fn store_token_with_backend(token: &str, use_keyring: bool, fallback_path: &Path
     }
 }
 
-fn clear_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<()> {
-    if use_keyring {
-        if let Ok(entry) = keyring_entry() {
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring_core::Error::NoEntry) => {}
-                Err(err) => {
-                    eprintln!(
-                        "[localats-sync] OS keychain delete failed ({err}); continuing to clear fallback file"
-                    );
-                }
-            }
+fn delete_keyring_token() -> Result<()> {
+    let entry = keyring_entry().map_err(|err| {
+        anyhow::Error::new(err)
+            .context("Failed to initialize OS keychain entry for sync auth token")
+    })?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+        Err(err) => {
+            handle_keyring_error(&err);
+            Err(anyhow::Error::new(err)
+                .context("Failed to delete sync auth token from OS keychain"))
         }
     }
-    remove_file_if_exists(fallback_path)
+}
+
+fn clear_token_with_deleter<D>(delete_keyring: Option<D>, fallback_path: &Path) -> Result<()>
+where
+    D: FnOnce() -> Result<()>,
+{
+    let keyring_res = delete_keyring.map(|delete| delete());
+    let fallback_res = remove_file_if_exists(fallback_path);
+
+    match (keyring_res, fallback_res) {
+        (Some(Err(k_err)), Err(f_err)) => {
+            bail!(
+                "Failed to clear sync auth token from OS keychain ({k_err}) and fallback file {:?} ({f_err})",
+                fallback_path
+            );
+        }
+        (Some(Err(k_err)), Ok(())) => {
+            Err(k_err.context("Fallback token file cleared, but removing the sync auth token from the OS keychain failed"))
+        }
+        (_, Err(f_err)) => Err(f_err),
+        (_, Ok(())) => Ok(()),
+    }
+}
+
+fn clear_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<()> {
+    if use_keyring {
+        clear_token_with_deleter(Some(delete_keyring_token), fallback_path)
+    } else {
+        clear_token_with_deleter(None::<fn() -> Result<()>>, fallback_path)
+    }
 }
 
 fn load_config_json_unlocked(path: &Path) -> Result<(SyncConfig, bool, Option<String>)> {
@@ -1428,7 +1537,19 @@ mod tests {
         let too_long = keyring_core::Error::TooLong("password".into(), 1024);
         assert_eq!(
             classify_keyring_error(&too_long),
-            KeyringFailureKind::Permanent
+            KeyringFailureKind::InvalidInput
+        );
+
+        let invalid = keyring_core::Error::Invalid("password".into(), "bad value".into());
+        assert_eq!(
+            classify_keyring_error(&invalid),
+            KeyringFailureKind::InvalidInput
+        );
+
+        let bad_encoding = keyring_core::Error::BadEncoding(vec![0xff]);
+        assert_eq!(
+            classify_keyring_error(&bad_encoding),
+            KeyringFailureKind::InvalidInput
         );
 
         assert_eq!(
@@ -1441,6 +1562,69 @@ mod tests {
             )),
             KeyringFailureKind::Permanent
         );
+    }
+
+    #[test]
+    fn store_token_rejects_invalid_input_without_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        let err = store_token_with_writer(
+            "bad-token",
+            Some(|_: &str| {
+                Err((
+                    KeyringFailureKind::InvalidInput,
+                    "token too long".to_string(),
+                ))
+            }),
+            None::<fn() -> Result<()>>,
+            &fallback,
+        )
+        .expect_err("invalid input must not downgrade to plaintext fallback");
+        assert!(err.to_string().contains("refusing to downgrade"));
+        assert!(!fallback.exists());
+    }
+
+    #[test]
+    fn clear_token_with_deleter_propagates_keyring_errors_after_clearing_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+        fs::write(&fallback, "stale-fallback").expect("write fallback");
+
+        let err =
+            clear_token_with_deleter(Some(|| Err(anyhow::anyhow!("keychain locked"))), &fallback)
+                .expect_err("keyring delete failure must return error");
+        assert!(err.to_string().contains("OS keychain"));
+        assert!(
+            !fallback.exists(),
+            "fallback file should still be removed when keyring delete fails"
+        );
+
+        clear_token_with_deleter(Some(|| Ok(())), &fallback).expect("ok delete");
+    }
+
+    #[test]
+    fn remigration_cooldown_and_connection_error_detection() {
+        let now = Instant::now();
+        assert!(should_attempt_remigration(None, now, REMIGRATION_COOLDOWN));
+        assert!(!should_attempt_remigration(
+            Some(now),
+            now + Duration::from_secs(10),
+            REMIGRATION_COOLDOWN
+        ));
+        assert!(should_attempt_remigration(
+            Some(now),
+            now + REMIGRATION_COOLDOWN,
+            REMIGRATION_COOLDOWN
+        ));
+
+        let disconnected =
+            keyring_core::Error::PlatformFailure("DBus connection closed unexpectedly".into());
+        assert!(is_keyring_connection_error(&disconnected));
+        let not_found = keyring_core::Error::NoEntry;
+        assert!(!is_keyring_connection_error(&not_found));
+        let too_long = keyring_core::Error::TooLong("password".into(), 1024);
+        assert!(!is_keyring_connection_error(&too_long));
     }
 
     #[test]

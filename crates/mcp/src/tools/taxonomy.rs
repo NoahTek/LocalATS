@@ -246,6 +246,7 @@ pub async fn retag_all_candidates(
     _req: EmptyInput,
 ) -> Result<RetagAllCandidatesResponse, McpAppError> {
     state.ensure_writable()?;
+    let _permit = state.acquire_heavy_work_permit().await?;
     state
         .run_blocking(move |db| {
             let updated = ats::retag_all_candidates(&db)?;

@@ -176,7 +176,7 @@ fn bulk_remove_local_enforces_last_copy_guard_and_summarizes() {
     )
     .unwrap();
 
-    let res = run_bulk_remove_local(
+    let res = run_bulk_remove_local_in_dirs(
         &db,
         &[
             BulkFileRef {
@@ -192,6 +192,8 @@ fn bulk_remove_local_enforces_last_copy_guard_and_summarizes() {
                 id: "missing-id".to_string(),
             },
         ],
+        dir.path(),
+        dir.path(),
     )
     .unwrap();
 
@@ -203,12 +205,14 @@ fn bulk_remove_local_enforces_last_copy_guard_and_summarizes() {
     assert!(res.failed[1].error.contains("not found"));
 
     // Re-running on the already-removed attachment skips it.
-    let res2 = run_bulk_remove_local(
+    let res2 = run_bulk_remove_local_in_dirs(
         &db,
         &[BulkFileRef {
             kind: FileKind::JobAttachment,
             id: att_id,
         }],
+        dir.path(),
+        dir.path(),
     )
     .unwrap();
     assert!(res2.succeeded.is_empty());

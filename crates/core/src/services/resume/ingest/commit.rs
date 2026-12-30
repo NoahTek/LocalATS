@@ -97,14 +97,23 @@ fn is_unique_constraint_error(err: &anyhow::Error) -> bool {
     false
 }
 
-fn update_existing_from_commit_item(
+struct AttachResumeInput<'a> {
+    safe_file_name: &'a str,
+    target_path_str: &'a str,
+    file_size: Option<i64>,
+    raw_text: &'a str,
+    job_id: Option<&'a str>,
+}
+
+fn update_existing_and_attach_resume(
     db: &Database,
     existing: &CandidateProfile,
     item: &CommitResumeItem,
     email: &str,
     source_str: &str,
     clean_tags: Option<String>,
-) -> Result<CandidateProfile> {
+    attach: AttachResumeInput<'_>,
+) -> Result<(CandidateProfile, CandidateResume, bool, Option<String>)> {
     let update = build_merged_profile_update(
         existing,
         CandidateProfilePatch {
@@ -127,40 +136,28 @@ fn update_existing_from_commit_item(
             tags: clean_tags,
         },
     );
-    db.update_candidate_profile(&existing.id, &update)
-}
 
-struct AttachResumeInput<'a> {
-    safe_file_name: &'a str,
-    target_path_str: &'a str,
-    file_size: Option<i64>,
-    raw_text: &'a str,
-    job_id: Option<&'a str>,
-}
-
-fn update_existing_and_attach_resume(
-    db: &Database,
-    existing: &CandidateProfile,
-    item: &CommitResumeItem,
-    email: &str,
-    source_str: &str,
-    clean_tags: Option<String>,
-    attach: AttachResumeInput<'_>,
-) -> Result<(CandidateProfile, CandidateResume, bool, Option<String>)> {
-    let profile =
-        update_existing_from_commit_item(db, existing, item, email, source_str, clean_tags)?;
-    let mut resume = db.add_resume(
-        &profile.id,
-        attach.safe_file_name,
-        attach.target_path_str,
-        attach.file_size,
-        Some(attach.raw_text),
-    )?;
-    if let Some(ref method) = item.parse_method {
-        db.update_resume_parse_method(&resume.id, method)
-            .with_context(|| format!("Failed to update resume parse method for {}", resume.id))?;
-        resume.parse_method = method.clone();
-    }
+    let (profile, resume) = {
+        let mut conn = db.write_conn();
+        let tx = conn.transaction()?;
+        let profile = Database::update_candidate_profile_conn(&tx, &existing.id, &update)?;
+        let mut resume = Database::add_resume_conn(
+            &tx,
+            &profile.id,
+            attach.safe_file_name,
+            attach.target_path_str,
+            attach.file_size,
+            Some(attach.raw_text),
+        )?;
+        if let Some(ref method) = item.parse_method {
+            Database::update_resume_parse_method_conn(&tx, &resume.id, method).with_context(
+                || format!("Failed to update resume parse method for {}", resume.id),
+            )?;
+            resume.parse_method = method.clone();
+        }
+        tx.commit()?;
+        (profile, resume)
+    };
 
     let mut did_submit = false;
     let mut submit_error = None;
@@ -834,6 +831,101 @@ mod tests {
             result.errors[0].contains("raw_text exceeds"),
             "unexpected error: {:?}",
             result.errors
+        );
+    }
+
+    #[test]
+    fn update_existing_and_attach_resume_rolls_back_on_parse_method_error() {
+        let db = Database::open_in_memory().unwrap();
+        let existing = db
+            .create_candidate_profile(&NewCandidateProfile {
+                first_name: "Ada".to_string(),
+                last_name: "Lovelace".to_string(),
+                email: Some("ada@example.com".to_string()),
+                phone: None,
+                linkedin_url: None,
+                current_company: Some("OldCo".to_string()),
+                current_title: Some("Engineer".to_string()),
+                location: None,
+                highest_education: None,
+                educations_json: None,
+                total_experience_years: None,
+                experiences_json: None,
+                additional_links_json: None,
+                certifications_json: None,
+                languages_json: None,
+                source: Some("direct".to_string()),
+                tags: Some("Math".to_string()),
+                notes: None,
+            })
+            .unwrap();
+
+        // Force update_resume_parse_method_conn to fail after profile UPDATE and resume INSERT.
+        db.write_conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_parse_method_update
+                 BEFORE UPDATE OF parse_method ON candidate_resumes
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated parse_method failure');
+                 END;",
+            )
+            .unwrap();
+
+        let item = CommitResumeItem {
+            staged_path: "/staged/ada_v2.pdf".to_string(),
+            file_name: "ada_v2.pdf".to_string(),
+            first_name: "AdaUpdated".to_string(),
+            last_name: "Lovelace".to_string(),
+            email: Some("ada@example.com".to_string()),
+            phone: None,
+            linkedin_url: None,
+            current_title: Some("Principal Engineer".to_string()),
+            current_company: Some("NewCo".to_string()),
+            location: None,
+            highest_education: None,
+            educations: vec![],
+            experiences: vec![],
+            total_experience_years: None,
+            additional_links: vec![],
+            certifications: vec![],
+            languages: vec![],
+            tags: Some("Rust".to_string()),
+            update_if_duplicate: true,
+            raw_text: Some("Ada resume v2 text".to_string()),
+            parse_method: Some("ocr_tesseract".to_string()),
+        };
+
+        let err = update_existing_and_attach_resume(
+            &db,
+            &existing,
+            &item,
+            "ada@example.com",
+            "bulk_sourcing",
+            Some("Rust".to_string()),
+            AttachResumeInput {
+                safe_file_name: "ada_v2.pdf",
+                target_path_str: "/managed/ada_v2.pdf",
+                file_size: Some(42),
+                raw_text: "Ada resume v2 text",
+                job_id: None,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Failed to update resume parse method"),
+            "unexpected error: {err:#}"
+        );
+
+        let after_profile = db.get_candidate_profile(&existing.id).unwrap().unwrap();
+        assert_eq!(after_profile.first_name, "Ada");
+        assert_eq!(after_profile.current_company.as_deref(), Some("OldCo"));
+        assert_eq!(after_profile.tags.as_deref(), Some("Math"));
+
+        let resumes = db.list_resumes_for_candidate(&existing.id).unwrap();
+        assert!(
+            resumes.is_empty(),
+            "orphan resume row must be rolled back, got {resumes:?}"
         );
     }
 }

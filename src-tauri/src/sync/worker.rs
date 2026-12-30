@@ -282,6 +282,43 @@ fn is_likely_offline_error(err_msg: &str) -> bool {
         || lower.contains("error sending request")
 }
 
+/// Classify non-fatal upload-phase errors after push/pull DB sync succeeded.
+///
+/// Auth and offline/network upload errors escalate connection state so the worker
+/// applies backoff instead of spinning against an unauthorized or unreachable server.
+/// File-specific upload errors (e.g. missing file, SHA-256 mismatch) preserve
+/// `last_error` visibility while keeping state `Synced` so a broken local file
+/// cannot starve normal DB metadata sync via exponential backoff.
+fn classify_upload_errors(upload_errors: &[String]) -> (SyncConnectionState, Option<String>) {
+    if upload_errors.is_empty() {
+        return (SyncConnectionState::Synced, None);
+    }
+    let last_error = Some(upload_errors.join("; "));
+    let state = if upload_errors.iter().any(|err| is_auth_error(err)) {
+        SyncConnectionState::Error
+    } else if upload_errors.iter().any(|err| is_likely_offline_error(err)) {
+        SyncConnectionState::Offline
+    } else {
+        SyncConnectionState::Synced
+    };
+    (state, last_error)
+}
+
+fn next_worker_backoff_state(status: &SyncRuntimeStatus, consecutive_failures: u32) -> (u32, bool) {
+    match status.state {
+        SyncConnectionState::Synced => (0, false),
+        SyncConnectionState::Error | SyncConnectionState::Offline => {
+            let auth_failure = status
+                .last_error
+                .as_deref()
+                .map(is_auth_error)
+                .unwrap_or(false);
+            (consecutive_failures.saturating_add(1), auth_failure)
+        }
+        SyncConnectionState::ConnectedSyncing => (consecutive_failures, false),
+    }
+}
+
 fn compute_retry_delay_secs(
     base_interval_secs: u64,
     consecutive_failures: u32,
@@ -698,16 +735,7 @@ pub async fn run_sync_cycle(
             if conflict_count > 0 {
                 eprintln!("[localats-sync] Sync cycle resolved {conflict_count} conflict(s)");
             }
-            let last_error = if upload_errors.is_empty() {
-                None
-            } else {
-                Some(upload_errors.join("; "))
-            };
-            let state = if last_error.is_some() {
-                SyncConnectionState::Error
-            } else {
-                SyncConnectionState::Synced
-            };
+            let (state, last_error) = classify_upload_errors(&upload_errors);
             let status = make_status_async(
                 state,
                 db,
@@ -1166,20 +1194,10 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                 if manager.is_shutting_down() {
                     break;
                 }
-                match status.state {
-                    SyncConnectionState::Synced => {
-                        consecutive_failures = 0;
-                    }
-                    SyncConnectionState::Error | SyncConnectionState::Offline => {
-                        consecutive_failures = consecutive_failures.saturating_add(1);
-                        auth_failure = status
-                            .last_error
-                            .as_deref()
-                            .map(is_auth_error)
-                            .unwrap_or(false);
-                    }
-                    SyncConnectionState::ConnectedSyncing => {}
-                }
+                let (next_failures, next_auth_failure) =
+                    next_worker_backoff_state(&status, consecutive_failures);
+                consecutive_failures = next_failures;
+                auth_failure = next_auth_failure;
             } else {
                 consecutive_failures = 0;
                 let db_for_seq = db.clone();
@@ -1463,5 +1481,77 @@ mod tests {
             .get_setting(LAST_TOMBSTONE_GC_SETTING_KEY)
             .expect("get timestamp")
             .is_some());
+    }
+
+    #[test]
+    fn classify_upload_errors_keeps_db_sync_healthy_for_non_auth_non_offline_failures() {
+        let make_status =
+            |state: SyncConnectionState, last_error: Option<String>| SyncRuntimeStatus {
+                state,
+                last_synced_at: Some("2026-12-30T00:00:00Z".to_string()),
+                last_error,
+                pending_changes: 0,
+                pending_uploads: 1,
+                server_seq: 10,
+                last_conflict_count: 0,
+            };
+
+        // No upload errors -> Synced, no last_error, backoff reset.
+        let (state, last_error) = classify_upload_errors(&[]);
+        assert_eq!(state, SyncConnectionState::Synced);
+        assert_eq!(last_error, None);
+        assert_eq!(
+            next_worker_backoff_state(&make_status(state, last_error), 4),
+            (0, false)
+        );
+
+        // File-specific upload error (missing file / SHA mismatch) ->
+        // keeps Synced state (no backoff), preserves last_error for UI visibility.
+        let file_errors = vec![
+            "resume 'r-1': Local SHA-256 mismatch before upload: expected aaa, found bbb"
+                .to_string(),
+        ];
+        let (state, last_error) = classify_upload_errors(&file_errors);
+        assert_eq!(state, SyncConnectionState::Synced);
+        assert!(last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("SHA-256 mismatch"));
+        assert_eq!(
+            next_worker_backoff_state(&make_status(state, last_error), 3),
+            (0, false)
+        );
+
+        // Auth upload error -> Error state, increments consecutive_failures with auth_failure.
+        let auth_errors = vec![
+            "resume 'r-2': Upload failed (401 Unauthorized): bad token".to_string(),
+            "Aborted remaining pending uploads due to auth/network error".to_string(),
+        ];
+        let (state, last_error) = classify_upload_errors(&auth_errors);
+        assert_eq!(state, SyncConnectionState::Error);
+        assert!(last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("401 Unauthorized"));
+        assert_eq!(
+            next_worker_backoff_state(&make_status(state, last_error), 2),
+            (3, true)
+        );
+
+        // Offline/network upload error -> Offline state, increments consecutive_failures without auth flag.
+        let offline_errors = vec![
+            "attachment 'a-1': error sending request: connection refused".to_string(),
+            "Aborted remaining pending uploads due to auth/network error".to_string(),
+        ];
+        let (state, last_error) = classify_upload_errors(&offline_errors);
+        assert_eq!(state, SyncConnectionState::Offline);
+        assert!(last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("connection refused"));
+        assert_eq!(
+            next_worker_backoff_state(&make_status(state, last_error), 1),
+            (2, false)
+        );
     }
 }

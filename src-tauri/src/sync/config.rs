@@ -2,7 +2,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{bail, Context, Result};
 use localats_core::db::new_uuid_v7;
@@ -112,9 +112,52 @@ fn token_fallback_path_for(config_path: &Path) -> PathBuf {
     parent.join(SYNC_TOKEN_FILENAME)
 }
 
-fn keyring_entry() -> Result<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
-        .context("Failed to initialize OS keychain entry for sync auth token")
+static KEYRING_STORE: Mutex<Option<Arc<keyring_core::CredentialStore>>> = Mutex::new(None);
+
+fn init_keyring_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(apple_native_keyring_store::keychain::Store::new()?)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_native_keyring_store::Store::new()?)
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    {
+        Ok(dbus_secret_service_keyring_store::Store::new()?)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        )
+    )))]
+    {
+        Err(keyring_core::Error::NoDefaultStore)
+    }
+}
+
+fn keyring_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
+    let mut guard = KEYRING_STORE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(store) = guard.as_ref() {
+        return Ok(Arc::clone(store));
+    }
+    let store = init_keyring_store()?;
+    *guard = Some(Arc::clone(&store));
+    Ok(store)
+}
+
+fn keyring_entry() -> keyring_core::Result<keyring_core::Entry> {
+    let store = keyring_store()?;
+    keyring_core::Entry::new_in_store(&store, KEYRING_SERVICE, KEYRING_ACCOUNT)
 }
 
 /// Load the stored sync bearer token from the OS keychain (or restricted fallback file).
@@ -368,7 +411,10 @@ fn read_secret_file(path: &Path) -> Result<Option<String>> {
 }
 
 fn read_keyring_token() -> Result<Option<String>> {
-    let entry = keyring_entry()?;
+    let entry = keyring_entry().map_err(|err| {
+        anyhow::Error::new(err)
+            .context("Failed to initialize OS keychain entry for sync auth token")
+    })?;
     match entry.get_password() {
         Ok(secret) => {
             let trimmed = secret.trim();
@@ -378,7 +424,7 @@ fn read_keyring_token() -> Result<Option<String>> {
                 Ok(Some(trimmed.to_string()))
             }
         }
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(err) => {
             Err(anyhow::Error::new(err).context("Failed to read sync auth token from OS keychain"))
         }
@@ -394,19 +440,25 @@ enum KeyringFailureKind {
     Permanent,
 }
 
-fn classify_keyring_error(err: &keyring::Error) -> KeyringFailureKind {
+fn classify_keyring_error(err: &keyring_core::Error) -> KeyringFailureKind {
     match err {
-        keyring::Error::TooLong(_, _)
-        | keyring::Error::Invalid(_, _)
-        | keyring::Error::BadEncoding(_) => KeyringFailureKind::Permanent,
-        keyring::Error::NoEntry | keyring::Error::Ambiguous(_) => KeyringFailureKind::Transient,
-        keyring::Error::PlatformFailure(inner) | keyring::Error::NoStorageAccess(inner) => {
+        keyring_core::Error::TooLong(_, _)
+        | keyring_core::Error::Invalid(_, _)
+        | keyring_core::Error::BadEncoding(_)
+        | keyring_core::Error::NoDefaultStore
+        | keyring_core::Error::NotSupportedByStore(_) => KeyringFailureKind::Permanent,
+        keyring_core::Error::NoEntry | keyring_core::Error::Ambiguous(_) => {
+            KeyringFailureKind::Transient
+        }
+        keyring_core::Error::PlatformFailure(inner)
+        | keyring_core::Error::NoStorageAccess(inner) => {
             let msg = inner.to_string().to_ascii_lowercase();
             let permanent_markers = [
                 "serviceunknown",
                 "no such interface",
                 "cannot autolaunch",
                 "no secret service",
+                "no dbus session",
                 "dbus_session_bus_address",
                 "not available",
                 "not supported",
@@ -425,16 +477,7 @@ fn classify_keyring_error(err: &keyring::Error) -> KeyringFailureKind {
 }
 
 fn write_keyring_token(token: &str) -> std::result::Result<(), (KeyringFailureKind, String)> {
-    let entry = keyring_entry().map_err(|err| {
-        let msg = err.to_string();
-        let lower = msg.to_ascii_lowercase();
-        let kind = if lower.contains("not available") || lower.contains("not supported") {
-            KeyringFailureKind::Permanent
-        } else {
-            KeyringFailureKind::Transient
-        };
-        (kind, msg)
-    })?;
+    let entry = keyring_entry().map_err(|err| (classify_keyring_error(&err), err.to_string()))?;
     entry
         .set_password(token)
         .map_err(|err| (classify_keyring_error(&err), err.to_string()))
@@ -579,9 +622,12 @@ fn store_token_with_backend(token: &str, use_keyring: bool, fallback_path: &Path
             trimmed,
             Some(write_keyring_token),
             Some(|| {
-                let entry = keyring_entry()?;
+                let entry = keyring_entry().map_err(|err| {
+                    anyhow::Error::new(err)
+                        .context("Failed to initialize OS keychain entry for sync auth token")
+                })?;
                 match entry.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                    Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
                     Err(err) => Err(anyhow::Error::new(err)),
                 }
             }),
@@ -601,7 +647,7 @@ fn clear_token_with_backend(use_keyring: bool, fallback_path: &Path) -> Result<(
     if use_keyring {
         if let Ok(entry) = keyring_entry() {
             match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Ok(()) | Err(keyring_core::Error::NoEntry) => {}
                 Err(err) => {
                     eprintln!(
                         "[localats-sync] OS keychain delete failed ({err}); continuing to clear fallback file"
@@ -1357,13 +1403,13 @@ mod tests {
 
     #[test]
     fn classify_keyring_error_separates_locked_from_unavailable() {
-        let locked = keyring::Error::NoStorageAccess("user keychain is locked".into());
+        let locked = keyring_core::Error::NoStorageAccess("user keychain is locked".into());
         assert_eq!(
             classify_keyring_error(&locked),
             KeyringFailureKind::Transient
         );
 
-        let no_service = keyring::Error::PlatformFailure(
+        let no_service = keyring_core::Error::PlatformFailure(
             "org.freedesktop.DBus.Error.ServiceUnknown: no secret service".into(),
         );
         assert_eq!(
@@ -1371,9 +1417,28 @@ mod tests {
             KeyringFailureKind::Permanent
         );
 
-        let too_long = keyring::Error::TooLong("password".into(), 1024);
+        let no_dbus_session = keyring_core::Error::PlatformFailure(
+            "No DBus session or Secret Service provider found".into(),
+        );
+        assert_eq!(
+            classify_keyring_error(&no_dbus_session),
+            KeyringFailureKind::Permanent
+        );
+
+        let too_long = keyring_core::Error::TooLong("password".into(), 1024);
         assert_eq!(
             classify_keyring_error(&too_long),
+            KeyringFailureKind::Permanent
+        );
+
+        assert_eq!(
+            classify_keyring_error(&keyring_core::Error::NoDefaultStore),
+            KeyringFailureKind::Permanent
+        );
+        assert_eq!(
+            classify_keyring_error(&keyring_core::Error::NotSupportedByStore(
+                "unsupported".into()
+            )),
             KeyringFailureKind::Permanent
         );
     }

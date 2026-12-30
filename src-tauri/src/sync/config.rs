@@ -105,8 +105,10 @@ pub fn sync_config_path() -> PathBuf {
 /// Security note:
 /// - On Unix, the fallback file is created with mode `0600` and lax permissions are tightened
 ///   on subsequent reads.
-/// - On Windows, Unix mode bits do not apply; the file inherits the parent app-data directory
-///   ACL (typically user-profile scoped) rather than an explicit per-file owner-only DACL.
+/// - On Windows, a protected owner-only DACL (`GENERIC_ALL`, inheritance disabled) is applied
+///   to the fallback token file handle before writing plaintext bytes, and re-applied
+///   best-effort on subsequent reads. If applying the DACL fails, a warning is logged and the
+///   file may inherit the parent app-data directory ACL.
 pub fn sync_token_path() -> PathBuf {
     get_app_data_dir().join(SYNC_TOKEN_FILENAME)
 }
@@ -120,6 +122,10 @@ fn token_fallback_path_for(config_path: &Path) -> PathBuf {
 }
 
 static KEYRING_STORE: Mutex<Option<Arc<keyring_core::CredentialStore>>> = Mutex::new(None);
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 const KEYRING_CONNECT_TIMEOUT_SECS: &str = "5";
 const REMIGRATION_COOLDOWN: Duration = Duration::from_secs(60);
 static LAST_REMIGRATION_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -356,16 +362,176 @@ pub fn validate_sync_config_inputs(server_url: &str, sync_interval_secs: u64) ->
 }
 
 #[cfg(windows)]
-fn warn_windows_acl_gap(path: &Path) {
-    // Unix 0600 mode bits do not apply on Windows. The fallback token file inherits
-    // the parent app-data directory ACL (typically user-profile scoped), rather than
-    // applying an explicit per-file owner-only DACL via Windows security APIs.
-    // Callers relying on multi-user Windows hosts should ensure the app-data directory
-    // itself restricts access to the current user account.
+const WRITE_DAC: u32 = 0x0004_0000;
+
+#[cfg(windows)]
+struct WinHandleGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for WinHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct LocalFreeGuard(*mut core::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::LocalFree(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn current_process_token_user_buf() -> std::io::Result<Vec<usize>> {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, FALSE, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, IsValidSid, TokenUser, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if ok == FALSE {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _token_guard = WinHandleGuard(token);
+
+    let mut required_len: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut required_len)
+    };
+    if ok != FALSE || required_len == 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || required_len == 0 {
+            return Err(err);
+        }
+    }
+
+    let word_count = (required_len as usize).div_ceil(std::mem::size_of::<usize>());
+    let mut buf = vec![0usize; word_count];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            required_len,
+            &mut required_len,
+        )
+    };
+    if ok == FALSE {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    let user_sid = unsafe { (*(buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+    if user_sid.is_null() || unsafe { IsValidSid(user_sid) } == FALSE {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "invalid process token user SID",
+        ));
+    }
+
+    Ok(buf)
+}
+
+/// Apply a protected owner-only DACL (`GENERIC_ALL`, inheritance disabled) to `file`.
+///
+/// The handle must have `WRITE_DAC` permission (e.g., opened with
+/// `OpenOptionsExt::access_mode(GENERIC_WRITE | WRITE_DAC)` or `WRITE_DAC`).
+#[cfg(windows)]
+fn apply_owner_only_dacl(file: &fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_ALL};
+    use windows_sys::Win32::Security::Authorization::{
+        SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SET_ACCESS,
+        SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION,
+        TOKEN_USER,
+    };
+
+    let token_user_buf = current_process_token_user_buf()?;
+    let user_sid = unsafe { (*(token_user_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+
+    let ea = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: GENERIC_ALL,
+        grfAccessMode: SET_ACCESS,
+        grfInheritance: NO_INHERITANCE,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: std::ptr::null_mut(),
+            MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_USER,
+            ptstrName: user_sid.cast(),
+        },
+    };
+
+    let mut new_dacl: *mut ACL = std::ptr::null_mut();
+    let status = unsafe { SetEntriesInAclW(1, &ea, std::ptr::null(), &mut new_dacl) };
+    if status != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(status as i32));
+    }
+    let _dacl_guard = LocalFreeGuard(new_dacl.cast());
+
+    let status = unsafe {
+        SetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            new_dacl,
+            std::ptr::null(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(status as i32));
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn warn_windows_acl_gap(path: &Path, err: &std::io::Error) {
+    // Unix 0600 mode bits do not apply on Windows. If applying an explicit
+    // protected owner-only DACL fails, the fallback token file may still
+    // inherit the parent app-data directory ACL (typically user-profile scoped).
     eprintln!(
-        "[localats-sync] Warning: OS keychain unavailable on Windows; fallback token file {:?} inherits app-data directory ACLs instead of an explicit owner-only DACL",
+        "[localats-sync] Warning: OS keychain unavailable on Windows and failed to apply owner-only DACL to fallback token file {:?} ({err}); file may inherit app-data directory ACLs",
         path
     );
+}
+
+#[cfg(windows)]
+fn tighten_windows_token_permissions(path: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::GENERIC_WRITE;
+
+    let file = match OpenOptions::new()
+        .write(true)
+        .access_mode(GENERIC_WRITE | WRITE_DAC)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(err) => {
+            warn_windows_acl_gap(path, &err);
+            return;
+        }
+    };
+    if let Err(err) = apply_owner_only_dacl(&file) {
+        warn_windows_acl_gap(path, &err);
+    }
 }
 
 #[cfg(unix)]
@@ -394,7 +560,12 @@ fn tighten_config_permissions(path: &Path) {
     }
 }
 
-fn write_file_atomic(path: &Path, bytes: &[u8], tmp_label: &str) -> Result<()> {
+fn write_file_atomic(
+    path: &Path,
+    bytes: &[u8],
+    tmp_label: &str,
+    #[cfg_attr(not(windows), allow(unused_variables))] owner_only: bool,
+) -> Result<()> {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -412,9 +583,21 @@ fn write_file_atomic(path: &Path, bytes: &[u8], tmp_label: &str) -> Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
+        #[cfg(windows)]
+        if owner_only {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Foundation::GENERIC_WRITE;
+            opts.access_mode(GENERIC_WRITE | WRITE_DAC);
+        }
         let mut file = opts
             .open(&tmp_path)
             .with_context(|| format!("Failed to create temp file {:?}", tmp_path))?;
+        #[cfg(windows)]
+        if owner_only {
+            if let Err(err) = apply_owner_only_dacl(&file) {
+                warn_windows_acl_gap(path, &err);
+            }
+        }
         file.write_all(bytes)
             .with_context(|| format!("Failed to write temp file {:?}", tmp_path))?;
         file.sync_all()
@@ -462,6 +645,8 @@ fn read_secret_file(path: &Path) -> Result<Option<String>> {
 
     #[cfg(unix)]
     tighten_config_permissions(path);
+    #[cfg(windows)]
+    tighten_windows_token_permissions(path);
 
     let raw = fs::read_to_string(path)
         .with_context(|| format!("Failed to read fallback token file {:?}", path))?;
@@ -681,9 +866,7 @@ where
         }
     }
 
-    write_file_atomic(fallback_path, trimmed.as_bytes(), SYNC_TOKEN_FILENAME)?;
-    #[cfg(windows)]
-    warn_windows_acl_gap(fallback_path);
+    write_file_atomic(fallback_path, trimmed.as_bytes(), SYNC_TOKEN_FILENAME, true)?;
 
     if had_keyring_failure {
         if let Some(cleanup) = cleanup_keyring {
@@ -834,7 +1017,7 @@ fn save_config_json_unlocked(path: &Path, config: &SyncConfig) -> Result<()> {
 
     let bytes =
         serde_json::to_vec_pretty(&normalized).context("Failed to serialize sync config")?;
-    write_file_atomic(path, &bytes, SYNC_CONFIG_FILENAME)
+    write_file_atomic(path, &bytes, SYNC_CONFIG_FILENAME, false)
 }
 
 fn load_sync_config_with_backend(
@@ -877,7 +1060,7 @@ fn snapshot_config_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
 
 fn restore_config_bytes(path: &Path, prev_bytes: Option<Vec<u8>>) {
     let res = match prev_bytes {
-        Some(bytes) => write_file_atomic(path, &bytes, SYNC_CONFIG_FILENAME),
+        Some(bytes) => write_file_atomic(path, &bytes, SYNC_CONFIG_FILENAME, false),
         None => remove_file_if_exists(path),
     };
     if let Err(err) = res {
@@ -1337,6 +1520,141 @@ mod tests {
         let _ = load_sync_config_from_path(&path).expect("load");
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(windows)]
+    fn assert_protected_owner_only_dacl(path: &Path) {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FALSE};
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{
+            AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl,
+            GetSecurityDescriptorDacl, ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION,
+            DACL_SECURITY_INFORMATION, INHERITED_ACE, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+            TOKEN_USER,
+        };
+
+        const READ_CONTROL: u32 = 0x0002_0000;
+        const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+        const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+        let file = OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .open(path)
+            .expect("open token file with READ_CONTROL");
+
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS, "GetSecurityInfo failed: {status}");
+        let _sd_guard = LocalFreeGuard(sd);
+
+        let mut control: u16 = 0;
+        let mut revision: u32 = 0;
+        let ok = unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) };
+        assert_ne!(ok, FALSE, "GetSecurityDescriptorControl failed");
+        assert_ne!(
+            control & SE_DACL_PROTECTED,
+            0,
+            "expected protected DACL (control={control:#x})"
+        );
+
+        let mut dacl_present = FALSE;
+        let mut dacl_defaulted = FALSE;
+        let mut checked_dacl: *mut ACL = std::ptr::null_mut();
+        let ok = unsafe {
+            GetSecurityDescriptorDacl(
+                sd,
+                &mut dacl_present,
+                &mut checked_dacl,
+                &mut dacl_defaulted,
+            )
+        };
+        assert_ne!(ok, FALSE, "GetSecurityDescriptorDacl failed");
+        assert_ne!(dacl_present, FALSE, "DACL must be present");
+        assert!(!checked_dacl.is_null(), "DACL must not be NULL");
+
+        let mut size_info = ACL_SIZE_INFORMATION {
+            AceCount: 0,
+            AclBytesInUse: 0,
+            AclBytesFree: 0,
+        };
+        let ok = unsafe {
+            GetAclInformation(
+                checked_dacl,
+                (&mut size_info as *mut ACL_SIZE_INFORMATION).cast(),
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        };
+        assert_ne!(ok, FALSE, "GetAclInformation failed");
+        assert_eq!(size_info.AceCount, 1, "expected exactly one owner ACE");
+
+        let mut ace_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let ok = unsafe { GetAce(checked_dacl, 0, &mut ace_ptr) };
+        assert_ne!(ok, FALSE, "GetAce failed");
+
+        let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
+        assert_eq!(ace.Header.AceType, ACCESS_ALLOWED_ACE_TYPE);
+        assert_eq!(ace.Header.AceFlags & (INHERITED_ACE as u8), 0);
+        // Windows maps GENERIC_ALL to FILE_ALL_ACCESS on file objects.
+        assert_eq!(ace.Mask, FILE_ALL_ACCESS);
+
+        let ace_sid = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
+        let token_user_buf = current_process_token_user_buf().expect("current user SID");
+        let expected_sid = unsafe { (*(token_user_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+        assert_ne!(
+            unsafe { EqualSid(ace_sid, expected_sid) },
+            FALSE,
+            "ACE SID must match current process user"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_fallback_token_applies_protected_owner_only_dacl_and_allows_owner_rw() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        store_token_with_backend("win-secret-1", false, &fallback).expect("store fallback token");
+        assert_protected_owner_only_dacl(&fallback);
+        assert_eq!(
+            load_token_with_backend(false, &fallback).expect("load fallback token"),
+            Some("win-secret-1".to_string())
+        );
+
+        // Overwrite works without owner lockout.
+        store_token_with_backend("win-secret-2", false, &fallback)
+            .expect("overwrite fallback token");
+        assert_protected_owner_only_dacl(&fallback);
+        assert_eq!(
+            fs::read_to_string(&fallback).expect("owner read"),
+            "win-secret-2"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_read_secret_file_tightens_existing_token_dacl() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        fs::write(&fallback, "preexisting-win-secret").expect("write preexisting token");
+        let loaded = read_secret_file(&fallback).expect("read secret file");
+        assert_eq!(loaded.as_deref(), Some("preexisting-win-secret"));
+        assert_protected_owner_only_dacl(&fallback);
     }
 
     #[test]

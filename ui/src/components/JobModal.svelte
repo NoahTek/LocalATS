@@ -472,7 +472,7 @@
               <button
                 type="button"
                 onclick={pickFiles}
-                class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-blue hover:bg-surface-0"
+                class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-blue hover:bg-surface-0"
               >
                 <Plus class="size-3" />
                 <span>Add more</span>
@@ -538,7 +538,7 @@
                       {file.name}
                     </span>
                     {#if file.size > 0}
-                      <span class="shrink-0 text-[11px] text-overlay-0">
+                      <span class="shrink-0 text-[0.6875rem] text-overlay-0">
                         {formatSize(file.size)}
                       </span>
                     {/if}
@@ -557,7 +557,7 @@
           {/if}
 
           {#if fileError}
-            <p role="alert" class="text-[11px] text-red">{fileError}</p>
+            <p role="alert" class="text-[0.6875rem] text-red">{fileError}</p>
           {/if}
         </div>
 

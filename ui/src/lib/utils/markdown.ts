@@ -72,5 +72,7 @@ export function renderMarkdownHtml(raw: string): string {
   return DOMPurify.sanitize(parsedHtml, {
     ALLOWED_TAGS,
     ALLOWED_ATTR,
+    ALLOW_ARIA_ATTR: false,
+    ALLOW_DATA_ATTR: false,
   });
 }

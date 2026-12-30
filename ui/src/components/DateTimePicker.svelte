@@ -222,7 +222,7 @@
       onclick={toggleOpen}
       aria-haspopup="dialog"
       aria-expanded={open}
-      class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition outline-none ${
+      class={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border bg-base px-2.5 py-1.5 text-left text-xs transition ${
         allowClear && value ? "pr-12" : ""
       } ${
         open ? "border-blue" : "border-surface-1 hover:border-surface-2"

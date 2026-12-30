@@ -184,6 +184,28 @@ pub async fn get_resume_text(
         .await
 }
 
+fn check_max_items(len: usize, max_items: usize, field: &str) -> Result<(), McpAppError> {
+    if len > max_items {
+        return Err(McpAppError::validation(format!(
+            "'{field}' must contain at most {max_items} entries (got {len})."
+        )));
+    }
+    Ok(())
+}
+
+fn check_string_vec_bounds(
+    values: &[String],
+    max_items: usize,
+    max_bytes: usize,
+    field: &str,
+) -> Result<(), McpAppError> {
+    check_max_items(values.len(), max_items, field)?;
+    for (i, val) in values.iter().enumerate() {
+        super::check_max_bytes(val, max_bytes, &format!("{field}[{i}]"))?;
+    }
+    Ok(())
+}
+
 /// Parse and directly ingest one or more local resume files into SQLite and managed storage.
 pub async fn ingest_resumes(
     state: &McpState,
@@ -201,6 +223,7 @@ pub async fn ingest_resumes(
             req.paths.len()
         )));
     }
+    let _permit = state.acquire_heavy_work_permit().await?;
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let paths = req.paths;
     let state_for_paths = state.clone();
@@ -252,6 +275,7 @@ pub async fn preview_ingest_resumes(
     }
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let max_resume_chars = validate_resume_chars(req.max_resume_chars, DEFAULT_MAX_RESUME_CHARS)?;
+    let _permit = state.acquire_heavy_work_permit().await?;
     let paths = req.paths;
     let state_for_paths = state.clone();
 
@@ -303,6 +327,11 @@ pub async fn commit_ingest_resumes(
     let mut total_raw_text_bytes: usize = 0;
     for (idx, item) in req.items.iter().enumerate() {
         super::check_max_bytes(
+            &item.staged_path,
+            MAX_INGEST_PATH_BYTES,
+            &format!("items[{idx}].staged_path"),
+        )?;
+        super::check_max_bytes(
             &item.file_name,
             super::MAX_SHORT_TEXT_BYTES,
             &format!("items[{idx}].file_name"),
@@ -316,6 +345,118 @@ pub async fn commit_ingest_resumes(
             &item.last_name,
             super::MAX_SHORT_TEXT_BYTES,
             &format!("items[{idx}].last_name"),
+        )?;
+        super::check_opt_max_bytes(
+            item.email.as_deref(),
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].email"),
+        )?;
+        super::check_opt_max_bytes(
+            item.phone.as_deref(),
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].phone"),
+        )?;
+        super::check_opt_max_bytes(
+            item.linkedin_url.as_deref(),
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].linkedin_url"),
+        )?;
+        super::check_opt_max_bytes(
+            item.current_title.as_deref(),
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].current_title"),
+        )?;
+        super::check_opt_max_bytes(
+            item.current_company.as_deref(),
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].current_company"),
+        )?;
+        super::check_opt_max_bytes(
+            item.location.as_deref(),
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].location"),
+        )?;
+        super::check_opt_max_bytes(
+            item.highest_education.as_deref(),
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].highest_education"),
+        )?;
+        super::check_opt_max_bytes(
+            item.parse_method.as_deref(),
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].parse_method"),
+        )?;
+        check_max_items(
+            item.educations.len(),
+            super::MAX_LIST_INPUT_ITEMS,
+            &format!("items[{idx}].educations"),
+        )?;
+        for (edu_idx, edu) in item.educations.iter().enumerate() {
+            super::check_max_bytes(
+                &edu.level,
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("items[{idx}].educations[{edu_idx}].level"),
+            )?;
+            super::check_opt_max_bytes(
+                edu.specialization.as_deref(),
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("items[{idx}].educations[{edu_idx}].specialization"),
+            )?;
+            super::check_opt_max_bytes(
+                edu.institution.as_deref(),
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("items[{idx}].educations[{edu_idx}].institution"),
+            )?;
+            super::check_max_bytes(
+                &edu.canonical,
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("items[{idx}].educations[{edu_idx}].canonical"),
+            )?;
+        }
+        check_max_items(
+            item.experiences.len(),
+            super::MAX_LIST_INPUT_ITEMS,
+            &format!("items[{idx}].experiences"),
+        )?;
+        for (exp_idx, exp) in item.experiences.iter().enumerate() {
+            super::check_opt_max_bytes(
+                exp.title.as_deref(),
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("items[{idx}].experiences[{exp_idx}].title"),
+            )?;
+            super::check_opt_max_bytes(
+                exp.company.as_deref(),
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("items[{idx}].experiences[{exp_idx}].company"),
+            )?;
+            super::check_opt_max_bytes(
+                exp.start_date.as_deref(),
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("items[{idx}].experiences[{exp_idx}].start_date"),
+            )?;
+            super::check_opt_max_bytes(
+                exp.end_date.as_deref(),
+                super::MAX_SHORT_TEXT_BYTES,
+                &format!("items[{idx}].experiences[{exp_idx}].end_date"),
+            )?;
+        }
+        check_string_vec_bounds(
+            &item.additional_links,
+            super::MAX_LIST_INPUT_ITEMS,
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].additional_links"),
+        )?;
+        check_string_vec_bounds(
+            &item.certifications,
+            super::MAX_LIST_INPUT_ITEMS,
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].certifications"),
+        )?;
+        check_string_vec_bounds(
+            &item.languages,
+            super::MAX_LIST_INPUT_ITEMS,
+            super::MAX_SHORT_TEXT_BYTES,
+            &format!("items[{idx}].languages"),
         )?;
         super::check_opt_max_bytes(
             item.tags.as_deref(),
@@ -338,6 +479,7 @@ pub async fn commit_ingest_resumes(
         }
     }
     super::check_opt_max_bytes(req.source.as_deref(), super::MAX_SHORT_TEXT_BYTES, "source")?;
+    super::check_opt_max_bytes(req.job_id.as_deref(), super::MAX_SHORT_TEXT_BYTES, "job_id")?;
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let items: Vec<CommitResumeItem> = req.items.into_iter().map(Into::into).collect();
     let source = req
@@ -384,6 +526,7 @@ pub async fn reparse_candidate_resume(
     req: ReparseCandidateResumeRequest,
 ) -> Result<CandidateDetailsResponse, McpAppError> {
     state.ensure_writable()?;
+    let _permit = state.acquire_heavy_work_permit().await?;
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let candidate_id = req.candidate_id;
     let resume_id = req.resume_id;
@@ -539,6 +682,204 @@ mod tests {
             err.to_string().contains("commit batch"),
             "unexpected message: {err}"
         );
+    }
+
+    #[tokio::test]
+    async fn commit_ingest_resumes_rejects_oversized_string_and_array_fields() {
+        use crate::dto::{EducationEntryDto, ExperienceEntryDto};
+
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false);
+        let too_long_short = "x".repeat(super::super::MAX_SHORT_TEXT_BYTES + 1);
+        let too_long_path = "a".repeat(MAX_INGEST_PATH_BYTES + 1);
+
+        type ReqMutator = Box<dyn FnOnce(&mut CommitIngestResumesRequest)>;
+        let string_cases: Vec<(&str, ReqMutator)> = vec![
+            (
+                "staged_path",
+                Box::new({
+                    let v = too_long_path.clone();
+                    move |r| r.items[0].staged_path = v
+                }),
+            ),
+            (
+                "email",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].email = Some(v)
+                }),
+            ),
+            (
+                "phone",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].phone = Some(v)
+                }),
+            ),
+            (
+                "linkedin_url",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].linkedin_url = Some(v)
+                }),
+            ),
+            (
+                "current_title",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].current_title = Some(v)
+                }),
+            ),
+            (
+                "current_company",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].current_company = Some(v)
+                }),
+            ),
+            (
+                "location",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].location = Some(v)
+                }),
+            ),
+            (
+                "highest_education",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].highest_education = Some(v)
+                }),
+            ),
+            (
+                "parse_method",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].parse_method = Some(v)
+                }),
+            ),
+            (
+                "job_id",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.job_id = Some(v)
+                }),
+            ),
+            (
+                "educations",
+                Box::new(|r| {
+                    r.items[0].educations = (0..=super::super::MAX_LIST_INPUT_ITEMS)
+                        .map(|_| EducationEntryDto {
+                            level: "BS".to_string(),
+                            specialization: None,
+                            institution: None,
+                            graduation_year: None,
+                            rank: 1,
+                            canonical: "BS".to_string(),
+                        })
+                        .collect();
+                }),
+            ),
+            (
+                "educations[0].canonical",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| {
+                        r.items[0].educations = vec![EducationEntryDto {
+                            level: "BS".to_string(),
+                            specialization: None,
+                            institution: None,
+                            graduation_year: None,
+                            rank: 1,
+                            canonical: v,
+                        }];
+                    }
+                }),
+            ),
+            (
+                "experiences",
+                Box::new(|r| {
+                    r.items[0].experiences = (0..=super::super::MAX_LIST_INPUT_ITEMS)
+                        .map(|_| ExperienceEntryDto {
+                            title: Some("Engineer".to_string()),
+                            company: None,
+                            start_date: None,
+                            end_date: None,
+                            is_current: false,
+                        })
+                        .collect();
+                }),
+            ),
+            (
+                "experiences[0].title",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| {
+                        r.items[0].experiences = vec![ExperienceEntryDto {
+                            title: Some(v),
+                            company: None,
+                            start_date: None,
+                            end_date: None,
+                            is_current: false,
+                        }];
+                    }
+                }),
+            ),
+            (
+                "additional_links",
+                Box::new(|r| {
+                    r.items[0].additional_links = (0..=super::super::MAX_LIST_INPUT_ITEMS)
+                        .map(|_| "https://example.com".to_string())
+                        .collect();
+                }),
+            ),
+            (
+                "additional_links[0]",
+                Box::new({
+                    let v = too_long_short.clone();
+                    move |r| r.items[0].additional_links = vec![v]
+                }),
+            ),
+            (
+                "certifications",
+                Box::new(|r| {
+                    r.items[0].certifications = (0..=super::super::MAX_LIST_INPUT_ITEMS)
+                        .map(|_| "AWS".to_string())
+                        .collect();
+                }),
+            ),
+            (
+                "languages",
+                Box::new(|r| {
+                    r.items[0].languages = (0..=super::super::MAX_LIST_INPUT_ITEMS)
+                        .map(|_| "English".to_string())
+                        .collect();
+                }),
+            ),
+        ];
+
+        for (field, mutate) in string_cases {
+            let mut req = CommitIngestResumesRequest {
+                items: vec![sample_commit_item(None)],
+                source: None,
+                job_id: None,
+                include_resume_text: None,
+            };
+            mutate(&mut req);
+            let err = commit_ingest_resumes(&state, req)
+                .await
+                .expect_err(&format!(
+                    "expected validation error for oversized '{field}'"
+                ));
+            assert!(
+                matches!(err, McpAppError::Validation(_)),
+                "expected Validation error for '{field}', got {err:?}"
+            );
+            assert!(
+                err.to_string().contains(field),
+                "expected error for '{field}' to name the field, got: {err}"
+            );
+        }
     }
 
     #[tokio::test]

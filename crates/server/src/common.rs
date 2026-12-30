@@ -173,6 +173,13 @@ impl ApiError {
         }
     }
 
+    pub fn insufficient_storage(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INSUFFICIENT_STORAGE,
+            message: msg.into(),
+        }
+    }
+
     pub fn internal(msg: impl Into<String>) -> Self {
         let detail = msg.into();
         eprintln!("[localats-server] Internal error: {detail}");
@@ -197,6 +204,7 @@ impl IntoResponse for ApiError {
 
 fn contains_internal_path_or_os_err(lower: &str) -> bool {
     lower.contains("os error")
+        || lower.contains("os {")
         || lower.contains("no such file or directory")
         || lower.contains("permission denied")
         || lower.contains("/home/")
@@ -211,6 +219,72 @@ fn contains_internal_path_or_os_err(lower: &str) -> bool {
         || lower.contains("/mnt/")
         || lower.contains(":\\")
         || lower.contains("\\\\")
+}
+
+fn contains_absolute_fs_path(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    if contains_internal_path_or_os_err(&lower) {
+        return true;
+    }
+    let bytes = raw.as_bytes();
+    if raw.starts_with('/') {
+        return true;
+    }
+    // Check for Windows drive-letter paths like "C:/..." or "D:\..."
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && matches!(bytes[i + 2], b'/' | b'\\')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn basename_from_path_like(segment: &str) -> &str {
+    segment
+        .rsplit(['/', '\\'])
+        .find(|part| {
+            !part.is_empty()
+                && *part != "."
+                && *part != ".."
+                && !(part.len() == 2
+                    && part.as_bytes()[0].is_ascii_alphabetic()
+                    && part.ends_with(':'))
+        })
+        .unwrap_or("[file]")
+}
+
+/// Redact absolute server filesystem paths and raw OS error details from
+/// per-item `errors` strings returned in non-audit API responses.
+pub(crate) fn redact_response_error(raw: &str) -> String {
+    if let Some((prefix, detail)) = raw.split_once(": ") {
+        let prefix_is_path = prefix.contains('/') || prefix.contains('\\');
+        let detail_needs_redaction = contains_absolute_fs_path(detail);
+        if prefix_is_path || detail_needs_redaction {
+            let safe_prefix = if prefix_is_path {
+                basename_from_path_like(prefix)
+            } else {
+                prefix
+            };
+            let safe_detail = if detail_needs_redaction {
+                eprintln!("[localats-server] Redacted response error detail: {raw}");
+                "File operation failed"
+            } else {
+                detail
+            };
+            return format!("{safe_prefix}: {safe_detail}");
+        }
+        return raw.to_string();
+    }
+
+    if contains_absolute_fs_path(raw) {
+        eprintln!("[localats-server] Redacted response error detail: {raw}");
+        "File operation failed".to_string()
+    } else {
+        raw.to_string()
+    }
 }
 
 fn sanitize_validation_message(msg: String) -> String {
@@ -514,9 +588,9 @@ fn is_loopback_origin_matches_host(origin: &str, host_header: &str) -> bool {
     if !is_loopback_host(origin_authority.as_str()) {
         return false;
     }
-    let default_port = if scheme == "https" { 443 } else { 80 };
-    let origin_port = origin_authority.port_u16().unwrap_or(default_port);
-    let host_port = host_authority.port_u16().unwrap_or(default_port);
+    let origin_default_port = if scheme == "https" { 443 } else { 80 };
+    let origin_port = origin_authority.port_u16().unwrap_or(origin_default_port);
+    let host_port = host_authority.port_u16().unwrap_or(80);
     origin_authority
         .host()
         .eq_ignore_ascii_case(host_authority.host())
@@ -531,6 +605,12 @@ fn apply_api_security_headers(res: &mut Response) {
     headers
         .entry(header::X_CONTENT_TYPE_OPTIONS)
         .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
 }
 
 fn auth_error_response(status: StatusCode, msg: &str, www_authenticate: bool) -> Response {
@@ -822,6 +902,11 @@ mod tests {
             res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
         );
+        assert_eq!(res.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(
+            res.headers().get(header::REFERRER_POLICY).unwrap(),
+            "no-referrer"
+        );
 
         // Peer B is unaffected
         let mut req = Request::builder()
@@ -1039,6 +1124,95 @@ mod tests {
     }
 
     #[test]
+    fn test_apply_api_security_headers_sets_expected_defaults() {
+        let mut res = StatusCode::OK.into_response();
+        apply_api_security_headers(&mut res);
+        let headers = res.headers();
+        assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert_eq!(
+            headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        assert_eq!(headers.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(headers.get(header::REFERRER_POLICY).unwrap(), "no-referrer");
+
+        // Existing header values should not be overwritten.
+        let mut custom = StatusCode::OK.into_response();
+        custom.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=60"),
+        );
+        custom.headers_mut().insert(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        );
+        apply_api_security_headers(&mut custom);
+        assert_eq!(
+            custom.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=60"
+        );
+        assert_eq!(
+            custom.headers().get(header::X_FRAME_OPTIONS).unwrap(),
+            "SAMEORIGIN"
+        );
+        assert_eq!(
+            custom.headers().get(header::REFERRER_POLICY).unwrap(),
+            "no-referrer"
+        );
+    }
+
+    #[test]
+    fn test_is_loopback_origin_matches_host_default_ports() {
+        // Explicit matching ports remain allowed.
+        assert!(is_loopback_origin_matches_host(
+            "http://127.0.0.1:3000",
+            "127.0.0.1:3000"
+        ));
+        assert!(is_loopback_origin_matches_host(
+            "http://localhost:8080",
+            "localhost:8080"
+        ));
+        assert!(is_loopback_origin_matches_host(
+            "http://[::1]:3000",
+            "[::1]:3000"
+        ));
+
+        // Implicit HTTP default port matches port 80 / omitted Host port.
+        assert!(is_loopback_origin_matches_host(
+            "http://127.0.0.1",
+            "127.0.0.1"
+        ));
+        assert!(is_loopback_origin_matches_host(
+            "http://127.0.0.1",
+            "127.0.0.1:80"
+        ));
+
+        // HTTPS origin with no explicit Host port must not silently match 443 == 443.
+        assert!(!is_loopback_origin_matches_host(
+            "https://127.0.0.1",
+            "127.0.0.1"
+        ));
+        assert!(!is_loopback_origin_matches_host(
+            "https://localhost",
+            "localhost"
+        ));
+        assert!(!is_loopback_origin_matches_host(
+            "https://127.0.0.1",
+            "127.0.0.1:80"
+        ));
+        assert!(!is_loopback_origin_matches_host(
+            "http://127.0.0.1",
+            "127.0.0.1:443"
+        ));
+
+        // Explicit matching port 443 still matches HTTPS origin.
+        assert!(is_loopback_origin_matches_host(
+            "https://127.0.0.1",
+            "127.0.0.1:443"
+        ));
+    }
+
+    #[test]
     fn test_redacts_additional_internal_paths() {
         for path in [
             "/data/localats/resumes/a.pdf",
@@ -1055,5 +1229,43 @@ mod tests {
                 "Invalid request data"
             );
         }
+    }
+
+    #[test]
+    fn test_redact_response_error() {
+        assert_eq!(
+            redact_response_error(
+                "/tmp/localats-staging/uuid/0/alice.pdf: No such file or directory (os error 2)"
+            ),
+            "alice.pdf: File operation failed"
+        );
+        assert_eq!(
+            redact_response_error(
+                "/home/manu/.local/share/localats/staging/abc/bundle.zip: stopped after 100 resumes"
+            ),
+            "bundle.zip: stopped after 100 resumes"
+        );
+        assert_eq!(
+            redact_response_error("bob.pdf: exceeds 25 MB limit"),
+            "bob.pdf: exceeds 25 MB limit"
+        );
+        assert_eq!(
+            redact_response_error(
+                "bob.pdf: invalid zip (Io(Os { code: 13, message: \"denied\" }))"
+            ),
+            "bob.pdf: File operation failed"
+        );
+        assert_eq!(
+            redact_response_error("C:\\Users\\admin\\AppData\\LocalATS\\a.pdf: Permission denied"),
+            "a.pdf: File operation failed"
+        );
+        assert_eq!(
+            redact_response_error("Failed to open /var/lib/localats/file.pdf"),
+            "File operation failed"
+        );
+        assert_eq!(
+            redact_response_error("Invalid staged file reference"),
+            "Invalid staged file reference"
+        );
     }
 }

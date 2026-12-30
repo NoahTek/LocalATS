@@ -3,6 +3,41 @@ import { marked } from "marked";
 
 const ALLOWED_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
+const ALLOWED_TAGS = [
+  "p",
+  "br",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "u",
+  "s",
+  "del",
+  "code",
+  "pre",
+  "blockquote",
+  "ul",
+  "ol",
+  "li",
+  "hr",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "th",
+  "td",
+  "a",
+  "span",
+];
+
+const ALLOWED_ATTR = ["href", "target", "rel", "title", "colspan", "rowspan"];
+
 let hooksRegistered = false;
 
 function ensurePurifyHooks() {
@@ -34,5 +69,8 @@ export function renderMarkdownHtml(raw: string): string {
   if (!raw) return "";
   ensurePurifyHooks();
   const parsedHtml = marked.parse(raw, { async: false, gfm: true, breaks: true });
-  return DOMPurify.sanitize(parsedHtml);
+  return DOMPurify.sanitize(parsedHtml, {
+    ALLOWED_TAGS,
+    ALLOWED_ATTR,
+  });
 }

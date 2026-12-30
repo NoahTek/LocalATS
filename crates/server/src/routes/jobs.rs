@@ -168,8 +168,6 @@ pub(crate) async fn upload_job_attachments(
     AxumPath(job_id): AxumPath<String>,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<JobAttachment>>, ApiError> {
-    let permit = acquire_heavy_work_permit().await?;
-
     let batch_dir = tokio::task::spawn_blocking(|| {
         let dir = localats_core::get_app_data_dir()
             .join("tmp")
@@ -247,6 +245,7 @@ pub(crate) async fn upload_job_attachments(
         return Err(ApiError::bad_request("No files uploaded."));
     }
 
+    let permit = acquire_heavy_work_permit().await?;
     let batch_dir = guard.disarm();
     let db = state.db.clone();
     let attachments = tokio::task::spawn_blocking(move || {

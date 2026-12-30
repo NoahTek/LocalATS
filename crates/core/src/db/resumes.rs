@@ -66,10 +66,12 @@ impl Database {
         Ok(())
     }
 
-    /// Update parse_method for a stored resume.
-    pub fn update_resume_parse_method(&self, resume_id: &str, parse_method: &str) -> Result<()> {
-        let mut conn = self.write_conn();
-        let tx = conn.transaction()?;
+    /// Update parse_method for a stored resume on an existing transaction/connection.
+    pub(crate) fn update_resume_parse_method_conn(
+        tx: &rusqlite::Connection,
+        resume_id: &str,
+        parse_method: &str,
+    ) -> Result<()> {
         let now = now_sync_timestamp();
         let affected = tx.execute(
             "UPDATE candidate_resumes SET parse_method = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
@@ -79,10 +81,18 @@ impl Database {
             anyhow::bail!("Resume {resume_id} not found");
         }
         sync::clear_sync_conflict_for_row(
-            &tx,
+            tx,
             crate::models::SyncTable::CandidateResumes,
             resume_id,
         )?;
+        Ok(())
+    }
+
+    /// Update parse_method for a stored resume.
+    pub fn update_resume_parse_method(&self, resume_id: &str, parse_method: &str) -> Result<()> {
+        let mut conn = self.write_conn();
+        let tx = conn.transaction()?;
+        Self::update_resume_parse_method_conn(&tx, resume_id, parse_method)?;
         tx.commit()?;
         Ok(())
     }

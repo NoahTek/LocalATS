@@ -22,14 +22,21 @@ COPY crates/server/Cargo.toml ./crates/server/Cargo.toml
 COPY crates/mcp/Cargo.toml ./crates/mcp/Cargo.toml
 COPY src-tauri/Cargo.toml ./src-tauri/Cargo.toml
 
-# Minimal stubs so Cargo resolves workspace members and caches dependency downloads.
-RUN mkdir -p crates/core/src crates/server/src crates/mcp/src src-tauri/src \
+# Minimal stubs so Cargo resolves workspace members and caches compiled dependencies.
+RUN mkdir -p crates/core/src crates/server/src crates/mcp/src src-tauri/src ui/dist \
     && touch crates/core/src/lib.rs crates/server/src/lib.rs crates/mcp/src/lib.rs src-tauri/src/lib.rs \
+    && touch ui/dist/index.html \
     && printf 'fn main() {}\n' > crates/server/src/main.rs \
     && printf 'fn main() {}\n' > crates/mcp/src/main.rs \
     && printf 'fn main() {}\n' > src-tauri/src/main.rs \
     && printf 'fn main() {}\n' > src-tauri/build.rs \
-    && cargo fetch --locked
+    && cargo build -p localats-server --release --locked \
+    && rm -rf crates/core/src crates/server/src ui/dist \
+       target/release/localats-server \
+       target/release/deps/localats-* \
+       target/release/deps/localats_* \
+       target/release/deps/liblocalats_* \
+       target/release/.fingerprint/localats-*
 
 COPY crates/core ./crates/core
 COPY crates/server ./crates/server

@@ -193,14 +193,14 @@
               <button
                 type="button"
                 onclick={() => ats.closeAllTabs(cat.id)}
-                class="peer pointer-events-none absolute inset-0 inline-flex cursor-pointer items-center justify-center rounded-full text-overlay-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-mantle hover:text-red focus-visible:pointer-events-auto focus-visible:opacity-100"
+                class="peer pointer-events-none absolute inset-0 inline-flex cursor-pointer items-center justify-center rounded-full text-overlay-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 hover:bg-mantle hover:text-red focus-visible:pointer-events-auto focus-visible:opacity-100"
                 title={`Close all ${cat.label} tabs`}
                 aria-label={`Close all ${cat.label} tabs`}
               >
                 <X class="size-2.5" />
               </button>
               <span
-                class="pointer-events-none leading-none transition-opacity group-hover:opacity-0 peer-focus-visible:opacity-0"
+                class="pointer-events-none leading-none transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 peer-focus-visible:opacity-0"
               >
                 {cat.count}
               </span>
@@ -327,14 +327,14 @@
                 <button
                   type="button"
                   onclick={() => ats.closeAllTabs(cat.id)}
-                  class="peer pointer-events-none absolute inset-0 inline-flex cursor-pointer items-center justify-center rounded-full text-overlay-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-mantle hover:text-red focus-visible:pointer-events-auto focus-visible:opacity-100"
+                  class="peer pointer-events-none absolute inset-0 inline-flex cursor-pointer items-center justify-center rounded-full text-overlay-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 hover:bg-mantle hover:text-red focus-visible:pointer-events-auto focus-visible:opacity-100"
                   title={`Close all ${cat.label} tabs`}
                   aria-label={`Close all ${cat.label} tabs`}
                 >
                   <X class="size-3" />
                 </button>
                 <span
-                  class="pointer-events-none rounded-full bg-mantle px-1 text-[0.625rem] leading-4 font-semibold text-subtext-1 transition-opacity group-hover:opacity-0 peer-focus-visible:opacity-0"
+                  class="pointer-events-none rounded-full bg-mantle px-1 text-[0.625rem] leading-4 font-semibold text-subtext-1 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 peer-focus-visible:opacity-0"
                 >
                   {cat.count}
                 </span>

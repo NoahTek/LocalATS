@@ -978,8 +978,6 @@ fn load_config_json_unlocked(path: &Path) -> Result<(SyncConfig, bool, Option<St
 
     #[cfg(unix)]
     tighten_config_permissions(path);
-    #[cfg(windows)]
-    tighten_windows_token_permissions(path);
 
     let mut cfg: SyncConfig = serde_json::from_str(&raw)
         .with_context(|| format!("Failed to parse sync config JSON at {:?}", path))?;
@@ -1523,7 +1521,7 @@ mod tests {
     fn assert_protected_owner_only_dacl(path: &Path) {
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FALSE, GENERIC_ALL};
+        use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FALSE};
         use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
         use windows_sys::Win32::Security::{
             AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl,
@@ -1533,6 +1531,7 @@ mod tests {
         };
 
         const READ_CONTROL: u32 = 0x0002_0000;
+        const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
         const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 
         let file = OpenOptions::new()
@@ -1605,7 +1604,8 @@ mod tests {
         let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
         assert_eq!(ace.Header.AceType, ACCESS_ALLOWED_ACE_TYPE);
         assert_eq!(ace.Header.AceFlags & (INHERITED_ACE as u8), 0);
-        assert_eq!(ace.Mask, GENERIC_ALL);
+        // Windows maps GENERIC_ALL to FILE_ALL_ACCESS on file objects.
+        assert_eq!(ace.Mask, FILE_ALL_ACCESS);
 
         let ace_sid = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
         let token_user_buf = current_process_token_user_buf().expect("current user SID");

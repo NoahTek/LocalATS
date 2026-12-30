@@ -112,6 +112,7 @@
         e.stopPropagation();
         ats.openEventTab(ev, { focus: true });
       }}
+      ondblclick={(e) => e.stopPropagation()}
       onkeydown={(e) => {
         if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
           e.preventDefault();

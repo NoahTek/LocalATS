@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - dev
 
 permissions:
   contents: read
@@ -77,6 +78,15 @@ jobs:
 
       - name: Frontend E2E tests
         run: pnpm ui:e2e
+
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: playwright-test-results
+          path: ui/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
   audit:
     runs-on: ubuntu-22.04

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Calendar, ChevronLeft, ChevronRight, Clock, X } from "@lucide/svelte";
   import { dateKey as toDateKey, startOfWeekMonday } from "../lib/calendar-utils";
+  import { computeFloatingPosition, type FloatingPosition } from "../lib/utils/floating";
 
   interface Props {
     id?: string;
@@ -21,11 +22,25 @@
   }: Props = $props();
 
   let open = $state(false);
-  let openUpward = $state(false);
+  let popoverPos = $state<FloatingPosition | null>(null);
   let containerEl: HTMLDivElement | null = null;
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let dialogEl = $state<HTMLDivElement | null>(null);
   let viewMonth = $state(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+
+  function updatePopoverPosition() {
+    if (!containerEl) {
+      popoverPos = null;
+      return;
+    }
+    const rect = containerEl.getBoundingClientRect();
+    const estimatedWidth = allDay ? 224 : 384;
+    popoverPos = computeFloatingPosition(
+      rect,
+      { width: window.innerWidth, height: window.innerHeight },
+      { align, gap: 6, padding: 8, preferredHeight: 320, minWidth: estimatedWidth }
+    );
+  }
 
   const dayLabelFormatter = new Intl.DateTimeFormat(undefined, {
     weekday: "long",
@@ -88,15 +103,9 @@
         const now = new Date();
         viewMonth = new Date(now.getFullYear(), now.getMonth(), 1);
       }
-      if (containerEl) {
-        const rect = containerEl.getBoundingClientRect();
-        const estimatedHeight = 320;
-        const spaceBelow = window.innerHeight - rect.bottom;
-        const spaceAbove = rect.top;
-        openUpward = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
-      } else {
-        openUpward = false;
-      }
+      updatePopoverPosition();
+    } else {
+      popoverPos = null;
     }
   }
 
@@ -160,13 +169,23 @@
         open = false;
       }
     };
+    const onViewportChange = (e: Event) => {
+      if (e.type === "scroll" && dialogEl && e.target instanceof Node && dialogEl.contains(e.target)) {
+        return;
+      }
+      updatePopoverPosition();
+    };
     const el = containerEl;
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
     el?.addEventListener("focusout", onFocusOut);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
       el?.removeEventListener("focusout", onFocusOut);
     };
   });
@@ -236,9 +255,10 @@
       bind:this={dialogEl}
       role="dialog"
       aria-label={allDay ? "Date picker" : "Date and time picker"}
-      class={`absolute z-50 overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl ${
-        openUpward ? "bottom-full mb-1.5" : "top-full mt-1.5"
-      } ${align === "right" ? "right-0" : "left-0"}`}
+      class="fixed z-[60] overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl"
+      style={popoverPos
+        ? `left: ${popoverPos.left}px; top: ${popoverPos.top}px;`
+        : undefined}
     >
       <div class="flex">
         <!-- Mini Calendar -->

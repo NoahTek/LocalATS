@@ -21,6 +21,7 @@
   interface Props {
     onClose: () => void;
     ariaLabel?: string;
+    ariaLabelledBy?: string;
     class?: string;
     zClass?: string;
     closeOnBackdrop?: boolean;
@@ -31,6 +32,7 @@
   let {
     onClose,
     ariaLabel,
+    ariaLabelledBy,
     class: panelClass = "max-w-lg",
     zClass = "z-50",
     closeOnBackdrop = true,
@@ -138,7 +140,8 @@
     bind:this={dialogEl}
     role="dialog"
     aria-modal="true"
-    aria-label={ariaLabel}
+    aria-labelledby={ariaLabelledBy}
+    aria-label={ariaLabelledBy ? undefined : ariaLabel}
     tabindex="-1"
     class={`w-full overflow-hidden overscroll-contain rounded-xl border border-surface-1 bg-mantle shadow-2xl focus:outline-none ${panelClass}`}
   >

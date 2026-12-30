@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Check, ChevronDown, Search } from "@lucide/svelte";
+  import { computeFloatingPosition, type FloatingPosition } from "../lib/utils/floating";
 
   export interface SelectOption {
     value: string;
@@ -33,7 +34,7 @@
   }: Props = $props();
 
   let open = $state(false);
-  let openUpward = $state(false);
+  let menuPos = $state<FloatingPosition | null>(null);
   let searchQuery = $state("");
   let activeIndex = $state(0);
   const uid = $props.id();
@@ -41,6 +42,19 @@
   let containerEl: HTMLDivElement | null = null;
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let listboxEl = $state<HTMLDivElement | null>(null);
+
+  function updateMenuPosition() {
+    if (!containerEl) {
+      menuPos = null;
+      return;
+    }
+    const rect = containerEl.getBoundingClientRect();
+    menuPos = computeFloatingPosition(
+      rect,
+      { width: window.innerWidth, height: window.innerHeight },
+      { gap: 4, padding: 8, preferredHeight: searchable ? 256 : 220, minWidth: rect.width }
+    );
+  }
 
   const selectedOption = $derived(options.find((o) => o.value === value) ?? null);
 
@@ -63,15 +77,9 @@
       searchQuery = "";
       const idx = options.findIndex((o) => o.value === value);
       activeIndex = idx >= 0 ? idx : 0;
-      if (containerEl) {
-        const rect = containerEl.getBoundingClientRect();
-        const estimatedHeight = searchable ? 256 : 220;
-        const spaceBelow = window.innerHeight - rect.bottom;
-        const spaceAbove = rect.top;
-        openUpward = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
-      } else {
-        openUpward = false;
-      }
+      updateMenuPosition();
+    } else {
+      menuPos = null;
     }
   }
 
@@ -165,11 +173,21 @@
         if (opt) pickOption(opt);
       }
     };
+    const onViewportChange = (e: Event) => {
+      if (e.type === "scroll" && listboxEl && e.target instanceof Node && listboxEl.contains(e.target)) {
+        return;
+      }
+      updateMenuPosition();
+    };
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
     };
   });
 </script>
@@ -202,9 +220,10 @@
 
   {#if open}
     <div
-      class={`absolute left-0 z-50 min-w-full overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl ${
-        openUpward ? "bottom-full mb-1" : "top-full mt-1"
-      }`}
+      class="fixed z-[60] overflow-hidden rounded-lg border border-surface-1 bg-mantle shadow-2xl"
+      style={menuPos
+        ? `left: ${menuPos.left}px; top: ${menuPos.top}px; min-width: ${menuPos.minWidth}px;${menuPos.maxHeight ? ` max-height: ${menuPos.maxHeight}px;` : ""}`
+        : undefined}
     >
       {#if searchable}
         <div class="flex items-center gap-1.5 border-b border-surface-0 px-2.5 py-1.5">

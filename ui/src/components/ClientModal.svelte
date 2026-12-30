@@ -73,12 +73,12 @@
 {#if ats.clientModal}
   <Modal
     onClose={close}
-    ariaLabel={editingClient ? "Edit Client" : "New Client"}
+    ariaLabelledBy="client-modal-title"
     class="max-w-lg"
   >
     <form onsubmit={submit}>
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
-        <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
+        <h2 id="client-modal-title" class="inline-flex items-center gap-2 text-sm font-bold text-text">
           <Building2 class="size-4 text-rosewater" />
           <span>{editingClient ? "Edit Client Account" : "New Client Account"}</span>
         </h2>
@@ -100,6 +100,7 @@
           <input
             id="client-name"
             required
+            autocomplete="organization"
             bind:value={name}
             placeholder="Client company name *"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -111,6 +112,7 @@
           </label>
           <input
             id="client-contact-name"
+            autocomplete="name"
             bind:value={contactName}
             placeholder="Contact name"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -122,6 +124,8 @@
           </label>
           <input
             id="client-contact-email"
+            type="email"
+            autocomplete="email"
             bind:value={contactEmail}
             placeholder="Contact email"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -133,6 +137,8 @@
           </label>
           <input
             id="client-contact-phone"
+            type="tel"
+            autocomplete="tel"
             bind:value={contactPhone}
             placeholder="Contact phone"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -144,6 +150,8 @@
           </label>
           <input
             id="client-website"
+            type="url"
+            autocomplete="url"
             bind:value={website}
             placeholder="Website"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"

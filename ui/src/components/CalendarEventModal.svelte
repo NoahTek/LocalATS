@@ -374,13 +374,13 @@
 {#if modal}
   <Modal
     onClose={() => ats.closeCalendarEventModal()}
-    ariaLabel={editingEvent ? "Edit calendar event" : "Schedule calendar event"}
+    ariaLabelledBy="calendar-event-modal-title"
     class="flex max-h-[90vh] max-w-lg flex-col"
   >
       <div class="flex items-center justify-between border-b border-surface-0 px-5 py-3.5">
         <div class="flex items-center gap-2">
           <Calendar class="size-4 text-blue" />
-          <h2 class="text-sm font-semibold text-text">
+          <h2 id="calendar-event-modal-title" class="text-sm font-semibold text-text">
             {editingEvent ? "Edit Event" : "Schedule Event"}
           </h2>
         </div>

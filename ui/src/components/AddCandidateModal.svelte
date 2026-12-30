@@ -107,12 +107,12 @@
 {#if ats.candidateModal}
   <Modal
     onClose={close}
-    ariaLabel={editingCandidate ? "Edit Candidate" : "Add Candidate to Talent Pool"}
+    ariaLabelledBy="candidate-modal-title"
     class="max-w-lg"
   >
     <form onsubmit={submit} class="flex max-h-[90vh] flex-col overflow-hidden">
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
-        <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
+        <h2 id="candidate-modal-title" class="inline-flex items-center gap-2 text-sm font-bold text-text">
           <UserPlus class="size-4 text-blue" />
           <span>{editingCandidate ? "Edit Candidate" : "Add Candidate to Talent Pool"}</span>
         </h2>
@@ -134,6 +134,7 @@
           <input
             id="cand-first-name"
             required
+            autocomplete="given-name"
             bind:value={firstName}
             placeholder="First name *"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -145,6 +146,7 @@
           </label>
           <input
             id="cand-last-name"
+            autocomplete="family-name"
             bind:value={lastName}
             placeholder="Last name"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -157,6 +159,7 @@
           <input
             id="cand-email"
             type="email"
+            autocomplete="email"
             bind:value={email}
             placeholder="Email"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -168,6 +171,8 @@
           </label>
           <input
             id="cand-phone"
+            type="tel"
+            autocomplete="tel"
             bind:value={phone}
             placeholder="Phone"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -179,6 +184,7 @@
           </label>
           <input
             id="cand-current-title"
+            autocomplete="organization-title"
             bind:value={currentTitle}
             placeholder="Current title"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -190,6 +196,7 @@
           </label>
           <input
             id="cand-current-company"
+            autocomplete="organization"
             bind:value={currentCompany}
             placeholder="Current company"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"
@@ -201,6 +208,8 @@
           </label>
           <input
             id="cand-linkedin-url"
+            type="url"
+            autocomplete="url"
             bind:value={linkedinUrl}
             placeholder="LinkedIn URL"
             class="w-full rounded border border-surface-1 bg-base px-3 py-2 text-text placeholder:text-overlay-0 focus:border-blue focus:outline-none"

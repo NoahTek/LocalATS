@@ -57,10 +57,10 @@
 </script>
 
 {#if open}
-  <Modal onClose={cancel} ariaLabel="Access Token Required" class="max-w-md" zClass="z-[70]">
+  <Modal onClose={cancel} ariaLabelledBy="auth-token-modal-title" class="max-w-md" zClass="z-[70]">
     <form onsubmit={submit}>
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
-        <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
+        <h2 id="auth-token-modal-title" class="inline-flex items-center gap-2 text-sm font-bold text-text">
           <KeyRound class="size-4 text-blue" />
           <span>Access Token Required</span>
         </h2>

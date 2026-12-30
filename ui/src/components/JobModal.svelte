@@ -288,7 +288,7 @@
 {#if ats.jobModal}
   <Modal
     onClose={close}
-    ariaLabel={editingJob ? "Edit Job Requisition" : "New Job Requisition"}
+    ariaLabelledBy="job-modal-title"
     class="max-w-lg"
   >
     <form
@@ -296,7 +296,7 @@
       class="flex max-h-[90vh] flex-col overflow-hidden"
     >
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
-        <h2 class="inline-flex items-center gap-2 text-sm font-bold text-text">
+        <h2 id="job-modal-title" class="inline-flex items-center gap-2 text-sm font-bold text-text">
           <BriefcaseBusiness class="size-4 text-green" />
           <span>{editingJob ? "Edit Job Requisition" : "New Job Requisition"}</span>
         </h2>

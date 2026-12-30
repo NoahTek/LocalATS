@@ -44,7 +44,11 @@ pub(super) fn backup_db_before_v7(conn: &Connection, db_path: &Path) -> Result<(
             )
         });
     }
-    if let Err(err) = std::fs::File::open(&tmp_path).and_then(|f| f.sync_all()) {
+    if let Err(err) = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&tmp_path)
+        .and_then(|f| f.sync_all())
+    {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err).with_context(|| {
             format!(

@@ -1,7 +1,7 @@
 # LocalATS Audit — Open Items
 
-Updated at `v0.3.4-alpha.3` (`dev`, `1b1a951`). **0 Critical · 0 High.**
-All CI-breaking `cargo fmt` drift, all **14 Medium** findings, the **Logging & Error Handling** items (structured `tracing` across `core`/`server`/`src-tauri` + 5 swallowed-error fixes), and all **Architecture & Oversized Files/Functions** items have been resolved. One deferred caveat remains noted below.
+Updated at `v0.3.4-alpha.3` (`dev`, `1acd0a3`). **0 Critical · 0 High.**
+All CI-breaking `cargo fmt` drift, all **14 Medium** findings, the **Logging & Error Handling** items (structured `tracing` across `core`/`server`/`src-tauri` + 5 swallowed-error fixes), all **Architecture & Oversized Files/Functions** items, and all **Security / FFI / Sync / Server Polish** items have been resolved. One deferred caveat remains noted below.
 
 This file is intentionally **untracked** in git.
 

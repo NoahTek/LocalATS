@@ -2760,7 +2760,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "localats-core"
-version = "0.3.4-alpha.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "cfb",
@@ -2784,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "localats-desktop"
-version = "0.3.4-alpha.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "localats-mcp"
-version = "0.3.4-alpha.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -2832,7 +2832,7 @@ dependencies = [
 
 [[package]]
 name = "localats-server"
-version = "0.3.4-alpha.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "axum",

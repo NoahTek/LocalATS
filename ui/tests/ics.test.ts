@@ -35,7 +35,7 @@ test("buildCalendarEventIcs formats timed event with explicit and default end ti
   assert.match(explicit, /\r\nDTEND:20261210T110000Z\r\n/);
   assert.match(explicit, /\r\nSUMMARY:Technical Interview\r\n/);
   assert.match(explicit, /\r\nLOCATION:Google Meet\r\n/);
-  assert.match(explicit, /\r\nEND:VEVENT\r\nEND:VCALENDAR$/);
+  assert.match(explicit, /\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n$/);
 
   const defaultEnd = buildCalendarEventIcs(makeEvent({ ends_at: null }));
   assert.match(defaultEnd, /\r\nDTEND:20261210T104500Z\r\n/);
@@ -70,10 +70,28 @@ test("buildCalendarEventIcs escapes special ICS characters and newlines", () => 
   );
   assert.match(ics, /\r\nSUMMARY:Sync\\; Q4\\, Prep\\\\Review\r\n/);
   assert.match(ics, /\r\nLOCATION:Room A\\, Floor 2\\; HQ\r\n/);
+  const unfolded = ics.replace(/\r\n /g, "");
   assert.match(
-    ics,
+    unfolded,
     /\r\nDESCRIPTION:Candidate: Ada Lovelace\\nJob: Staff Rust Engineer\\nClient: Acme Corp\\n\\nLine 1\\nLine 2\\; comma\\, slash\\\\\r\n/
   );
+});
+
+test("buildCalendarEventIcs folds lines at 75 UTF-8 octets without splitting multibyte chars", () => {
+  const ics = buildCalendarEventIcs(
+    makeEvent({
+      description: "é".repeat(50),
+    })
+  );
+  const lines = ics.split("\r\n");
+  for (const line of lines) {
+    assert.ok(
+      Buffer.byteLength(line, "utf8") <= 75,
+      `Line exceeds 75 octets (${Buffer.byteLength(line, "utf8")}): ${line}`
+    );
+  }
+  const unfolded = ics.replace(/\r\n /g, "");
+  assert.match(unfolded, new RegExp(`DESCRIPTION:.*${"é".repeat(50)}\r\n`));
 });
 
 test("buildCalendarEventIcs escapes bare CR and CRLF newlines", () => {
@@ -83,8 +101,9 @@ test("buildCalendarEventIcs escapes bare CR and CRLF newlines", () => {
       description: "A\rB\r\nC\nD",
     })
   );
-  assert.match(ics, /\r\nSUMMARY:Line1\\nLine2\\nLine3\r\n/);
-  assert.match(ics, /\r\nDESCRIPTION:.*A\\nB\\nC\\nD\r\n/);
+  const unfolded = ics.replace(/\r\n /g, "");
+  assert.match(unfolded, /\r\nSUMMARY:Line1\\nLine2\\nLine3\r\n/);
+  assert.match(unfolded, /\r\nDESCRIPTION:.*A\\nB\\nC\\nD\r\n/);
 });
 
 test("buildCalendarEventIcs skips events with invalid dates", () => {

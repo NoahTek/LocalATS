@@ -1,5 +1,28 @@
 import { isTauri, tauriInvoke } from "./api/client.ts";
 
+const DOWNLOAD_OBJECT_URL_REVOKE_MS = 1_000;
+const INLINE_OBJECT_URL_REVOKE_MS = 60_000;
+
+interface SaveFilePickerOptions {
+  suggestedName?: string;
+  types?: { description?: string; accept: Record<string, string[]> }[];
+}
+
+interface SaveFileWritable {
+  write: (data: Blob) => Promise<void>;
+  close: () => Promise<void>;
+}
+
+interface SaveFileHandle {
+  createWritable: () => Promise<SaveFileWritable>;
+}
+
+declare global {
+  interface Window {
+    showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<SaveFileHandle>;
+  }
+}
+
 export interface SaveTextFileOptions {
   contents: string;
   filename: string;
@@ -24,47 +47,24 @@ export async function saveTextFile(opts: SaveTextFileOptions): Promise<boolean> 
   }
 
   const blob = new Blob([opts.contents], { type: opts.mimeType });
-  if (opts.pickerType) {
-    const picker = (
-      window as unknown as {
-        showSaveFilePicker?: (pickerOpts?: {
-          suggestedName?: string;
-          types?: { description?: string; accept: Record<string, string[]> }[];
-        }) => Promise<{
-          createWritable: () => Promise<{
-            write: (data: Blob) => Promise<void>;
-            close: () => Promise<void>;
-          }>;
-        }>;
-      }
-    ).showSaveFilePicker;
-
-    if (picker) {
-      try {
-        const handle = await picker({
-          suggestedName: opts.filename,
-          types: [opts.pickerType],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(blob);
-        await writable.close();
-        return true;
-      } catch (e) {
-        if (e instanceof DOMException && e.name === "AbortError") {
-          return false;
-        }
+  if (opts.pickerType && typeof window.showSaveFilePicker === "function") {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: opts.filename,
+        types: [opts.pickerType],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return true;
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") {
+        return false;
       }
     }
   }
 
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = opts.filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  triggerBlobDownload(URL.createObjectURL(blob), opts.filename);
   return true;
 }
 
@@ -75,7 +75,7 @@ function triggerBlobDownload(url: string, fileName: string): void {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_OBJECT_URL_REVOKE_MS);
 }
 
 /**
@@ -106,7 +106,7 @@ export async function fetchAndOpenOrDownload(
   if (inline) {
     if (pendingTab && !pendingTab.closed) {
       pendingTab.location.href = url;
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setTimeout(() => URL.revokeObjectURL(url), INLINE_OBJECT_URL_REVOKE_MS);
       return;
     }
     triggerBlobDownload(url, fileName);

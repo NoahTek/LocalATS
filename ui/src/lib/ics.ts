@@ -17,7 +17,38 @@ function formatIcsUtc(d: Date): string {
 
 function formatIcsDate(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+}
+
+const textEncoder = new TextEncoder();
+
+/**
+ * Fold an iCalendar content line at 75 UTF-8 octets per RFC 5545 §3.1,
+ * never splitting a multi-byte UTF-8 character across lines.
+ */
+function foldIcsLine(line: string): string {
+  if (textEncoder.encode(line).length <= 75) return line;
+  const parts: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+  let maxBytes = 75;
+
+  for (const ch of line) {
+    const chBytes = textEncoder.encode(ch).length;
+    if (currentBytes + chBytes > maxBytes && current.length > 0) {
+      parts.push(current);
+      current = ` ${ch}`;
+      currentBytes = 1 + chBytes;
+      maxBytes = 75;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) {
+    parts.push(current);
+  }
+  return parts.join("\r\n");
 }
 
 function escapeIcsText(text: string): string {
@@ -36,7 +67,7 @@ function getEventDateRange(event: CalendarEventItem): { start: string; end: stri
     const start = formatIcsDate(startDate);
     const endDate = event.ends_at ? parseValidDate(event.ends_at) : new Date(startDate.getTime());
     if (!endDate) return null;
-    endDate.setDate(endDate.getDate() + 1);
+    endDate.setUTCDate(endDate.getUTCDate() + 1);
     return { start, end: formatIcsDate(endDate) };
   }
   const start = formatIcsUtc(startDate);
@@ -113,7 +144,7 @@ export function buildCalendarEventsIcs(events: CalendarEventItem[]): string {
     ...events.flatMap(buildVEventLines),
     "END:VCALENDAR",
   ];
-  return lines.join("\r\n");
+  return `${lines.map(foldIcsLine).join("\r\n")}\r\n`;
 }
 
 export function buildCalendarEventIcs(event: CalendarEventItem): string {

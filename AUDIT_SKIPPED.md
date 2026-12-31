@@ -22,18 +22,9 @@ This file is intentionally **untracked** in git.
 *All items resolved* (switched Unix FFI to `libc` + `send_sigkill` guard, Windows `TOKEN_USER` length check, fd-based `O_NOFOLLOW` permission tightening before read, `SyncConfig` `skip_serializing` + `zeroize` on drop, buffered download writes, Unix `dev`/`ino` checks on sync removal & server delete, storage audit hint on `ServerOnly` removal failure, `cycle_lock` guard on tombstone GC, deduplicated `content_disposition_for_resume`, startup-cached `LOCALATS_TRUST_PROXY`, file lock before heavy permit on upload, FTS query length/token caps, refreshed migration comments, MCP rustdoc + general request rate limit + `503`/`429` session capacity pre-check, `sanitize_ingest_error` prefix hardening, shared canonical UUID validation, and prompt output caps).
 
 ### Frontend & CI Polish
-- **`ui/src/lib/utils/markdown.ts:43-65`** — attaches `afterSanitizeAttributes` hook globally on `DOMPurify` singleton; sets `target="_blank" rel="noopener noreferrer"` even when invalid/relative `href` was stripped.
-- **`ui/src/lib/utils/cvHighlight.ts:55-65`** — relies on callers passing pre-sanitized HTML as plain `string`.
-- **`ui/src/lib/ics.ts:18-21, 64, 116`** — omits trailing `\r\n` and 75-octet folding; local getters for `formatIcsDate`.
-- **`ui/src/lib/store/ingest.ts:183-195`** — fallback hidden `<input type="file">` stays in DOM if user cancels picker.
-- **`ui/src/lib/store/sync.ts:97-104` / `state.svelte.ts:400`** — `disposeSyncStore()` is unused (harmless for app-lifetime singleton).
-- **`ui/src/components/talent/TalentContactCard.svelte:39` & `ClientInspector.svelte:100`** — LinkedIn URL / Client Website render as plain text instead of `isSafeHttpUrl`-guarded `<a>` links.
-- **`ui/src/lib/download.ts:29, 67, 78, 109`** — sole `as unknown as` cast (for `showSaveFilePicker`); fixed 1s/60s `revokeObjectURL` delay.
-- **`ui/src/lib/store/bulk.ts:154`** — closes tabs one-by-one inside `runInChunks` instead of batching after completion.
-- **`ui/src/components/EventInspector.svelte:74, 84` & `SettingsAboutSection.svelte:50, 67`** — inconsistent error formatting vs. `formatError(err)`.
-- **`.github/workflows/ci.yml:70`** — `cargo test` omits `--locked`.
-- **`.github/workflows/docker.yml:10`** — `packages: write` and `id-token: write` are workflow-level instead of job-level.
-- **`.github/workflows/release.yml`** — Linux desktop & MCP builds are skipped on prerelease tags (`!contains(github.ref_name, '-')`).
+*Most items resolved* (scoped `DOMPurify` hook + gated `target`/`rel` on valid links, branded `SanitizedHtml` for `cvHighlight`, RFC 5545 75-octet UTF-8 folding + trailing `\r\n` + UTC all-day dates in `ics.ts`, `cancel` event cleanup on fallback file input in `ingest.ts`, `isSafeHttpUrl`-guarded `<a>` links in `TalentContactCard` & `ClientInspector`, removed `as unknown as` cast & deduplicated blob download in `download.ts`, batched `closeCandidateTab` in `bulk.ts`, unified `formatError(err)` in `EventInspector` & `SettingsAboutSection`, added `--locked` to `cargo test` in `ci.yml`, and moved `packages: write` / `id-token: write` to job level in `docker.yml`).
+- **`ui/src/lib/store/sync.ts:97-104` / `state.svelte.ts:400`** — `disposeSyncStore()` is unused (harmless for app-lifetime singleton; kept for lifecycle/test symmetry).
+- **`.github/workflows/release.yml`** — Linux desktop & MCP builds are skipped on prerelease tags (`!contains(github.ref_name, '-')`). (Left unchanged pending policy decision.)
 
 ---
 

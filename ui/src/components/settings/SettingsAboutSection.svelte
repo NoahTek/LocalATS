@@ -7,7 +7,7 @@
     type UpdateCheckResult,
     type UpdateProgress,
   } from "../../lib/api";
-  import { formatBytes, isSafeHttpUrl } from "../../lib/format";
+  import { formatBytes, formatError, isSafeHttpUrl } from "../../lib/format";
   import { renderMarkdownHtml } from "../../lib/utils/markdown";
 
   const RELEASES_FALLBACK_URL = "https://github.com/NoahTek/LocalATS/releases";
@@ -47,7 +47,7 @@
     try {
       updateResult = await api.checkForUpdates(displayVersion);
     } catch (e) {
-      updateError = e instanceof Error ? e.message : String(e);
+      updateError = formatError(e);
     } finally {
       checkingUpdates = false;
     }
@@ -64,7 +64,7 @@
       });
       installCompleted = true;
     } catch (e) {
-      updateError = e instanceof Error ? e.message : String(e);
+      updateError = formatError(e);
     } finally {
       installingUpdate = false;
     }

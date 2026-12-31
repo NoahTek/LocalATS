@@ -148,8 +148,11 @@ export async function bulkDeleteCandidates(ctx: AtsStoreContext, candidateIds: s
   if (candidateIds.length === 0) return;
   const { succeeded, failures } = await runInChunks(candidateIds, async (id) => {
     await api.deleteCandidate(id);
-    ctx.closeCandidateTab(id);
   });
+
+  for (const id of succeeded) {
+    ctx.closeCandidateTab(id);
+  }
 
   await Promise.all([ctx.refreshBoard(), ctx.refreshTalentPool(), ctx.refreshTags()]);
 

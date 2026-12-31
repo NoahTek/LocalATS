@@ -71,7 +71,7 @@ jobs:
         run: |
           for pkg in localats-core localats-desktop localats-mcp localats-server; do
             echo "=== Testing $pkg ==="
-            timeout -k 10 180 cargo test -p "$pkg" -- --nocapture
+            timeout -k 10 180 cargo test --locked -p "$pkg" -- --nocapture
           done
 
       - name: Install Playwright Chromium
@@ -110,7 +110,7 @@ jobs:
 
       - name: Rust tests (Windows desktop)
         timeout-minutes: 15
-        run: cargo test -p localats-desktop -- --nocapture
+        run: cargo test --locked -p localats-desktop -- --nocapture
 
   audit:
     runs-on: ubuntu-22.04

@@ -12,7 +12,7 @@
   } from "@lucide/svelte";
   import { api, type CalendarEventItem } from "../lib/api";
   import { formatTime, typeBadgeClass, typeLabel } from "../lib/calendar-utils";
-  import { isSafeHttpUrl } from "../lib/format";
+  import { formatError, isSafeHttpUrl } from "../lib/format";
   import { buildGoogleCalendarUrl, downloadCalendarEventIcs, openExternalUrl } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
   import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
@@ -71,7 +71,7 @@
       }
       ats.bumpCalendarRefresh();
     } catch (err) {
-      ats.showNotice("error", `Failed to update event: ${String(err)}`);
+      ats.showNotice("error", `Failed to update event: ${formatError(err)}`);
     }
   }
 
@@ -82,7 +82,7 @@
       ats.showNotice("success", "Event deleted.");
       ats.bumpCalendarRefresh();
     } catch (err) {
-      ats.showNotice("error", `Failed to delete event: ${String(err)}`);
+      ats.showNotice("error", `Failed to delete event: ${formatError(err)}`);
     }
   }
 </script>

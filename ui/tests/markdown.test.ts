@@ -85,6 +85,23 @@ test("renderMarkdownHtml strips unsafe HTML tags and disallowed link protocols",
   assert.doesNotMatch(sanitized, /javascript:/i);
   assert.doesNotMatch(sanitized, /data:/i);
   assert.doesNotMatch(sanitized, /href=/i);
+  assert.doesNotMatch(sanitized, /target=/i);
+  assert.doesNotMatch(sanitized, /rel=/i);
   assert.match(sanitized, /bad-js/);
   assert.match(sanitized, /bad-data/);
+
+  const relativeLink = renderMarkdownHtml("[relative](/local/path)");
+  assert.doesNotMatch(relativeLink, /href=/i);
+  assert.doesNotMatch(relativeLink, /target=/i);
+  assert.doesNotMatch(relativeLink, /rel=/i);
+});
+
+test("renderMarkdownHtml does not leak DOMPurify hooks globally", async () => {
+  const { default: DOMPurify } = await import("dompurify");
+  const { renderMarkdownHtml } = await import("../src/lib/utils/markdown.ts");
+
+  renderMarkdownHtml("[docs](https://example.com)");
+  const other = DOMPurify.sanitize('<a href="https://example.org">ok</a>');
+  assert.doesNotMatch(other, /target=/i);
+  assert.doesNotMatch(other, /rel=/i);
 });

@@ -175,7 +175,7 @@ impl Database {
     }
 
     pub fn get_calendar_event(&self, id: &str) -> Result<CalendarEventItem> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         Self::get_calendar_event_conn(&conn, id)
     }
 
@@ -183,7 +183,7 @@ impl Database {
         &self,
         filter: &CalendarEventFilter,
     ) -> Result<Vec<CalendarEventItem>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut sql = String::from(SELECT_CALENDAR_EVENT_SQL);
         let mut conditions: Vec<String> = vec!["e.deleted_at IS NULL".to_string()];
         let mut values: Vec<Value> = Vec::new();
@@ -284,7 +284,7 @@ impl Database {
             starts_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
         let ends_at_str = ends_at.map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
         {
-            let conn = self.write_conn();
+            let conn = self.try_write_conn()?;
             ensure_active_calendar_parents(
                 &conn,
                 input.candidate_profile_id.as_deref(),
@@ -328,7 +328,7 @@ impl Database {
         id: &str,
         patch: &UpdateCalendarEvent,
     ) -> Result<CalendarEventItem> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
 
         let existing = Self::get_calendar_event_conn(&tx, id)?;
@@ -482,7 +482,7 @@ impl Database {
 
     pub fn delete_calendar_event(&self, id: &str) -> Result<()> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let affected = tx.execute(
             "UPDATE calendar_events SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
@@ -509,7 +509,7 @@ impl Database {
     }
 
     pub fn list_event_notes(&self, calendar_event_id: &str) -> Result<Vec<EventNote>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {EVENT_NOTE_COLS} FROM event_notes WHERE calendar_event_id = ?1 AND deleted_at IS NULL ORDER BY pinned DESC, created_at DESC, id DESC"
         );
@@ -534,7 +534,7 @@ impl Database {
         }
         let id = super::new_uuid_v7();
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let parent_exists: Option<i64> = conn
             .query_row(
                 "SELECT 1 FROM calendar_events WHERE id = ?1 AND deleted_at IS NULL",
@@ -567,7 +567,7 @@ impl Database {
             anyhow::bail!("Note content cannot be empty");
         }
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let affected = conn.execute(
             "UPDATE event_notes SET content = ?1, pinned = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL",
             params![trimmed, pinned as i64, &now, note_id],
@@ -589,7 +589,7 @@ impl Database {
 
     pub fn delete_event_note(&self, note_id: &str) -> Result<()> {
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let affected = conn.execute(
             "UPDATE event_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, note_id],

@@ -259,6 +259,7 @@ pub fn query_talent_pool_paged(
     query: &str,
     source: Option<&str>,
     status: Option<&str>,
+    tag: Option<&str>,
     limit: usize,
     offset: usize,
 ) -> Result<(Vec<CandidatePoolEntry>, bool), AtsError> {
@@ -267,16 +268,27 @@ pub fn query_talent_pool_paged(
             "Limit must be at least 1.".to_string(),
         ));
     }
-    if let Some(st) = status {
-        let normalized = st.trim().to_ascii_lowercase();
-        if !matches!(normalized.as_str(), "active" | "archived") {
-            return Err(AtsError::Validation(format!(
-                "Invalid candidate status filter: {st}"
-            )));
+    let normalized_status = match status {
+        Some(st) => {
+            let normalized = st.trim().to_ascii_lowercase();
+            if !matches!(normalized.as_str(), "active" | "archived") {
+                return Err(AtsError::Validation(format!(
+                    "Invalid candidate status filter: {st}"
+                )));
+            }
+            Some(normalized)
         }
-    }
-    db.query_talent_pool_paged(query, source, status, limit, offset)
-        .map_err(map_db_err)
+        None => None,
+    };
+    db.query_talent_pool_paged(
+        query,
+        source,
+        normalized_status.as_deref(),
+        tag,
+        limit,
+        offset,
+    )
+    .map_err(map_db_err)
 }
 
 pub fn submit_candidate_to_job(
@@ -312,4 +324,48 @@ pub fn update_application_status(
 ) -> Result<(), AtsError> {
     db.update_application_status(application_id, status)
         .map_err(map_db_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_talent_pool_paged_normalizes_status_filter() {
+        let db = Database::open_in_memory().unwrap();
+        let active = db
+            .create_candidate_profile(&NewCandidateProfile {
+                first_name: "Active".into(),
+                last_name: "Candidate".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let archived = db
+            .create_candidate_profile(&NewCandidateProfile {
+                first_name: "Archived".into(),
+                last_name: "Candidate".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        db.write_conn()
+            .execute(
+                "UPDATE candidate_profiles SET status = 'archived' WHERE id = ?1",
+                rusqlite::params![&archived.id],
+            )
+            .unwrap();
+
+        for raw in ["ARCHIVED", " archived "] {
+            let (rows, _) = query_talent_pool_paged(&db, "", None, Some(raw), None, 10, 0)
+                .expect("valid status");
+            assert_eq!(rows.len(), 1, "expected 1 archived row for status {raw:?}");
+            assert_eq!(rows[0].profile.id, archived.id);
+        }
+
+        for raw in ["ACTIVE", " active "] {
+            let (rows, _) = query_talent_pool_paged(&db, "", None, Some(raw), None, 10, 0)
+                .expect("valid status");
+            assert_eq!(rows.len(), 1, "expected 1 active row for status {raw:?}");
+            assert_eq!(rows[0].profile.id, active.id);
+        }
+    }
 }

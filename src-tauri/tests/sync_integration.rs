@@ -1,3 +1,4 @@
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -5,6 +6,7 @@ use std::thread;
 
 use localats_core::db::Database;
 use localats_core::models::sync::{SyncChange, SyncPushRequest, SyncTable};
+use localats_core::services::storage::{compute_bytes_sha256, FileKind};
 use localats_desktop_lib::sync::client::SyncClient;
 use localats_desktop_lib::sync::config::{
     clamp_sync_interval_secs, validate_sync_config_inputs, DefaultStorageMode, SyncConfig,
@@ -247,4 +249,294 @@ fn sync_manager_and_db_isolation_smoke() {
     assert_eq!(manager.status().server_seq, 0);
     manager.shutdown();
     assert!(manager.is_shutting_down());
+}
+
+fn spawn_raw_server(
+    expected_requests: usize,
+    responder: impl Fn(&str, &str, Option<&str>) -> (String, String, Vec<u8>) + Send + 'static,
+) -> (
+    String,
+    Arc<Mutex<Vec<RecordedRequest>>>,
+    thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+    let addr = listener.local_addr().expect("listener local_addr");
+    let base_url = format!("http://{addr}");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let reqs_clone = Arc::clone(&requests);
+
+    let handle = thread::spawn(move || {
+        for _ in 0..expected_requests {
+            let (mut stream, _) = match listener.accept() {
+                Ok(conn) => conn,
+                Err(_) => break,
+            };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if buf.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+
+            let header_text = header_end
+                .map(|end| String::from_utf8_lossy(&buf[..end]).into_owned())
+                .unwrap_or_else(|| String::from_utf8_lossy(&buf).into_owned());
+            let mut lines = header_text.lines();
+            let request_line = lines.next().unwrap_or("");
+            let mut parts = request_line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts.next().unwrap_or("").to_string();
+            let authorization = lines.find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.eq_ignore_ascii_case("authorization")
+                    .then(|| v.trim().to_string())
+            });
+            let body = header_end
+                .map(|end| String::from_utf8_lossy(&buf[end..]).into_owned())
+                .unwrap_or_default();
+
+            reqs_clone.lock().unwrap().push(RecordedRequest {
+                method: method.clone(),
+                path: path.clone(),
+                authorization: authorization.clone(),
+                body,
+            });
+
+            let (status_line, extra_headers, resp_body) =
+                responder(&method, &path, authorization.as_deref());
+            let resp_headers = format!(
+                "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                resp_body.len()
+            );
+            let _ = stream.write_all(resp_headers.as_bytes());
+            let _ = stream.write_all(&resp_body);
+            let _ = stream.flush();
+        }
+    });
+
+    (base_url, requests, handle)
+}
+
+#[test]
+fn sync_client_upload_file_verifies_sha256_and_rejects_mismatch() {
+    let dir = tempdir().expect("create tempdir");
+    let file_path = dir.path().join("resume.pdf");
+    let payload = b"integration test resume bytes";
+    fs::write(&file_path, payload).expect("write resume");
+    let expected_sha = compute_bytes_sha256(payload);
+    let expected_sha_resp = expected_sha.clone();
+
+    let (base_url, requests, handle) = spawn_raw_server(2, move |method, path, _auth| {
+        if method == "PUT" && path == "/api/storage/files/resume/res-ok" {
+            let body = json!({
+                "id": "res-ok",
+                "kind": "resume",
+                "sha256": expected_sha_resp,
+                "file_size": payload.len(),
+                "verified_at": "2026-12-31T00:00:00Z"
+            })
+            .to_string()
+            .into_bytes();
+            return (
+                "200 OK".to_string(),
+                "Content-Type: application/json\r\n".to_string(),
+                body,
+            );
+        }
+        let body = json!({
+            "id": "res-bad",
+            "kind": "resume",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "file_size": payload.len(),
+            "verified_at": "2026-12-31T00:00:00Z"
+        })
+        .to_string()
+        .into_bytes();
+        (
+            "200 OK".to_string(),
+            "Content-Type: application/json\r\n".to_string(),
+            body,
+        )
+    });
+
+    let client = SyncClient::new(&base_url, Some("upload-tok".to_string())).expect("client");
+    tauri::async_runtime::block_on(async {
+        let ok = client
+            .upload_file(FileKind::Resume, "res-ok", &file_path, &expected_sha)
+            .await
+            .expect("matching sha256 upload succeeds");
+        assert_eq!(ok.sha256, expected_sha);
+
+        let err = client
+            .upload_file(FileKind::Resume, "res-bad", &file_path, &expected_sha)
+            .await
+            .expect_err("mismatched sha256 upload must fail");
+        assert!(
+            err.to_string().contains("SHA-256 mismatch"),
+            "unexpected error: {err}"
+        );
+    });
+    handle.join().expect("server thread");
+
+    let recorded = requests.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(
+        recorded[0].authorization.as_deref(),
+        Some("Bearer upload-tok")
+    );
+    assert_eq!(recorded[0].method, "PUT");
+    assert_eq!(recorded[0].path, "/api/storage/files/resume/res-ok");
+    assert_eq!(recorded[1].path, "/api/storage/files/resume/res-bad");
+}
+
+#[test]
+fn sync_client_download_file_writes_atomically_and_verifies_sha256() {
+    let dir = tempdir().expect("create tempdir");
+    let dest = dir.path().join("downloads").join("job_desc.pdf");
+    let payload = b"integration download payload bytes".to_vec();
+    let expected_sha = compute_bytes_sha256(&payload);
+    let resp_payload = payload.clone();
+
+    let (base_url, requests, handle) = spawn_raw_server(1, move |_method, _path, _auth| {
+        (
+            "200 OK".to_string(),
+            "Content-Type: application/octet-stream\r\n".to_string(),
+            resp_payload.clone(),
+        )
+    });
+
+    let client = SyncClient::new(&base_url, Some("dl-tok".to_string())).expect("client");
+    let written = tauri::async_runtime::block_on(client.download_file(
+        FileKind::JobAttachment,
+        "att-ok",
+        &dest,
+    ))
+    .expect("download_file succeeds");
+    handle.join().expect("server thread");
+
+    assert_eq!(written, payload.len() as u64);
+    let downloaded = fs::read(&dest).expect("read downloaded file");
+    assert_eq!(downloaded, payload);
+    assert_eq!(compute_bytes_sha256(&downloaded), expected_sha);
+
+    let entries: Vec<_> = fs::read_dir(dest.parent().unwrap())
+        .expect("read_dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["job_desc.pdf".to_string()]);
+
+    let recorded = requests.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].method, "GET");
+    assert_eq!(recorded[0].path, "/api/storage/files/job_attachment/att-ok");
+    assert_eq!(recorded[0].authorization.as_deref(), Some("Bearer dl-tok"));
+}
+
+#[test]
+fn sync_client_refuses_redirects_with_policy_none() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let target_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect target");
+    let target_addr = target_listener.local_addr().expect("target local_addr");
+    target_listener
+        .set_nonblocking(true)
+        .expect("set target nonblocking");
+    let stop_target = Arc::new(AtomicBool::new(false));
+    let target_hits = Arc::new(AtomicUsize::new(0));
+    let stop_clone = Arc::clone(&stop_target);
+    let hits_clone = Arc::clone(&target_hits);
+    let target_handle = thread::spawn(move || {
+        while !stop_clone.load(Ordering::Relaxed) {
+            match target_listener.accept() {
+                Ok((mut stream, _)) => {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let location_header = format!("Location: http://{target_addr}/leaked\r\n");
+    let (base_url, requests, handle) = spawn_raw_server(3, move |_method, _path, _auth| {
+        ("302 Found".to_string(), location_header.clone(), Vec::new())
+    });
+
+    let dir = tempdir().expect("create tempdir");
+    let upload_path = dir.path().join("upload.pdf");
+    let payload = b"secret resume";
+    fs::write(&upload_path, payload).expect("write upload file");
+    let sha = compute_bytes_sha256(payload);
+    let download_dest = dir.path().join("should_not_exist.pdf");
+
+    let client = SyncClient::new(&base_url, Some("secret-bearer".to_string())).expect("client");
+    tauri::async_runtime::block_on(async {
+        let health_err = client
+            .health_check()
+            .await
+            .expect_err("health_check must refuse 302 redirect");
+        assert!(
+            health_err.to_string().contains("302"),
+            "unexpected health_check redirect error: {health_err}"
+        );
+
+        let upload_err = client
+            .upload_file(FileKind::Resume, "res-redir", &upload_path, &sha)
+            .await
+            .expect_err("upload_file must refuse 302 redirect");
+        assert!(
+            upload_err.to_string().contains("302"),
+            "unexpected upload_file redirect error: {upload_err}"
+        );
+
+        let dl_err = client
+            .download_file(FileKind::Resume, "res-redir", &download_dest)
+            .await
+            .expect_err("download_file must refuse 302 redirect");
+        assert!(
+            dl_err.to_string().contains("302"),
+            "unexpected download_file redirect error: {dl_err}"
+        );
+    });
+
+    handle.join().expect("redirect server thread");
+    stop_target.store(true, Ordering::Relaxed);
+    target_handle.join().expect("target server thread");
+
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    assert_eq!(
+        target_hits.load(Ordering::SeqCst),
+        0,
+        "SyncClient must never follow redirects (Policy::none)"
+    );
+    assert!(!download_dest.exists());
 }

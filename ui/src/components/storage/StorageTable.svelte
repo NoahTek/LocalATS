@@ -40,6 +40,7 @@
 
 <DataTable
   layout="table"
+  ariaLabel="Storage files"
   loading={loadingStorage && totalCount === 0}
   loadingText="Loading storage inventory..."
   empty={items.length === 0}

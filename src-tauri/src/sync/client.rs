@@ -1,7 +1,7 @@
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -16,11 +16,11 @@ use localats_core::services::storage::{
 };
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::redirect::Policy;
-use reqwest::{Body, Client, RequestBuilder, Response, StatusCode, Url};
+use reqwest::{Body, Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use tauri::Emitter;
 
-use super::config::SyncConfig;
+use super::config::{validate_base_url, SyncConfig};
 use super::SyncRuntimeStatus;
 
 /// Tauri event name emitted whenever sync status changes.
@@ -36,6 +36,77 @@ const DEFAULT_FILE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 struct ServerErrorBody {
     error: String,
 }
+
+/// High-level category for errors returned by [`SyncClient`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncErrorKind {
+    /// Authentication or authorization failure (`401 Unauthorized` / `403 Forbidden`).
+    Auth,
+    /// Connectivity or timeout failure while communicating with the sync server.
+    Offline,
+    /// Any other HTTP, protocol, validation, or I/O failure.
+    Other,
+}
+
+/// Typed error produced by [`SyncClient`] for HTTP status and transport failures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncClientError {
+    kind: SyncErrorKind,
+    status: Option<u16>,
+    message: String,
+}
+
+impl SyncClientError {
+    pub fn new(kind: SyncErrorKind, status: Option<u16>, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            status,
+            message: message.into(),
+        }
+    }
+
+    pub fn from_status(status: StatusCode, message: impl Into<String>) -> Self {
+        let kind = match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => SyncErrorKind::Auth,
+            _ => SyncErrorKind::Other,
+        };
+        Self {
+            kind,
+            status: Some(status.as_u16()),
+            message: message.into(),
+        }
+    }
+
+    pub fn from_reqwest(err: &reqwest::Error, context: impl Into<String>) -> Self {
+        let kind = if err.is_connect() || err.is_timeout() {
+            SyncErrorKind::Offline
+        } else {
+            SyncErrorKind::Other
+        };
+        let context = context.into();
+        Self {
+            kind,
+            status: err.status().map(|s| s.as_u16()),
+            message: format!("{context}: {err}"),
+        }
+    }
+
+    pub fn kind(&self) -> SyncErrorKind {
+        self.kind
+    }
+
+    pub fn status(&self) -> Option<u16> {
+        self.status
+    }
+}
+
+impl fmt::Display for SyncClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SyncClientError {}
 
 /// HTTP client for communicating with a LocalATS sync server.
 #[derive(Clone)]
@@ -55,56 +126,6 @@ impl fmt::Debug for SyncClient {
             )
             .finish()
     }
-}
-
-fn allow_insecure_http() -> bool {
-    matches!(
-        std::env::var("LOCALATS_ALLOW_INSECURE_HTTP")
-            .ok()
-            .as_deref()
-            .map(str::trim),
-        Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
-    )
-}
-
-fn is_loopback_url(url: &Url) -> bool {
-    match url.host_str() {
-        Some(host) => {
-            if host.eq_ignore_ascii_case("localhost") {
-                return true;
-            }
-            let stripped = host.trim_start_matches('[').trim_end_matches(']');
-            stripped
-                .parse::<std::net::IpAddr>()
-                .map(|ip| ip.is_loopback())
-                .unwrap_or(false)
-        }
-        None => false,
-    }
-}
-
-fn validate_base_url(base_url: &str) -> Result<String> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        bail!("Sync server URL must not be empty");
-    }
-
-    let parsed =
-        Url::parse(trimmed).with_context(|| format!("Invalid sync server URL '{trimmed}'"))?;
-    let scheme = parsed.scheme();
-    if scheme != "http" && scheme != "https" {
-        bail!("Sync server URL must use http or https scheme (got '{scheme}')");
-    }
-    if parsed.host_str().is_none() {
-        bail!("Sync server URL must include a host");
-    }
-    if scheme == "http" && !is_loopback_url(&parsed) && !allow_insecure_http() {
-        bail!(
-            "Refusing non-loopback plain HTTP sync server URL '{trimmed}'. Use https:// (or set LOCALATS_ALLOW_INSECURE_HTTP=1 to override)."
-        );
-    }
-
-    Ok(trimmed.to_string())
 }
 
 impl SyncClient {
@@ -155,7 +176,9 @@ impl SyncClient {
             .apply_auth(self.http.get(&url).timeout(DEFAULT_REQUEST_TIMEOUT))
             .send()
             .await
-            .with_context(|| format!("Failed to reach sync server at {url}"))?;
+            .map_err(|err| {
+                SyncClientError::from_reqwest(&err, format!("Failed to reach sync server at {url}"))
+            })?;
         ensure_success(resp, "Health check").await?;
         Ok(())
     }
@@ -167,11 +190,16 @@ impl SyncClient {
             .apply_auth(self.http.get(&url).timeout(DEFAULT_REQUEST_TIMEOUT))
             .send()
             .await
-            .with_context(|| format!("Failed to fetch sync status from {url}"))?;
+            .map_err(|err| {
+                SyncClientError::from_reqwest(
+                    &err,
+                    format!("Failed to fetch sync status from {url}"),
+                )
+            })?;
         let resp = ensure_success(resp, "Get sync status").await?;
-        resp.json::<SyncStatusInfo>()
-            .await
-            .context("Failed to decode SyncStatusInfo response")
+        resp.json::<SyncStatusInfo>().await.map_err(|err| {
+            SyncClientError::from_reqwest(&err, "Failed to decode SyncStatusInfo response").into()
+        })
     }
 
     /// Pull changes newer than `since_seq` from `GET /api/sync/pull`.
@@ -186,11 +214,16 @@ impl SyncClient {
             .apply_auth(self.http.get(&url).timeout(DEFAULT_REQUEST_TIMEOUT))
             .send()
             .await
-            .with_context(|| format!("Failed to pull sync changes from {url}"))?;
+            .map_err(|err| {
+                SyncClientError::from_reqwest(
+                    &err,
+                    format!("Failed to pull sync changes from {url}"),
+                )
+            })?;
         let resp = ensure_success(resp, "Pull sync changes").await?;
-        resp.json::<SyncPullResponse>()
-            .await
-            .context("Failed to decode SyncPullResponse")
+        resp.json::<SyncPullResponse>().await.map_err(|err| {
+            SyncClientError::from_reqwest(&err, "Failed to decode SyncPullResponse").into()
+        })
     }
 
     /// Push a batch of local changes to `POST /api/sync/push`.
@@ -205,11 +238,13 @@ impl SyncClient {
             )
             .send()
             .await
-            .with_context(|| format!("Failed to push sync changes to {url}"))?;
+            .map_err(|err| {
+                SyncClientError::from_reqwest(&err, format!("Failed to push sync changes to {url}"))
+            })?;
         let resp = ensure_success(resp, "Push sync changes").await?;
-        resp.json::<SyncPushResult>()
-            .await
-            .context("Failed to decode SyncPushResult")
+        resp.json::<SyncPushResult>().await.map_err(|err| {
+            SyncClientError::from_reqwest(&err, "Failed to decode SyncPushResult").into()
+        })
     }
 
     /// Upload a local file blob to `PUT /api/storage/files/{kind}/{id}` and verify
@@ -246,13 +281,17 @@ impl SyncClient {
             )
             .send()
             .await
-            .with_context(|| format!("Failed to upload {kind} '{valid_id}' to {url}"))?;
+            .map_err(|err| {
+                SyncClientError::from_reqwest(
+                    &err,
+                    format!("Failed to upload {kind} '{valid_id}' to {url}"),
+                )
+            })?;
 
         let resp = ensure_success(resp, "Upload storage file").await?;
-        let uploaded = resp
-            .json::<StorageUploadResponse>()
-            .await
-            .context("Failed to decode StorageUploadResponse")?;
+        let uploaded = resp.json::<StorageUploadResponse>().await.map_err(|err| {
+            SyncClientError::from_reqwest(&err, "Failed to decode StorageUploadResponse")
+        })?;
 
         let remote_sha = uploaded.sha256.trim().to_ascii_lowercase();
         if remote_sha != expected_sha {
@@ -277,7 +316,12 @@ impl SyncClient {
             .apply_auth(self.http.get(&url).timeout(DEFAULT_FILE_TRANSFER_TIMEOUT))
             .send()
             .await
-            .with_context(|| format!("Failed to download {kind} '{valid_id}' from {url}"))?;
+            .map_err(|err| {
+                SyncClientError::from_reqwest(
+                    &err,
+                    format!("Failed to download {kind} '{valid_id}' from {url}"),
+                )
+            })?;
 
         let resp = ensure_success(resp, "Download storage file").await?;
         download_response_bounded(
@@ -327,10 +371,12 @@ impl SyncClient {
         {
             req = req.header(LOCAL_SHA256_HEADER, sha);
         }
-        let resp = req
-            .send()
-            .await
-            .with_context(|| format!("Failed to delete remote {kind} '{valid_id}' at {url}"))?;
+        let resp = req.send().await.map_err(|err| {
+            SyncClientError::from_reqwest(
+                &err,
+                format!("Failed to delete remote {kind} '{valid_id}' at {url}"),
+            )
+        })?;
 
         ensure_success(resp, "Delete remote storage file").await?;
         Ok(())
@@ -343,11 +389,17 @@ impl SyncClient {
             .apply_auth(self.http.get(&url).timeout(DEFAULT_FILE_TRANSFER_TIMEOUT))
             .send()
             .await
-            .with_context(|| format!("Failed to audit remote storage at {url}"))?;
+            .map_err(|err| {
+                SyncClientError::from_reqwest(
+                    &err,
+                    format!("Failed to audit remote storage at {url}"),
+                )
+            })?;
         let resp = ensure_success(resp, "Audit remote storage").await?;
-        resp.json::<StorageAuditReport>()
-            .await
-            .context("Failed to decode StorageAuditReport response")
+        resp.json::<StorageAuditReport>().await.map_err(|err| {
+            SyncClientError::from_reqwest(&err, "Failed to decode StorageAuditReport response")
+                .into()
+        })
     }
 
     /// Clean up orphaned files on remote storage via `POST /api/storage/files/orphans/cleanup`.
@@ -370,11 +422,22 @@ impl SyncClient {
             )
             .send()
             .await
-            .with_context(|| format!("Failed to clean up remote orphans at {url}"))?;
+            .map_err(|err| {
+                SyncClientError::from_reqwest(
+                    &err,
+                    format!("Failed to clean up remote orphans at {url}"),
+                )
+            })?;
         let resp = ensure_success(resp, "Clean up remote orphans").await?;
         resp.json::<StorageOrphanCleanupReport>()
             .await
-            .context("Failed to decode StorageOrphanCleanupReport response")
+            .map_err(|err| {
+                SyncClientError::from_reqwest(
+                    &err,
+                    "Failed to decode StorageOrphanCleanupReport response",
+                )
+                .into()
+            })
     }
 
     fn apply_auth(&self, req: RequestBuilder) -> RequestBuilder {
@@ -388,7 +451,11 @@ impl SyncClient {
 /// Emit the current `SyncRuntimeStatus` to frontend listeners on `"sync:status"`.
 pub fn emit_sync_status(app: &tauri::AppHandle, status: &SyncRuntimeStatus) {
     if let Err(err) = app.emit(SYNC_STATUS_EVENT, status) {
-        eprintln!("[localats-sync] Failed to emit '{SYNC_STATUS_EVENT}' event: {err}");
+        tracing::warn!(
+            event = SYNC_STATUS_EVENT,
+            error = %err,
+            "Failed to emit sync status event"
+        );
     }
 }
 
@@ -452,6 +519,53 @@ fn encode_path_segment(segment: &str) -> String {
     out
 }
 
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_download_temp_file(dest: &Path) -> Result<(PathBuf, fs::File)> {
+    let parent = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent)
+        .with_context(|| format!("Failed to create destination directory {:?}", parent))?;
+
+    let tmp_path = parent.join(format!(".download-{}.tmp", new_uuid_v7()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts
+        .open(&tmp_path)
+        .with_context(|| format!("Failed to create temp file {:?}", tmp_path))?;
+    Ok((tmp_path, file))
+}
+
+const DOWNLOAD_WRITE_BUFFER_BYTES: usize = 256 * 1024;
+
 async fn download_response_bounded(
     mut resp: Response,
     dest_path: &Path,
@@ -467,33 +581,76 @@ async fn download_response_bounded(
         }
     }
 
-    let initial_cap = resp
-        .content_length()
-        .map(|n| n.min(max_bytes).min(64 * 1024) as usize)
-        .unwrap_or(0);
-    let mut bytes = Vec::with_capacity(initial_cap);
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .with_context(|| format!("Failed to read response body for {kind} '{valid_id}'"))?
-    {
-        let next_len = (bytes.len() as u64).saturating_add(chunk.len() as u64);
+    let dest = dest_path.to_path_buf();
+    let dest_for_create = dest.clone();
+    let (tmp_path, file) =
+        tauri::async_runtime::spawn_blocking(move || create_download_temp_file(&dest_for_create))
+            .await
+            .context("Download temp file creation task failed")??;
+
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+    let mut file = Some(file);
+    let mut write_buf = Vec::with_capacity(DOWNLOAD_WRITE_BUFFER_BYTES);
+    let mut total_written: u64 = 0;
+
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        SyncClientError::from_reqwest(
+            &err,
+            format!("Failed to read response body for {kind} '{valid_id}'"),
+        )
+    })? {
+        let next_len = total_written.saturating_add(chunk.len() as u64);
         if next_len > max_bytes {
+            drop(file.take());
             bail!(
                 "Downloaded {kind} '{valid_id}' exceeds maximum allowed size (>{max_bytes} bytes)"
             );
         }
-        bytes.extend_from_slice(&chunk);
+
+        write_buf.extend_from_slice(&chunk);
+        total_written = next_len;
+
+        if write_buf.len() >= DOWNLOAD_WRITE_BUFFER_BYTES {
+            let to_write = std::mem::take(&mut write_buf);
+            let mut f = file.take().expect("download temp file open");
+            let tmp_for_err = tmp_path.clone();
+            let (returned_f, mut returned_buf) =
+                tauri::async_runtime::spawn_blocking(move || -> Result<(fs::File, Vec<u8>)> {
+                    f.write_all(&to_write)
+                        .with_context(|| format!("Failed to write temp file {:?}", tmp_for_err))?;
+                    Ok((f, to_write))
+                })
+                .await
+                .context("Download file write task failed")??;
+            returned_buf.clear();
+            write_buf = returned_buf;
+            file = Some(returned_f);
+        }
     }
 
-    let len = bytes.len() as u64;
-    let dest = dest_path.to_path_buf();
+    let mut f = file.take().expect("download temp file open");
+    let tmp_for_commit = tmp_path;
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        if !write_buf.is_empty() {
+            f.write_all(&write_buf)
+                .with_context(|| format!("Failed to write temp file {:?}", tmp_for_commit))?;
+        }
+        f.sync_all()
+            .with_context(|| format!("Failed to sync temp file {:?}", tmp_for_commit))?;
+        drop(f);
+        fs::rename(&tmp_for_commit, &dest).with_context(|| {
+            format!(
+                "Failed to atomically move {:?} into {:?}",
+                tmp_for_commit, dest
+            )
+        })?;
+        Ok(())
+    })
+    .await
+    .context("Download file commit task failed")??;
 
-    tauri::async_runtime::spawn_blocking(move || write_bytes_atomic(&dest, &bytes))
-        .await
-        .context("Download file write task failed")??;
-
-    Ok(len)
+    guard.disarm();
+    Ok(total_written)
 }
 
 async fn read_bounded_body(mut resp: Response, limit: usize) -> String {
@@ -537,54 +694,14 @@ async fn ensure_success(resp: Response, action: &str) -> Result<Response> {
             }
         });
 
-    if status == StatusCode::UNAUTHORIZED {
-        bail!("{action} failed (401 Unauthorized): {detail}");
-    }
-    if status == StatusCode::FORBIDDEN {
-        bail!("{action} failed (403 Forbidden): {detail}");
-    }
-    bail!("{action} failed ({}): {detail}", status);
-}
-
-fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = match dest.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
+    let msg = if status == StatusCode::UNAUTHORIZED {
+        format!("{action} failed (401 Unauthorized): {detail}")
+    } else if status == StatusCode::FORBIDDEN {
+        format!("{action} failed (403 Forbidden): {detail}")
+    } else {
+        format!("{action} failed ({}): {detail}", status)
     };
-    fs::create_dir_all(parent)
-        .with_context(|| format!("Failed to create destination directory {:?}", parent))?;
-
-    let tmp_path = parent.join(format!(".download-{}.tmp", new_uuid_v7()));
-    let write_res = (|| -> Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(&tmp_path)
-            .with_context(|| format!("Failed to create temp file {:?}", tmp_path))?;
-        file.write_all(bytes)
-            .with_context(|| format!("Failed to write temp file {:?}", tmp_path))?;
-        file.sync_all()
-            .with_context(|| format!("Failed to sync temp file {:?}", tmp_path))?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, dest) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err)
-            .with_context(|| format!("Failed to atomically move {:?} into {:?}", tmp_path, dest));
-    }
-
-    Ok(())
+    Err(SyncClientError::from_status(status, msg).into())
 }
 
 #[cfg(test)]
@@ -965,6 +1082,9 @@ mod tests {
         assert!(SyncClient::new("ftp://sync.example.com", None).is_err());
         assert!(SyncClient::new("not-a-url", None).is_err());
         assert!(SyncClient::new("http://sync.example.com", None).is_err());
+        assert!(SyncClient::new("https://user:pass@sync.example.com", None).is_err());
+        assert!(SyncClient::new("https://sync.example.com?token=abc", None).is_err());
+        assert!(SyncClient::new("https://sync.example.com#section", None).is_err());
         assert!(SyncClient::new("http://127.0.0.1:3131", None).is_ok());
         assert!(SyncClient::new("http://localhost:3131", None).is_ok());
         assert!(SyncClient::new("http://[::1]:3131", None).is_ok());
@@ -992,12 +1112,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_bytes_atomic_sets_0600_mode() {
+    fn download_response_bounded_sets_0600_mode() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let dest = dir.path().join("secret.bin");
-        write_bytes_atomic(&dest, b"payload").expect("write_bytes_atomic");
+        let (url, handle) =
+            spawn_single_response_server("200 OK", "application/octet-stream", b"payload".to_vec());
+        let client = SyncClient::new(&url, None).expect("client");
+        tauri::async_runtime::block_on(client.download_file(FileKind::Resume, "res-sec", &dest))
+            .expect("download_file");
+        let _ = handle.join();
         let mode = fs::metadata(&dest).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
@@ -1059,6 +1184,53 @@ mod tests {
             "{err}"
         );
         assert!(!dest_chunked.exists());
+        let leftover: Vec<_> = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "temp files must be cleaned up on overflow: {leftover:?}"
+        );
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn download_file_cleans_up_temp_file_on_stream_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("local_addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            // Send Content-Length larger than actual bytes and close abruptly.
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 100\r\nConnection: close\r\n\r\npartial",
+            );
+            let _ = stream.flush();
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("truncated.bin");
+        let client = SyncClient::new(&format!("http://{addr}"), None).expect("client");
+        let err = tauri::async_runtime::block_on(client.download_file(
+            FileKind::Resume,
+            "res-trunc",
+            &dest,
+        ))
+        .expect_err("truncated stream must fail");
+        assert!(!err.to_string().is_empty());
+        assert!(!dest.exists());
+        let leftover: Vec<_> = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "temp files must be cleaned up on stream error: {leftover:?}"
+        );
         let _ = handle.join();
     }
 
@@ -1102,5 +1274,98 @@ mod tests {
             err.to_string().contains("exceeds maximum allowed size"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn classifies_http_status_and_network_errors_with_typed_error() {
+        // 401 -> Auth
+        let (url, handle) = spawn_single_response_server(
+            "401 Unauthorized",
+            "application/json",
+            br#"{"error":"invalid token"}"#.to_vec(),
+        );
+        let client = SyncClient::new(&url, None).expect("client");
+        let err = tauri::async_runtime::block_on(client.health_check()).expect_err("401 must fail");
+        let typed = err
+            .downcast_ref::<SyncClientError>()
+            .expect("must downcast to SyncClientError");
+        assert_eq!(typed.kind(), SyncErrorKind::Auth);
+        assert_eq!(typed.status(), Some(401));
+        let _ = handle.join();
+
+        // 403 -> Auth
+        let (url, handle) = spawn_single_response_server(
+            "403 Forbidden",
+            "application/json",
+            br#"{"error":"forbidden"}"#.to_vec(),
+        );
+        let client = SyncClient::new(&url, None).expect("client");
+        let err = tauri::async_runtime::block_on(client.get_status()).expect_err("403 must fail");
+        let typed = err
+            .downcast_ref::<SyncClientError>()
+            .expect("must downcast to SyncClientError");
+        assert_eq!(typed.kind(), SyncErrorKind::Auth);
+        assert_eq!(typed.status(), Some(403));
+        let _ = handle.join();
+
+        // 500 -> Other
+        let (url, handle) = spawn_single_response_server(
+            "500 Internal Server Error",
+            "application/json",
+            br#"{"error":"boom"}"#.to_vec(),
+        );
+        let client = SyncClient::new(&url, None).expect("client");
+        let err =
+            tauri::async_runtime::block_on(client.pull_changes(0, 10)).expect_err("500 must fail");
+        let typed = err
+            .downcast_ref::<SyncClientError>()
+            .expect("must downcast to SyncClientError");
+        assert_eq!(typed.kind(), SyncErrorKind::Other);
+        assert_eq!(typed.status(), Some(500));
+        let _ = handle.join();
+
+        // Connection refused (bind ephemeral port then drop listener) -> Offline
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let closed_addr = listener.local_addr().expect("local_addr");
+        drop(listener);
+        let client = SyncClient::new(&format!("http://{closed_addr}"), None).expect("client");
+        let err = tauri::async_runtime::block_on(client.health_check())
+            .expect_err("closed port must fail");
+        let typed = err
+            .downcast_ref::<SyncClientError>()
+            .expect("must downcast to SyncClientError");
+        assert_eq!(typed.kind(), SyncErrorKind::Offline);
+        assert_eq!(typed.status(), None);
+
+        // Request timeout -> Offline
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let timeout_addr = listener.local_addr().expect("local_addr");
+        let handle = thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let timeout_err = tauri::async_runtime::block_on(async {
+            let http = Client::builder()
+                .timeout(Duration::from_millis(50))
+                .build()
+                .expect("build client");
+            http.get(format!("http://{timeout_addr}/slow")).send().await
+        })
+        .expect_err("slow server must time out");
+        let typed = SyncClientError::from_reqwest(&timeout_err, "Slow request");
+        assert_eq!(typed.kind(), SyncErrorKind::Offline);
+        assert_eq!(typed.status(), None);
+        let _ = handle.join();
+
+        // Non-network error (e.g. invalid file id / validation error) -> not SyncClientError
+        let non_net_err = tauri::async_runtime::block_on(client.delete_remote_file(
+            FileKind::Resume,
+            "../invalid",
+            None,
+            false,
+        ))
+        .expect_err("validation error must fail");
+        assert!(non_net_err.downcast_ref::<SyncClientError>().is_none());
     }
 }

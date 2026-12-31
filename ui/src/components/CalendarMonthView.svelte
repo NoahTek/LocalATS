@@ -34,6 +34,13 @@
     onReschedule,
   }: Props = $props();
 
+  const dayLabelFormatter = new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+
   let openNotes = $state<{ event: CalendarEventItem; rect: DOMRect } | null>(null);
 
   function toggleNotesPopover(ev: CalendarEventItem, anchorEl: HTMLElement) {
@@ -63,8 +70,14 @@
       <div
         role="button"
         tabindex="0"
+        aria-label={`Schedule event on ${dayLabelFormatter.format(day)}`}
         onclick={() => onOpenNewAt(day, 10)}
-        onkeydown={(e) => e.key === "Enter" && onOpenNewAt(day, 10)}
+        onkeydown={(e) => {
+          if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            onOpenNewAt(day, 10);
+          }
+        }}
         ondragover={(e) => {
           if (draggedEventId !== null) {
             e.preventDefault();

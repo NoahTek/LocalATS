@@ -91,7 +91,8 @@
 </script>
 
 <div
-  role="group"
+  role="row"
+  tabindex="-1"
   oncontextmenu={onContextMenu}
   class={dataTableRowClass({
     checked,
@@ -102,7 +103,7 @@
       "grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px]",
   })}
 >
-  <div class="relative z-10 flex items-center">
+  <div role="cell" class="relative z-10 flex items-center">
     <DataTableCheckbox
       {checked}
       {selectionActive}
@@ -111,7 +112,7 @@
       onchange={onCheckboxToggle}
     />
   </div>
-  <div class="min-w-0 pr-3">
+  <div role="cell" class="min-w-0 pr-3">
     <div class="flex items-center gap-2">
       <button
         type="button"
@@ -164,7 +165,7 @@
     {/if}
   </div>
 
-  <div class="min-w-0 space-y-0.5 pr-3 text-xs">
+  <div role="cell" class="min-w-0 space-y-0.5 pr-3 text-xs">
     <div class="flex items-center gap-1.5 truncate text-subtext-1">
       <Mail class="size-3 shrink-0 text-overlay-0" />
       <span class="truncate">{candidate.email ?? "—"}</span>
@@ -175,17 +176,18 @@
     </div>
   </div>
 
-  <div class="pr-2 text-xs font-medium text-subtext-1">
+  <div role="cell" class="pr-2 text-xs font-medium text-subtext-1">
     {candidate.total_experience_years != null
       ? `${candidate.total_experience_years}y`
       : "—"}
   </div>
 
-  <div class="min-w-0 pr-3 text-xs text-subtext-1" title={candidate.location ?? undefined}>
+  <div role="cell" class="min-w-0 pr-3 text-xs text-subtext-1" title={candidate.location ?? undefined}>
     <span class="block truncate">{candidate.location ?? "—"}</span>
   </div>
 
   <div
+    role="cell"
     class="min-w-0 space-y-0.5 pr-3 text-xs"
     title={educations.join(" • ") || undefined}
   >
@@ -204,7 +206,7 @@
     {/if}
   </div>
 
-  <div class="flex flex-wrap gap-1 pr-3">
+  <div role="cell" class="flex flex-wrap gap-1 pr-3">
     {#if tags.length === 0}
       <span class="text-xs text-surface-2">No skills tagged</span>
     {:else}
@@ -216,7 +218,7 @@
     {/if}
   </div>
 
-  <div class="min-w-0 space-y-0.5">
+  <div role="cell" class="min-w-0 space-y-0.5">
     <span
       class={`inline-block rounded border px-2 py-0.5 text-[0.6875rem] font-semibold ${sourceBadgeClass(
         candidate.source

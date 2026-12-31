@@ -53,7 +53,7 @@ impl Database {
     }
 
     pub fn create_candidate_profile(&self, p: &NewCandidateProfile) -> Result<CandidateProfile> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let source = p
             .source
@@ -105,7 +105,7 @@ impl Database {
         Ok(profile)
     }
 
-    pub(in crate::db) fn update_candidate_profile_conn(
+    pub(crate) fn update_candidate_profile_conn(
         tx: &Connection,
         id: &str,
         patch: &UpdateCandidateProfile,
@@ -201,7 +201,7 @@ impl Database {
         id: &str,
         patch: &UpdateCandidateProfile,
     ) -> Result<CandidateProfile> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let profile = Self::update_candidate_profile_conn(&tx, id, patch)?;
         tx.commit()?;
@@ -210,7 +210,7 @@ impl Database {
 
     pub fn delete_candidate_profile(&self, id: &str) -> Result<Vec<String>> {
         let now = crate::db::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let resume_paths = {
             let mut stmt = tx.prepare(
@@ -295,12 +295,12 @@ impl Database {
     }
 
     pub fn get_candidate_profile(&self, id: &str) -> Result<Option<CandidateProfile>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         Self::get_candidate_profile_conn(&conn, id)
     }
 
     pub fn get_candidate_by_email(&self, email: &str) -> Result<Option<CandidateProfile>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {CANDIDATE_PROFILE_COLS} FROM candidate_profiles WHERE lower(email) = lower(?1) AND deleted_at IS NULL"
         );
@@ -316,7 +316,7 @@ impl Database {
         &self,
         source_filter: Option<&str>,
     ) -> Result<Vec<CandidateProfile>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut profiles = Vec::new();
 
         if let Some(src) = source_filter {

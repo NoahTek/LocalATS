@@ -217,7 +217,7 @@
           candidateName: fullName(),
         };
       }}
-      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:flex-none @[460px]:px-3.5"
     >
       <Send class="size-3.5" />
       <span>Submit</span>
@@ -233,7 +233,7 @@
           clientId: ats.selectedClientId,
         })
       }
-      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:flex-none @[460px]:px-3.5"
       title="Schedule interview or follow-up"
     >
       <Calendar class="size-3.5" />

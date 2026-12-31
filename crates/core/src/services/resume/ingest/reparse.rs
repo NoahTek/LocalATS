@@ -19,225 +19,81 @@ use super::{
     sanitize_resume_filename, CandidateProfilePatch,
 };
 
-struct ResumeSnapshot {
-    file_name: String,
-    file_path: String,
+struct DocReparseUpdate<'a> {
+    staged_docx: &'a Path,
+    docx_target: &'a Path,
+    resume_id: &'a str,
+    candidate_id: &'a str,
+    docx_name: &'a str,
+    docx_path_str: &'a str,
     file_size: Option<i64>,
-    raw_text: Option<String>,
-    parse_method: String,
-    sha256: Option<String>,
-    has_remote: i64,
-    remote_verified_at: Option<String>,
-    pending_upload: i64,
-    updated_at: Option<String>,
-    sync_seq: i64,
+    text: &'a str,
+    sha_norm: &'a str,
+    profile_update: &'a UpdateCandidateProfile,
 }
 
-fn snapshot_resume_conn(conn: &rusqlite::Connection, resume_id: &str) -> Result<ResumeSnapshot> {
-    conn.query_row(
-        "SELECT file_name, file_path, file_size, raw_text, parse_method, sha256,
-                has_remote, remote_verified_at, pending_upload, updated_at, sync_seq
-         FROM candidate_resumes
-         WHERE id = ?1 AND deleted_at IS NULL",
-        rusqlite::params![resume_id],
-        |row| {
-            Ok(ResumeSnapshot {
-                file_name: row.get(0)?,
-                file_path: row.get(1)?,
-                file_size: row.get(2)?,
-                raw_text: row.get(3)?,
-                parse_method: row.get(4)?,
-                sha256: row.get(5)?,
-                has_remote: row.get(6)?,
-                remote_verified_at: row.get(7)?,
-                pending_upload: row.get(8)?,
-                updated_at: row.get(9)?,
-                sync_seq: row.get(10)?,
-            })
-        },
-    )
-    .with_context(|| format!("Resume '{}' not found", resume_id))
-}
-
-fn update_candidate_profile_in_tx(
-    tx: &rusqlite::Connection,
-    id: &str,
-    patch: &UpdateCandidateProfile,
-) -> Result<()> {
-    let now = now_sync_timestamp();
-    let source = patch
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("direct")
-        .to_string();
-    let normalized_email = patch
-        .email
-        .as_deref()
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-        .map(str::to_lowercase);
-    let status = patch
-        .status
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-
-    let affected = tx.execute(
-        r#"
-        UPDATE candidate_profiles
-        SET first_name = ?1,
-            last_name = ?2,
-            email = ?3,
-            phone = ?4,
-            linkedin_url = ?5,
-            current_company = ?6,
-            current_title = ?7,
-            location = ?8,
-            highest_education = ?9,
-            educations_json = ?10,
-            total_experience_years = ?11,
-            experiences_json = ?12,
-            additional_links_json = ?13,
-            certifications_json = ?14,
-            languages_json = ?15,
-            source = ?16,
-            tags = ?17,
-            notes = ?18,
-            status = COALESCE(?19, status),
-            updated_at = ?20,
-            sync_seq = 0
-        WHERE id = ?21 AND deleted_at IS NULL
-        "#,
-        rusqlite::params![
-            patch.first_name.trim(),
-            patch.last_name.trim(),
-            normalized_email,
-            patch.phone,
-            patch.linkedin_url,
-            patch.current_company,
-            patch.current_title,
-            patch.location,
-            patch.highest_education,
-            patch.educations_json,
-            patch.total_experience_years,
-            patch.experiences_json,
-            patch.additional_links_json,
-            patch.certifications_json,
-            patch.languages_json,
-            source,
-            patch.tags,
-            patch.notes,
-            status,
-            &now,
-            id,
-        ],
-    )?;
-    if affected == 0 {
-        anyhow::bail!("Candidate profile {} not found", id);
-    }
-    crate::db::sync::clear_sync_conflict_for_row(
-        tx,
-        crate::models::SyncTable::CandidateProfiles,
-        id,
-    )?;
-    Database::sync_candidate_fts_conn(tx, id)?;
-    Ok(())
-}
-
-fn rollback_after_rename_failure(
-    db: &Database,
-    resume_id: &str,
-    snapshot: &ResumeSnapshot,
-    candidate_id: &str,
-    existing_profile: &CandidateProfile,
-) -> Result<()> {
-    let mut conn = db.write_conn();
-    let tx = conn.transaction()?;
-    tx.execute(
-        "UPDATE candidate_resumes
-         SET file_name = ?1,
-             file_path = ?2,
-             file_size = ?3,
-             raw_text = ?4,
-             parse_method = ?5,
-             sha256 = ?6,
-             has_remote = ?7,
-             remote_verified_at = ?8,
-             pending_upload = ?9,
-             updated_at = ?10,
-             sync_seq = ?11
-         WHERE id = ?12 AND deleted_at IS NULL",
-        rusqlite::params![
-            &snapshot.file_name,
-            &snapshot.file_path,
-            snapshot.file_size,
-            &snapshot.raw_text,
-            &snapshot.parse_method,
-            &snapshot.sha256,
-            snapshot.has_remote,
-            &snapshot.remote_verified_at,
-            snapshot.pending_upload,
-            &snapshot.updated_at,
-            snapshot.sync_seq,
-            resume_id,
-        ],
-    )?;
-    let restore_patch = UpdateCandidateProfile {
-        first_name: existing_profile.first_name.clone(),
-        last_name: existing_profile.last_name.clone(),
-        email: existing_profile.email.clone(),
-        phone: existing_profile.phone.clone(),
-        linkedin_url: existing_profile.linkedin_url.clone(),
-        current_company: existing_profile.current_company.clone(),
-        current_title: existing_profile.current_title.clone(),
-        location: existing_profile.location.clone(),
-        highest_education: existing_profile.highest_education.clone(),
-        educations_json: existing_profile.educations_json.clone(),
-        total_experience_years: existing_profile.total_experience_years,
-        experiences_json: existing_profile.experiences_json.clone(),
-        additional_links_json: existing_profile.additional_links_json.clone(),
-        certifications_json: existing_profile.certifications_json.clone(),
-        languages_json: existing_profile.languages_json.clone(),
-        source: Some(existing_profile.source.clone()),
-        tags: existing_profile.tags.clone(),
-        notes: existing_profile.notes.clone(),
-        status: Some(existing_profile.status.clone()),
-    };
-    update_candidate_profile_in_tx(&tx, candidate_id, &restore_patch)?;
-    tx.commit()?;
-    Ok(())
-}
-
-fn finalize_rename_or_rollback(
-    db: &Database,
-    staged_docx: &Path,
-    docx_target: &Path,
-    resume_id: &str,
-    snapshot: &ResumeSnapshot,
-    candidate_id: &str,
-    existing_profile: &CandidateProfile,
-) -> Result<()> {
-    if let Err(err) = std::fs::rename(staged_docx, docx_target).with_context(|| {
+/// Move the staged DOCX into its fresh unique target path before committing the DB transaction.
+///
+/// Because `docx_target` uses a fresh UUID filename, the previous resume file stays intact until
+/// after the DB commits. If the rename fails, SQLite is never touched (preserving `updated_at`,
+/// `sync_seq`, and `sync_conflicts`). If the DB transaction fails, `docx_target` is removed.
+fn commit_doc_reparse(db: &Database, req: DocReparseUpdate<'_>) -> Result<()> {
+    if let Err(err) = std::fs::rename(req.staged_docx, req.docx_target).with_context(|| {
         format!(
             "Failed to atomically move staged DOCX {:?} to {:?}",
-            staged_docx, docx_target
+            req.staged_docx, req.docx_target
         )
     }) {
-        let _ = std::fs::remove_file(staged_docx);
-        if let Err(rb_err) =
-            rollback_after_rename_failure(db, resume_id, snapshot, candidate_id, existing_profile)
-        {
-            eprintln!(
-                "[localats] warning: failed to roll back reparse metadata for resume {}: {rb_err:#}",
-                resume_id
-            );
-        }
+        let _ = std::fs::remove_file(req.staged_docx);
         return Err(err);
     }
-    Ok(())
+
+    let now = now_sync_timestamp();
+    let db_res: Result<()> = (|| {
+        let mut conn = db.try_write_conn()?;
+        let tx = conn.transaction()?;
+        let affected = tx.execute(
+            "UPDATE candidate_resumes
+                 SET file_name = ?1,
+                     file_path = ?2,
+                     file_size = ?3,
+                     raw_text = ?4,
+                     parse_method = ?5,
+                     sha256 = ?6,
+                     has_remote = 0,
+                     remote_verified_at = NULL,
+                     pending_upload = 1,
+                     updated_at = ?7,
+                     sync_seq = 0
+                 WHERE id = ?8 AND deleted_at IS NULL",
+            rusqlite::params![
+                req.docx_name,
+                req.docx_path_str,
+                req.file_size,
+                req.text,
+                "digital",
+                req.sha_norm,
+                &now,
+                req.resume_id
+            ],
+        )?;
+        if affected == 0 {
+            anyhow::bail!("Resume '{}' not found", req.resume_id);
+        }
+        crate::db::sync::clear_sync_conflict_for_row(
+            &tx,
+            crate::models::SyncTable::CandidateResumes,
+            req.resume_id,
+        )?;
+        Database::update_candidate_profile_conn(&tx, req.candidate_id, req.profile_update)?;
+        tx.commit()?;
+        Ok(())
+    })();
+
+    if db_res.is_err() {
+        let _ = std::fs::remove_file(req.docx_target);
+    }
+    db_res
 }
 
 fn build_profile_update_from_text(
@@ -245,10 +101,10 @@ fn build_profile_update_from_text(
     existing: &CandidateProfile,
     raw_text: &str,
     effective_file_name: &str,
-) -> UpdateCandidateProfile {
-    let aliases = db.list_skill_aliases().unwrap_or_default();
+) -> Result<UpdateCandidateProfile> {
+    let aliases = db.list_skill_aliases()?;
     let parsed = parse_candidate_metadata_with_aliases(raw_text, effective_file_name, &aliases);
-    build_merged_profile_update(
+    Ok(build_merged_profile_update(
         existing,
         CandidateProfilePatch {
             first_name: if parsed.first_name.trim().is_empty() {
@@ -277,7 +133,7 @@ fn build_profile_update_from_text(
             source: existing.source.clone(),
             tags: (!parsed.tags.is_empty()).then(|| parsed.tags.join(", ")),
         },
-    )
+    ))
 }
 
 /// Extract text for an explicit re-parse request, forcing PDF OCR when a non-off engine is requested.
@@ -410,67 +266,22 @@ pub fn reparse_candidate_resume(
                 anyhow::anyhow!("Target DOCX path is not valid UTF-8: {:?}", docx_target)
             })?
             .to_string();
-        let update = build_profile_update_from_text(db, existing, &text, &docx_name);
-        let now = now_sync_timestamp();
+        let update = build_profile_update_from_text(db, existing, &text, &docx_name)?;
         let sha_norm = new_sha256.trim().to_ascii_lowercase();
-        let snapshot: ResumeSnapshot = {
-            let mut conn = db.write_conn();
-            let tx = conn.transaction()?;
-            let snap = match snapshot_resume_conn(&tx, resume_id) {
-                Ok(s) => s,
-                Err(err) => {
-                    let _ = std::fs::remove_file(&staged_docx);
-                    return Err(err);
-                }
-            };
-            let affected = tx.execute(
-                "UPDATE candidate_resumes
-                     SET file_name = ?1,
-                         file_path = ?2,
-                         file_size = ?3,
-                         raw_text = ?4,
-                         parse_method = ?5,
-                         sha256 = ?6,
-                         has_remote = 0,
-                         remote_verified_at = NULL,
-                         pending_upload = 1,
-                         updated_at = ?7,
-                         sync_seq = 0
-                     WHERE id = ?8 AND deleted_at IS NULL",
-                rusqlite::params![
-                    &docx_name,
-                    &docx_path_str,
-                    file_size,
-                    &text,
-                    "digital",
-                    &sha_norm,
-                    &now,
-                    resume_id
-                ],
-            )?;
-            if affected == 0 {
-                let _ = std::fs::remove_file(&staged_docx);
-                anyhow::bail!("Resume '{}' not found", resume_id);
-            }
-            crate::db::sync::clear_sync_conflict_for_row(
-                &tx,
-                crate::models::SyncTable::CandidateResumes,
-                resume_id,
-            )?;
-            update_candidate_profile_in_tx(&tx, candidate_id, &update)?;
-            tx.commit().inspect_err(|_| {
-                let _ = std::fs::remove_file(&staged_docx);
-            })?;
-            snap
-        };
-        finalize_rename_or_rollback(
+        commit_doc_reparse(
             db,
-            &staged_docx,
-            &docx_target,
-            resume_id,
-            &snapshot,
-            candidate_id,
-            existing,
+            DocReparseUpdate {
+                staged_docx: &staged_docx,
+                docx_target: &docx_target,
+                resume_id,
+                candidate_id,
+                docx_name: &docx_name,
+                docx_path_str: &docx_path_str,
+                file_size,
+                text: &text,
+                sha_norm: &sha_norm,
+                profile_update: &update,
+            },
         )?;
         if path != docx_target {
             old_file_to_delete = Some(target_resume.file_path.clone());
@@ -478,9 +289,9 @@ pub fn reparse_candidate_resume(
     } else {
         let (raw_text, parse_method, _) = extract_for_reparse(path, engine)?;
         let update =
-            build_profile_update_from_text(db, existing, &raw_text, &target_resume.file_name);
+            build_profile_update_from_text(db, existing, &raw_text, &target_resume.file_name)?;
         let now = now_sync_timestamp();
-        let mut conn = db.write_conn();
+        let mut conn = db.try_write_conn()?;
         let tx = conn.transaction()?;
         let affected = tx.execute(
             "UPDATE candidate_resumes
@@ -499,7 +310,7 @@ pub fn reparse_candidate_resume(
             crate::models::SyncTable::CandidateResumes,
             resume_id,
         )?;
-        update_candidate_profile_in_tx(&tx, candidate_id, &update)?;
+        Database::update_candidate_profile_conn(&tx, candidate_id, &update)?;
         tx.commit()?;
     }
 
@@ -582,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn finalize_rename_or_rollback_restores_resume_and_profile_on_rename_failure() {
+    fn commit_doc_reparse_preserves_db_and_sync_state_on_rename_failure() {
         let db = Database::open_in_memory().unwrap();
         let profile = db
             .create_candidate_profile(&crate::models::NewCandidateProfile {
@@ -616,41 +427,52 @@ mod tests {
             )
             .unwrap();
 
-        let (snapshot, mut new_profile_patch) = {
-            let mut conn = db.write_conn();
-            let tx = conn.transaction().unwrap();
-            let snap = snapshot_resume_conn(&tx, &resume.id).unwrap();
-            tx.execute(
-                "UPDATE candidate_resumes SET file_name = 'new.docx', file_path = '/managed/new.docx', raw_text = 'new text' WHERE id = ?1",
-                rusqlite::params![&resume.id],
+        let original_updated_at = "2026-01-01T00:00:00.000000Z";
+        {
+            let conn = db.write_conn();
+            conn.execute(
+                "UPDATE candidate_resumes SET updated_at = ?1, sync_seq = 42 WHERE id = ?2",
+                rusqlite::params![original_updated_at, &resume.id],
             )
             .unwrap();
-            let patch = UpdateCandidateProfile {
-                first_name: "Changed".to_string(),
-                last_name: profile.last_name.clone(),
-                email: profile.email.clone(),
-                phone: profile.phone.clone(),
-                linkedin_url: profile.linkedin_url.clone(),
-                current_company: Some("NewCo".to_string()),
-                current_title: profile.current_title.clone(),
-                location: profile.location.clone(),
-                highest_education: profile.highest_education.clone(),
-                educations_json: profile.educations_json.clone(),
-                total_experience_years: profile.total_experience_years,
-                experiences_json: profile.experiences_json.clone(),
-                additional_links_json: profile.additional_links_json.clone(),
-                certifications_json: profile.certifications_json.clone(),
-                languages_json: profile.languages_json.clone(),
-                source: Some(profile.source.clone()),
-                tags: profile.tags.clone(),
-                notes: profile.notes.clone(),
-                status: Some(profile.status.clone()),
-            };
-            update_candidate_profile_in_tx(&tx, &profile.id, &patch).unwrap();
-            tx.commit().unwrap();
-            (snap, patch)
+            conn.execute(
+                "UPDATE candidate_profiles SET updated_at = ?1, sync_seq = 99 WHERE id = ?2",
+                rusqlite::params![original_updated_at, &profile.id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at) VALUES ('candidate_resumes', ?1, 'test', ?2)",
+                rusqlite::params![&resume.id, original_updated_at],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sync_conflicts (table_name, record_id, reason, incoming_updated_at) VALUES ('candidate_profiles', ?1, 'test', ?2)",
+                rusqlite::params![&profile.id, original_updated_at],
+            )
+            .unwrap();
+        }
+
+        let patch = UpdateCandidateProfile {
+            first_name: "Changed".to_string(),
+            last_name: profile.last_name.clone(),
+            email: profile.email.clone(),
+            phone: profile.phone.clone(),
+            linkedin_url: profile.linkedin_url.clone(),
+            current_company: Some("NewCo".to_string()),
+            current_title: profile.current_title.clone(),
+            location: profile.location.clone(),
+            highest_education: profile.highest_education.clone(),
+            educations_json: profile.educations_json.clone(),
+            total_experience_years: profile.total_experience_years,
+            experiences_json: profile.experiences_json.clone(),
+            additional_links_json: profile.additional_links_json.clone(),
+            certifications_json: profile.certifications_json.clone(),
+            languages_json: profile.languages_json.clone(),
+            source: Some("new_source".to_string()),
+            tags: Some("rust".to_string()),
+            notes: profile.notes.clone(),
+            status: Some(profile.status.clone()),
         };
-        let _ = &mut new_profile_patch;
 
         let temp_dir = tempfile::tempdir().unwrap();
         let staged = temp_dir.path().join(".reparse-test.docx.tmp");
@@ -658,14 +480,20 @@ mod tests {
         // Destination parent directory does not exist -> rename fails.
         let missing_dest = temp_dir.path().join("no_such_dir").join("target.docx");
 
-        let err = finalize_rename_or_rollback(
+        let err = commit_doc_reparse(
             &db,
-            &staged,
-            &missing_dest,
-            &resume.id,
-            &snapshot,
-            &profile.id,
-            &profile,
+            DocReparseUpdate {
+                staged_docx: &staged,
+                docx_target: &missing_dest,
+                resume_id: &resume.id,
+                candidate_id: &profile.id,
+                docx_name: "new.docx",
+                docx_path_str: "/managed/new.docx",
+                file_size: Some(456),
+                text: "new text",
+                sha_norm: "abc123",
+                profile_update: &patch,
+            },
         )
         .unwrap_err();
         assert!(err
@@ -684,5 +512,260 @@ mod tests {
         let restored_profile = db.get_candidate_profile(&profile.id).unwrap().unwrap();
         assert_eq!(restored_profile.first_name, "Ada");
         assert_eq!(restored_profile.current_company.as_deref(), Some("OldCo"));
+        assert_eq!(restored_profile.source, "test");
+
+        let conn = db.write_conn();
+        let (r_updated, r_seq): (String, i64) = conn
+            .query_row(
+                "SELECT updated_at, sync_seq FROM candidate_resumes WHERE id = ?1",
+                rusqlite::params![&resume.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(r_updated, original_updated_at);
+        assert_eq!(r_seq, 42);
+
+        let (p_updated, p_seq): (String, i64) = conn
+            .query_row(
+                "SELECT updated_at, sync_seq FROM candidate_profiles WHERE id = ?1",
+                rusqlite::params![&profile.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(p_updated, original_updated_at);
+        assert_eq!(p_seq, 99);
+
+        let conflict_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_conflicts WHERE record_id IN (?1, ?2)",
+                rusqlite::params![&resume.id, &profile.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(conflict_count, 2, "prior sync_conflicts must be preserved");
+    }
+
+    #[test]
+    fn commit_doc_reparse_removes_target_and_rolls_back_on_db_failure() {
+        let db = Database::open_in_memory().unwrap();
+        let profile = db
+            .create_candidate_profile(&crate::models::NewCandidateProfile {
+                first_name: "Grace".to_string(),
+                last_name: "Hopper".to_string(),
+                email: Some("grace@example.com".to_string()),
+                phone: None,
+                linkedin_url: None,
+                current_company: Some("Navy".to_string()),
+                current_title: None,
+                location: None,
+                highest_education: None,
+                educations_json: None,
+                total_experience_years: None,
+                experiences_json: None,
+                additional_links_json: None,
+                certifications_json: None,
+                languages_json: None,
+                source: Some("direct".to_string()),
+                tags: None,
+                notes: None,
+            })
+            .unwrap();
+        let resume = db
+            .add_resume(
+                &profile.id,
+                "orig.doc",
+                "/managed/orig.doc",
+                Some(10),
+                Some("old text"),
+            )
+            .unwrap();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let staged = temp_dir.path().join(".reparse-db-fail.docx.tmp");
+        let dest = temp_dir.path().join("target.docx");
+        std::fs::write(&staged, b"staged bytes").unwrap();
+
+        let patch = UpdateCandidateProfile {
+            first_name: "Changed".to_string(),
+            last_name: profile.last_name.clone(),
+            email: profile.email.clone(),
+            phone: None,
+            linkedin_url: None,
+            current_company: Some("NewCo".to_string()),
+            current_title: None,
+            location: None,
+            highest_education: None,
+            educations_json: None,
+            total_experience_years: None,
+            experiences_json: None,
+            additional_links_json: None,
+            certifications_json: None,
+            languages_json: None,
+            source: Some("direct".to_string()),
+            tags: Some("cobol".to_string()),
+            notes: None,
+            status: Some(profile.status.clone()),
+        };
+
+        // Pass a nonexistent candidate_id so update_candidate_profile_conn fails after resume UPDATE.
+        let err = commit_doc_reparse(
+            &db,
+            DocReparseUpdate {
+                staged_docx: &staged,
+                docx_target: &dest,
+                resume_id: &resume.id,
+                candidate_id: "nonexistent-candidate-id",
+                docx_name: "target.docx",
+                docx_path_str: &dest.to_string_lossy(),
+                file_size: Some(12),
+                text: "new text",
+                sha_norm: "deadbeef",
+                profile_update: &patch,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("not found"),
+            "unexpected err: {err}"
+        );
+        assert!(
+            !dest.exists(),
+            "target docx should be removed on DB failure"
+        );
+
+        let restored_resume = db.get_resume_by_id(&resume.id).unwrap().unwrap();
+        assert_eq!(restored_resume.file_name, "orig.doc");
+        assert_eq!(restored_resume.raw_text.as_deref(), Some("old text"));
+    }
+
+    #[test]
+    fn reparse_candidate_resume_syncs_tags_and_source_id_for_tag_mutations() {
+        let db = Database::open_in_memory().unwrap();
+        let profile = db
+            .create_candidate_profile(&crate::models::NewCandidateProfile {
+                first_name: "Linus".to_string(),
+                last_name: "Torvalds".to_string(),
+                email: Some("linus@example.com".to_string()),
+                phone: None,
+                linkedin_url: None,
+                current_company: None,
+                current_title: None,
+                location: None,
+                highest_education: None,
+                educations_json: None,
+                total_experience_years: None,
+                experiences_json: None,
+                additional_links_json: None,
+                certifications_json: None,
+                languages_json: None,
+                source: Some("direct".to_string()),
+                tags: Some("C".to_string()),
+                notes: None,
+            })
+            .unwrap();
+
+        let storage_dir = get_resume_storage_dir().unwrap();
+        let resume_path = storage_dir.join(format!("test_reparse_tags_{}.docx", Uuid::new_v4()));
+        {
+            use std::io::Write;
+            let file = std::fs::File::create(&resume_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("word/document.xml", options).unwrap();
+            let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Linus Torvalds</w:t></w:r></w:p>
+    <w:p><w:r><w:t>linus@example.com</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Skills: Rust, Docker, Kubernetes</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        let resume = db
+            .add_resume(
+                &profile.id,
+                "linus.docx",
+                &resume_path.to_string_lossy(),
+                Some(94),
+                Some("old text"),
+            )
+            .unwrap();
+
+        let reparsed = reparse_candidate_resume(&db, &profile.id, &resume.id, "off");
+        let _ = std::fs::remove_file(&resume_path);
+        if let Ok(ref details) = reparsed {
+            for r in &details.resumes {
+                if r.file_path.contains("linus") {
+                    let _ = std::fs::remove_file(&r.file_path);
+                }
+            }
+        }
+        let reparsed = reparsed.unwrap();
+
+        let initial_tags: Vec<String> = reparsed
+            .profile
+            .tags
+            .as_deref()
+            .unwrap_or_default()
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        assert!(
+            initial_tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("Docker")),
+            "expected reparse-added tag Docker, got {initial_tags:?}"
+        );
+        assert!(
+            initial_tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("Kubernetes")),
+            "expected reparse-added tag Kubernetes, got {initial_tags:?}"
+        );
+
+        let all_tags = db.list_tags().unwrap();
+        let docker_tag = all_tags
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case("Docker"))
+            .expect("reparse-added Docker tag should exist in tags table");
+        let k8s_tag = all_tags
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case("Kubernetes"))
+            .expect("reparse-added Kubernetes tag should exist in tags table");
+
+        // Rename Docker -> Containers and confirm Containers + Kubernetes remain.
+        db.update_tag(&docker_tag.id, "Containers").unwrap();
+        let after_update = db.get_candidate_profile(&profile.id).unwrap().unwrap();
+        let after_update_tags = after_update.tags.unwrap_or_default();
+        assert!(
+            after_update_tags.contains("Containers"),
+            "expected renamed tag Containers, got {after_update_tags}"
+        );
+        assert!(
+            after_update_tags.contains("Kubernetes"),
+            "expected reparse-added tag Kubernetes after update_tag, got {after_update_tags}"
+        );
+
+        // Delete Containers and confirm Kubernetes is preserved (not wiped by rebuild_candidate_tags_csv).
+        db.delete_tag(&docker_tag.id).unwrap();
+        let after_delete = db.get_candidate_profile(&profile.id).unwrap().unwrap();
+        let after_delete_tags = after_delete.tags.unwrap_or_default();
+        assert!(
+            after_delete_tags.contains("Kubernetes"),
+            "expected reparse-added tag Kubernetes to survive delete_tag(Containers), got {after_delete_tags}"
+        );
+        assert!(
+            !after_delete_tags
+                .split(',')
+                .any(|t| t.trim().eq_ignore_ascii_case("Containers")),
+            "deleted tag Containers should be removed, got {after_delete_tags}"
+        );
+        assert!(
+            db.list_tags().unwrap().iter().any(|t| t.id == k8s_tag.id),
+            "Kubernetes tag row must remain"
+        );
     }
 }

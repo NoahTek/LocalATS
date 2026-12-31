@@ -1,8 +1,17 @@
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use localats_core::db::Database;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::McpAppError;
+
+/// Maximum number of concurrent heavy MCP tool operations (ingestion, reparsing, bulk retagging).
+pub const MAX_CONCURRENT_HEAVY_WORK: usize = 2;
+
+/// Maximum duration to wait for a heavy-work permit before returning a busy error.
+pub const HEAVY_WORK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Shared state for the LocalATS MCP server.
 #[derive(Clone)]
@@ -11,6 +20,8 @@ pub struct McpState {
     pub read_only: bool,
     pub ingest_roots: Vec<PathBuf>,
     pub require_ingest_roots: bool,
+    heavy_work_semaphore: Arc<Semaphore>,
+    heavy_work_acquire_timeout: Duration,
 }
 
 impl McpState {
@@ -26,7 +37,15 @@ impl McpState {
             read_only,
             ingest_roots: Vec::new(),
             require_ingest_roots: false,
+            heavy_work_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HEAVY_WORK)),
+            heavy_work_acquire_timeout: HEAVY_WORK_ACQUIRE_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_heavy_work_acquire_timeout(mut self, timeout: Duration) -> Self {
+        self.heavy_work_acquire_timeout = timeout;
+        self
     }
 
     /// Configure allowed root directories for resume ingestion.
@@ -124,6 +143,25 @@ impl McpState {
         Ok(())
     }
 
+    /// Acquire a concurrency permit for expensive tool operations (ingestion, reparsing,
+    /// bulk retagging) so slow jobs cannot starve lightweight reads or protocol requests.
+    pub async fn acquire_heavy_work_permit(&self) -> Result<OwnedSemaphorePermit, McpAppError> {
+        match tokio::time::timeout(
+            self.heavy_work_acquire_timeout,
+            self.heavy_work_semaphore.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(_)) => Err(McpAppError::internal(
+                "Heavy-work concurrency limiter is unavailable.",
+            )),
+            Err(_) => Err(McpAppError::validation(
+                "Server is busy processing other heavy operations; please retry shortly.",
+            )),
+        }
+    }
+
     /// Offload synchronous SQLite / filesystem work onto Tokio's blocking thread pool.
     pub async fn run_blocking<F, T>(&self, f: F) -> Result<T, McpAppError>
     where
@@ -134,6 +172,21 @@ impl McpState {
         tokio::task::spawn_blocking(move || f(db))
             .await
             .map_err(|e| McpAppError::internal(format!("Blocking task failed: {e}")))?
+    }
+
+    /// Acquire a heavy-work permit and move it into the blocking closure so it remains held
+    /// until the blocking task completes, even if the awaiting future times out or is dropped.
+    pub async fn run_heavy_blocking<F, T>(&self, f: F) -> Result<T, McpAppError>
+    where
+        F: FnOnce(Database) -> Result<T, McpAppError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let permit = self.acquire_heavy_work_permit().await?;
+        self.run_blocking(move |db| {
+            let _permit = permit;
+            f(db)
+        })
+        .await
     }
 }
 
@@ -247,5 +300,46 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn run_heavy_blocking_holds_permit_after_future_is_dropped() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+
+        let state_for_task = state.clone();
+        let res = tokio::time::timeout(
+            Duration::from_millis(20),
+            state_for_task.run_heavy_blocking(move |_db| {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                let _ = done_tx.send(());
+                Ok(())
+            }),
+        )
+        .await;
+
+        assert!(res.is_err(), "outer future should time out");
+        started_rx.await.expect("blocking task should start");
+        assert_eq!(
+            state.heavy_work_semaphore.available_permits(),
+            MAX_CONCURRENT_HEAVY_WORK - 1,
+            "permit must stay held while blocking task is still running"
+        );
+
+        release_tx.send(()).expect("release blocking task");
+        done_rx.await.expect("blocking task should finish");
+
+        // Permit is dropped right after the closure returns on the blocking thread.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while state.heavy_work_semaphore.available_permits() != MAX_CONCURRENT_HEAVY_WORK {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("permit should be released once blocking task finishes");
     }
 }

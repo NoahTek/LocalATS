@@ -2,6 +2,7 @@ mod conflicts;
 mod lww;
 mod pull;
 mod push;
+mod resolve;
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +11,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::types::{ToSqlOutput, Value as SqlValue};
+use rusqlite::types::{Assign, Value as SqlValue};
 use rusqlite::{
     params, params_from_iter, Connection, OptionalExtension, Row, Savepoint, ToSql, Transaction,
     TransactionBehavior,
@@ -83,8 +84,8 @@ pub(super) fn json_to_sql_value(val: &Value) -> SqlValue {
 pub(super) struct SqlParam(SqlValue);
 
 impl ToSql for SqlParam {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::Borrowed((&self.0).into()))
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        self.0.to_sql(a)
     }
 }
 
@@ -391,7 +392,7 @@ pub(super) fn prepare_write_columns(
         }
 
         // Preserve local blob state on client pull instead of falsely marking
-        // remote-only files as present locally.
+        // remote-only files as present locally or copying the server's `file_path`.
         if is_client_pull && table.is_file_backed() {
             match col {
                 "has_local" | "pending_upload" => {
@@ -406,28 +407,33 @@ pub(super) fn prepare_write_columns(
                     out.push((col, SqlValue::Integer(preserved)));
                     continue;
                 }
-                "file_path" if same_blob_sha => {
-                    if let Some(ex_path) = existing
-                        .and_then(|e| e.payload.get("file_path"))
-                        .and_then(Value::as_str)
-                    {
+                "file_path" => {
+                    let preserved = if same_blob_sha {
                         let local_has = existing
                             .and_then(|e| e.payload.get("has_local"))
                             .and_then(Value::as_i64)
                             .unwrap_or(0);
                         if local_has != 0 {
-                            out.push((col, SqlValue::Text(ex_path.to_string())));
-                            continue;
+                            existing
+                                .and_then(|e| e.payload.get("file_path"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                        } else {
+                            ""
                         }
-                    }
+                    } else {
+                        ""
+                    };
+                    out.push((col, SqlValue::Text(preserved.to_string())));
+                    continue;
                 }
                 _ => {}
             }
         }
 
-        // On server push, never trust client-supplied server storage fields
-        // (`file_path`, `has_remote`, `remote_verified_at`). Only preserve
-        // server-side remote verification metadata when the row already exists
+        // On server push, never trust client-supplied storage fields
+        // (`file_path`, `has_local`, `pending_upload`, `has_remote`, `remote_verified_at`).
+        // Only preserve server-side remote verification metadata when the row already exists
         // with the same sha256 and `has_remote = 1`; new or sha-changed rows
         // default to `has_remote = 0`, `remote_verified_at = NULL`, and the
         // existing server `file_path` (or empty placeholder if new).
@@ -439,6 +445,14 @@ pub(super) fn prepare_write_columns(
                     .unwrap_or(0)
                     != 0;
             match col {
+                "has_local" | "pending_upload" => {
+                    let preserved = existing
+                        .and_then(|e| e.payload.get(col))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    out.push((col, SqlValue::Integer(preserved)));
+                    continue;
+                }
                 "has_remote" => {
                     out.push((
                         col,

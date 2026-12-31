@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
+import type { SanitizedHtml } from "../src/lib/utils/markdown.ts";
 import {
   ACTIVE_MATCH_CLASS,
   INACTIVE_MATCH_CLASS,
   buildCvHighlightRegex,
   highlightSanitizedCvHtml,
 } from "../src/lib/utils/cvHighlight.ts";
+
+const asSanitized = (html: string): SanitizedHtml => html as SanitizedHtml;
 
 function installDom(t: test.TestContext): void {
   const dom = new JSDOM("<!doctype html><html><body></body></html>");
@@ -42,8 +45,8 @@ test("buildCvHighlightRegex handles unquoted tokens, quoted phrases, and regex m
 
 test("highlightSanitizedCvHtml handles empty html and empty query", (t) => {
   installDom(t);
-  assert.deepEqual(highlightSanitizedCvHtml("", "rust"), { html: "", total: 0 });
-  assert.deepEqual(highlightSanitizedCvHtml("<p>Rust engineer</p>", "   "), {
+  assert.deepEqual(highlightSanitizedCvHtml(asSanitized(""), "rust"), { html: "", total: 0 });
+  assert.deepEqual(highlightSanitizedCvHtml(asSanitized("<p>Rust engineer</p>"), "   "), {
     html: "<p>Rust engineer</p>",
     total: 0,
   });
@@ -56,7 +59,7 @@ test("highlightSanitizedCvHtml wraps matches sequentially and skips script/style
     "<script>const lang = 'rust';</script>" +
     "<p>Rust developer with experience in <strong>Rust</strong> and rust async.</p>";
 
-  const result = highlightSanitizedCvHtml(input, "rust");
+  const result = highlightSanitizedCvHtml(asSanitized(input), "rust");
   assert.equal(result.total, 3);
   assert.ok(result.html.includes(`<mark data-cv-match-idx="0" class="${INACTIVE_MATCH_CLASS}">Rust</mark>`));
   assert.ok(result.html.includes(`<mark data-cv-match-idx="1" class="${INACTIVE_MATCH_CLASS}">Rust</mark>`));

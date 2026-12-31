@@ -29,11 +29,28 @@ test("Pipeline: Kanban drag-and-drop moves card across stages", async ({ page })
   await page.getByRole("button", { name: "Pipeline", exact: true }).click();
   await expect(page.getByText("Applied").first()).toBeVisible();
 
-  const firstCard = page.locator("[draggable='true']").first();
-  await expect(firstCard).toBeVisible();
+  const columns = page.locator("section[id^='board-stage-']");
+  await expect(columns.nth(1)).toBeVisible();
 
-  const columns = page.locator("[data-stage-id], section");
-  if ((await columns.count()) >= 2) {
-    await firstCard.dragTo(columns.nth(1));
-  }
+  const initialSourceCol = columns.filter({ has: page.locator("[draggable='true']") }).first();
+  await expect(initialSourceCol).toBeVisible();
+  const sourceColId = await initialSourceCol.getAttribute("id");
+  expect(sourceColId).toBeTruthy();
+
+  const sourceCol = page.locator(`#${sourceColId}`);
+  const targetCol = page.locator(`section[id^='board-stage-']:not(#${sourceColId})`).first();
+  await expect(targetCol).toBeVisible();
+
+  const firstCard = sourceCol.locator("[draggable='true']").first();
+  await expect(firstCard).toBeVisible();
+  const cardId = await firstCard.getAttribute("id");
+  expect(cardId).toBeTruthy();
+
+  await expect(sourceCol.locator(`#${cardId}`)).toBeVisible();
+  await expect(targetCol.locator(`#${cardId}`)).toHaveCount(0);
+
+  await firstCard.dragTo(targetCol);
+
+  await expect(targetCol.locator(`#${cardId}`)).toBeVisible();
+  await expect(sourceCol.locator(`#${cardId}`)).toHaveCount(0);
 });

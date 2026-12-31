@@ -21,27 +21,12 @@ fn wait_pipe_readable(
     fd: std::os::unix::io::RawFd,
     timeout_ms: i32,
 ) -> Result<bool, std::io::Error> {
-    #[repr(C)]
-    struct PollFd {
-        fd: i32,
-        events: i16,
-        revents: i16,
-    }
-    const POLLIN: i16 = 0x0001;
-    const POLLERR: i16 = 0x0008;
-    const POLLHUP: i16 = 0x0010;
-    const POLLNVAL: i16 = 0x0020;
-
-    extern "C" {
-        fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
-    }
-
-    let mut pfd = PollFd {
+    let mut pfd = libc::pollfd {
         fd,
-        events: POLLIN,
+        events: libc::POLLIN,
         revents: 0,
     };
-    let rc = unsafe { poll(&mut pfd, 1, timeout_ms) };
+    let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
     if rc < 0 {
         let err = std::io::Error::last_os_error();
         if err.kind() == std::io::ErrorKind::Interrupted {
@@ -52,10 +37,55 @@ fn wait_pipe_readable(
     if rc == 0 {
         return Ok(false);
     }
-    if (pfd.revents & POLLNVAL) != 0 {
-        return Err(std::io::Error::from_raw_os_error(9));
+    if (pfd.revents & libc::POLLNVAL) != 0 {
+        return Err(std::io::Error::from_raw_os_error(libc::EBADF));
     }
-    Ok((pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0)
+    Ok((pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0)
+}
+
+fn read_pipe_with_limit<R: Read, F>(
+    mut pipe: R,
+    max_bytes: u64,
+    buf: &Mutex<Option<Vec<u8>>>,
+    cancel: &AtomicBool,
+    mut wait_readable: F,
+) where
+    F: FnMut() -> std::io::Result<bool>,
+{
+    let mut chunk = [0u8; 8192];
+    let mut remaining = max_bytes;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        match wait_readable() {
+            Ok(false) => continue,
+            Ok(true) => {}
+            Err(_) => break,
+        }
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                if remaining > 0 {
+                    let to_copy = (n as u64).min(remaining) as usize;
+                    match buf.lock() {
+                        Ok(mut guard) => match guard.as_mut() {
+                            Some(data) => data.extend_from_slice(&chunk[..to_copy]),
+                            None => break,
+                        },
+                        Err(_) => break,
+                    }
+                    remaining -= to_copy as u64;
+                }
+                // When remaining == 0, keep draining without buffering so child cannot stall on a full pipe.
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -69,39 +99,11 @@ fn spawn_pipe_reader_with_limit<R: Read + std::os::unix::io::AsRawFd + Send + 's
     let cancel_clone = Arc::clone(&cancel);
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        if let Some(mut pipe) = pipe {
-            let mut chunk = [0u8; 8192];
-            let mut remaining = max_bytes;
+        if let Some(pipe) = pipe {
             let fd = pipe.as_raw_fd();
-            loop {
-                if cancel_clone.load(Ordering::Acquire) {
-                    break;
-                }
-                match wait_pipe_readable(fd, PIPE_POLL_INTERVAL_MS) {
-                    Ok(false) => continue,
-                    Ok(true) => {}
-                    Err(_) => break,
-                }
-                match pipe.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if remaining > 0 {
-                            let to_copy = (n as u64).min(remaining) as usize;
-                            match buf_clone.lock() {
-                                Ok(mut guard) => match guard.as_mut() {
-                                    Some(data) => data.extend_from_slice(&chunk[..to_copy]),
-                                    None => break,
-                                },
-                                Err(_) => break,
-                            }
-                            remaining -= to_copy as u64;
-                        }
-                        // When remaining == 0, keep draining without buffering so child cannot stall on a full pipe.
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
+            read_pipe_with_limit(pipe, max_bytes, &buf_clone, &cancel_clone, || {
+                wait_pipe_readable(fd, PIPE_POLL_INTERVAL_MS)
+            });
         }
         let _ = tx.send(());
     });
@@ -112,6 +114,15 @@ fn spawn_pipe_reader_with_limit<R: Read + std::os::unix::io::AsRawFd + Send + 's
     }
 }
 
+/// Spawn a bounded pipe-draining reader thread for non-Unix targets.
+///
+/// Note: `localats-core` does not depend on `windows-sys`, so anonymous pipes
+/// on Windows are not polled via `PeekNamedPipe` or aborted via `CancelIoEx`.
+/// Cancellation is checked both before and immediately after each `read()` call
+/// so noisy grandchildren exit promptly; however, a silent grandchild holding
+/// stdout or stderr open after timeout can still keep this reader thread
+/// blocked in `pipe.read()` until the pipe closes (typically when the
+/// grandchild exits).
 #[cfg(not(unix))]
 fn spawn_pipe_reader_with_limit<R: Read + Send + 'static>(
     pipe: Option<R>,
@@ -123,32 +134,8 @@ fn spawn_pipe_reader_with_limit<R: Read + Send + 'static>(
     let cancel_clone = Arc::clone(&cancel);
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        if let Some(mut pipe) = pipe {
-            let mut chunk = [0u8; 8192];
-            let mut remaining = max_bytes;
-            loop {
-                if cancel_clone.load(Ordering::Acquire) {
-                    break;
-                }
-                match pipe.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if remaining > 0 {
-                            let to_copy = (n as u64).min(remaining) as usize;
-                            match buf_clone.lock() {
-                                Ok(mut guard) => match guard.as_mut() {
-                                    Some(data) => data.extend_from_slice(&chunk[..to_copy]),
-                                    None => break,
-                                },
-                                Err(_) => break,
-                            }
-                            remaining -= to_copy as u64;
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
+        if let Some(pipe) = pipe {
+            read_pipe_with_limit(pipe, max_bytes, &buf_clone, &cancel_clone, || Ok(true));
         }
         let _ = tx.send(());
     });
@@ -248,11 +235,13 @@ pub(super) fn no_window(cmd: &mut Command) -> &mut Command {
 
 #[cfg(unix)]
 fn send_sigkill(pid: i32) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
+    // Never broadcast SIGKILL to the caller's process group (0) or all processes (-1).
+    if pid == 0 || pid == -1 {
+        return;
     }
-    const SIGKILL: i32 = 9;
-    unsafe { kill(pid, SIGKILL) };
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
 }
 
 pub(super) fn run_command_with_timeout(
@@ -307,12 +296,9 @@ fn run_command_with_limits(
         if now >= deadline {
             #[cfg(unix)]
             {
-                extern "C" {
-                    fn getpgid(pid: i32) -> i32;
-                }
                 if let Ok(child_pid) = i32::try_from(child.id()) {
                     // Only signal the process group when the child is its own group leader.
-                    let pgid = unsafe { getpgid(child_pid) };
+                    let pgid = unsafe { libc::getpgid(child_pid) };
                     if pgid == child_pid && pgid > 1 {
                         send_sigkill(-pgid);
                     }
@@ -469,5 +455,39 @@ mod tests {
             }
         }
         assert!(exited, "expected reader thread to exit after cancel");
+    }
+
+    #[test]
+    fn read_pipe_with_limit_stops_before_and_after_read_when_cancelled() {
+        struct CancelingReader {
+            cancel: Arc<AtomicBool>,
+            calls: usize,
+        }
+
+        impl Read for CancelingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                let data = b"after-cancel";
+                buf[..data.len()].copy_from_slice(data);
+                self.cancel.store(true, Ordering::Release);
+                Ok(data.len())
+            }
+        }
+
+        // Pre-canceled: must not read any bytes.
+        let pre_cancel = Arc::new(AtomicBool::new(true));
+        let pre_buf = Mutex::new(Some(Vec::new()));
+        read_pipe_with_limit(&b"ignored"[..], 1024, &pre_buf, &pre_cancel, || Ok(true));
+        assert!(pre_buf.lock().unwrap().as_ref().unwrap().is_empty());
+
+        // Canceled while read() returns: must stop immediately without buffering the returned chunk.
+        let mid_cancel = Arc::new(AtomicBool::new(false));
+        let mid_buf = Mutex::new(Some(Vec::new()));
+        let reader = CancelingReader {
+            cancel: Arc::clone(&mid_cancel),
+            calls: 0,
+        };
+        read_pipe_with_limit(reader, 1024, &mid_buf, &mid_cancel, || Ok(true));
+        assert!(mid_buf.lock().unwrap().as_ref().unwrap().is_empty());
     }
 }

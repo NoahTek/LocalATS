@@ -103,12 +103,12 @@
 {#if ats.submitModal}
   <Modal
     onClose={() => (ats.submitModal = null)}
-    ariaLabel="Submit Candidate to Job Requisition"
+    ariaLabelledBy="submit-modal-title"
     class="max-w-lg"
   >
       <div class="flex items-center justify-between border-b border-surface-0 bg-base px-5 py-3.5">
         <div>
-          <h2 class="text-sm font-bold text-text">Submit Candidate to Job Requisition</h2>
+          <h2 id="submit-modal-title" class="text-sm font-bold text-text">Submit Candidate to Job Requisition</h2>
           <p class="text-xs text-subtext-0">Submitting: {ats.submitModal.candidateName}</p>
         </div>
         <button

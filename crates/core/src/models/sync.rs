@@ -7,6 +7,16 @@ use serde_json::{Map, Value};
 /// Maximum number of row changes accepted in a single `apply_sync_push` request.
 pub const MAX_PUSH_CHANGES: usize = 5000;
 
+/// Keyset pagination cursor for scanning dirty (`sync_seq = 0`) rows across synced tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirtyChangeCursor {
+    /// Index into `SyncTable::ALL`.
+    pub table_index: usize,
+    /// Last consumed SQLite `rowid` within `SyncTable::ALL[table_index]`, or `None`
+    /// to start from the beginning of that table.
+    pub last_rowid: Option<i64>,
+}
+
 /// All synced LocalATS tables ordered topologically by foreign-key dependency
 /// so parent rows are always applied before child rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -446,6 +456,22 @@ pub struct SyncConflictRecord {
     pub direction: String,
     #[serde(default)]
     pub retry_count: u32,
+}
+
+/// Action chosen by a user to resolve a quarantined sync conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncConflictResolution {
+    /// Merge a duplicate local row's child references into an existing live row
+    /// sharing its natural key, tombstone the duplicate, and clear the conflict.
+    MergeIntoExisting,
+    /// Discard a quarantined conflict: for pull conflicts drops the queued
+    /// incoming change; for push conflicts soft-deletes the duplicate local row
+    /// and clears the conflict entry.
+    DiscardLocal,
+    /// Clear the colliding email on a duplicate `candidate_profiles` row and
+    /// re-queue it (`sync_seq = 0`) so both candidates can coexist.
+    KeepBothClearEmail,
 }
 
 /// Snapshot of sync cursor and pending dirty-row count.

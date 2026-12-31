@@ -2,7 +2,6 @@
   import { onDestroy } from "svelte";
   import type { CandidateProfile } from "../lib/api";
   import { exportCandidatesCsv } from "../lib/csv-export";
-  import { parseTags } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import DataTable from "./DataTable.svelte";
@@ -23,7 +22,6 @@
   });
 
   let selectedIds = $state<Set<string>>(new Set());
-  let tagFilter = $state<string | null>(null);
   let talentSearchTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAnchorId = $state<string | null>(null);
   let focusedCandidateId = $state<string | null>(null);
@@ -50,13 +48,7 @@
     if (talentSearchTimer) clearTimeout(talentSearchTimer);
   });
 
-  const displayedCandidates = $derived(
-    tagFilter
-      ? ats.talentPool.filter((c) =>
-          parseTags(c.tags).some((t) => t.toLowerCase() === tagFilter!.toLowerCase())
-        )
-      : ats.talentPool
-  );
+  const displayedCandidates = $derived(ats.talentPool);
 
   const visibleIds = $derived(displayedCandidates.map((c) => c.id));
   const selectionActive = $derived(selectedIds.size > 0);
@@ -178,12 +170,15 @@
 
 <div class="flex h-full flex-1 flex-col gap-4 overflow-hidden p-5">
   <TalentPoolToolbar
-    {tagFilter}
+    tagFilter={ats.tagFilter}
     {availableSources}
     displayedCount={displayedCandidates.length}
     onSearchInput={handleTalentSearchInput}
     onClearSearch={clearTalentSearch}
-    onTagFilterChange={(v) => (tagFilter = v)}
+    onTagFilterChange={(v) => {
+      clearSelection();
+      void ats.setTagFilter(v);
+    }}
     onToggleArchived={toggleArchivedTalent}
   />
 
@@ -219,12 +214,13 @@
   <DataTable
     layout="grid"
     fill
+    ariaLabel="Talent pool candidates"
     minWidthClass="min-w-[980px]"
     gridColsClass="grid-cols-[36px_minmax(190px,1.25fr)_minmax(160px,1fr)_64px_minmax(125px,0.85fr)_minmax(140px,0.9fr)_minmax(160px,1.1fr)_105px]"
     empty={displayedCandidates.length === 0}
   >
     {#snippet header()}
-      <div class="flex items-center">
+      <div role="columnheader" class="flex items-center">
         <DataTableCheckbox
           checked={allVisibleSelected}
           indeterminate={someVisibleSelected}
@@ -234,13 +230,13 @@
           ariaLabel="Select all visible candidates"
         />
       </div>
-      <div>Candidate</div>
-      <div>Contact</div>
-      <div>Exp</div>
-      <div>Location</div>
-      <div>Education</div>
-      <div>Skills & Tags</div>
-      <div>Source</div>
+      <div role="columnheader">Candidate</div>
+      <div role="columnheader">Contact</div>
+      <div role="columnheader">Exp</div>
+      <div role="columnheader">Location</div>
+      <div role="columnheader">Education</div>
+      <div role="columnheader">Skills & Tags</div>
+      <div role="columnheader">Source</div>
     {/snippet}
 
     {#snippet emptyContent()}

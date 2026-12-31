@@ -1,5 +1,5 @@
 import type { Update } from "@tauri-apps/plugin-updater";
-import { isTauri, tauriInvoke } from "./client.ts";
+import { fetchWithTimeout, isTauri, tauriInvoke } from "./client.ts";
 import { isSafeHttpUrl } from "../format.ts";
 import type { UpdateCheckResult, UpdateProgress } from "./types.ts";
 
@@ -63,9 +63,11 @@ export async function getAppVersion(fallbackVersion: string): Promise<string> {
 }
 
 async function checkViaGitHubApi(currentVersion: string): Promise<UpdateCheckResult> {
-  const res = await fetch(GITHUB_LATEST_API_URL, {
-    headers: { Accept: "application/vnd.github+json" },
-  });
+  const res = await fetchWithTimeout(
+    GITHUB_LATEST_API_URL,
+    { headers: { Accept: "application/vnd.github+json" } },
+    15_000
+  );
   if (res.status === 404) {
     return {
       status: "no_releases",

@@ -8,7 +8,7 @@
     Phone,
     UserRound,
   } from "@lucide/svelte";
-  import { formatDate, formatSalary, jobStatusBadgeClass } from "../lib/format";
+  import { formatDate, formatSalary, isSafeHttpUrl, jobStatusBadgeClass } from "../lib/format";
   import { ats } from "../lib/state.svelte";
   import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
   import NotesLog from "./NotesLog.svelte";
@@ -96,7 +96,20 @@
                 <ExternalLink class="size-3" />
                 <span>Website</span>
               </dt>
-              <dd class="truncate text-blue">{client.website ?? "—"}</dd>
+              <dd class="truncate text-blue">
+                {#if client.website && isSafeHttpUrl(client.website)}
+                  <a
+                    href={client.website}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="hover:underline"
+                  >
+                    {client.website}
+                  </a>
+                {:else}
+                  {client.website ?? "—"}
+                {/if}
+              </dd>
             </div>
             <div class="flex items-center justify-between gap-2">
               <dt class="text-overlay-0">Created</dt>
@@ -183,7 +196,7 @@
     <button
       type="button"
       onclick={() => ats.openClientModal(client)}
-      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:flex-none @[460px]:px-3.5"
     >
       <Pencil class="size-3.5" />
       <span>Edit</span>

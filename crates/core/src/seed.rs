@@ -196,12 +196,13 @@ fn insert_resume_tx(
 ) -> Result<()> {
     let id = new_uuid_v7();
     let now = now_sync_timestamp();
+    let has_local = if file_path.trim().is_empty() { 0 } else { 1 };
     tx.execute(
         r#"
-        INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, file_size, raw_text, uploaded_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+        INSERT INTO candidate_resumes (id, candidate_profile_id, file_name, file_path, file_size, raw_text, has_local, uploaded_at, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
         "#,
-        params![&id, candidate_profile_id, file_name, file_path, file_size, raw_text, &now],
+        params![&id, candidate_profile_id, file_name, file_path, file_size, raw_text, has_local, &now],
     )?;
     Database::sync_candidate_fts_tx(tx, candidate_profile_id)?;
     Ok(())
@@ -594,6 +595,22 @@ mod tests {
         seed_sample_data_if_empty(&db)?;
         assert_eq!(db.list_clients()?.len(), 2);
         assert_eq!(db.list_candidate_profiles(None)?.len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn seeded_sample_resumes_report_no_missing_files_in_local_audit() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        seed_sample_data_if_empty(&db)?;
+        let resume_dir = tempfile::tempdir()?;
+        let att_dir = tempfile::tempdir()?;
+        let report = db.audit_storage(
+            crate::services::storage::StorageAuditScope::Local,
+            resume_dir.path(),
+            att_dir.path(),
+        )?;
+        assert_eq!(report.missing_count, 0);
+        assert!(report.entries.is_empty());
         Ok(())
     }
 

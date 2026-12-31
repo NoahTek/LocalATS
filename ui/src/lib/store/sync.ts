@@ -13,6 +13,7 @@ import {
   type StorageSummary,
   type SyncConfig,
   type SyncConflictRecord,
+  type SyncConflictResolution,
   type SyncRuntimeStatus,
   type SyncStatusInfo,
 } from "../api";
@@ -146,6 +147,35 @@ export async function retrySyncConflict(
     return retried;
   } catch (e) {
     ctx.showNotice("error", `Failed to retry sync conflict: ${formatError(e)}`);
+    return false;
+  }
+}
+
+export async function resolveSyncConflict(
+  ctx: SyncStoreContext,
+  table: string,
+  recordId: string,
+  resolution: SyncConflictResolution,
+  targetId?: string | null
+): Promise<boolean> {
+  if (!isTauri) return false;
+  try {
+    const resolved = await api.resolveSyncConflict(table, recordId, resolution, targetId);
+    await loadSyncConflicts(ctx);
+    if (resolved) {
+      const label =
+        resolution === "merge_into_existing"
+          ? "Merged duplicate into existing record."
+          : resolution === "keep_both_clear_email"
+            ? "Cleared colliding email and queued candidate for sync."
+            : "Discarded sync conflict.";
+      ctx.showNotice("success", label);
+    } else {
+      ctx.showNotice("info", "Sync conflict was already resolved.");
+    }
+    return resolved;
+  } catch (e) {
+    ctx.showNotice("error", `Failed to resolve sync conflict: ${formatError(e)}`);
     return false;
   }
 }

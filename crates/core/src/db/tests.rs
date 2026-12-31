@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 
 use super::migrations::COLUMN_MIGRATIONS;
-use super::{Database, CURRENT_SCHEMA_VERSION, DEFAULT_SCHEMA};
+use super::{Database, ReadPool, ReadPoolInner, CURRENT_SCHEMA_VERSION, DEFAULT_SCHEMA};
 use crate::models::{NewCandidateProfile, UpdateCandidateProfile};
 
 #[test]
@@ -1560,6 +1560,129 @@ fn migrates_v6_to_v7_covering_all_four_items() -> Result<()> {
         |r| r.get(0),
     )?;
     assert_eq!(fts_count, 0);
+
+    Ok(())
+}
+
+#[test]
+fn file_backed_read_pool_allows_concurrent_readers() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let db = Database::open(dir.path().join("concurrent_read.db"))?;
+    db.set_setting("pool_check", "ok")?;
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let db = db.clone();
+        let barrier = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || -> Result<String> {
+            let conn = db.read_conn();
+            // Both threads must hold a reader guard at the same time to pass the barrier.
+            barrier.wait();
+            let val: String = conn.query_row(
+                "SELECT value FROM app_settings WHERE key = 'pool_check'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(val)
+        }));
+    }
+
+    for handle in handles {
+        let val = handle.join().expect("reader thread panicked")?;
+        assert_eq!(val, "ok");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn read_pool_try_acquire_returns_err_when_open_fails() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let db_path = dir.path().join("pool_err.db");
+    let _db = Database::open(&db_path)?;
+
+    let missing_path = dir.path().join("does_not_exist").join("reader.db");
+    let initial = ReadPool::open_reader(&db_path)?;
+    let pool = ReadPool {
+        path: missing_path,
+        max_size: 2,
+        state: std::sync::Mutex::new(ReadPoolInner {
+            idle: vec![initial],
+            created: 1,
+        }),
+        available: std::sync::Condvar::new(),
+    };
+
+    // Consume the initial idle connection so the next try_acquire must open a new one.
+    let _held = pool.try_acquire()?;
+    let err = pool.try_acquire().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Failed to open SQLite reader connection"),
+        "unexpected error: {err:#}"
+    );
+    let Ok(state) = pool.state.lock() else {
+        panic!("pool mutex unexpectedly poisoned");
+    };
+    assert_eq!(
+        state.created, 1,
+        "reserved pool slot must be released after open failure"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn read_pool_release_does_not_panic_when_mutex_poisoned() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let db_path = dir.path().join("pool_poison.db");
+    let _db = Database::open(&db_path)?;
+
+    let pool = std::sync::Arc::new(ReadPool::new(&db_path, 2)?);
+    let held = pool.try_acquire()?;
+
+    let pool_clone = std::sync::Arc::clone(&pool);
+    let _ = std::thread::spawn(move || {
+        let Ok(_guard) = pool_clone.state.lock() else {
+            return;
+        };
+        panic!("intentional poison");
+    })
+    .join();
+
+    // Must not panic or abort even though the pool mutex is poisoned.
+    pool.release(held);
+
+    // Poison flag stays set so callers continue to receive an error.
+    let err = pool.try_acquire().unwrap_err();
+    assert!(
+        err.to_string().contains("mutex poisoned"),
+        "unexpected error: {err:#}"
+    );
+    let recovered = match pool.state.lock() {
+        Err(poisoned) => poisoned.into_inner(),
+        Ok(_) => panic!("expected poisoned mutex"),
+    };
+    assert_eq!(recovered.idle.len(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn try_conn_helpers_return_err_on_poisoned_writer() -> Result<()> {
+    let db = Database::open_in_memory()?;
+    let db_clone = db.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = db_clone.write_conn();
+        panic!("intentional writer poison");
+    })
+    .join();
+
+    assert!(db.try_write_conn().is_err());
+    assert!(db.try_read_conn().is_err());
+    assert!(db.get_setting("any_key").is_err());
+    assert!(db.set_setting("any_key", "val").is_err());
 
     Ok(())
 }

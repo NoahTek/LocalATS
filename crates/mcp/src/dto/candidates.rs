@@ -177,6 +177,8 @@ pub struct SearchCandidatesRequest {
     pub query: Option<String>,
     #[schemars(description = "Optional sourcing channel key filter (e.g. 'linkedin', 'direct').")]
     pub source: Option<String>,
+    #[schemars(description = "Optional tag filter (e.g. 'rust', 'senior').")]
+    pub tag: Option<String>,
     #[schemars(description = "Candidate profile status filter (default 'active').")]
     pub status: Option<CandidateStatusDto>,
     #[schemars(description = "Maximum candidates to return (default 25, range 1..=200).")]

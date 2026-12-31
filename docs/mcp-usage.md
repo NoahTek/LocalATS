@@ -38,7 +38,8 @@ All flags can be passed on the command line or configured via environment variab
 | `--db-path <PATH>` | `LOCALATS_DB_PATH` | `<data_dir>/local_ats.db` | Path to a specific SQLite database file. |
 | `--transport <stdio\|http>` | `LOCALATS_MCP_TRANSPORT` | `stdio` | MCP transport to serve (`stdio` or `http`). |
 | `--bind <ADDR>` | `LOCALATS_BIND` | `127.0.0.1:3001` | Bind address for Streamable HTTP transport. |
-| `--token <TOKEN>` | `LOCALATS_TOKEN` | *(unset)* | Optional Bearer authentication token for Streamable HTTP transport. |
+| `--token <TOKEN>` | `LOCALATS_TOKEN` | *(unset)* | Optional Bearer authentication token for Streamable HTTP transport. **Prefer `LOCALATS_TOKEN`** — passing `--token` on the command line logs a warning because `argv` is visible to local users. Empty or whitespace-only values fail fast at startup. |
+| — | `LOCALATS_TRUST_PROXY` | `false` | Set to `1`/`true`/`yes`/`on` only behind a trusted reverse proxy so auth rate limiting and per-IP session caps use the rightmost valid IP in `X-Forwarded-For` (falling back to `X-Real-Ip`, then socket IP). |
 | `--allowed-hosts <HOSTS>` | — | *(unset)* | Comma-separated list of allowed `Host` values for Streamable HTTP mode. When non-empty, this replaces the default loopback allowlist (`localhost`, `127.0.0.1`, `::1`). |
 | `--ingest-root <PATH>` | `LOCALATS_INGEST_ROOTS` | *(unset)* | Allowed root directories for resume ingestion (`ingest_resumes`, `preview_ingest_resumes`), repeatable or comma-separated. Required unconditionally in `http` mode, and required by default in `stdio` mode unless `--allow-any-ingest-root` is set. |
 | `--allow-any-ingest-root` | — | `false` | Explicitly allow ingesting resume files from any local path in `stdio` mode when no `--ingest-root` is set. Rejected in `http` mode. |
@@ -103,13 +104,12 @@ Add to `.mcp.json` in your project root or user config:
 
 ### Streamable HTTP (`/mcp`)
 
-Start the server:
+Start the server (prefer passing the token via `LOCALATS_TOKEN` instead of `--token`, which emits a warning due to `argv` exposure):
 
 ```bash
-./target/release/localats-mcp \
+LOCALATS_TOKEN="your-secret-token" ./target/release/localats-mcp \
   --transport http \
-  --bind 127.0.0.1:3001 \
-  --token "your-secret-token"
+  --bind 127.0.0.1:3001
 ```
 
 Configure your MCP client (e.g. T3 Code / Claude Code / Cursor) to connect to `http://127.0.0.1:3001/mcp`:
@@ -149,22 +149,22 @@ Configure your MCP client (e.g. T3 Code / Claude Code / Cursor) to connect to `h
 
 ### Resources (`localats://*`)
 
-Static resources:
+Static resources (7):
 - `localats://overview` — Workspace overview
-- `localats://jobs` — Active jobs
-- `localats://clients` — Active clients
-- `localats://calendar/events` — Calendar events
-- `localats://taxonomy/skills` — Skill taxonomy
+- `localats://jobs` — Active jobs (default cap: 100 items)
+- `localats://clients` — Active clients (default cap: 100 items)
+- `localats://calendar/events` — Calendar events (default cap: 100 items)
+- `localats://taxonomy/skills` — Skill taxonomy (capped at 500 entries and 500 custom aliases, with `has_more`)
 - `localats://sources` — Candidate sources
 - `localats://tags` — Candidate tags
 
-Templated resources:
+Templated resources (6):
 - `localats://jobs/{job_id}` — Job requisition details
 - `localats://jobs/{job_id}/board` — Job pipeline board
 - `localats://clients/{client_id}` — Client account details
 - `localats://candidates/{candidate_id}` — Candidate profile
-- `localats://candidates/{candidate_id}/resume` — Latest candidate resume
-- `localats://resumes/{resume_id}/text` — Extracted resume text by ID
+- `localats://candidates/{candidate_id}/resume` — Latest candidate resume text (capped at 12,000 characters with truncation notice; use `get_resume_text` with `offset_chars=12000` for more)
+- `localats://resumes/{resume_id}/text` — Extracted resume text by ID (capped at 12,000 characters with truncation notice; use `get_resume_text` with `offset_chars=12000` for more)
 
 ### Recruiter Prompts
 
@@ -180,5 +180,13 @@ Templated resources:
 - **Read-only mode (`--read-only` / `LOCALATS_MCP_READ_ONLY`):** Omits all mutating, ingestion, settings, and delete tools from `tools/list` and rejects any direct mutating `tools/call` at entry.
 - **Cascading delete confirmation (`confirm: true`):** Top-level cascading deletes (`delete_client`, `delete_job`, `delete_candidate`) require `confirm: true` in their input payload to prevent accidental `ON DELETE CASCADE` data loss.
 - **SQLite WAL sharing:** `localats-mcp` uses `localats-core`'s SQLite WAL configuration (`PRAGMA journal_mode = WAL`, `busy_timeout = 5s`), allowing concurrent reads alongside the Tauri desktop app (`src-tauri`) or `localats-server` while serializing writes safely.
-- **HTTP security:** When bound to a loopback address (`127.0.0.1`, `::1`), Streamable HTTP enforces loopback `Host`/`Origin` checks against DNS rebinding and CSRF (passing a non-empty `--allowed-hosts` replaces the default loopback allowlist). Binding to a non-loopback address requires `--token` / `LOCALATS_TOKEN` unless `--allow-insecure-bind` is explicitly passed.
+- **HTTP security:** When bound to a loopback address (`127.0.0.1`, `::1`), Streamable HTTP enforces loopback `Host`/`Origin` checks against DNS rebinding and CSRF (passing a non-empty `--allowed-hosts` replaces the default loopback allowlist). Binding to a non-loopback address requires `LOCALATS_TOKEN` / `--token` unless `--allow-insecure-bind` is explicitly passed. Empty or whitespace-only tokens fail fast at startup.
+- **Session, rate, size & concurrency limits:**
+  - **Payload caps:** 4 MiB max HTTP `/mcp` request body (`MAX_REQUEST_BODY_BYTES`) and 4 MiB max stdio JSON-RPC line (`MAX_STDIO_LINE_BYTES`).
+  - **Sessions:** 128 active HTTP sessions globally (`MAX_ACTIVE_SESSIONS`), 16 active sessions per peer IP (`MAX_SESSIONS_PER_IP`), 300s idle timeout (evicted every 60s), and 60s init timeout. Session-less `POST /mcp` requests exceeding capacity return `503 Service Unavailable` (global cap) or `429 Too Many Requests` (per-IP cap) with `Retry-After: 5`.
+  - **Request & auth rate limiting:** General HTTP requests are capped at 300 per peer within a 60s sliding window (`REQUEST_RATE_LIMIT_MAX`, `REQUEST_RATE_LIMIT_WINDOW`), and failed Bearer auth attempts are capped at 10 per peer within a 60s sliding window (`AUTH_RATE_LIMIT_MAX_FAILURES`, `AUTH_RATE_LIMIT_WINDOW`), tracking up to 4,096 distinct peers (`AUTH_RATE_LIMIT_MAX_ENTRIES`); excess attempts return `429 Too Many Requests` with `Retry-After`.
+  - **Reverse proxy support:** `LOCALATS_TRUST_PROXY` defaults to `false`; set to `1`/`true`/`yes`/`on` only behind a trusted proxy so rate limiting and per-IP session caps use the rightmost valid IP in `X-Forwarded-For` (falling back to `X-Real-Ip`, then socket IP).
+  - **Request timeout:** 60s timeout on HTTP `/mcp` requests (`DEFAULT_REQUEST_TIMEOUT`); `GET /mcp` SSE streams are exempt so long-lived event streams remain open.
+  - **Heavy-work concurrency:** `MAX_CONCURRENT_HEAVY_WORK = 2` (30s acquire timeout), scoped to heavy tools (`ingest_resumes`, `preview_ingest_resumes`, `reparse_candidate_resume`, `retag_all_candidates`) so slow jobs do not starve lightweight reads.
+  - **Resource & prompt caps:** List resources (`jobs`, `clients`, `calendar/events`) default to 100 items (`taxonomy/skills` caps entries/aliases at 500 with `has_more`). Resume text resources are capped at 12,000 characters with a truncation notice directing callers to `get_resume_text`. `pipeline_status_digest` caps upcoming calendar events at 50, and `client_shortlist_summary` caps shortlist candidates at 25 (with truncation notices).
 - **Ingest root restriction:** `--ingest-root <PATH>` (env: `LOCALATS_INGEST_ROOTS`, repeatable or comma-separated) is required unconditionally in `http` mode, which rejects `--allow-any-ingest-root`. In `stdio` mode, it is required by default for resume ingestion tools to prevent arbitrary local filesystem reads; pass `--allow-any-ingest-root` to opt out.

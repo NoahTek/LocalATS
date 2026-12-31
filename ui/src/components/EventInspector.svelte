@@ -12,7 +12,7 @@
   } from "@lucide/svelte";
   import { api, type CalendarEventItem } from "../lib/api";
   import { formatTime, typeBadgeClass, typeLabel } from "../lib/calendar-utils";
-  import { isSafeHttpUrl } from "../lib/format";
+  import { formatError, isSafeHttpUrl } from "../lib/format";
   import { buildGoogleCalendarUrl, downloadCalendarEventIcs, openExternalUrl } from "../lib/ics";
   import { ats } from "../lib/state.svelte";
   import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
@@ -71,7 +71,7 @@
       }
       ats.bumpCalendarRefresh();
     } catch (err) {
-      ats.showNotice("error", `Failed to update event: ${String(err)}`);
+      ats.showNotice("error", `Failed to update event: ${formatError(err)}`);
     }
   }
 
@@ -82,7 +82,7 @@
       ats.showNotice("success", "Event deleted.");
       ats.bumpCalendarRefresh();
     } catch (err) {
-      ats.showNotice("error", `Failed to delete event: ${String(err)}`);
+      ats.showNotice("error", `Failed to delete event: ${formatError(err)}`);
     }
   }
 </script>
@@ -202,7 +202,7 @@
         <button
           type="button"
           onclick={() => void toggleStatus(ev)}
-          class={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition ${
+          class={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition @[460px]:flex-none @[460px]:px-3.5 ${
             ev.status === "completed"
               ? "border border-surface-1 bg-base font-medium text-text hover:border-green hover:text-green"
               : "bg-green font-bold text-on-accent hover:brightness-110"
@@ -220,7 +220,7 @@
         <button
           type="button"
           onclick={() => ats.openCalendarEventModal({ event: ev })}
-          class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+          class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-base px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:flex-none @[460px]:px-3.5"
         >
           <Pencil class="size-3.5" />
           <span>Edit</span>
@@ -229,7 +229,7 @@
         <button
           type="button"
           onclick={() => ats.openCalendarEventModal({ event: ev })}
-          class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
+          class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-blue px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:flex-none @[460px]:px-3.5"
         >
           <Pencil class="size-3.5" />
           <span>Schedule</span>

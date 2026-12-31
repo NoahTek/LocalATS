@@ -23,7 +23,7 @@ fn is_unique_constraint_error(err: &anyhow::Error) -> bool {
             cause.downcast_ref::<rusqlite::Error>(),
             Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
                 if matches!(
-                    sqlite_err.extended_code,
+                    sqlite_err.extended_code.get(),
                     rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
                         | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
                 )
@@ -36,7 +36,7 @@ fn is_foreign_key_constraint_error(err: &anyhow::Error) -> bool {
         matches!(
             cause.downcast_ref::<rusqlite::Error>(),
             Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
-                if sqlite_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+                if sqlite_err.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
         )
     })
 }
@@ -46,7 +46,7 @@ fn is_not_null_constraint_error(err: &anyhow::Error) -> bool {
         matches!(
             cause.downcast_ref::<rusqlite::Error>(),
             Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
-                if sqlite_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL
+                if sqlite_err.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL
         )
     })
 }
@@ -66,41 +66,83 @@ pub(super) fn classify_constraint_conflict(err: &anyhow::Error) -> Option<&'stat
 /// Look up the live row's `updated_at` when an insert/update with a distinct
 /// primary key collides on a natural-key partial unique index.
 ///
-/// Natural-key collisions on `tags`, `candidate_sources`, and
-/// `candidate_profiles` are intentionally quarantined as
+/// Natural-key collisions on `tags`, `candidate_sources`, `candidate_profiles`,
+/// `job_applications`, and `pipeline_stages` are intentionally quarantined as
 /// `unique_constraint_conflict` rather than auto-merged: merging rows with
-/// distinct UUIDs would silently rewrite cross-table foreign keys
-/// (`candidate_tags.tag_id`, `candidate_profiles.source_id`, or candidate
-/// resumes/applications/notes) and risk conflating distinct entities.
+/// distinct UUIDs would silently rewrite cross-table foreign keys and risk
+/// conflating distinct entities.
 pub(super) fn lookup_natural_key_conflict_updated_at(
     conn: &Connection,
     change: &SyncChange,
 ) -> Option<String> {
-    let (sql, key) = match change.table {
+    let (sql, query_params): (&str, Vec<SqlParam>) = match change.table {
         SyncTable::Tags => (
             "SELECT updated_at FROM tags WHERE name = ?1 COLLATE NOCASE AND deleted_at IS NULL LIMIT 1",
-            change.payload.get("name").and_then(Value::as_str)?,
+            vec![SqlParam(SqlValue::Text(
+                change.payload.get("name").and_then(Value::as_str)?.to_string(),
+            ))],
         ),
         SyncTable::CandidateSources => (
             "SELECT updated_at FROM candidate_sources WHERE key = ?1 AND deleted_at IS NULL LIMIT 1",
-            change.payload.get("key").and_then(Value::as_str)?,
+            vec![SqlParam(SqlValue::Text(
+                change.payload.get("key").and_then(Value::as_str)?.to_string(),
+            ))],
         ),
         SyncTable::CandidateProfiles => (
             "SELECT updated_at FROM candidate_profiles WHERE lower(email) = lower(?1) AND email IS NOT NULL AND deleted_at IS NULL LIMIT 1",
-            change
-                .payload
-                .get("email")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?,
+            vec![SqlParam(SqlValue::Text(
+                change
+                    .payload
+                    .get("email")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?
+                    .to_string(),
+            ))],
+        ),
+        SyncTable::JobApplications => (
+            "SELECT updated_at FROM job_applications WHERE job_id = ?1 AND candidate_profile_id = ?2 AND deleted_at IS NULL LIMIT 1",
+            vec![
+                SqlParam(SqlValue::Text(
+                    change
+                        .payload
+                        .get("job_id")
+                        .and_then(Value::as_str)?
+                        .to_string(),
+                )),
+                SqlParam(SqlValue::Text(
+                    change
+                        .payload
+                        .get("candidate_profile_id")
+                        .and_then(Value::as_str)?
+                        .to_string(),
+                )),
+            ],
+        ),
+        SyncTable::PipelineStages => (
+            "SELECT updated_at FROM pipeline_stages WHERE job_id = ?1 AND position = ?2 AND deleted_at IS NULL LIMIT 1",
+            vec![
+                SqlParam(SqlValue::Text(
+                    change
+                        .payload
+                        .get("job_id")
+                        .and_then(Value::as_str)?
+                        .to_string(),
+                )),
+                SqlParam(SqlValue::Integer(
+                    change.payload.get("position").and_then(Value::as_i64)?,
+                )),
+            ],
         ),
         _ => return None,
     };
-    conn.query_row(sql, params![key], |r| r.get::<_, String>(0))
-        .optional()
-        .ok()
-        .flatten()
-        .map(|ts| normalize_sync_timestamp(&ts))
+    conn.query_row(sql, params_from_iter(query_params.iter()), |r| {
+        r.get::<_, String>(0)
+    })
+    .optional()
+    .ok()
+    .flatten()
+    .map(|ts| normalize_sync_timestamp(&ts))
 }
 
 pub(super) fn delete_sync_conflict_conn(
@@ -273,7 +315,7 @@ impl Database {
             return Ok(0);
         }
 
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn
             .transaction()
             .context("Failed to start quarantine sync conflicts transaction")?;
@@ -342,7 +384,7 @@ impl Database {
 
     /// List all quarantined sync conflicts ordered by most recently quarantined first.
     pub fn list_sync_conflicts(&self) -> Result<Vec<SyncConflictRecord>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT table_name, record_id, reason, incoming_updated_at, existing_updated_at,
                     quarantined_at, direction, retry_count
@@ -398,7 +440,7 @@ impl Database {
     pub fn retry_sync_conflict(&self, table: SyncTable, record_id: &str) -> Result<bool> {
         let pk_vals = extract_pk_values(table, record_id, &Map::new())?;
         let row_id = canonical_row_id(table, &pk_vals);
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let mut tx = conn
             .transaction()
             .context("Failed to start retry sync conflict transaction")?;
@@ -543,7 +585,7 @@ impl Database {
     /// `SYNC_LAST_PULL_SEQ_KEY`. Increments `retry_count` at most once per failing row
     /// per call.
     pub fn replay_pull_conflicts(&self) -> Result<SyncApplyPullResult> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let mut tx = conn
             .transaction()
             .context("Failed to start replay pull conflicts transaction")?;
@@ -578,19 +620,26 @@ impl Database {
         }
 
         let mut pending: Vec<SyncChange> = Vec::with_capacity(rows.len());
+        let mut skipped = 0_usize;
         for (table_name, record_id, change_json, _) in rows {
             match serde_json::from_str::<SyncChange>(&change_json) {
                 Ok(change) if change.sync_seq > 0 => pending.push(change),
                 _ => {
-                    eprintln!(
-                        "Warning: skipping invalid pull conflict payload during replay for {table_name}:{record_id}"
+                    tracing::warn!(
+                        %table_name,
+                        %record_id,
+                        "Quarantining invalid pull conflict payload during replay"
                     );
+                    tx.execute(
+                        "UPDATE sync_conflicts SET retry_count = ?1 WHERE table_name = ?2 AND record_id = ?3",
+                        params![MAX_PULL_FK_RETRIES, &table_name, &record_id],
+                    )?;
+                    skipped += 1;
                 }
             }
         }
 
         let mut applied = 0_usize;
-        let mut skipped = 0_usize;
         let mut affected_candidates: HashSet<String> = HashSet::new();
         let mut final_conflicts: Vec<SyncConflict> = Vec::new();
         let mut failed_rows: BTreeMap<(SyncTable, String), (SyncChange, SyncConflict)> =

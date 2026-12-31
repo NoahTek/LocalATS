@@ -186,13 +186,21 @@ export async function openResumeDialog(ctx: AtsStoreContext) {
     input.multiple = true;
     input.accept = ".pdf,.docx,.doc,.rtf,.zip";
     input.className = "hidden";
-    input.onchange = () => {
-      const picked = Array.from(input.files ?? []);
+    const cleanup = () => {
       input.remove();
-      if (picked.length > 0) {
-        void handleResumeFileObjects(ctx, picked);
-      }
     };
+    input.addEventListener("cancel", cleanup, { once: true });
+    input.addEventListener(
+      "change",
+      () => {
+        const picked = Array.from(input.files ?? []);
+        cleanup();
+        if (picked.length > 0) {
+          void handleResumeFileObjects(ctx, picked);
+        }
+      },
+      { once: true }
+    );
     document.body.appendChild(input);
     input.click();
   } catch (e) {

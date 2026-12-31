@@ -12,7 +12,7 @@ const CANDIDATE_RESUME_COLS: &str =
 impl Database {
     pub fn delete_candidate_resume(&self, id: &str) -> Result<String> {
         let now = crate::db::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let (candidate_profile_id, file_path): (String, String) = tx
             .query_row(
@@ -37,8 +37,8 @@ impl Database {
         Ok(file_path)
     }
 
-    pub fn add_resume(
-        &self,
+    pub(crate) fn add_resume_conn(
+        tx: &rusqlite::Connection,
         candidate_profile_id: &str,
         file_name: &str,
         file_path: &str,
@@ -47,8 +47,6 @@ impl Database {
     ) -> Result<CandidateResume> {
         let id = crate::db::new_uuid_v7();
         let now = crate::db::now_sync_timestamp();
-        let mut conn = self.write_conn();
-        let tx = conn.transaction()?;
         let parent_exists: Option<i64> = tx
             .query_row(
                 "SELECT 1 FROM candidate_profiles WHERE id = ?1 AND deleted_at IS NULL",
@@ -67,12 +65,31 @@ impl Database {
             params![&id, candidate_profile_id, file_name, file_path, file_size, raw_text, &now],
         )?;
 
-        Self::sync_candidate_fts_conn(&tx, candidate_profile_id)?;
-        let resume = {
-            let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL");
-            let mut stmt = tx.prepare(&sql)?;
-            stmt.query_row(params![&id], map_candidate_resume_row)?
-        };
+        Self::sync_candidate_fts_conn(tx, candidate_profile_id)?;
+        let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL");
+        let mut stmt = tx.prepare(&sql)?;
+        let resume = stmt.query_row(params![&id], map_candidate_resume_row)?;
+        Ok(resume)
+    }
+
+    pub fn add_resume(
+        &self,
+        candidate_profile_id: &str,
+        file_name: &str,
+        file_path: &str,
+        file_size: Option<i64>,
+        raw_text: Option<&str>,
+    ) -> Result<CandidateResume> {
+        let mut conn = self.try_write_conn()?;
+        let tx = conn.transaction()?;
+        let resume = Self::add_resume_conn(
+            &tx,
+            candidate_profile_id,
+            file_name,
+            file_path,
+            file_size,
+            raw_text,
+        )?;
         tx.commit()?;
         Ok(resume)
     }
@@ -81,7 +98,7 @@ impl Database {
         &self,
         candidate_profile_id: &str,
     ) -> Result<Vec<CandidateResume>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC"
         );
@@ -99,7 +116,7 @@ impl Database {
         &self,
         candidate_profile_id: &str,
     ) -> Result<Option<CandidateResume>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC LIMIT 1"
         );
@@ -112,7 +129,7 @@ impl Database {
     }
 
     pub fn get_resume_by_id(&self, resume_id: &str) -> Result<Option<CandidateResume>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
 

@@ -30,3 +30,29 @@ test("Talent Pool: add candidate, FTS5 search, and inspect profile", async ({ pa
   await page.getByRole("button", { name: "Clear talent pool search" }).click();
   await expect(searchInput).toHaveValue("");
 });
+
+test("Talent Pool: archive, filter archived, and delete candidate", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Talent Pool", exact: true }).click();
+  await expect(page.getByText("Global Talent Pool Bench")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add Candidate" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByPlaceholder("First name *").fill("E2E_Grace");
+  await dialog.getByPlaceholder("Last name").fill("Hopper");
+  await dialog.getByRole("button", { name: "Save Candidate" }).click();
+
+  await expect(page.getByText("E2E_Grace Hopper").first()).toBeVisible();
+
+  // Archive via inspector overflow menu
+  await page.getByRole("button", { name: "More candidate actions" }).click();
+  await page.getByRole("menuitem", { name: "Archive" }).click();
+  await expect(page.getByText("archived", { exact: true }).first()).toBeVisible();
+
+  // Delete via inspector overflow menu (two-step confirm)
+  await page.getByRole("button", { name: "More candidate actions" }).click();
+  const deleteItem = page.getByRole("menuitem", { name: "Delete" });
+  await deleteItem.click();
+  await page.getByRole("menuitem", { name: /Confirm/i }).click();
+  await expect(page.getByRole("status").or(page.getByText(/deleted/i)).first()).toBeVisible();
+});

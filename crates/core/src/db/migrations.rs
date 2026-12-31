@@ -11,7 +11,7 @@ use super::{
 // Schema v5 Design & v4 -> v5 Migration Contract
 // ============================================================================
 //
-// `CURRENT_SCHEMA_VERSION` is 6. The target v5 UUIDv7 schema lives in
+// `CURRENT_SCHEMA_VERSION` is 7. The target v5 UUIDv7 schema lives in
 // `schema.sql`, `new_uuid_v7()` generates entity IDs, and the transactional
 // v4 -> v5 migration is implemented in `migrate_v5.rs`.
 //
@@ -26,7 +26,7 @@ use super::{
 //      IDs (`00000000-0000-7000-8000-000000000001..05`) so fresh installs agree
 //      on IDs across devices without conflicting on `UNIQUE(key)`.
 //
-// 2. Transactional v4 -> v5 Migration Strategy (to implement in 1B)
+// 2. Transactional v4 -> v5 Migration Strategy
 //    - Run `PRAGMA foreign_keys = OFF;` OUTSIDE the transaction.
 //    - Inside a single transaction:
 //      a. Rename existing v4 tables to `<table>_v4_legacy` (drop legacy triggers
@@ -491,7 +491,7 @@ impl Database {
     }
 
     pub fn init_schema(&self) -> Result<()> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         // PRAGMA journal_mode returns a row (e.g. "wal" or "memory"), so consume via query_row.
         let _journal_mode: String = conn
             .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))

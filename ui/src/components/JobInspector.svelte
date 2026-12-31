@@ -28,6 +28,7 @@
   import InspectorFooter, { type InspectorOverflowItem } from "./InspectorFooter.svelte";
   import NotesLog from "./NotesLog.svelte";
   import EditPipelineModal from "./pipeline/EditPipelineModal.svelte";
+  import { LOCATION_BADGES } from "./storage/utils";
 
   const STAGE_BORDER: Record<StageType, string> = {
     applied: "border-overlay-0/60",
@@ -37,16 +38,6 @@
     offer: "border-peach/60",
     hired: "border-green/60",
     rejected: "border-red/60",
-  };
-
-  const LOCATION_BADGES: Record<StorageLocation, { label: string; className: string }[]> = {
-    local: [{ label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" }],
-    server: [{ label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" }],
-    both: [
-      { label: "Local", className: "border border-blue/30 bg-blue/15 text-blue" },
-      { label: "Server", className: "border border-mauve/30 bg-mauve/15 text-mauve" },
-    ],
-    pending: [{ label: "Pending", className: "border border-yellow/30 bg-yellow/15 text-yellow" }],
   };
 
   let confirmDeleteAttachmentId = $state<string | null>(null);
@@ -296,7 +287,7 @@
                       </span>
                       {#each badges as badge (badge.label)}
                         <span
-                          class={`shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold tracking-wide uppercase ${badge.className}`}
+                          class={`shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-semibold tracking-wide uppercase ${badge.badgeClass}`}
                           title={`Storage: ${badge.label}`}
                         >
                           {badge.label}
@@ -441,7 +432,7 @@
     <button
       type="button"
       onclick={() => void ats.jumpToBoard(job.client_id, job.id)}
-      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110"
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-green px-3 py-1.5 text-xs font-bold text-on-accent transition hover:brightness-110 @[460px]:flex-none @[460px]:px-3.5"
     >
       <span>Board</span>
       <ArrowRight class="size-3.5" />
@@ -450,7 +441,7 @@
     <button
       type="button"
       onclick={() => ats.openJobModal({ job })}
-      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue"
+      class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-surface-1 bg-mantle px-3 py-1.5 text-xs font-medium text-text transition hover:border-blue hover:text-blue @[460px]:flex-none @[460px]:px-3.5"
     >
       <Pencil class="size-3.5" />
       <span>Edit</span>

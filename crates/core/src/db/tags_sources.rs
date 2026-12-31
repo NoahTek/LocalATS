@@ -16,7 +16,7 @@ impl Database {
         &self,
         f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let result = f(&tx)?;
         tx.commit()?;
@@ -34,7 +34,7 @@ impl Database {
         Self::sync_candidate_fts_conn(tx, candidate_id)
     }
     pub fn list_candidate_sources(&self) -> Result<Vec<CandidateSource>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, key, label, is_default, created_at FROM candidate_sources WHERE deleted_at IS NULL ORDER BY is_default DESC, label ASC",
         )?;
@@ -71,7 +71,7 @@ impl Database {
 
         let id = super::new_uuid_v7();
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         conn.execute(
             "INSERT INTO candidate_sources (id, key, label, is_default, created_at, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?4)",
             params![&id, key, trimmed, &now],
@@ -111,7 +111,7 @@ impl Database {
         }
 
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let old_key: String = tx
             .query_row(
@@ -162,7 +162,7 @@ impl Database {
 
     pub fn delete_candidate_source(&self, id: &str) -> Result<()> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let key: String = tx
             .query_row(
@@ -295,7 +295,7 @@ impl Database {
         Ok(())
     }
 
-    fn rebuild_candidate_tags_csv_batch_conn(
+    pub(super) fn rebuild_candidate_tags_csv_batch_conn(
         conn: &Connection,
         candidate_ids: &[String],
         now: &str,
@@ -475,7 +475,7 @@ impl Database {
     }
 
     pub fn list_tags(&self) -> Result<Vec<TagRecord>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(
             r#"
             SELECT t.id, t.name, COUNT(cp.id) AS candidate_count, t.created_at
@@ -506,7 +506,7 @@ impl Database {
         }
         let id = super::new_uuid_v7();
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         conn.execute(
             "INSERT INTO tags (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
             params![&id, trimmed, &now],
@@ -532,7 +532,7 @@ impl Database {
             anyhow::bail!("Tag name cannot be empty");
         }
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let affected = tx.execute(
             "UPDATE tags SET name = ?1, updated_at = ?2, sync_seq = 0 WHERE id = ?3 AND deleted_at IS NULL",
@@ -577,7 +577,7 @@ impl Database {
 
     pub fn delete_tag(&self, id: &str) -> Result<()> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let candidate_ids: Vec<String> = {
             let mut stmt = tx.prepare(

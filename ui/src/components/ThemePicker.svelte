@@ -16,6 +16,9 @@
 
   let open = $state(false);
   let containerEl = $state<HTMLDivElement | null>(null);
+  let triggerEl = $state<HTMLButtonElement | null>(null);
+  const uid = $props.id();
+  const dialogId = `${uid}-dialog`;
 
   const popoverPositionClass = $derived(
     placement === "sidebar"
@@ -45,6 +48,7 @@
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         open = false;
+        triggerEl?.focus();
       }
     };
 
@@ -60,6 +64,7 @@
 
 <div class="relative" bind:this={containerEl}>
   <button
+    bind:this={triggerEl}
     type="button"
     onclick={() => (open = !open)}
     class={`inline-flex cursor-pointer items-center gap-2 rounded-md border text-xs font-medium transition ${
@@ -74,8 +79,9 @@
         : "border-surface-1 bg-base text-subtext-0 hover:border-blue hover:text-blue"
     }`}
     title={`Theme: ${themeStore.currentPreset.name} (${themeStore.resolvedMode})`}
-    aria-haspopup="true"
+    aria-haspopup="dialog"
     aria-expanded={open}
+    aria-controls={open ? dialogId : undefined}
     aria-label="Customize theme"
   >
     <span class="inline-flex min-w-0 items-center gap-2">
@@ -95,6 +101,7 @@
 
   {#if open}
     <div
+      id={dialogId}
       role="dialog"
       aria-label="Theme settings"
       class={`absolute z-50 w-72 rounded-xl border border-surface-1 bg-mantle p-3 shadow-2xl ${popoverPositionClass}`}
@@ -116,6 +123,7 @@
             {@const active = themeStore.mode === opt.id}
             <button
               type="button"
+              aria-pressed={active}
               onclick={() => themeStore.setMode(opt.id)}
               class={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-[0.6875rem] font-medium transition ${
                 active
@@ -202,6 +210,7 @@
                     {@const vActive = themeStore.variant === variant.id}
                     <button
                       type="button"
+                      aria-pressed={vActive}
                       onclick={() => themeStore.setVariant(variant.id)}
                       class={`cursor-pointer rounded-md border px-2 py-0.5 text-[0.625rem] font-medium transition ${
                         vActive
@@ -240,6 +249,7 @@
         <div class="flex items-center justify-between gap-1.5">
           <button
             type="button"
+            aria-pressed={themeStore.accentOverride === null}
             onclick={() => themeStore.setAccent(null)}
             class={`relative flex size-6 cursor-pointer items-center justify-center rounded-full border transition ${
               themeStore.accentOverride === null
@@ -259,6 +269,7 @@
             {@const selected = themeStore.accentOverride?.toLowerCase() === swatch.toLowerCase()}
             <button
               type="button"
+              aria-pressed={selected}
               onclick={() => themeStore.setAccent(swatch)}
               class={`relative flex size-6 cursor-pointer items-center justify-center rounded-full border transition ${
                 selected
@@ -276,7 +287,7 @@
           {/each}
 
           <label
-            class="relative flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-surface-1 bg-base text-[0.625rem] font-bold text-subtext-0 transition hover:border-blue hover:text-text"
+            class="relative flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-surface-1 bg-base text-[0.625rem] font-bold text-subtext-0 transition hover:border-blue hover:text-text has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue"
             title="Pick custom accent color"
           >
             <input

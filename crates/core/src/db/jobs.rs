@@ -27,7 +27,7 @@ impl Database {
 
     pub fn create_job(&self, job: &NewJob) -> Result<Job> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let employment_type = job.employment_type.clone().unwrap_or_default().to_string();
         let status = job.status.clone().unwrap_or_default().to_string();
@@ -196,7 +196,7 @@ impl Database {
     }
 
     pub fn get_job(&self, id: &str) -> Result<Option<Job>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         Self::get_job_conn(&conn, id)
     }
 
@@ -226,7 +226,7 @@ impl Database {
         client_id: Option<&str>,
         status_clause: &str,
     ) -> Result<Vec<Job>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut jobs = Vec::new();
 
         if let Some(cid) = client_id {
@@ -341,7 +341,7 @@ impl Database {
     }
 
     pub fn update_job(&self, id: &str, patch: &UpdateJob) -> Result<Job> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let updated = Self::update_job_conn(&tx, id, patch)?;
         tx.commit()?;
@@ -350,7 +350,7 @@ impl Database {
 
     pub fn delete_job(&self, id: &str) -> Result<Vec<String>> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let attachment_paths: Vec<String> = {
             let mut stmt = tx.prepare(
@@ -452,7 +452,7 @@ impl Database {
     ) -> Result<JobAttachment> {
         let now = super::now_sync_timestamp();
         let id = super::new_uuid_v7();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let job_exists: bool = conn
             .query_row(
                 "SELECT 1 FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
@@ -480,7 +480,7 @@ impl Database {
     }
 
     pub fn list_job_attachments(&self, job_id: &str) -> Result<Vec<JobAttachment>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC"
         );
@@ -492,7 +492,7 @@ impl Database {
     }
 
     pub fn get_job_attachment(&self, attachment_id: &str) -> Result<Option<JobAttachment>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
         let attachment = stmt
@@ -503,7 +503,7 @@ impl Database {
 
     pub fn delete_job_attachment(&self, attachment_id: &str) -> Result<String> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let file_path: String = tx
             .query_row(
@@ -545,7 +545,7 @@ impl Database {
     }
 
     pub fn list_stages_for_job(&self, job_id: &str) -> Result<Vec<PipelineStage>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC"
         );
@@ -572,7 +572,7 @@ impl Database {
         let sql = format!(
             "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id IN ({placeholders}) AND deleted_at IS NULL ORDER BY job_id ASC, position ASC"
         );
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(
@@ -594,7 +594,7 @@ impl Database {
         req: &UpdateJobPipeline,
     ) -> Result<Vec<PipelineStage>> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
 
         let client_id: String = tx
@@ -648,10 +648,25 @@ impl Database {
             .map(|(id, t)| (id.as_str(), t.as_str()))
             .collect();
 
-        let kept_ids: std::collections::HashSet<&str> = middle_inputs
-            .iter()
-            .filter_map(|s| s.id.as_deref())
-            .collect();
+        let mut kept_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for stage in &middle_inputs {
+            if let Some(ref id) = stage.id {
+                if id == &applied_id || id == &hired_id || id == &rejected_id {
+                    anyhow::bail!(
+                        "Cannot modify system stage {} as a middle pipeline stage for job {}",
+                        id,
+                        job_id
+                    );
+                }
+                if !kept_ids.insert(id.as_str()) {
+                    anyhow::bail!(
+                        "Duplicate pipeline stage id {} in update request for job {}",
+                        id,
+                        job_id
+                    );
+                }
+            }
+        }
 
         let deleted_ids: std::collections::HashSet<&str> = existing
             .iter()
@@ -872,6 +887,129 @@ mod tests {
         assert!(
             db_err.to_string().contains("no such table"),
             "unexpected SQLite error: {db_err}"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_update_job_pipeline_rejects_system_and_duplicate_stage_ids() -> Result<()> {
+        use crate::models::NewClient;
+
+        let db = Database::open_in_memory()?;
+        let client = db.create_client(&NewClient {
+            name: "Acme".into(),
+            website: None,
+            contact_name: None,
+            contact_email: None,
+            contact_phone: None,
+            fee_percentage: None,
+            notes: None,
+        })?;
+        let job = db.create_job(&NewJob {
+            client_id: client.id,
+            title: "Engineer".into(),
+            department: None,
+            location: None,
+            employment_type: None,
+            salary_min: None,
+            salary_max: None,
+            currency: None,
+            fee_percentage: None,
+            save_fee_as_client_default: None,
+            status: None,
+            description: None,
+            pipeline_stages: None,
+            save_as_client_default: None,
+        })?;
+
+        let stages = db.list_stages_for_job(&job.id)?;
+        let applied = stages
+            .iter()
+            .find(|s| s.stage_type == StageType::Applied)
+            .unwrap();
+        let hired = stages
+            .iter()
+            .find(|s| s.stage_type == StageType::Hired)
+            .unwrap();
+        let rejected = stages
+            .iter()
+            .find(|s| s.stage_type == StageType::Rejected)
+            .unwrap();
+        let screening = stages
+            .iter()
+            .find(|s| s.stage_type == StageType::Screening)
+            .unwrap();
+
+        for sys_stage in [applied, hired, rejected] {
+            let err = db
+                .update_job_pipeline(
+                    &job.id,
+                    &UpdateJobPipeline {
+                        stages: vec![UpdatePipelineStageInput {
+                            id: Some(sys_stage.id.clone()),
+                            name: "Mutated".into(),
+                            stage_type: StageType::Screening,
+                        }],
+                        delete_stage_migrations: vec![],
+                        save_as_client_default: false,
+                    },
+                )
+                .expect_err("mutating system stage as middle stage should fail");
+            assert!(
+                err.to_string().contains("system stage"),
+                "unexpected error for {:?}: {err}",
+                sys_stage.stage_type
+            );
+        }
+
+        let dup_err = db
+            .update_job_pipeline(
+                &job.id,
+                &UpdateJobPipeline {
+                    stages: vec![
+                        UpdatePipelineStageInput {
+                            id: Some(screening.id.clone()),
+                            name: "First".into(),
+                            stage_type: StageType::Screening,
+                        },
+                        UpdatePipelineStageInput {
+                            id: Some(screening.id.clone()),
+                            name: "Second".into(),
+                            stage_type: StageType::Interview,
+                        },
+                    ],
+                    delete_stage_migrations: vec![],
+                    save_as_client_default: false,
+                },
+            )
+            .expect_err("duplicate stage ids should fail");
+        assert!(
+            dup_err.to_string().contains("Duplicate pipeline stage id"),
+            "unexpected duplicate error: {dup_err}"
+        );
+
+        let after = db.list_stages_for_job(&job.id)?;
+        assert_eq!(after.len(), stages.len());
+        assert_eq!(
+            after
+                .iter()
+                .find(|s| s.id == applied.id)
+                .unwrap()
+                .stage_type,
+            StageType::Applied
+        );
+        assert_eq!(
+            after.iter().find(|s| s.id == hired.id).unwrap().stage_type,
+            StageType::Hired
+        );
+        assert_eq!(
+            after
+                .iter()
+                .find(|s| s.id == rejected.id)
+                .unwrap()
+                .stage_type,
+            StageType::Rejected
         );
 
         Ok(())

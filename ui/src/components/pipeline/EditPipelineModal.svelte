@@ -107,11 +107,11 @@
   }
 </script>
 
-<Modal {onClose} ariaLabel="Edit Pipeline Stages" class="max-w-lg">
+<Modal {onClose} ariaLabelledBy="edit-pipeline-modal-title" class="max-w-lg">
   <div class="bg-base p-5">
     <div class="mb-4 flex items-center justify-between">
       <div>
-        <h3 class="text-sm font-semibold text-text">Edit Pipeline Stages</h3>
+        <h3 id="edit-pipeline-modal-title" class="text-sm font-semibold text-text">Edit Pipeline Stages</h3>
         <p class="text-xs text-subtext-0">{job.title}</p>
       </div>
       <button

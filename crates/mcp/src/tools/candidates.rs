@@ -21,8 +21,15 @@ pub async fn search_candidates(
     let query = req.query.unwrap_or_default();
     super::check_max_bytes(&query, super::MAX_SHORT_TEXT_BYTES, "query")?;
     super::check_opt_max_bytes(req.source.as_deref(), super::MAX_SHORT_TEXT_BYTES, "source")?;
+    super::check_opt_max_bytes(req.tag.as_deref(), super::MAX_SHORT_TEXT_BYTES, "tag")?;
     let source = req
         .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let tag = req
+        .tag
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -36,6 +43,7 @@ pub async fn search_candidates(
                 &query,
                 source.as_deref(),
                 Some(status),
+                tag.as_deref(),
                 limit,
                 offset,
             )?;

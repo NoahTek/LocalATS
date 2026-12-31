@@ -1,7 +1,9 @@
 import { api, type NewCandidateProfile, type UpdateCandidateProfile } from "../api";
+import { formatError } from "../format";
 import {
   isCurrentRequest,
   nextRequestId,
+  TALENT_POOL_LIMIT,
   toUpdateCandidateProfile,
   type AtsStoreContext,
 } from "./context";
@@ -11,8 +13,9 @@ export async function refreshTalentPool(ctx: AtsStoreContext) {
   const result = await api.queryTalentPool(
     ctx.searchQuery,
     ctx.sourceFilter,
-    200,
-    ctx.talentStatusFilter
+    TALENT_POOL_LIMIT,
+    ctx.talentStatusFilter,
+    ctx.tagFilter
   );
   if (!isCurrentRequest(ctx, "talentPool", reqId)) return;
   ctx.talentPool = result;
@@ -23,7 +26,11 @@ export async function setTalentStatusFilter(
   status: "active" | "archived"
 ) {
   ctx.talentStatusFilter = status;
-  await ctx.refreshTalentPool();
+  try {
+    await ctx.refreshTalentPool();
+  } catch (e) {
+    ctx.showNotice("error", `Failed to filter candidates by status: ${formatError(e)}`);
+  }
 }
 
 export async function refreshSources(ctx: AtsStoreContext) {
@@ -106,7 +113,20 @@ export async function deleteTag(ctx: AtsStoreContext, tagId: string) {
 
 export async function setSourceFilter(ctx: AtsStoreContext, source: string | null) {
   ctx.sourceFilter = source;
-  await ctx.refreshTalentPool();
+  try {
+    await ctx.refreshTalentPool();
+  } catch (e) {
+    ctx.showNotice("error", `Failed to filter candidates by source: ${formatError(e)}`);
+  }
+}
+
+export async function setTagFilter(ctx: AtsStoreContext, tag: string | null) {
+  ctx.tagFilter = tag;
+  try {
+    await ctx.refreshTalentPool();
+  } catch (e) {
+    ctx.showNotice("error", `Failed to filter candidates by tag: ${formatError(e)}`);
+  }
 }
 
 export async function deleteResume(ctx: AtsStoreContext, resumeId: string, candidateId: string) {

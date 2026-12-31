@@ -20,7 +20,7 @@ fn validate_rating(rating: Option<i32>) -> Result<()> {
 impl Database {
     pub fn delete_job_application(&self, id: &str) -> Result<()> {
         let now = crate::db::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let submission_label: Option<String> = tx
             .query_row(
@@ -69,7 +69,7 @@ impl Database {
         &self,
         candidate_profile_id: &str,
     ) -> Result<Vec<SubmissionDetail>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(
             r#"
             SELECT a.id, a.job_id, j.title, j.client_id, c.name,
@@ -110,7 +110,7 @@ impl Database {
 
     pub fn submit_candidate_to_job(&self, app: &NewJobApplication) -> Result<JobApplication> {
         validate_rating(app.rating)?;
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
 
         let job_exists: Option<i64> = tx
@@ -221,7 +221,7 @@ impl Database {
         new_position: i32,
     ) -> Result<()> {
         let now = crate::db::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
 
         let (job_id, old_stage_id, old_stage_position, current_status): (
@@ -392,7 +392,7 @@ impl Database {
     ) -> Result<()> {
         validate_rating(rating)?;
         let now = crate::db::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let affected = conn.execute(
             r#"
             UPDATE job_applications
@@ -420,7 +420,7 @@ impl Database {
             _ => anyhow::bail!("Invalid application status: {}", status),
         }
         let now = crate::db::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
 
         let (job_id, current_stage_id): (String, Option<String>) = tx
@@ -562,7 +562,7 @@ impl Database {
     }
 
     pub fn list_board_cards_for_job(&self, job_id: &str) -> Result<Vec<CandidateBoardCard>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(
             r#"
             SELECT a.id, a.candidate_profile_id,
@@ -640,7 +640,7 @@ impl Database {
             .collect::<Vec<_>>()
             .join(", ");
 
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let cards_sql = format!(
             r#"
             SELECT a.job_id,

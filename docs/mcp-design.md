@@ -1,6 +1,6 @@
 # LocalATS MCP Server Design Specification
 
-> **Status:** Implemented (reconciled with `crates/mcp` on HEAD `70be960`)  
+> **Status:** Implemented (reconciled with `crates/mcp/src/`)  
 > **Scope:** Design for `crates/mcp` (`localats-mcp`) exposing LocalATS ATS capabilities over the Model Context Protocol (MCP).
 
 ---
@@ -21,14 +21,14 @@ crates/
     └── src/
         ├── lib.rs          # Public MCP server builder, router/service wiring, config
         ├── main.rs         # CLI entrypoint (stdio default + optional HTTP mode)
-        ├── state.rs        # McpState (DB handle, read-only flag, ingest roots)
-        ├── dto.rs          # Decoupled LLM-facing request/response DTOs (serde + schemars)
+        ├── state.rs        # McpState (DB handle, read-only flag, ingest roots, heavy-work semaphore)
+        ├── dto/            # Decoupled LLM-facing request/response DTOs (serde + schemars) across 10 files
         ├── error.rs        # AtsError / anyhow / JoinError -> MCP error mapping
-        ├── server.rs       # rmcp ServerHandler implementation, read-only guard, annotations
-        ├── resources.rs    # Static and templated localats:// resource handlers
-        ├── prompts.rs      # Recruiting workflow prompts
-        ├── transport.rs    # Streamable HTTP Host/Origin, Bearer token, and session limits
-        └── tools/          # Domain-grouped MCP tool handlers (66 tools across 8 modules)
+        ├── server.rs       # Manual rmcp ServerHandler implementation
+        ├── resources.rs    # Static (7) and templated (6) localats:// resource handlers
+        ├── prompts.rs      # Recruiting workflow prompts (4)
+        ├── transport.rs    # Streamable HTTP Host/Origin, Bearer auth, rate limit, timeout & session limits
+        └── tools/          # Domain-grouped MCP tool handlers (66 tools across 8 domain modules + mod.rs)
 ```
 
 #### Crate Dependencies
@@ -47,28 +47,27 @@ crates/
 Verified against crates.io (`rustc 1.99.1` locally; `rmcp` MSRV is `1.88`):
 - **`rmcp = "3.16.0"`** (official Rust MCP SDK) with features:
   - `server` (core server handler & async-rw transport support)
-  - `macros` (`#[tool_router]`, `#[tool]`, `#[prompt_router]`, `#[prompt]`)
+  - `macros` (enabled in `Cargo.toml`, though `crates/mcp/src/` currently registers tools, resources, and prompts manually via `ServerHandler` in `server.rs`, `tool_def::<T>()` + `OnceLock<Vec<Tool>>` + `match` dispatch in `tools/mod.rs`, rather than `#[tool_router]`/`#[tool]`/`#[prompt_router]`/`#[prompt]` macros)
   - `schemars` (JSON Schema generation for tool inputs)
-  - `chrono` (included in `rmcp` default features; enables `schemars/chrono04`)
   - `transport-io` (async `stdio` transport)
   - `transport-streamable-http-server` (Streamable HTTP server + SSE session management)
 - **`schemars = "1.2.3"`** for `#[derive(schemars::JsonSchema)]` on MCP input/output DTOs.
 - **`axum = "0.8"`**, **`tokio = "1"`**, **`clap = "4"`** (with `derive` + `env`), **`tracing = "0.1"`**, and **`tracing-subscriber = "0.3"`** (with `env-filter`).
 
-#### Dedicated DTO Layer (`crates/mcp/src/dto.rs`)
+#### Dedicated DTO Layer (`crates/mcp/src/dto/`)
 LLM tool schemas must be **decoupled** from `localats-core` database/domain models (`crates/core/src/models/*`):
 
-1. **No `schemars` pollution in `localats-core`:** `crates/core` models (`Client`, `Job`, `CandidateProfile`, `NewJob`, `UpdateCandidateProfile`, etc.) only derive `serde::{Serialize, Deserialize}` and do not depend on `schemars`. Keeping schema attributes in `crates/mcp/src/dto.rs` keeps `localats-core` focused on domain/persistence logic.
-2. **LLM-ergonomic input schemas:** Core structs include UI-oriented fields (e.g., `NewJob::save_as_client_default`, `NewJob::save_fee_as_client_default`) or raw storage fields (`file_path`, `raw_text`) that are either unnecessary for tool callers or need different defaults/constraints. DTOs in `dto.rs` use `#[schemars(description = "...")]` on every field, explicit enums, bounded pagination (`limit`, `offset`), and required confirmation flags on destructive operations.
+1. **No `schemars` pollution in `localats-core`:** `crates/core` models (`Client`, `Job`, `CandidateProfile`, `NewJob`, `UpdateCandidateProfile`, etc.) only derive `serde::{Serialize, Deserialize}` and do not depend on `schemars`. Keeping schema attributes in `crates/mcp/src/dto/*.rs` keeps `localats-core` focused on domain/persistence logic.
+2. **LLM-ergonomic input schemas:** Core structs include UI-oriented fields (e.g., `NewJob::save_as_client_default`, `NewJob::save_fee_as_client_default`) or raw storage fields (`file_path`, `raw_text`) that are either unnecessary for tool callers or need different defaults/constraints. DTOs in `dto/*.rs` use `#[schemars(description = "...")]` on every field, explicit enums, bounded pagination (`limit`, `offset`), and required confirmation flags on destructive operations.
 3. **Token-efficient output projections:** Models like `CandidateResume` or `CandidateDetails` can contain full extracted `raw_text` payloads. MCP DTO responses can provide compact summaries by default (e.g., `raw_text_preview` / character count, or `include_raw_text: bool` opt-in) so tool outputs do not overwhelm the LLM context window.
-4. **Explicit conversions:** `crates/mcp/src/dto.rs` implements `From` / `TryFrom` helpers to map validated MCP input DTOs into `localats_core::models::*` and core records into MCP output DTOs.
+4. **Explicit conversions:** `crates/mcp/src/dto/*.rs` implements `From` / `TryFrom` helpers to map validated MCP input DTOs into `localats_core::models::*` and core records into MCP output DTOs.
 
 ---
 
 ### 1.3 Transport & Stdout Hygiene
 
 #### Primary Transport: `stdio`
-- Default mode (`localats-mcp` or `localats-mcp --transport stdio`) serves JSON-RPC 2.0 messages over `stdin` / `stdout` via `rmcp::transport::io::stdio()`.
+- Default mode (`localats-mcp` or `localats-mcp --transport stdio`) serves JSON-RPC 2.0 messages over `stdin` / `stdout` via `BoundedLineReader` (`MAX_STDIO_LINE_BYTES = 4 MiB` per newline-delimited JSON-RPC line).
 - Target clients: Claude Desktop, Cursor, T3 Code, and any local MCP host spawning a subprocess.
 
 #### Strict `stdout` Hygiene Rule
@@ -84,9 +83,16 @@ Required safeguards:
 - Serves `rmcp`'s `StreamableHttpService` at `/mcp` (plus `GET /health` returning `{"status":"ok"}`) using Axum with graceful shutdown on `SIGINT`/`SIGTERM` (matching [crates/server/src/main.rs](../crates/server/src/main.rs)).
 - **Security model (aligned with [crates/server/src/common.rs](../crates/server/src/common.rs)):**
   - **Loopback enforcement (`loopback_only = addr.ip().is_loopback()`):** When bound to a loopback IP (`127.0.0.1`, `::1`), `security_guard` rejects requests whose `Host` header is not in the allowlist (`localhost`, `127.0.0.1`, `::1` by default, or replaced by `--allowed-hosts <HOSTS>` when provided) with `403 Forbidden` (DNS-rebinding protection), and rejects requests carrying a disallowed `Origin` header with `403 Forbidden` (CSRF protection).
-  - **Bearer token auth (`--token` / `LOCALATS_TOKEN`):** When configured, all requests to `/mcp` must present `Authorization: Bearer <token>`, verified using constant-time byte comparison (`401 Unauthorized` otherwise).
+  - **Bearer token auth (`--token` / `LOCALATS_TOKEN`):** When configured, all requests to `/mcp` must present `Authorization: Bearer <token>`, verified using constant-time byte comparison (`401 Unauthorized` with `WWW-Authenticate: Bearer` otherwise). Passing `--token` on the command line logs a warning to `stderr` because `argv` is visible to local users; prefer `LOCALATS_TOKEN`. Empty or whitespace-only tokens fail fast at startup (`serve_http` returns an error; `build_http_router*` panics).
+  - **Rate limiting:** General HTTP requests are capped per peer (`REQUEST_RATE_LIMIT_MAX = 300`, `REQUEST_RATE_LIMIT_WINDOW = 60s`), and failed Bearer auth attempts are rate-limited per peer key (`AUTH_RATE_LIMIT_MAX_FAILURES = 10`, `AUTH_RATE_LIMIT_WINDOW = 60s`, `AUTH_RATE_LIMIT_MAX_ENTRIES = 4096`), both returning `429 Too Many Requests` with `Retry-After`.
+  - **Reverse proxy peer key (`LOCALATS_TRUST_PROXY`):** Defaults to `false` (uses the TCP socket IP). When set to `1`/`true`/`yes`/`on`, uses the rightmost valid IP in `X-Forwarded-For` (falling back to `X-Real-Ip`, then socket IP) as the peer key for both auth rate limiting and per-IP session capping.
   - **Non-loopback bind policy:** If `--bind` specifies a non-loopback IP without `LOCALATS_TOKEN` / `--token`, startup fails fast unless `--allow-insecure-bind` is explicitly passed (in which case a prominent warning is logged to `stderr`) so an unauthenticated ATS MCP server is never silently exposed on a LAN/WAN interface.
-  - **Body & session limits:** `/mcp` enforces `MAX_REQUEST_BODY_BYTES = 4 MiB`, `MAX_ACTIVE_SESSIONS = 128`, `SESSION_IDLE_TIMEOUT = 300s`, and `SESSION_INIT_TIMEOUT = 60s`.
+  - **Body, timeout, concurrency & session limits:**
+    - `MAX_REQUEST_BODY_BYTES = 4 MiB` (HTTP `/mcp`) and `MAX_STDIO_LINE_BYTES = 4 MiB` (stdio JSON-RPC line).
+    - `MAX_ACTIVE_SESSIONS = 128`, `MAX_SESSIONS_PER_IP = 16`, `SESSION_IDLE_TIMEOUT = 300s`, `SESSION_EVICT_INTERVAL = 60s`, and `SESSION_INIT_TIMEOUT = 60s`. Session-less `POST /mcp` requests pre-check capacity and return `503 Service Unavailable` (global cap) or `429 Too Many Requests` (per-IP cap) with `Retry-After: 5`.
+    - `DEFAULT_REQUEST_TIMEOUT = 60s` for HTTP `/mcp` requests; `GET /mcp` SSE event streams are explicitly exempt so long-lived streams are not killed.
+    - `MAX_CONCURRENT_HEAVY_WORK = 2` (defined in `state.rs`, re-exported by `transport.rs`) with `HEAVY_WORK_ACQUIRE_TIMEOUT = 30s`, scoped specifically to heavy tools (`ingest_resumes`, `preview_ingest_resumes`, `reparse_candidate_resume`, `retag_all_candidates`) rather than all HTTP POSTs.
+  - **Tool input size caps (`tools/mod.rs` & `tools/resumes.rs`):** `MAX_TOOL_ARGS_BYTES = 18 MiB` (defense-in-depth cap accommodating a 16 MiB `commit_ingest_resumes` batch plus JSON overhead on stdio), `MAX_INGEST_PATHS = 100`, `MAX_INGEST_PATH_BYTES = 4_096`, `MAX_COMMIT_ITEMS = 200`, `MAX_COMMIT_RAW_TEXT_BYTES = 2 MiB`, and `MAX_COMMIT_BATCH_RAW_TEXT_BYTES = 16 MiB`.
   - **Ingest root policy:** `--ingest-root <PATH>` (`LOCALATS_INGEST_ROOTS`, repeatable or comma-separated) restricts local paths for resume ingestion. It is required unconditionally in `http` mode (which rejects `--allow-any-ingest-root`), and required by default in `stdio` mode unless `--allow-any-ingest-root` is passed.
 
 ---
@@ -151,10 +157,10 @@ Every tool in `crates/mcp` declares accurate MCP `ToolAnnotations` metadata so h
 - **`openWorldHint`**: `false` for all tools (operations are strictly scoped to the local SQLite database and local workspace/data files).
 
 #### 3. Explicit `confirm: true` Guardrail for Cascading Deletes
-Inspecting [crates/core/src/db/schema.sql](../crates/core/src/db/schema.sql), three top-level deletes trigger broad `ON DELETE CASCADE` (and filesystem) deletions:
-- `delete_client`: cascades to all `jobs`, `pipeline_stages`, `job_applications`, `client_notes`, `job_notes`, and `calendar_events` for that client.
-- `delete_job`: cascades to all `pipeline_stages`, `job_applications`, `job_notes`, and `calendar_events` for that job.
-- `delete_candidate`: cascades to `job_applications`, `candidate_resumes` (plus deletes stored resume files from disk via `resume::delete_stored_resume_files`), `candidate_notes`, `candidate_tags`, `calendar_events`, and `candidate_search_fts`.
+Inspecting [crates/core/src/db/schema.sql](../crates/core/src/db/schema.sql) and `crates/mcp/src/tools/mod.rs`, three top-level soft-deletes (tombstones for sync) trigger broad `ON DELETE CASCADE` deletions:
+- `delete_client`: soft-deletes (tombstone for sync) the client and cascades to all `jobs`, `pipeline_stages`, `job_applications`, `client_notes`, `job_notes`, and `calendar_events` for that client.
+- `delete_job`: soft-deletes (tombstone for sync) the job and cascades to all `pipeline_stages`, `job_applications`, `job_notes`, and `calendar_events` for that job.
+- `delete_candidate`: soft-deletes (tombstone for sync) the candidate and cascades to `job_applications`, `candidate_resumes` (stored resume blobs are removed by deferred GC rather than immediately unlinked from disk), `candidate_notes`, `candidate_tags`, `calendar_events`, and `candidate_search_fts`.
 
 Guardrail rule:
 - Input DTOs for `delete_client`, `delete_job`, and `delete_candidate` **must** include `confirm: bool` (or `Option<bool>` defaulting to `false`).
@@ -218,7 +224,7 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
    - **Description:** Return a workspace overview of active/open jobs and their Kanban pipeline boards (up to 24 open jobs).
    - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
    - **Input Schema:**
-     - `client_id`: `integer | null` (optional) — Filter jobs and boards to one client.
+     - `client_id`: `string | null` (optional UUIDv7 string) — Filter jobs and boards to one client.
      - `include_archived_jobs`: `boolean` (optional, default `false`) — Include archived jobs in the `jobs` list (boards are still built for open jobs only).
      - `include_descriptions`: `boolean` (optional, default `false`) — Include full `Job.description` text.
      - `include_cards`: `boolean` (optional, default `true`) — Include per-stage candidate cards; set `false` for stage counts only.
@@ -227,11 +233,11 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
      {
        "total_jobs": 12,
        "open_jobs_with_boards": 8,
-       "jobs": [{ "id": 1, "client_id": 1, "title": "...", "status": "open", "location": "...", "employment_type": "full_time", "salary_min": 1200000, "salary_max": 1800000, "currency": "INR", "fee_percentage": 8.33, "description": null }],
+       "jobs": [{ "id": "01950000-...", "client_id": "01950000-...", "title": "...", "status": "open", "location": "...", "employment_type": "full_time", "salary_min": 1200000, "salary_max": 1800000, "currency": "INR", "fee_percentage": 8.33, "description": null }],
        "boards": {
-         "1": {
-           "stages": [{ "id": 10, "name": "Screening", "position": 1, "stage_type": "screening", "candidate_count": 3 }],
-           "cards": [{ "application_id": 5, "candidate_profile_id": 9, "full_name": "...", "current_title": "...", "rating": 4, "stage_id": 10, "stage_position": 0, "days_in_stage": 2, "notes": [] }]
+         "01950000-...": {
+           "stages": [{ "id": "01950000-...", "name": "Screening", "position": 1, "stage_type": "screening", "candidate_count": 3 }],
+           "cards": [{ "application_id": "01950000-...", "candidate_profile_id": "01950000-...", "full_name": "...", "current_title": "...", "rating": 4, "stage_id": "01950000-...", "stage_position": 0, "days_in_stage": 2, "notes": [] }]
          }
        }
      }
@@ -242,7 +248,7 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
    - **Description:** Fetch ordered pipeline stages and Kanban candidate cards (with pinned and application-specific notes) for a job requisition.
    - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
    - **Input Schema:**
-     - `job_id`: `integer` (**required**) — Target job ID.
+     - `job_id`: `string` (**required**, UUIDv7) — Target job ID.
    - **Output Payload:** `{ "job": JobSummary, "stages": PipelineStageSummary[], "cards": CandidateBoardCard[] }`.
    - **Core Mapping:** `ats::get_job_board(&db, job_id)` (Gap 2A: add `db.get_job(job_id)` existence check returning `AtsError::NotFound`).
 
@@ -257,13 +263,13 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
 | `get_resume_text` | `true / false / true / false` | Read full or chunked extracted `raw_text` for a resume | Gap 2A: `ats::get_resume` / `db.get_resume_by_id` |
 | `create_candidate` | `false / false / false / false` | Create a candidate profile in the talent pool | Gap 2A: `ats::create_candidate` (`db.create_candidate_profile`) |
 | `update_candidate` | `false / false / true / false` | Partial-update (patch) a candidate profile | Gap 2A: `ats::patch_candidate` -> `ats::update_candidate` |
-| `delete_candidate` | `false / true / true / false` | Cascade-delete candidate profile, applications, notes, and resume files (`confirm: true`) | `ats::delete_candidate` |
+| `delete_candidate` | `false / true / true / false` | Soft-delete candidate profile, applications, notes, and resumes (`confirm: true`) | `ats::delete_candidate` |
 | `ingest_resumes` | `false / false / false / false` | Directly parse and ingest local resume files into SQLite + managed storage | `ats::ingest_resumes` |
 | `preview_ingest_resumes` | `false / false / false / false` | Stage and parse resume files/ZIPs for duplicate & audit inspection before commit | Gap 2A: `ats::preview_ingest_resumes` (`resume::preview_resume_files`) |
 | `commit_ingest_resumes` | `false / false / false / false` | Commit reviewed/staged resume items into SQLite and optionally submit to a job | Gap 2A: `ats::commit_ingest_resumes` (`resume::commit_reviewed_resumes_checked`) |
 | `reparse_candidate_resume` | `false / false / true / false` | Re-extract and re-parse a candidate's stored resume with a chosen OCR engine | Gap 2A: `ats::reparse_candidate_resume` (`resume::reparse_candidate_resume`) |
 | `update_candidate_resume_text` | `false / false / true / false` | Manually overwrite extracted `raw_text` on a candidate's resume and re-index FTS5 | `ats::update_candidate_resume_text` |
-| `delete_candidate_resume` | `false / true / true / false` | Delete a single stored resume record and its disk file | `ats::delete_candidate_resume` |
+| `delete_candidate_resume` | `false / true / true / false` | Soft-delete a single stored resume record (blob removed by deferred GC) | `ats::delete_candidate_resume` |
 
 3. **`search_candidates`**
    - **Description:** Search the global talent pool using SQLite FTS5 boolean queries (`AND`, `OR`, `NOT`, `-term`, `"phrase"`, normalized tokens like `C++`, `C#`, `.NET`, `Node.js`) or list candidates when `query` is omitted.
@@ -308,7 +314,7 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
    - **Description:** Fetch a candidate's full profile (parsed education, experience timeline, certifications, languages, links), job submissions, recruiter notes, and attached resumes.
    - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
    - **Input Schema:**
-     - `candidate_id`: `integer` (**required**) — Candidate profile ID.
+     - `candidate_id`: `string` (**required**, UUIDv7) — Candidate profile ID.
      - `include_resume_text`: `boolean` (optional, default `false`) — Include extracted `raw_text` on attached resumes (bounded by `max_resume_chars`).
      - `max_resume_chars`: `integer` (optional, default `4000`, range `100..=50000`) — Maximum characters of `raw_text` per resume when `include_resume_text` is `true`.
    - **Output Payload:**
@@ -322,11 +328,11 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
    - **Description:** Read the extracted `raw_text` of a stored resume in full or paginated character slices without re-fetching the entire candidate dossier.
    - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
    - **Input Schema:**
-     - `resume_id`: `integer | null` (optional) — Specific resume ID. Either `resume_id` or `candidate_id` must be provided.
-     - `candidate_id`: `integer | null` (optional) — Fetch the latest resume for this candidate when `resume_id` is omitted.
+     - `resume_id`: `string | null` (optional UUIDv7) — Specific resume ID. Either `resume_id` or `candidate_id` must be provided.
+     - `candidate_id`: `string | null` (optional UUIDv7) — Fetch the latest resume for this candidate when `resume_id` is omitted.
      - `offset_chars`: `integer` (optional, default `0`, min `0`) — Character offset to start reading from.
      - `max_chars`: `integer` (optional, default `12000`, range `100..=50000`) — Maximum characters to return.
-   - **Output Payload:** `{ "resume_id": 7, "candidate_profile_id": 42, "file_name": "cv.pdf", "parse_method": "digital", "total_chars": 18420, "offset_chars": 0, "returned_chars": 12000, "has_more": true, "text": "..." }`.
+   - **Output Payload:** `{ "resume_id": "01950000-...", "candidate_profile_id": "01950000-...", "file_name": "cv.pdf", "parse_method": "digital", "total_chars": 18420, "offset_chars": 0, "returned_chars": 12000, "has_more": true, "text": "..." }`.
    - **Core Mapping:** Gap 2A `ats::get_resume(&db, resume_id)` / `ats::get_latest_resume(&db, candidate_id)`.
 
 6. **`create_candidate`**
@@ -354,7 +360,7 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
    - **Description:** Partially update a candidate profile. Only provided fields are modified; pass `null` to clear nullable fields (`email`, `phone`, `tags`, etc.).
    - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
    - **Input Schema:**
-     - `candidate_id`: `integer` (**required**)
+     - `candidate_id`: `string` (**required**, UUIDv7)
      - `first_name`: `string` (optional; non-empty if present, `null` rejected)
      - `last_name`: `string` (optional; `null` rejected)
      - `email`, `phone`, `linkedin_url`, `current_company`, `current_title`, `location`, `highest_education`, `educations_json`, `experiences_json`, `additional_links_json`, `certifications_json`, `languages_json`, `tags`, `notes`: `string | null` (optional; omit = keep, `null` = clear)
@@ -365,13 +371,13 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
    - **Core Mapping:** Gap 2A `ats::patch_candidate(&db, candidate_id, PatchCandidateProfile)` -> `ats::update_candidate`.
 
 8. **`delete_candidate`**
-   - **Description:** Permanently delete a candidate profile, all job applications, notes, tags, calendar events, and stored resume files on disk. Requires `confirm: true`.
+   - **Description:** Soft-delete (tombstone for sync) a candidate profile and cascade-delete its job applications, notes, tags, calendar events, and resumes (stored resume blobs are removed by deferred GC). Requires `confirm: true`.
    - **Annotations:** `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false`.
    - **Input Schema:**
-     - `candidate_id`: `integer` (**required**)
+     - `candidate_id`: `string` (**required**, UUIDv7)
      - `confirm`: `boolean` (optional, default `false`) — Must be `true` to execute cascading delete.
-   - **Output Payload:** `{ "deleted_candidate_id": 42, "status": "deleted" }`.
-   - **Core Mapping:** `ats::delete_candidate(&db, candidate_id)` (Gap 2A: return `AtsError::NotFound`).
+   - **Output Payload:** `{ "deleted_candidate_id": "01950000-...", "status": "deleted" }`.
+   - **Core Mapping:** `ats::delete_candidate(&db, candidate_id)`.
 
 9. **`ingest_resumes`**
    - **Description:** Parse and directly ingest one or more local resume files (`.pdf`, `.docx`, `.doc`, `.rtf`, `.zip`) from disk into the talent pool.
@@ -398,8 +404,9 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Input Schema:**
       - `items`: `CommitResumeItemDto[]` (**required**, min 1 item) — Must include `staged_path` (inside managed staging dir), `file_name`, `first_name`, `last_name`, `update_if_duplicate: bool`, plus optional reviewed fields (`email`, `phone`, `linkedin_url`, `current_title`, `current_company`, `location`, `highest_education`, `educations`, `experiences`, `total_experience_years`, `additional_links`, `certifications`, `languages`, `tags`, `raw_text`, `parse_method`).
       - `source`: `string | null` (optional, default `"bulk_sourcing"`) — Sourcing channel key to record.
-      - `job_id`: `integer | null` (optional) — Automatically submit each created/updated candidate to this job.
+      - `job_id`: `string | null` (optional UUIDv7) — Automatically submit each created/updated candidate to this job.
       - `include_resume_text`: `boolean` (optional, default `false`).
+    - **Caps:** At most `200` items (`MAX_COMMIT_ITEMS`), `2 MiB` per item `raw_text` (`MAX_COMMIT_RAW_TEXT_BYTES`), and `16 MiB` total `raw_text` across the batch (`MAX_COMMIT_BATCH_RAW_TEXT_BYTES`).
     - **Output Payload:** `{ "created": usize, "updated": usize, "skipped": usize, "submitted": usize, "ingested": [{ "profile": CandidateProfile, "resume": ResumeSummary }], "errors": string[] }`.
     - **Core Mapping:** Gap 2A `ats::commit_ingest_resumes` -> `resume::commit_reviewed_resumes_checked(&db, &items, source, job_id, true)`.
 
@@ -407,8 +414,8 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Re-extract text from an already-ingested resume using a specified OCR/extraction engine and fill any missing candidate profile fields and skills.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `candidate_id`: `integer` (**required**)
-      - `resume_id`: `integer` (**required**)
+      - `candidate_id`: `string` (**required**, UUIDv7)
+      - `resume_id`: `string` (**required**, UUIDv7)
       - `ocr_engine`: `"ocria-nano" | "tesseract" | "indra-ocr" | "off"` (optional, default uses configured `resolve_ocr_engine`)
       - `include_resume_text`: `boolean` (optional, default `false`)
     - **Output Payload:** `CandidateDetails` projection (same context-safe resume projection as `get_candidate_details`).
@@ -418,20 +425,20 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Manually replace the extracted `raw_text` of a candidate's resume (sets `parse_method = "manual"` and re-indexes FTS5).
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `candidate_id`: `integer` (**required**)
-      - `resume_id`: `integer` (**required**)
+      - `candidate_id`: `string` (**required**, UUIDv7)
+      - `resume_id`: `string` (**required**, UUIDv7)
       - `raw_text`: `string` (**required**)
       - `include_resume_text`: `boolean` (optional, default `false`)
     - **Output Payload:** `CandidateDetails` projection.
     - **Core Mapping:** `ats::update_candidate_resume_text(&db, candidate_id, resume_id, &raw_text)`.
 
 14. **`delete_candidate_resume`**
-    - **Description:** Delete a single resume record and its stored file from disk, and refresh the candidate's FTS5 search index.
+    - **Description:** Soft-delete (tombstone for sync) a single resume record (its stored blob is removed by deferred GC) and refresh the candidate's FTS5 search index.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `resume_id`: `integer` (**required**)
-    - **Output Payload:** `{ "deleted_resume_id": 7, "status": "deleted" }`.
-    - **Core Mapping:** `ats::delete_candidate_resume(&db, resume_id)` (Gap 2A: return `AtsError::NotFound`).
+      - `resume_id`: `string` (**required**, UUIDv7)
+    - **Output Payload:** `{ "deleted_resume_id": "01950000-...", "status": "deleted" }`.
+    - **Core Mapping:** `ats::delete_candidate_resume(&db, resume_id)`.
 
 ---
 
@@ -464,7 +471,7 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Fetch a client account by ID, optionally including its notes and job requisitions.
     - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `client_id`: `integer` (**required**)
+      - `client_id`: `string` (**required**, UUIDv7)
       - `include_notes`: `boolean` (optional, default `true`)
       - `include_jobs`: `boolean` (optional, default `true`)
     - **Output Payload:** `{ "client": Client, "notes": ClientNote[] | null, "jobs": Job[] | null }`.
@@ -484,7 +491,7 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Partially update a client account. Omitted fields are preserved; `null` clears nullable fields.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `client_id`: `integer` (**required**)
+      - `client_id`: `string` (**required**, UUIDv7)
       - `name`: `string` (optional; non-empty if present, `null` rejected)
       - `website`, `contact_name`, `contact_email`, `contact_phone`, `notes`: `string | null` (optional; omit = keep, `null` = clear)
       - `fee_percentage`: `number | null` (optional; omit = keep, `null` = clear)
@@ -493,19 +500,19 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Core Mapping:** Gap 2A `ats::patch_client(&db, client_id, PatchClient)` -> `ats::update_client`.
 
 19. **`delete_client`**
-    - **Description:** Permanently delete a client account and cascade-delete all its jobs, pipeline stages, applications, notes, and calendar events. Requires `confirm: true`.
+    - **Description:** Soft-delete (tombstone for sync) a client account and cascade-delete all its jobs, pipeline stages, applications, notes, and calendar events. Requires `confirm: true`.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `client_id`: `integer` (**required**)
+      - `client_id`: `string` (**required**, UUIDv7)
       - `confirm`: `boolean` (optional, default `false`) — Must be `true`.
-    - **Output Payload:** `{ "deleted_client_id": 1, "status": "deleted" }`.
+    - **Output Payload:** `{ "deleted_client_id": "01950000-...", "status": "deleted" }`.
     - **Core Mapping:** `ats::delete_client(&db, client_id)`.
 
 20. **`list_jobs`**
     - **Description:** List job requisitions, optionally filtered by `client_id` and `status`.
     - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `client_id`: `integer | null` (optional)
+      - `client_id`: `string | null` (optional UUIDv7)
       - `status`: `"non_archived" | "open" | "closed" | "draft" | "archived" | "all"` (optional, default `"non_archived"`)
       - `include_descriptions`: `boolean` (optional, default `false`)
       - `limit`: `integer` (optional, default `100`, range `1..=500`)
@@ -517,7 +524,7 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Fetch a single job requisition by ID, optionally including its pipeline stages and job notes.
     - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `job_id`: `integer` (**required**)
+      - `job_id`: `string` (**required**, UUIDv7)
       - `include_stages`: `boolean` (optional, default `true`)
       - `include_notes`: `boolean` (optional, default `true`)
     - **Output Payload:** `{ "job": Job, "stages": PipelineStage[] | null, "notes": JobNote[] | null }`.
@@ -527,7 +534,7 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Create a new job requisition under a client. Automatically inherits client `fee_percentage` and `default_pipeline_stages` when omitted and provisions `Applied`, middle stages, `Hired`, and `Rejected`.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false`.
     - **Input Schema:**
-      - `client_id`: `integer` (**required**)
+      - `client_id`: `string` (**required**, UUIDv7)
       - `title`: `string` (**required**, non-empty after trim)
       - `department`, `location`, `description`: `string | null` (optional)
       - `employment_type`: `"full_time" | "contract" | "part_time" | "internship"` (optional, default `"full_time"`)
@@ -544,8 +551,8 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Partially update a job requisition. Omitted fields are preserved; `null` clears nullable fields.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `job_id`: `integer` (**required**)
-      - `client_id`: `integer` (optional; `null` rejected)
+      - `job_id`: `string` (**required**, UUIDv7)
+      - `client_id`: `string` (optional UUIDv7; `null` rejected)
       - `title`: `string` (optional; non-empty if present, `null` rejected)
       - `department`, `location`, `description`: `string | null` (optional; omit = keep, `null` = clear)
       - `employment_type`: `"full_time" | "contract" | "part_time" | "internship"` (optional; `null` rejected)
@@ -557,12 +564,12 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Core Mapping:** Gap 2A `ats::patch_job(&db, job_id, PatchJob)` -> `ats::update_job`.
 
 24. **`delete_job`**
-    - **Description:** Permanently delete a job requisition and cascade-delete its pipeline stages, job applications, notes, and calendar events. Requires `confirm: true`.
+    - **Description:** Soft-delete (tombstone for sync) a job requisition and cascade-delete its pipeline stages, job applications, notes, and calendar events. Requires `confirm: true`.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `job_id`: `integer` (**required**)
+      - `job_id`: `string` (**required**, UUIDv7)
       - `confirm`: `boolean` (optional, default `false`) — Must be `true`.
-    - **Output Payload:** `{ "deleted_job_id": 3, "status": "deleted" }`.
+    - **Output Payload:** `{ "deleted_job_id": "01950000-...", "status": "deleted" }`.
     - **Core Mapping:** `ats::delete_job(&db, job_id)`.
 
 ---
@@ -582,20 +589,20 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Update a job's middle pipeline stages (between fixed `Applied` and `Hired`/`Rejected` anchors), migrating candidates out of any deleted stages.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `job_id`: `integer` (**required**)
-      - `stages`: `Array<{ id: integer | null, name: string, stage_type: "screening" | "interview" | "shortlisted" | "offer" }>` (**required**)
-      - `delete_stage_migrations`: `Array<{ stage_id: integer, move_to_stage_id: integer | null }>` (optional, default `[]`) — Target stage for applications on removed stages (defaults to `Applied` stage).
+      - `job_id`: `string` (**required**, UUIDv7)
+      - `stages`: `Array<{ id: string | null, name: string, stage_type: "screening" | "interview" | "shortlisted" | "offer" }>` (**required**)
+      - `delete_stage_migrations`: `Array<{ stage_id: string, move_to_stage_id: string | null }>` (optional, default `[]`) — Target stage for applications on removed stages (defaults to `Applied` stage).
       - `save_as_client_default`: `boolean` (optional, default `false`)
-    - **Output Payload:** `{ "job_id": 3, "stages": PipelineStage[] }`.
+    - **Output Payload:** `{ "job_id": "01950000-...", "stages": PipelineStage[] }`.
     - **Core Mapping:** Gap 2A `ats::update_job_pipeline(&db, job_id, UpdateJobPipeline)`.
 
 26. **`submit_candidate_to_job`**
     - **Description:** Submit an existing candidate profile to a job requisition, placing them in the initial stage (or specified `current_stage_id`).
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false`.
     - **Input Schema:**
-      - `job_id`: `integer` (**required**)
-      - `candidate_profile_id`: `integer` (**required**)
-      - `current_stage_id`: `integer | null` (optional; defaults to job's lowest-position stage, must belong to `job_id`)
+      - `job_id`: `string` (**required**, UUIDv7)
+      - `candidate_profile_id`: `string` (**required**, UUIDv7)
+      - `current_stage_id`: `string | null` (optional UUIDv7; defaults to job's lowest-position stage, must belong to `job_id`)
       - `stage_position`: `integer | null` (optional, default `0`)
       - `rating`: `integer | null` (optional, range `1..=5`)
       - `status`: `"active" | "hired" | "rejected" | "withdrawn"` (optional, default `"active"`)
@@ -606,36 +613,36 @@ All MCP tool, resource, and prompt surfaces follow these cross-cutting rules fro
     - **Description:** Move a job application to a target stage (and 0-based position within that stage), automatically syncing `status` (`hired` for Hired stage, `rejected` for Rejected stage, `active` otherwise).
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `application_id`: `integer` (**required**)
-      - `target_stage_id`: `integer` (**required**, must belong to the application's `job_id`)
+      - `application_id`: `string` (**required**, UUIDv7)
+      - `target_stage_id`: `string` (**required**, UUIDv7; must belong to the application's `job_id`)
       - `new_position`: `integer` (optional, default `0`, min `0`)
-    - **Output Payload:** `{ "application_id": 14, "target_stage_id": 22, "new_position": 0, "status": "moved" }`.
+    - **Output Payload:** `{ "application_id": "01950000-...", "target_stage_id": "01950000-...", "new_position": 0, "status": "moved" }`.
     - **Core Mapping:** Gap 2A `ats::move_candidate_stage(&db, application_id, target_stage_id, new_position)`.
 
 28. **`update_application_rating`**
     - **Description:** Set (1–5) or clear (`null`) the star rating on a job application.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `application_id`: `integer` (**required**)
+      - `application_id`: `string` (**required**, UUIDv7)
       - `rating`: `integer | null` (**required**; `1..=5` or `null` to clear)
-    - **Output Payload:** `{ "application_id": 14, "rating": 5 }`.
+    - **Output Payload:** `{ "application_id": "01950000-...", "rating": 5 }`.
     - **Core Mapping:** Gap 2A `ats::update_application_rating(&db, application_id, rating)`.
 
 29. **`update_application_status`**
     - **Description:** Update a job application's status (`active`, `hired`, `rejected`, `withdrawn`). Setting `hired` or `rejected` moves the card to the matching terminal stage; re-activating from a terminal stage moves it back to the first non-terminal stage.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `application_id`: `integer` (**required**)
+      - `application_id`: `string` (**required**, UUIDv7)
       - `status`: `"active" | "hired" | "rejected" | "withdrawn"` (**required**)
-    - **Output Payload:** `{ "application_id": 14, "status": "hired" }`.
+    - **Output Payload:** `{ "application_id": "01950000-...", "status": "hired" }`.
     - **Core Mapping:** Gap 2A `ats::update_application_status(&db, application_id, &status)`.
 
 30. **`delete_job_application`**
     - **Description:** Delete/undo a candidate's submission to a job. Any candidate notes linked to that submission are preserved and prefixed with `[Deleted submission: <Job> — <Client>]`.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `application_id`: `integer` (**required**)
-    - **Output Payload:** `{ "deleted_application_id": 14, "status": "deleted" }`.
+      - `application_id`: `string` (**required**, UUIDv7)
+    - **Output Payload:** `{ "deleted_application_id": "01950000-...", "status": "deleted" }`.
     - **Core Mapping:** `ats::delete_job_application(&db, application_id)`.
 
 ---
@@ -665,23 +672,23 @@ All four note tables support list, add, update, and delete operations (`pinned` 
 
 31–46. **Notes Input & Output Contracts:**
 - **`list_candidate_notes` / `list_client_notes` / `list_job_notes` / `list_event_notes`**
-  - Input: `{ candidate_id | client_id | job_id | event_id: integer (required) }`.
+  - Input: `{ candidate_id | client_id | job_id | event_id: string (required, UUIDv7) }`.
   - Output: `{ "notes": CandidateNote[] | ClientNote[] | JobNote[] | EventNote[] }`.
 - **`add_candidate_note`**
-  - Input: `candidate_id: integer` (**required**), `content: string` (**required**, non-empty), `job_application_id: integer | null` (optional), `pinned: boolean` (optional, default `false`).
+  - Input: `candidate_id: string` (**required**, UUIDv7), `content: string` (**required**, non-empty), `job_application_id: string | null` (optional UUIDv7), `pinned: boolean` (optional, default `false`).
   - Output: `CandidateNote`.
 - **`update_candidate_note`**
-  - Input: `note_id: integer` (**required**), `content: string` (**required**, non-empty), `job_application_id: integer | null` (optional), `pinned: boolean` (optional, default `false`).
+  - Input: `note_id: string` (**required**, UUIDv7), `content: string` (**required**, non-empty), `job_application_id: string | null` (optional UUIDv7), `pinned: boolean` (optional, default `false`).
   - Output: `CandidateNote`.
 - **`add_client_note` / `add_job_note` / `add_event_note`**
-  - Input: `{ client_id | job_id | event_id: integer (required) }`, `content: string` (**required**, non-empty), `pinned: boolean` (optional, default `false`).
+  - Input: `{ client_id | job_id | event_id: string (required, UUIDv7) }`, `content: string` (**required**, non-empty), `pinned: boolean` (optional, default `false`).
   - Output: `ClientNote` / `JobNote` / `EventNote`.
 - **`update_client_note` / `update_job_note` / `update_event_note`**
-  - Input: `note_id: integer` (**required**), `content: string` (**required**, non-empty), `pinned: boolean` (optional, default `false`).
+  - Input: `note_id: string` (**required**, UUIDv7), `content: string` (**required**, non-empty), `pinned: boolean` (optional, default `false`).
   - Output: `ClientNote` / `JobNote` / `EventNote`.
 - **`delete_candidate_note` / `delete_client_note` / `delete_job_note` / `delete_event_note`**
-  - Input: `note_id: integer` (**required**).
-  - Output: `{ "deleted_note_id": integer, "status": "deleted" }`.
+  - Input: `note_id: string` (**required**, UUIDv7).
+  - Output: `{ "deleted_note_id": string, "status": "deleted" }`.
 
 ---
 
@@ -703,24 +710,24 @@ All four note tables support list, add, update, and delete operations (`pinned` 
 | `normalize_skills` | `true / false / true / false` | Normalize surface skill names or extract canonical skills from text | Gap 2A: `ats::normalize_skills` (`SkillTaxonomy` + aliases) |
 | `retag_all_candidates` | `false / false / true / false` | Re-extract normalized skills and missing title/company across all candidates | Gap 2A: `ats::retag_all_candidates` (`db.retag_all_candidates`) |
 
-47. **`list_sources` / `create_source` / `update_source` / `delete_source`**
+47–50. **`list_sources` / `create_source` / `update_source` / `delete_source`**
     - `list_sources`: Input `{}` -> Output `{ "sources": CandidateSource[] }`.
     - `create_source`: Input `{ label: string (required) }` -> Output `CandidateSource`.
-    - `update_source`: Input `{ source_id: integer (required), label: string (required) }` -> Output `CandidateSource`.
-    - `delete_source`: Input `{ source_id: integer (required) }` -> Output `{ "deleted_source_id": integer, "status": "deleted" }` (refuses deleting `"direct"` with `Validation`).
+    - `update_source`: Input `{ source_id: string (required, UUIDv7), label: string (required) }` -> Output `CandidateSource`.
+    - `delete_source`: Input `{ source_id: string (required, UUIDv7) }` -> Output `{ "deleted_source_id": string, "status": "deleted" }` (refuses deleting `"direct"` with `Validation`).
 
-48. **`list_tags` / `create_tag` / `update_tag` / `delete_tag`**
+51–54. **`list_tags` / `create_tag` / `update_tag` / `delete_tag`**
     - `list_tags`: Input `{}` -> Output `{ "tags": TagRecord[] }`.
     - `create_tag`: Input `{ name: string (required) }` -> Output `TagRecord`.
-    - `update_tag`: Input `{ tag_id: integer (required), name: string (required) }` -> Output `TagRecord`.
-    - `delete_tag`: Input `{ tag_id: integer (required) }` -> Output `{ "deleted_tag_id": integer, "status": "deleted" }`.
+    - `update_tag`: Input `{ tag_id: string (required, UUIDv7), name: string (required) }` -> Output `TagRecord`.
+    - `delete_tag`: Input `{ tag_id: string (required, UUIDv7) }` -> Output `{ "deleted_tag_id": string, "status": "deleted" }`.
 
-49. **`list_skill_aliases` / `upsert_skill_alias` / `delete_skill_alias`**
+55–57. **`list_skill_aliases` / `upsert_skill_alias` / `delete_skill_alias`**
     - `list_skill_aliases`: Input `{}` -> Output `{ "aliases": CustomSkillAlias[] }`.
     - `upsert_skill_alias`: Input `{ surface_form: string (required), canonical_name: string (required), category: "hard_skill" | "soft_skill" | "certification" | "domain" (optional, default "hard_skill") }` -> Output `CustomSkillAlias`.
     - `delete_skill_alias`: Input `{ surface_form: string (required) }` -> Output `{ "surface_form": string, "deleted": bool }` (returns `NotFound` if absent).
 
-50. **`normalize_skills`**
+58. **`normalize_skills`**
     - **Description:** Normalize a list of skill tags or extract canonical skills from a job description / resume snippet using the bundled skill taxonomy plus custom recruiter aliases.
     - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
@@ -729,7 +736,7 @@ All four note tables support list, add, update, and delete operations (`pinned` 
     - **Output Payload:** `{ "normalized_skills": string[], "extracted_from_text": string[] }`.
     - **Core Mapping:** Gap 2A `ats::normalize_skills(&db, skills, text)` (uses `SkillTaxonomy::global()` + `db.list_skill_aliases()`).
 
-51. **`retag_all_candidates`**
+59. **`retag_all_candidates`**
     - **Description:** Re-run skill extraction and tag normalization across all candidate profiles using the bundled taxonomy and current custom aliases, filling blank title/company without overwriting manual edits, and rebuilding `candidate_tags` and FTS5.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:** `{}` (no arguments).
@@ -750,30 +757,30 @@ All four note tables support list, add, update, and delete operations (`pinned` 
 | `get_ocr_engine` | `true / false / true / false` | Read the active OCR engine setting (`ocria-nano`, `tesseract`, `indra-ocr`, `off`) | `resume::resolve_ocr_engine` |
 | `set_ocr_engine` | `false / false / true / false` | Persist the default OCR engine setting | Gap 2A: `ats::set_ocr_engine` (`db.set_setting`) |
 
-52. **`list_calendar_events`**
+60. **`list_calendar_events`**
     - **Description:** List calendar events (interviews, follow-ups, deadlines) matching optional date bounds and entity filters.
     - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
       - `start`: `string | null` (optional RFC 3339 timestamp) — Include events ending/starting on or after `start`.
       - `end`: `string | null` (optional RFC 3339 timestamp) — Include events starting on or before `end`.
       - `event_type`: `"interview" | "follow_up" | "deadline" | "other" | null` (optional)
-      - `status`: `"scheduled" | "completed" | "cancelled" | null` (optional)
-      - `candidate_profile_id`, `job_id`, `client_id`: `integer | null` (optional)
+      - `status`: `"unscheduled" | "scheduled" | "completed" | "cancelled" | null` (optional)
+      - `candidate_profile_id`, `job_id`, `client_id`: `string | null` (optional UUIDv7)
       - `limit`: `integer` (optional, default `100`, range `1..=500`)
       - `offset`: `integer` (optional, default `0`, min `0`)
     - **Output Payload:** `{ "events": CalendarEventItem[], "total_returned": usize, "has_more": bool }`.
     - **Core Mapping:** Gap 2A `ats::list_calendar_events(&db, CalendarEventFilter)`.
 
-53. **`get_calendar_event`**
+61. **`get_calendar_event`**
     - **Description:** Fetch a calendar event by ID, optionally including its `event_notes`.
     - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `event_id`: `integer` (**required**)
+      - `event_id`: `string` (**required**, UUIDv7)
       - `include_notes`: `boolean` (optional, default `true`)
     - **Output Payload:** `{ "event": CalendarEventItem, "notes": EventNote[] | null }`.
     - **Core Mapping:** Gap 2A `ats::get_calendar_event(&db, event_id)`.
 
-54. **`create_calendar_event`**
+62. **`create_calendar_event`**
     - **Description:** Create a new calendar event linked optionally to a candidate, job, application, and/or client.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false`.
     - **Input Schema:**
@@ -781,36 +788,36 @@ All four note tables support list, add, update, and delete operations (`pinned` 
       - `starts_at`: `string` (**required**, RFC 3339 timestamp)
       - `ends_at`: `string | null` (optional RFC 3339 timestamp; must be `>= starts_at`)
       - `event_type`: `"interview" | "follow_up" | "deadline" | "other"` (optional, default `"interview"`)
-      - `status`: `"scheduled" | "completed" | "cancelled"` (optional, default `"scheduled"`)
+      - `status`: `"unscheduled" | "scheduled" | "completed" | "cancelled"` (optional, default `"scheduled"`)
       - `all_day`: `boolean` (optional, default `false`)
       - `location`, `description`: `string | null` (optional)
-      - `candidate_profile_id`, `job_id`, `job_application_id`, `client_id`: `integer | null` (optional)
+      - `candidate_profile_id`, `job_id`, `job_application_id`, `client_id`: `string | null` (optional UUIDv7)
     - **Output Payload:** `CalendarEventItem`.
     - **Core Mapping:** Gap 2A `ats::create_calendar_event(&db, NewCalendarEvent)`.
 
-55. **`update_calendar_event`**
+63. **`update_calendar_event`**
     - **Description:** Partially update a calendar event. Omitted fields are preserved; `null` clears nullable fields (`ends_at`, `location`, `description`, `candidate_profile_id`, `job_id`, `job_application_id`, `client_id`).
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `event_id`: `integer` (**required**)
+      - `event_id`: `string` (**required**, UUIDv7)
       - `title`: `string` (optional; non-empty if present, `null` rejected)
       - `event_type`: `"interview" | "follow_up" | "deadline" | "other"` (optional; `null` rejected)
-      - `status`: `"scheduled" | "completed" | "cancelled"` (optional; `null` rejected)
+      - `status`: `"unscheduled" | "scheduled" | "completed" | "cancelled"` (optional; `null` rejected)
       - `starts_at`: `string` (optional RFC 3339; `null` rejected)
       - `all_day`: `boolean` (optional; `null` rejected)
       - `ends_at`, `location`, `description`, `candidate_profile_id`, `job_id`, `job_application_id`, `client_id`: nullable types (optional; omit = keep, `null` = clear)
     - **Output Payload:** Updated `CalendarEventItem`.
     - **Core Mapping:** Gap 2A `ats::update_calendar_event(&db, event_id, UpdateCalendarEvent)` (`db.update_calendar_event`).
 
-56. **`delete_calendar_event`**
+64. **`delete_calendar_event`**
     - **Description:** Delete a calendar event and cascade-delete its notes.
     - **Annotations:** `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false`.
     - **Input Schema:**
-      - `event_id`: `integer` (**required**)
-    - **Output Payload:** `{ "deleted_event_id": 12, "status": "deleted" }`.
+      - `event_id`: `string` (**required**, UUIDv7)
+    - **Output Payload:** `{ "deleted_event_id": "01950000-...", "status": "deleted" }`.
     - **Core Mapping:** Gap 2A `ats::delete_calendar_event(&db, event_id)`.
 
-57. **`get_ocr_engine` & `set_ocr_engine`**
+65–66. **`get_ocr_engine` & `set_ocr_engine`**
     - **`get_ocr_engine`**: Input `{}` -> Output `{ "engine": "ocria-nano" | "tesseract" | "indra-ocr" | "off" }`. Maps to `resume::resolve_ocr_engine(&db)`.
     - **`set_ocr_engine`**: Input `{ "engine": "ocria-nano" | "tesseract" | "indra-ocr" | "off" (required) }` -> Output `{ "engine": string }`. Maps to Gap 2A `ats::set_ocr_engine(&db, &engine)` (validates enum strictly before `db.set_setting("ocr_engine", ...)`).
 
@@ -820,28 +827,28 @@ All four note tables support list, add, update, and delete operations (`pinned` 
 
 All resources are read-only, available even under `--read-only`, and execute through `run_blocking`. Missing IDs return MCP `ErrorData::resource_not_found` (`-32002`).
 
-#### Static Resources (`resources/list`)
+#### Static Resources (`resources/list` — 7 resources)
 
 | URI | Name | MIME Type | Description | Backing Query |
 |---|---|---|---|---|
 | `localats://overview` | `Workspace Overview` | `application/json` | Non-archived jobs and Kanban boards for up to 24 open jobs | `ats::get_overview_data(&db)` |
-| `localats://jobs` | `Active Jobs` | `application/json` | All non-archived job requisitions | `db.list_jobs(None)` |
-| `localats://clients` | `Active Clients` | `application/json` | All active client accounts | `db.list_clients()` |
-| `localats://calendar/events` | `Calendar Events` | `application/json` | Scheduled & upcoming calendar events (ordered by `starts_at ASC`) | `db.list_calendar_events(&CalendarEventFilter::default())` |
-| `localats://taxonomy/skills` | `Skill Taxonomy` | `application/json` | Bundled `SkillTaxonomy::global()` entries + custom `skill_aliases` | `SkillTaxonomy::global().entries()` + `db.list_skill_aliases()` |
-| `localats://sources` | `Candidate Sources` | `application/json` | Configured candidate sourcing channels | `db.list_candidate_sources()` |
-| `localats://tags` | `Candidate Tags` | `application/json` | Normalized tags with candidate usage counts | `db.list_tags()` |
+| `localats://jobs` | `Active Jobs` | `application/json` | Non-archived job requisitions (default page limit `DEFAULT_LIST_LIMIT = 100`) | `ats::list_jobs(&db, None, Some("active"))` |
+| `localats://clients` | `Active Clients` | `application/json` | Active client accounts (default page limit `DEFAULT_LIST_LIMIT = 100`) | `ats::list_clients(&db, Some("active"))` |
+| `localats://calendar/events` | `Calendar Events` | `application/json` | Scheduled & upcoming calendar events ordered by `starts_at ASC` (default page limit `DEFAULT_LIST_LIMIT = 100`) | `ats::list_calendar_events(&db, &CalendarEventFilter::default())` |
+| `localats://taxonomy/skills` | `Skill Taxonomy` | `application/json` | Bundled `SkillTaxonomy::global()` entries + custom `skill_aliases` (each capped at `MAX_LIST_LIMIT = 500` with `has_more`) | `SkillTaxonomy::global().entries()` + `ats::list_skill_aliases(&db)` |
+| `localats://sources` | `Candidate Sources` | `application/json` | Configured candidate sourcing channels | `ats::list_sources(&db)` |
+| `localats://tags` | `Candidate Tags` | `application/json` | Normalized tags with candidate usage counts | `ats::list_tags(&db)` |
 
-#### Resource Templates (`resources/templates/list`)
+#### Resource Templates (`resources/templates/list` — 6 templates)
 
 | URI Template | Name | MIME Type | Description | Backing Query & Behavior |
 |---|---|---|---|---|
-| `localats://jobs/{job_id}` | `Job Requisition` | `application/json` | Job metadata, stages, and job notes | `ats::get_job(&db, job_id)` + `db.list_stages_for_job` + `db.list_job_notes` |
-| `localats://jobs/{job_id}/board` | `Job Pipeline Board` | `application/json` | Ordered pipeline stages and candidate cards for a job | `ats::get_job_board(&db, job_id)` (`NotFound` if job missing) |
-| `localats://clients/{client_id}` | `Client Account` | `application/json` | Client details, notes, and client jobs | `ats::get_client(&db, client_id)` + `db.list_client_notes` + `db.list_jobs(Some(client_id))` |
-| `localats://candidates/{candidate_id}` | `Candidate Profile` | `application/json` | Candidate profile, submissions, notes, and resume metadata (without full `raw_text`) | `ats::get_candidate_details(&db, candidate_id)` projected with `include_resume_text = false` |
-| `localats://candidates/{candidate_id}/resume` | `Candidate Latest Resume Text` | `text/plain` | Full extracted plain text (`raw_text`) of the candidate's most recent resume | `db.get_candidate_profile` + `db.get_latest_resume_for_candidate` (`-32002` if candidate/resume/text missing) |
-| `localats://resumes/{resume_id}/text` | `Resume Text by ID` | `text/plain` | Full extracted plain text (`raw_text`) for a specific resume ID | `db.get_resume_by_id` (`-32002` if missing or empty `raw_text`) |
+| `localats://jobs/{job_id}` | `Job Requisition` | `application/json` | Job metadata, ordered pipeline stages, and job notes | `ats::get_job(&db, &job_id)` + `db.list_stages_for_job` + `ats::list_job_notes` |
+| `localats://jobs/{job_id}/board` | `Job Pipeline Board` | `application/json` | Ordered pipeline stages and candidate cards for a job | `ats::get_job_board(&db, &job_id)` (`NotFound` if job missing) |
+| `localats://clients/{client_id}` | `Client Account` | `application/json` | Client details, client notes, and client jobs | `ats::get_client(&db, &client_id)` + `ats::list_client_notes` + `ats::list_jobs(&db, Some(&client_id), Some("active"))` |
+| `localats://candidates/{candidate_id}` | `Candidate Profile` | `application/json` | Candidate profile, submissions, notes, and resume metadata (without full `raw_text`) | `ats::get_candidate_details(&db, &candidate_id)` projected with `include_resume_text = false` |
+| `localats://candidates/{candidate_id}/resume` | `Candidate Latest Resume Text` | `text/plain` | Extracted plain text of the candidate's most recent resume (capped at `12,000` chars with a truncation notice directing callers to `get_resume_text` with `offset_chars=12000`) | `ats::get_latest_resume_for_candidate(&db, &candidate_id)` (`-32002` if candidate/resume/text missing) |
+| `localats://resumes/{resume_id}/text` | `Resume Text by ID` | `text/plain` | Extracted plain text for a specific resume ID (capped at `12,000` chars with a truncation notice directing callers to `get_resume_text` with `offset_chars=12000`) | `ats::get_resume(&db, &resume_id)` (`-32002` if missing or empty `raw_text`) |
 
 ---
 

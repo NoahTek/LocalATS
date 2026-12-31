@@ -1,8 +1,10 @@
+import type { SanitizedHtml } from "./markdown";
+
 export const INACTIVE_MATCH_CLASS = "rounded-xs px-0.5 bg-yellow/30 text-yellow";
 export const ACTIVE_MATCH_CLASS = "rounded-xs px-0.5 bg-peach font-bold text-on-accent";
 
 export interface CvHighlightResult {
-  html: string;
+  html: SanitizedHtml;
   total: number;
 }
 
@@ -52,9 +54,12 @@ export function buildCvHighlightRegex(query: string): RegExp | null {
  * Walks text nodes inside sanitized CV HTML and wraps search matches in
  * `<mark data-cv-match-idx="...">` elements.
  */
-export function highlightSanitizedCvHtml(sanitizedHtml: string, query: string): CvHighlightResult {
+export function highlightSanitizedCvHtml(
+  sanitizedHtml: SanitizedHtml,
+  query: string
+): CvHighlightResult {
   if (!sanitizedHtml) {
-    return { html: "", total: 0 };
+    return { html: "" as SanitizedHtml, total: 0 };
   }
   const re = buildCvHighlightRegex(query);
   if (!re || typeof document === "undefined") {
@@ -115,5 +120,5 @@ export function highlightSanitizedCvHtml(sanitizedHtml: string, query: string): 
     }
   }
 
-  return { html: template.innerHTML, total: count };
+  return { html: template.innerHTML as SanitizedHtml, total: count };
 }

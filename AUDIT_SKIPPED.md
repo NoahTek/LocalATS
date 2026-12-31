@@ -1,93 +1,57 @@
-# LocalATS Audit — Skipped & Deferred Items
+# LocalATS Audit — Open Items
 
-This file tracks all findings from the v0.3.1 codebase audit that were **skipped or deferred** (not yet fixed in the main audit-fix batches). It is intentionally **untracked** in git.
+Updated at `v0.3.4-alpha.3` (`dev`, `52f6ba5`). **0 Critical · 0 High.**
+All CI-breaking `cargo fmt` drift, all **14 Medium** findings, the **Logging & Error Handling** items (structured `tracing` across `core`/`server`/`src-tauri` + 5 swallowed-error fixes), all **Architecture & Oversized Files/Functions** items, all **Security / FFI / Sync / Server Polish** items, and most **Frontend & CI Polish** items (2 remaining below) have been resolved. One deferred caveat remains noted below.
 
-> **In progress in another thread:** The 7 "Worth Doing Soon" items (sparse sync `sha256` wipe, symlink-dereferencing `delete_stored_*_files`, subprocess pipe-hang timeout, upload `.tmp`/`.backup` drop guard, deferred `saveTextFile` `URL.revokeObjectURL`, Vite dev proxy loopback `Origin`, and `cargo fmt` / CI checks) are being handled separately.
-
----
-
-## Remaining Partial High-Severity Items
-
-- **Natural-key UUIDv7 cross-device sync reconciliation** (`crates/core/src/db/tags_sources.rs`, `crates/core/src/db/candidates/profiles.rs`, `crates/core/src/db/sync.rs`)
-  - Creating the same tag, source, or candidate email on two unsynced devices assigns different UUIDv7 PKs, quarantining the losing row (`sync_seq = -1`) and dependent rows.
-  - *Already mitigated:* email normalization on sync push and `existing_updated_at` populated on conflict.
-  - *Skipped:* full automatic cross-table FK-remapping / merge-alias protocol and syncing `candidate_profiles.tags` ↔ `candidate_tags`.
-- **`collect_dirty_changes(None)` push pagination** (`crates/core/src/db/sync.rs`, `src-tauri/src/sync/worker.rs:633`)
-  - Loads all `sync_seq = 0` rows across all 16 tables into RAM once before chunking with `split_push_batches`.
-  - *Skipped:* requires worker-side push pagination before adding a hard cap.
+This file is intentionally **untracked** in git.
 
 ---
 
-## Skipped Medium-Severity Items
+## 1. Remaining Partial Caveat (Deferred)
 
-### `crates/core/src/db/` & `models/`
-- **`migrate_v5` silently drops orphan child rows** (`crates/core/src/db/migrate_v5.rs:391`) — logs to stderr only while bumping `user_version = 5` (mitigated on disk by `.v4.bak`).
-- **Silent `PRAGMA journal_mode = WAL` failure & single reader mutex** (`crates/core/src/db/mod.rs:328,493`).
-- **`datetime(e.starts_at)` defeats `idx_calendar_events_starts_at`** (`crates/core/src/db/calendar.rs:140`) — intentionally kept until RFC 3339 timezone offsets are normalized on sync push.
-
-### `crates/core/src/services/`
-- **Missing size caps / symlink checks / atomic dotfile staging** in some ingestion, OCR, and conversion paths (`commit.rs:288,485,523`, `staging.rs:90`, `doc_convert.rs:84`, `ocr.rs:163`, `extract/mod.rs:181`).
-- **Subprocess hardening gaps (Windows remaining)**:
-  - Windows `ps_single_quote` escapes ASCII `'` only (not Unicode smart quotes); `-ExecutionPolicy Bypass` + runtime `Add-Type`.
-- **TOCTOU & concurrency races** in `gc_expired_tombstone_blobs`, `delete_orphaned_storage_files`, and `job_attachments.rs:219` (DB row inserted before `rename`).
-- **Unverified client-supplied `raw_text` & swallowed `parse_method` errors** on commit/ingest (`commit.rs:130,266,520`).
-
-### `crates/server/`
-- **Reverse-proxy loopback footgun** (`main.rs:17`) — binding `127.0.0.1:3000` behind a proxy that rewrites `Host` without setting `LOCALATS_TOKEN` exposes data unauthenticated.
-- **Synchronous FS I/O on 2-thread Tokio runtime** (`jobs.rs:173`, `resumes.rs:153`, `storage.rs:398`) — `create_dir_all` / `.exists()` called on async worker threads.
-- **Unbounded multipart file count, preview staging retention (~2h, no disk quota), missing `upload_storage_file` concurrency permit, and unbounded list endpoints** (`jobs.rs:168`, `resumes.rs:150`, `storage.rs:390`, `candidates.rs:119`).
-
-### `crates/mcp/`
-- **Missing free-text size caps over `stdio`** (outside `commit_ingest_resumes`, which now enforces `MAX_COMMIT_RAW_TEXT_BYTES`).
-- **Silent 12k char truncation on resume text resources** (`resources.rs:442`) and **unbounded nested/overview/prompt payloads** (`tools/jobs.rs:15`).
-- **Stale `docs/mcp-design.md`** (`Draft`, integer IDs, old env var names) and minor remaining `docs/mcp-usage.md` tool-mapping details.
-
-### `src-tauri/`
-- **Synchronous DB, disk, and OS keyring I/O on Tokio async threads** (`commands/sync.rs:97`, `sync/worker.rs:477,515,525,927,975`).
-- **Missing 25 MiB / symlink checks in remaining bulk/repair paths** (`upload_file` now streams with symlink + size checks).
-- **Plaintext Windows fallback token file** lacks ACL protection and never re-migrates to OS keychain (`sync/config.rs:337,369`).
-- **Inconsistent path/symlink/ID validation** in `run_bulk_remove_local`, `run_bulk_backup`, `repair_temp_path`, and `ensure_local_file_for_open` (`commands/sync.rs:350,550,702`, `commands/mod.rs:146`).
-- **Brittle string-matching for HTTP/network errors** (`sync/worker.rs:227`) and unconditional `force = true` on bulk remote delete (`commands/sync.rs:658`).
-
-### `ui/`
-- **Stale/closed-tab cache repopulation & missing race guards** in note/attachment/conflict/resume mutations (`lib/store/jobs.ts:320,355`, `clients.ts:109`, `calendar.ts:22`, `sync.ts:116`, `talent.ts:255`).
+- **`crates/core/src/services/resume/extract/process.rs`** — Added post-`read()` cancellation checks to shared `read_pipe_with_limit`, but on Windows (`#[cfg(not(unix))]`) a silent grandchild holding stdout/stderr open can still block `pipe.read()` until the handle closes. True non-blocking cancellation requires adding `windows-sys` (`PeekNamedPipe` / `CancelIoEx`) and verifying on Windows.
 
 ---
 
-## Skipped Low-Severity Items
+## 2. Low / Maintainability & Housekeeping
 
-- **DB / Models**: `From<&str>` enum coercion silently mapping unknown strings to defaults; `canonical_payload_key` sparse tie-break asymmetry; `candidate_profiles.source_id` missing `ON DELETE SET NULL`; hardcoded `rating = 4` and ms-precision timestamps in `create_candidate_with_resume_tx`; unescaped trigger name interpolation in `migrate_v5.rs:170`; missing `, p.id` tie-breaker in `query_talent_pool_paged`; `delete_job`/`delete_client` vs `delete_job_application` note-prefix inconsistency; unchunked `IN (...)` helpers (`SQLITE_MAX_VARIABLE_NUMBER`); `total_experience_years: Option<f32>` vs SQLite `REAL`.
-- **Services**: `map_db_err` top-level downcast only; `update_candidate_resume_text` mapping all DB errors to `Validation`; `update_*` vs `patch_*` empty-string inconsistency; `PatchCalendarEvent` alias; `html_to_markdown` 15 full-string passes & incomplete URL scheme filtering (`data:`, `vbscript:`); DOCX duplicate header/footer extraction & ignored footnotes/endnotes; missing initial SHA-256 on newly attached local files; lossy `u64 as i64` casts; resume parsing edge cases (`parse/name.rs`, `location.rs`, `experience/dates.rs`, `extras.rs`).
-- **Server**: write-on-GET in `GET /api/sync/pull` (`routes/sync.rs:28`); inconsistent path redaction in REST responses (`file_path`, `staged_path`); case-sensitive `Bearer ` prefix; `constant_time_eq` minor length-branching note; `upload_storage_file` `starts_with` vs `parent()`; `retag_all_candidates_handler` without heavy-work permit; `POST` returning `200` vs `201`.
-- **MCP**: no `is_file()` check in `resolve_allowed_ingest_path`; lazy session eviction & no per-IP session cap (`MAX_ACTIVE_SESSIONS = 128`); `parse_resource_id` not validating UUID format; in-memory `paginate_vec` slicing; `--token` CLI flag visible in process list; `interview_prep_brief` falling back to unrelated `event_id`.
-- **Tauri**: `opener:default` broader than needed (`opener:allow-open-url` suffices); cursor reset on `server_url` change even when sync is disabled; non-cancellable shutdown wait on in-flight HTTP calls; `load_config_json_unlocked` missing `is_file()` check; `save_sync_config` missing URL/`sync_interval_secs` validation.
-- **UI**: web-only API helpers missing `isTauri` guards; inconsistent `encodeURIComponent` on URL path params; hidden `<input type="file">` left on cancel (`ingest.ts:169`); `CommandPalette.svelte` reimplementing modal focus trap; `createJob` redundant board fetches; `bulk.ts` silently skipping IDs outside 200-item loaded pool; minor `Select.svelte` ARIA attributes.
+### Architecture & Oversized Files/Functions
+*All items resolved* (split into focused submodules / extracted inline tests and helpers across `core`, `server`, `mcp`, `src-tauri`, and `ui/`).
 
----
+### Security / FFI / Sync / Server Polish
+*All items resolved* (switched Unix FFI to `libc` + `send_sigkill` guard, Windows `TOKEN_USER` length check, fd-based `O_NOFOLLOW` permission tightening before read, `SyncConfig` `skip_serializing` + `zeroize` on drop, buffered download writes, Unix `dev`/`ino` checks on sync removal & server delete, storage audit hint on `ServerOnly` removal failure, `cycle_lock` guard on tombstone GC, deduplicated `content_disposition_for_resume`, startup-cached `LOCALATS_TRUST_PROXY`, file lock before heavy permit on upload, FTS query length/token caps, refreshed migration comments, MCP rustdoc + general request rate limit + `503`/`429` session capacity pre-check, `sanitize_ingest_error` prefix hardening, shared canonical UUID validation, and prompt output caps).
 
-## Architecture, Maintainability & Refactoring
-
-- **5 oversized monolith files** (LOC including inline tests):
-  - `crates/core/src/db/sync.rs` (3,890+)
-  - `crates/core/src/services/storage.rs` (2,850+)
-  - `crates/mcp/src/dto.rs` (2,699)
-  - `crates/core/src/db/mod.rs` (2,399+)
-  - `src-tauri/src/commands/sync.rs` (1,877)
-- **Cross-crate duplication**:
-  - `delete_stored_job_files` / `delete_stored_resume_files`, `sync_candidate_fts_in_tx` / `sync_candidate_fts_conn`, `is_executable_file`, migration backup helpers, simple note CRUD, `LOCATION_BADGES`, and `formatTimestamp`.
-- **DTO & test organization**:
-  - `crates/mcp/src/dto.rs` mixes raw `*_json` strings vs untyped `Value` across summary/detail DTOs; `resources.rs` duplicates tool projection logic.
-  - `src-tauri/src/commands/mod.rs` hosts 694 lines of tests that mostly test `localats-core`.
-  - `crates/server/tests/server_test.rs` and `sync_storage_test.rs` duplicate `setup_test_app`, `EnvVarGuard`, and `DATA_DIR_LOCK`.
+### Frontend & CI Polish
+*Most items resolved* (scoped `DOMPurify` hook + gated `target`/`rel` on valid links, branded `SanitizedHtml` for `cvHighlight`, RFC 5545 75-octet UTF-8 folding + trailing `\r\n` + UTC all-day dates in `ics.ts`, `cancel` event cleanup on fallback file input in `ingest.ts`, `isSafeHttpUrl`-guarded `<a>` links in `TalentContactCard` & `ClientInspector`, removed `as unknown as` cast & deduplicated blob download in `download.ts`, batched `closeCandidateTab` in `bulk.ts`, unified `formatError(err)` in `EventInspector` & `SettingsAboutSection`, added `--locked` to `cargo test` in `ci.yml`, and moved `packages: write` / `id-token: write` to job level in `docker.yml`).
+- **`ui/src/lib/store/sync.ts:97-104` / `state.svelte.ts:400`** — `disposeSyncStore()` is unused (harmless for app-lifetime singleton; kept for lifecycle/test symmetry).
+- **`.github/workflows/release.yml`** — Linux desktop & MCP builds are skipped on prerelease tags (`!contains(github.ref_name, '-')`). (Left unchanged pending policy decision.)
 
 ---
 
-## CI, Docker & Testing Gaps
+## 3. Test Coverage Gaps
 
-- **CI gaps**: `.github/workflows/ci.yml` does not run `pnpm ui:e2e`, `cargo audit` / `pnpm audit`, or Dockerfile build checks.
-- **Notable test gaps**:
-  - `crates/core`: `reparse_candidate_resume` happy-path & rollback; `delete_client`/`delete_job` orphan notes; symlink TOCTOU and >25 MiB attachment tests.
-  - `crates/server`: `main.rs` env validation; `storage` upload edge cases; secondary CRUD route coverage.
-  - `crates/mcp`: full HTTP Streamable MCP session E2E; exhaustive read-only check across all 46 mutating tools; prompt-injection fencing tests (secondary field fencing tests added).
-  - `src-tauri`: standalone integration tests; `run_sync_cycle` / `spawn_sync_worker` end-to-end tests.
-  - `ui`: unit tests for `cvHighlight.ts`, store mutations, and Svelte components.
+- **Core / Server**:
+  - *Resolved:* `migrate_v5` rollback on FK violation (`test_migrate_v5_rolls_back_on_foreign_key_violation`), concurrent `jobs` attachment upload + file-count staging quota `507` (`test_job_attachment_concurrent_uploads_succeed`, `test_job_attachment_staging_file_quota_returns_507`), and concurrent/oversized `storage` PUT (`test_storage_put_concurrent_same_file_is_atomic_and_leaves_no_tmp`, `test_storage_put_exceeding_max_size_returns_413_and_preserves_existing_blob`).
+  - *Deferred:* 512 MiB byte-quota staging limit (`MAX_STAGING_TOTAL_BYTES`) — skipped to avoid writing >512 MiB on disk during tests (file-count quota exercises the same `check_staging_quota_with_limits` paths).
+- **MCP**:
+  - *Resolved:* `DEFAULT_REQUEST_TIMEOUT` `408` over HTTP (exempting `GET`), `trust_proxy` end-to-end through `security_guard`, background session eviction, `localats://candidates/{id}/resume` & `localats://resumes/{id}/text` empty-text/truncation errors, `localats://taxonomy/skills` pagination, and `HEAVY_WORK_ACQUIRE_TIMEOUT` saturation tests for `ingest_resumes`/`reparse_candidate_resume`/`retag_all_candidates`.
+- **Tauri / Sync**:
+  - *Resolved:* `sync_integration.rs` `upload_file`/`download_file` SHA-256 verification and `Policy::none()` redirect refusal; pure command guard unit tests for `save_sync_config` non-loopback HTTP/interval/token modes, `reparse_staged_resume` staging dir guard, `save_text_file` filename sanitization, and candidate search/pool limit clamping.
+  - *Deferred:* `run_sync_cycle` / `spawn_sync_worker` / `execute_sync_phases` / `run_cancellable` end-to-end async tests under `src-tauri/src/sync/worker/` (requires decoupling from `tauri::AppHandle` + keyring).
+  - *Deferred:* Real `keyring-core` backend integration test (OS secret-service dependent; flaky in headless CI).
+  - *Note:* `calendar`/`clients`/`jobs`/remaining `candidates` Tauri commands are thin `run_db` passthroughs requiring a live `AppHandle`; their logic is covered in `crates/core` tests.
+- **Frontend (`ui/`)**:
+  - *Resolved:* Unit tests for `lib/store/tabs.ts` (`store-tabs.test.ts`), `lib/store/modals.ts` (`store-modals.test.ts`), and retry-401 clearing in `api-auth.test.ts`. Expanded Playwright E2E specs (`talent-pool.spec.ts`, `calendar.spec.ts`, `auth-command-palette.spec.ts`) and added `talent-cv.spec.ts` + `modals-and-mobile.spec.ts` covering `CommandPalette` keyboard nav/layering, `TalentCvTab` highlight/edit/re-parse, `JobModal`/`ClientModal` validation & job delete, and mobile drawer breakpoint.
+  - *Deferred:* Isolated Svelte component unit tests for `Select.svelte`, `DateTimePicker.svelte`, `Modal.svelte`, `DataTable.svelte`, `NotesLog.svelte` (no Vitest/`@testing-library/svelte` installed; exercised via Playwright E2E instead).
+  - *Deferred:* `SettingsSyncSection` conflict resolution E2E (requires heavy sync backend mocking not present in `ui/e2e/`).
+
+---
+
+## 4. Accepted / Deferred by Design
+
+- **`crates/core/src/db/migrate_v5/helpers.rs:64`** — orphan child rows dropped during one-time v4→v5 migration are logged via `tracing::warn!` only (protected on disk by `.v4.bak`).
+- **`crates/core/src/services/resume/ingest/commit.rs:286-303`** — client-supplied `raw_text` is size-capped but not re-extracted/verified (accepted by design to preserve preview→commit OCR caching).
+- **`crates/core/src/services/resume/extract/doc_convert.rs:541-601`** — Windows PowerShell helper uses `-ExecutionPolicy Bypass` and runtime `Add-Type` (deferred unless AppLocker/EDR flags it).
+- **`crates/server/src/main.rs:92-102`** — unauthenticated loopback binding behind a Host-rewriting reverse proxy is permitted by design (explicit startup warning added).
+- **`crates/core/src/services/storage/gc.rs:282, 555` & `db/storage/gc.rs:24, 28`** — `fs::remove_file` in `run_gc_expired_tombstone_blobs` executes outside a DB write lock (`AND deleted_at < ?2` in `db/storage/gc.rs` protects flags from being cleared on concurrent restore).
+- **`ui/src/lib/api/client.ts:9, 20-33, 105`** — web auth token stored in `sessionStorage` as a Bearer token rather than `HttpOnly` cookies (accepted trade-off for a local-first Bearer API shared with desktop/CLI clients).

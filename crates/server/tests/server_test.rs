@@ -1137,6 +1137,164 @@ async fn test_job_delete_cascades_attachment_file_cleanup() {
 }
 
 #[tokio::test]
+async fn test_job_attachment_concurrent_uploads_succeed() {
+    let (app, _db, _dir, _guard) = setup_test_app(None, true).await;
+    let (_client_id, job_id) = create_test_client_and_job(&app).await;
+
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..5 {
+        let app_clone = app.clone();
+        let jid = job_id.clone();
+        set.spawn(async move {
+            let content = format!("%PDF-1.4\n% job attachment #{i}\n%%EOF\n").into_bytes();
+            let boundary = format!("----LocalATSConcurrentJobBoundary{i}");
+            let mp_body =
+                build_multipart_body(&boundary, "files", &format!("role_spec_{i}.pdf"), &content);
+            let res = app_clone
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(format!("/api/jobs/{jid}/attachments"))
+                        .header(header::HOST, "127.0.0.1:3000")
+                        .header(header::ORIGIN, "http://127.0.0.1:3000")
+                        .header(
+                            header::CONTENT_TYPE,
+                            format!("multipart/form-data; boundary={boundary}"),
+                        )
+                        .body(Body::from(mp_body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            let uploaded: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+            assert_eq!(uploaded.len(), 1);
+            let id = uploaded[0]["id"].as_str().unwrap().to_string();
+            let path = std::path::PathBuf::from(uploaded[0]["file_path"].as_str().unwrap());
+            assert!(path.exists(), "uploaded file should exist on disk");
+            assert_eq!(std::fs::read(&path).unwrap(), content);
+            id
+        });
+    }
+
+    let mut ids = std::collections::HashSet::new();
+    while let Some(joined) = set.join_next().await {
+        let id = joined.expect("concurrent job attachment upload panicked");
+        assert!(ids.insert(id), "attachment IDs must be distinct");
+    }
+    assert_eq!(ids.len(), 5);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let listed: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(listed.len(), 5);
+}
+
+#[tokio::test]
+async fn test_job_attachment_staging_file_quota_returns_507() {
+    let (app, _db, dir, _guard) = setup_test_app(None, true).await;
+    let (_client_id, job_id) = create_test_client_and_job(&app).await;
+
+    let tmp_dir = dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp_dir).expect("create staging tmp dir");
+    for i in 0..1_000 {
+        std::fs::write(tmp_dir.join(format!("staged_{i}.tmp")), b"").expect("create staged file");
+    }
+
+    let pdf_bytes = b"%PDF-1.4\n% blocked by quota\n%%EOF\n";
+    let boundary = "----LocalATSQuotaBoundary";
+    let mp_body = build_multipart_body(boundary, "files", "blocked.pdf", pdf_bytes);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::INSUFFICIENT_STORAGE);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        String::from_utf8_lossy(&body).contains("Staging storage quota exceeded"),
+        "expected quota error message, got: {}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // Drop to 999 files and upload 2 files in one multipart body: should hit the per-file check.
+    std::fs::remove_file(tmp_dir.join("staged_999.tmp")).expect("remove one staged file");
+    let mut multi_body = Vec::new();
+    for (name, bytes) in [
+        ("one.pdf", b"%PDF-1.4\none\n%%EOF\n".as_slice()),
+        ("two.pdf", b"%PDF-1.4\ntwo\n%%EOF\n".as_slice()),
+    ] {
+        multi_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        multi_body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"files\"; filename=\"{name}\"\r\n")
+                .as_bytes(),
+        );
+        multi_body.extend_from_slice(b"Content-Type: application/pdf\r\n\r\n");
+        multi_body.extend_from_slice(bytes);
+        multi_body.extend_from_slice(b"\r\n");
+    }
+    multi_body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ORIGIN, "http://127.0.0.1:3000")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(multi_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::INSUFFICIENT_STORAGE);
+
+    // No attachment rows should have been persisted.
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/jobs/{job_id}/attachments"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let listed: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert!(listed.is_empty());
+}
+
+#[tokio::test]
 async fn test_subphase_5b_api_404_spa_dot_route_security_headers_and_resume_traversal() {
     let (app, db, dir, _guard) = setup_test_app(None, false).await;
 

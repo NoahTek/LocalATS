@@ -293,6 +293,35 @@ async fn repair_local_storage(
     Ok(())
 }
 
+fn inspect_regular_local_file(path: &Path) -> Result<fs::Metadata, (StorageRepairOutcome, String)> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            (
+                StorageRepairOutcome::Unrepairable,
+                format!("Local copy not found at {:?}", path),
+            )
+        } else {
+            (
+                StorageRepairOutcome::Unrepairable,
+                format!("Failed to stat local copy {:?}: {e}", path),
+            )
+        }
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err((
+            StorageRepairOutcome::Unrepairable,
+            format!("Refusing to read symlinked local copy at {:?}", path),
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err((
+            StorageRepairOutcome::Unrepairable,
+            format!("Refusing to read non-regular local copy at {:?}", path),
+        ));
+    }
+    Ok(meta)
+}
+
 async fn repair_server_storage(
     db: &Database,
     client: &SyncClient,
@@ -367,18 +396,7 @@ async fn repair_server_storage(
                 };
                 let local_path =
                     resolve_stored_blob_path(&target_dir, kind, &id, &file_name, &record_path);
-                if !local_path.is_file() {
-                    return Err((
-                        StorageRepairOutcome::Unrepairable,
-                        format!("Local copy not found at {:?}", local_path),
-                    ));
-                }
-                let meta = fs::metadata(&local_path).map_err(|e| {
-                    (
-                        StorageRepairOutcome::Unrepairable,
-                        format!("Failed to stat local copy {:?}: {e}", local_path),
-                    )
-                })?;
+                let meta = inspect_regular_local_file(&local_path)?;
                 let actual_sha = verify_file_size_and_sha(
                     &local_path,
                     meta.len() as i64,
@@ -588,4 +606,39 @@ pub async fn repair_storage(
         delete_orphans,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_regular_local_file_rejects_symlinks_directories_and_missing() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let missing = dir.path().join("missing.pdf");
+        let (outcome, msg) = inspect_regular_local_file(&missing).expect_err("missing must fail");
+        assert_eq!(outcome, StorageRepairOutcome::Unrepairable);
+        assert!(msg.contains("not found"));
+
+        let subdir = dir.path().join("subdir");
+        fs::create_dir(&subdir).unwrap();
+        let (outcome, msg) = inspect_regular_local_file(&subdir).expect_err("dir must fail");
+        assert_eq!(outcome, StorageRepairOutcome::Unrepairable);
+        assert!(msg.contains("non-regular"));
+
+        let regular = dir.path().join("real.pdf");
+        fs::write(&regular, b"hello").unwrap();
+        let meta = inspect_regular_local_file(&regular).expect("regular file succeeds");
+        assert_eq!(meta.len(), 5);
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.pdf");
+            std::os::unix::fs::symlink(&regular, &link).unwrap();
+            let (outcome, msg) = inspect_regular_local_file(&link).expect_err("symlink must fail");
+            assert_eq!(outcome, StorageRepairOutcome::Unrepairable);
+            assert!(msg.contains("symlink"));
+        }
+    }
 }

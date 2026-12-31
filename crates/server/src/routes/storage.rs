@@ -23,8 +23,9 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::common::{
-    acquire_heavy_work_permit, constant_time_eq, map_db_err, run_blocking, serve_managed_file,
-    ApiError, ServerState,
+    acquire_heavy_work_permit, constant_time_eq, content_disposition_for_resume, map_db_err,
+    paginate_vec, resolve_pagination, run_blocking, serve_managed_file, ApiError, ServerState,
+    DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
 };
 
 const MAX_STORAGE_MULTIPART_FIELDS: usize = 10;
@@ -62,6 +63,8 @@ async fn acquire_storage_file_lock(kind: FileKind, id: &str) -> OwnedMutexGuard<
 pub(crate) struct ListStorageItemsQuery {
     kind: Option<String>,
     location: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize, Default)]
@@ -96,23 +99,7 @@ fn storage_dir_for_kind(kind: FileKind) -> anyhow::Result<PathBuf> {
 
 fn content_disposition_for_kind(kind: FileKind, file_name: &str) -> (&'static str, &'static str) {
     match kind {
-        FileKind::Resume => {
-            let ext = Path::new(file_name)
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            match ext.as_str() {
-                "pdf" => ("application/pdf", "inline"),
-                "docx" => (
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    "attachment",
-                ),
-                "doc" => ("application/msword", "attachment"),
-                "rtf" => ("application/rtf", "attachment"),
-                _ => ("application/octet-stream", "attachment"),
-            }
-        }
+        FileKind::Resume => content_disposition_for_resume(file_name),
         FileKind::JobAttachment => {
             job_attachments::content_disposition_for_job_attachment(file_name)
         }
@@ -272,7 +259,7 @@ fn redact_orphan_error(raw: &str) -> String {
         || lower.contains('/')
         || lower.contains('\\')
     {
-        eprintln!("[localats-server] Storage orphan cleanup error: {raw}");
+        tracing::warn!(raw = %raw, "Storage orphan cleanup error");
         "Filesystem operation failed".to_string()
     } else {
         raw.to_string()
@@ -283,6 +270,12 @@ pub(crate) async fn list_storage_items(
     State(state): State<ServerState>,
     Query(query): Query<ListStorageItemsQuery>,
 ) -> Result<Json<Vec<StorageItem>>, ApiError> {
+    let (limit, offset) = resolve_pagination(
+        query.limit,
+        query.offset,
+        DEFAULT_LIST_LIMIT,
+        MAX_LIST_LIMIT,
+    );
     let kind_filter = match query.kind.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(parse_file_kind(raw)?),
         _ => None,
@@ -296,7 +289,7 @@ pub(crate) async fn list_storage_items(
             .map_err(map_db_err)
     })
     .await?;
-    Ok(Json(items))
+    Ok(Json(paginate_vec(items, offset, limit)))
 }
 
 pub(crate) async fn get_storage_summary(
@@ -466,8 +459,9 @@ impl StorageUploadGuard {
         }
         if let Some((bp, dest)) = self.backup.clone() {
             if let Err(restore_err) = tokio::fs::rename(&bp, &dest).await {
-                eprintln!(
-                    "[localats-server] Failed to restore previous blob after DB error: {restore_err}"
+                tracing::error!(
+                    error = %restore_err,
+                    "Failed to restore previous blob after DB error"
                 );
             }
             self.backup = None;
@@ -493,8 +487,9 @@ impl Drop for StorageUploadGuard {
             }
             if let Some((bp, dest)) = backup {
                 if let Err(err) = std::fs::rename(&bp, &dest) {
-                    eprintln!(
-                        "[localats-server] Failed to restore previous blob during upload cleanup: {err}"
+                    tracing::error!(
+                        error = %err,
+                        "Failed to restore previous blob during upload cleanup"
                     );
                 }
             } else if let Some(dest) = dest_created {
@@ -519,7 +514,6 @@ pub(crate) async fn upload_storage_file(
         .map_err(|e| ApiError::bad_request(e.to_string()))?
         .to_string();
     let record = lookup_record(&state, kind, &id).await?;
-    let permit = acquire_heavy_work_permit().await?;
 
     let canonical_storage = tokio::task::spawn_blocking(move || {
         let storage_dir =
@@ -536,8 +530,12 @@ pub(crate) async fn upload_storage_file(
         ));
     }
 
+    // Serialize per-(kind, id) upload/delete before consuming a global heavy-work permit.
+    let file_lock = acquire_storage_file_lock(kind, &id).await;
+    let permit = acquire_heavy_work_permit().await?;
     let tmp_path = canonical_storage.join(format!(".upload-{}.tmp", Uuid::new_v4()));
     let mut upload_guard = StorageUploadGuard::new(tmp_path.clone());
+    upload_guard.set_file_lock(file_lock);
     let file_size = stream_upload_to_temp_file(req, &tmp_path).await?;
 
     let tmp_for_hash = tmp_path.clone();
@@ -551,9 +549,6 @@ pub(crate) async fn upload_storage_file(
     let sha256 =
         hash_res.map_err(|e| ApiError::internal(format!("Failed to hash uploaded file: {e}")))?;
     let verified_at = now_sync_timestamp();
-
-    // Serialize finalizing this (kind, id) blob with concurrent PUT/DELETE operations.
-    upload_guard.set_file_lock(acquire_storage_file_lock(kind, &id).await);
 
     // Preserve any existing blob on overwrite until the DB update commits.
     if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
@@ -729,6 +724,21 @@ pub(crate) async fn delete_storage_file(
         ));
     }
 
+    let initial_meta = match tokio::fs::symlink_metadata(&managed_path).await {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => Some(meta),
+        Ok(_) => {
+            return Err(ApiError::forbidden(
+                "Refusing to delete non-regular file from managed storage",
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(ApiError::internal(format!(
+                "Failed to inspect stored file before deletion: {e}"
+            )));
+        }
+    };
+
     let managed_for_check = managed_path.clone();
     let storage_for_check = canonical_storage.clone();
     let id_for_check = id.clone();
@@ -750,28 +760,41 @@ pub(crate) async fn delete_storage_file(
     .await?;
 
     if should_unlink {
-        match tokio::fs::symlink_metadata(&managed_path).await {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
-                match tokio::fs::remove_file(&managed_path).await {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => {
-                        return Err(ApiError::internal(format!(
-                            "Failed to delete stored file from disk: {e}"
-                        )));
+        if let Some(initial) = initial_meta {
+            match tokio::fs::symlink_metadata(&managed_path).await {
+                Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if meta.dev() != initial.dev() || meta.ino() != initial.ino() {
+                            return Err(ApiError::conflict(
+                                "Stored file changed on disk before deletion",
+                            ));
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    let _ = initial;
+                    match tokio::fs::remove_file(&managed_path).await {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            return Err(ApiError::internal(format!(
+                                "Failed to delete stored file from disk: {e}"
+                            )));
+                        }
                     }
                 }
-            }
-            Ok(_) => {
-                return Err(ApiError::forbidden(
-                    "Refusing to delete non-regular file from managed storage",
-                ));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(ApiError::internal(format!(
-                    "Failed to inspect stored file before deletion: {e}"
-                )));
+                Ok(_) => {
+                    return Err(ApiError::forbidden(
+                        "Refusing to delete non-regular file from managed storage",
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(ApiError::internal(format!(
+                        "Failed to inspect stored file before deletion: {e}"
+                    )));
+                }
             }
         }
     }

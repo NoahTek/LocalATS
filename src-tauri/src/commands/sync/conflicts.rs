@@ -1,5 +1,5 @@
 use localats_core::db::Database;
-use localats_core::models::sync::{SyncConflictRecord, SyncTable};
+use localats_core::models::sync::{SyncConflictRecord, SyncConflictResolution, SyncTable};
 use tauri::{AppHandle, State};
 
 use crate::sync::config::load_sync_config;
@@ -30,6 +30,26 @@ pub async fn retry_sync_conflict(
         manager.trigger();
     }
     Ok(retried)
+}
+
+#[tauri::command]
+pub async fn resolve_sync_conflict(
+    db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
+    table: SyncTable,
+    record_id: String,
+    resolution: SyncConflictResolution,
+    target_id: Option<String>,
+) -> Result<bool, String> {
+    let resolved = run_db(db, move |db| {
+        db.resolve_sync_conflict(table, &record_id, resolution, target_id.as_deref())
+            .map_err(err_str)
+    })
+    .await?;
+    if resolved {
+        manager.trigger();
+    }
+    Ok(resolved)
 }
 
 #[tauri::command]

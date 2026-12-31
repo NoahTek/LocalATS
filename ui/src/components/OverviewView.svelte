@@ -117,20 +117,32 @@
     loadingBoards = true;
     loadError = null;
     try {
-      const [overview, pool] = await Promise.all([
+      const [overviewResult, poolResult] = await Promise.allSettled([
         api.getOverviewData(),
-        api.queryTalentPool("", null, 1000, "active").catch(() => null),
+        api.queryTalentPool("", null, 1000, "active"),
       ]);
       if (reqId !== overviewReqId) return;
-      allJobs = overview.jobs;
-      boardsByJobId = overview.boards;
-      if (pool !== null) {
-        overviewTalent = pool;
-        hasOverviewTalent = true;
+
+      const errors: string[] = [];
+      if (overviewResult.status === "fulfilled") {
+        allJobs = overviewResult.value.jobs;
+        boardsByJobId = overviewResult.value.boards;
+      } else {
+        const err = overviewResult.reason;
+        errors.push(err instanceof Error ? err.message : String(err));
       }
-    } catch (e) {
-      if (reqId !== overviewReqId) return;
-      loadError = e instanceof Error ? e.message : String(e);
+
+      if (poolResult.status === "fulfilled") {
+        overviewTalent = poolResult.value;
+        hasOverviewTalent = true;
+      } else {
+        const err = poolResult.reason;
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
+
+      if (errors.length > 0) {
+        loadError = errors.join(" • ");
+      }
     } finally {
       if (reqId === overviewReqId) {
         loadingBoards = false;
@@ -138,14 +150,22 @@
     }
   }
 
+  let hasLoadedOverview = false;
   $effect(() => {
     void ats.clients;
     void ats.jobs;
     void ats.boardCards;
-    void ats.talentPool;
-    void ats.allJobsCache;
-    void ats.jobBoardsCache;
-    void loadOverviewData();
+    if (!hasLoadedOverview) {
+      hasLoadedOverview = true;
+      void loadOverviewData();
+      return;
+    }
+    const timer = setTimeout(() => {
+      void loadOverviewData();
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+    };
   });
 </script>
 

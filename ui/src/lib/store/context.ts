@@ -86,6 +86,7 @@ export interface AtsStoreContext {
 
   searchQuery: string;
   sourceFilter: string | null;
+  tagFilter: string | null;
   talentStatusFilter: "active" | "archived";
 
   submitModal: SubmitModalState | null;
@@ -214,6 +215,7 @@ export interface AtsStoreContext {
   updateTag(tagId: string, name: string): Promise<TagRecord | null>;
   deleteTag(tagId: string): Promise<void>;
   setSourceFilter(source: string | null): Promise<void>;
+  setTagFilter(tag: string | null): Promise<void>;
   deleteResume(resumeId: string, candidateId: string): Promise<void>;
   addQuickNote(
     candidateId: string,
@@ -296,6 +298,8 @@ export interface AtsStoreContext {
   selectCandidate(candidateId: string, opts?: { focus?: boolean; expand?: boolean }): Promise<void>;
   init(): Promise<void>;
 }
+
+export const TALENT_POOL_LIMIT = 200;
 
 const requestIdsByContext = new WeakMap<object, Map<string, number>>();
 

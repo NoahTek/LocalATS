@@ -865,3 +865,58 @@ async fn test_resume_text_and_application_updates() {
     .expect("update_application_status");
     assert_eq!(status_resp["status"], "hired");
 }
+
+#[tokio::test]
+async fn search_candidates_filters_by_tag() {
+    let (_dir, state) = setup_state("search_tag");
+    let rust_cand = call_tool(
+        &state,
+        "create_candidate",
+        json!({
+            "first_name": "Ada",
+            "last_name": "Rustacean",
+            "tags": "rust, systems"
+        }),
+    )
+    .await
+    .expect("create rust candidate");
+    let py_cand = call_tool(
+        &state,
+        "create_candidate",
+        json!({
+            "first_name": "Guido",
+            "last_name": "Pythonista",
+            "tags": "python, data"
+        }),
+    )
+    .await
+    .expect("create python candidate");
+
+    let filtered = call_tool(&state, "search_candidates", json!({ "tag": "  rust  " }))
+        .await
+        .expect("search_candidates with tag");
+    let items = filtered["candidates"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], rust_cand["id"]);
+
+    let empty_tag = call_tool(&state, "search_candidates", json!({ "tag": "   " }))
+        .await
+        .expect("search_candidates with blank tag");
+    let all_ids: Vec<&str> = empty_tag["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert!(all_ids.contains(&rust_cand["id"].as_str().unwrap()));
+    assert!(all_ids.contains(&py_cand["id"].as_str().unwrap()));
+
+    let oversized = "t".repeat(10_000);
+    let err = call_tool(&state, "search_candidates", json!({ "tag": oversized }))
+        .await
+        .expect_err("oversized tag should fail validation");
+    assert!(
+        err.to_string().contains("tag"),
+        "unexpected validation error: {err}"
+    );
+}

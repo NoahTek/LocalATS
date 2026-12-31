@@ -8,8 +8,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  id-token: write
 
 concurrency:
   group: docker-${{ github.ref }}
@@ -23,6 +21,9 @@ jobs:
   build:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: true
       matrix:
@@ -97,7 +98,7 @@ jobs:
           exit 1
 
       - name: Scan image with Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: localats:smoke
           format: table
@@ -136,6 +137,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     steps:
       - name: Lowercase image reference
         id: image
@@ -188,7 +193,7 @@ jobs:
           echo "Created multi-arch manifest ${PRIMARY_TAG} (${DIGEST})"
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign pushed image digest with Cosign
         env:

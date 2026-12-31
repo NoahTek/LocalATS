@@ -60,10 +60,47 @@ function promptForAuthToken(): Promise<string | null> {
   return authPromptPromise;
 }
 
+export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+
+export async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const callerSignal = init?.signal;
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (callerSignal) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+}
+
 async function apiFetchRaw(
   path: string,
   init?: RequestInit,
-  allowAuthPrompt = true
+  allowAuthPrompt = true,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
 ): Promise<Response> {
   const headers = new Headers(init?.headers);
   const token = getStoredAuthToken();
@@ -71,13 +108,13 @@ async function apiFetchRaw(
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetchWithTimeout(path, { ...init, headers }, timeoutMs);
   if (res.status === 401 && allowAuthPrompt && typeof window !== "undefined") {
     const currentToken = getStoredAuthToken();
     const resolvedToken =
       currentToken && currentToken !== token ? currentToken : await promptForAuthToken();
     if (resolvedToken) {
-      return apiFetchRaw(path, init, false);
+      return apiFetchRaw(path, init, false, timeoutMs);
     }
   }
   if (res.status === 401 && !allowAuthPrompt && token) {
@@ -103,9 +140,10 @@ async function apiFetchRaw(
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
-  allowAuthPrompt = true
+  allowAuthPrompt = true,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
 ): Promise<T> {
-  const res = await apiFetchRaw(path, init, allowAuthPrompt);
+  const res = await apiFetchRaw(path, init, allowAuthPrompt, timeoutMs);
   if (res.status === 204) {
     return undefined as T;
   }
@@ -127,17 +165,31 @@ export async function apiFetch<T>(
   }
 }
 
-export async function apiFetchBlob(path: string, init?: RequestInit): Promise<Blob> {
-  const res = await apiFetchRaw(path, init);
+export async function apiFetchBlob(
+  path: string,
+  init?: RequestInit,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<Blob> {
+  const res = await apiFetchRaw(path, init, true, timeoutMs);
   return res.blob();
 }
 
-export function apiJson<T>(path: string, method: string, body?: unknown): Promise<T> {
-  return apiFetch<T>(path, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+export function apiJson<T>(
+  path: string,
+  method: string,
+  body?: unknown,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<T> {
+  return apiFetch<T>(
+    path,
+    {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    },
+    true,
+    timeoutMs
+  );
 }
 
 export function toResumeFormData(files: File[]): FormData {

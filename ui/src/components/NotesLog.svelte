@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Pencil, Pin, Trash2 } from "@lucide/svelte";
-  import { formatDate } from "../lib/format";
+  import { formatTimestamp } from "../lib/format";
   import Select from "./Select.svelte";
   import { ats } from "../lib/state.svelte";
 
@@ -117,20 +117,6 @@
   function submissionLabel(appId: string | null | undefined): string | null {
     if (appId == null) return null;
     return submissions.find((s) => s.id === appId)?.label ?? null;
-  }
-
-  function formatTimestamp(iso: string): string {
-    try {
-      return new Date(iso).toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    } catch {
-      return formatDate(iso);
-    }
   }
 
   async function submitNote(e: SubmitEvent) {
@@ -303,7 +289,7 @@
           {/if}
           <p class="whitespace-pre-wrap [overflow-wrap:anywhere] text-subtext-1">{note.content}</p>
           <div class="mt-1.5 flex items-center justify-between text-[0.625rem] text-overlay-0">
-            <span>{formatTimestamp(note.created_at)}</span>
+            <span>{formatTimestamp(note.created_at, { includeYear: true })}</span>
             <div class="flex items-center gap-2">
               {#if enablePinning}
                 <button

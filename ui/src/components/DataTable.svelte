@@ -12,6 +12,7 @@
     emptyContent?: Snippet;
     minWidthClass?: string;
     gridColsClass?: string;
+    ariaLabel?: string;
     header: Snippet;
     children: Snippet;
   }
@@ -25,6 +26,7 @@
     emptyContent,
     minWidthClass = "",
     gridColsClass = "",
+    ariaLabel,
     header,
     children,
   }: Props = $props();
@@ -43,20 +45,31 @@
   {:else if empty && emptyContent && layout === "table"}
     {@render emptyContent()}
   {:else if layout === "grid"}
-    <div
-      class={`sticky top-0 z-10 grid items-center px-4 py-2.5 ${DATA_TABLE_HEADER_CLASS} ${minWidthClass} ${gridColsClass}`}
-    >
-      {@render header()}
-    </div>
-    <div class={minWidthClass}>
-      {#if empty && emptyContent}
-        {@render emptyContent()}
-      {:else}
-        {@render children()}
-      {/if}
+    <div role="table" aria-label={ariaLabel ?? "Data table"} class={minWidthClass}>
+      <div role="rowgroup" class={`sticky top-0 z-10 ${DATA_TABLE_HEADER_CLASS}`}>
+        <div
+          role="row"
+          class={`grid items-center px-4 py-2.5 ${gridColsClass}`}
+        >
+          {@render header()}
+        </div>
+      </div>
+      <div role="rowgroup">
+        {#if empty && emptyContent}
+          {@render emptyContent()}
+        {:else}
+          {@render children()}
+        {/if}
+      </div>
     </div>
   {:else}
-    <div class="overflow-x-auto">
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div
+      tabindex="0"
+      role="region"
+      aria-label={ariaLabel ?? "Data table"}
+      class="overflow-x-auto"
+    >
       <table class={`w-full border-collapse text-left text-xs ${minWidthClass}`}>
         <thead>
           <tr class={DATA_TABLE_HEADER_CLASS}>

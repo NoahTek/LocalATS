@@ -7,7 +7,8 @@
     type UpdateCheckResult,
     type UpdateProgress,
   } from "../../lib/api";
-  import { formatBytes, isSafeHttpUrl } from "../../lib/format";
+  import { formatBytes, formatError, isSafeHttpUrl } from "../../lib/format";
+  import { renderMarkdownHtml } from "../../lib/utils/markdown";
 
   const RELEASES_FALLBACK_URL = "https://github.com/NoahTek/LocalATS/releases";
   const FALLBACK_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.2.5";
@@ -34,6 +35,10 @@
     isSafeHttpUrl(updateResult?.releaseUrl) ? updateResult!.releaseUrl : RELEASES_FALLBACK_URL
   );
 
+  const releaseNotesHtml = $derived(
+    updateResult?.notes?.trim() ? renderMarkdownHtml(updateResult.notes.trim()) : ""
+  );
+
   async function handleCheckUpdates() {
     checkingUpdates = true;
     updateError = null;
@@ -42,7 +47,7 @@
     try {
       updateResult = await api.checkForUpdates(displayVersion);
     } catch (e) {
-      updateError = e instanceof Error ? e.message : String(e);
+      updateError = formatError(e);
     } finally {
       checkingUpdates = false;
     }
@@ -59,7 +64,7 @@
       });
       installCompleted = true;
     } catch (e) {
-      updateError = e instanceof Error ? e.message : String(e);
+      updateError = formatError(e);
     } finally {
       installingUpdate = false;
     }
@@ -191,12 +196,14 @@
             </div>
           {/if}
 
-          {#if updateResult.notes?.trim()}
+          {#if releaseNotesHtml}
             <details class="mt-2 text-[0.6875rem] text-text/90">
               <summary class="cursor-pointer font-medium text-green hover:underline">
                 Release notes
               </summary>
-              <pre class="mt-1.5 whitespace-pre-wrap rounded border border-green/20 bg-base/60 p-2 font-sans text-[0.6875rem] text-subtext-0">{updateResult.notes.trim()}</pre>
+              <div class="cv-markdown mt-1.5 rounded border border-green/20 bg-base/60 p-2.5 text-[0.6875rem] leading-relaxed text-subtext-0 select-text">
+                {@html releaseNotesHtml}
+              </div>
             </details>
           {/if}
         </div>

@@ -85,11 +85,25 @@ impl CanonicalNum {
     }
 
     fn cmp_int_float(i: i64, f: f64) -> std::cmp::Ordering {
-        // Every non-zero-fractional IEEE-754 f64 satisfies |f| < 2^52.
-        if i.unsigned_abs() >= (1_u64 << 52) {
-            i.cmp(&0)
-        } else {
-            (i as f64).total_cmp(&f)
+        if f >= 9223372036854775808.0 {
+            return std::cmp::Ordering::Less;
+        }
+        if f < -9223372036854775808.0 {
+            return std::cmp::Ordering::Greater;
+        }
+        let trunc = f.trunc() as i64;
+        match i.cmp(&trunc) {
+            std::cmp::Ordering::Equal => {
+                let frac = f.fract();
+                if frac > 0.0 {
+                    std::cmp::Ordering::Less
+                } else if frac < 0.0 {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            }
+            ord => ord,
         }
     }
 }
@@ -286,5 +300,53 @@ pub(super) fn lww_existing_won_reason(
             "lww_tie_break_existing_won"
         }
         _ => "lww_stale_timestamp",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_num_total_order_across_i64_bounds() {
+        let mut vals = vec![
+            CanonicalNum::from_f64(1e20).unwrap(),
+            CanonicalNum::from_f64(9223372036854775808.0).unwrap(), // 2^63
+            CanonicalNum::Int(i64::MAX),
+            CanonicalNum::from_f64(1.5).unwrap(),
+            CanonicalNum::Int(1),
+            CanonicalNum::Int(0),
+            CanonicalNum::Int(-1),
+            CanonicalNum::from_f64(-1.5).unwrap(),
+            CanonicalNum::Int(i64::MIN),
+            CanonicalNum::from_f64(-9223372036854775808.0).unwrap(), // -2^63 == i64::MIN
+            CanonicalNum::from_f64(-1e20).unwrap(),
+        ];
+        vals.sort();
+
+        assert_eq!(vals[0], CanonicalNum::Float(-1e20));
+        assert_eq!(vals[1], CanonicalNum::Int(i64::MIN));
+        assert_eq!(vals[2], CanonicalNum::Int(i64::MIN));
+        assert_eq!(vals[3], CanonicalNum::Float(-1.5));
+        assert_eq!(vals[4], CanonicalNum::Int(-1));
+        assert_eq!(vals[5], CanonicalNum::Int(0));
+        assert_eq!(vals[6], CanonicalNum::Int(1));
+        assert_eq!(vals[7], CanonicalNum::Float(1.5));
+        assert_eq!(vals[8], CanonicalNum::Int(i64::MAX));
+        assert_eq!(vals[9], CanonicalNum::Float(9223372036854775808.0));
+        assert_eq!(vals[10], CanonicalNum::Float(1e20));
+
+        // Verify strict ordering and antisymmetry for extreme pairs
+        assert!(CanonicalNum::Int(i64::MAX) < CanonicalNum::Float(9223372036854775808.0));
+        assert!(CanonicalNum::Float(9223372036854775808.0) > CanonicalNum::Int(i64::MAX));
+        assert!(CanonicalNum::Int(i64::MAX) < CanonicalNum::Float(1e20));
+        assert!(CanonicalNum::Float(1e20) > CanonicalNum::Int(i64::MAX));
+        assert!(CanonicalNum::Int(i64::MIN) > CanonicalNum::Float(-1e20));
+        assert!(CanonicalNum::Float(-1e20) < CanonicalNum::Int(i64::MIN));
+        assert_eq!(
+            CanonicalNum::Int(i64::MIN),
+            CanonicalNum::from_f64(-9223372036854775808.0).unwrap()
+        );
+        assert!(CanonicalNum::Int(i64::MAX) > CanonicalNum::Float(9223372036854774784.0));
     }
 }

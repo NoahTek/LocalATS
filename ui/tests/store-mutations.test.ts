@@ -29,10 +29,21 @@ registerHooks({
   },
 });
 
+const { bulkSetCandidateStatus, bulkUpdateCandidates } = await import("../src/lib/store/bulk.ts");
 const { deleteEventNote, loadEventNotes } = await import("../src/lib/store/calendar.ts");
-const { addClientNote } = await import("../src/lib/store/clients.ts");
+const { addClientNote, selectClient } = await import("../src/lib/store/clients.ts");
 const { commitReviewedIngest, handleResumeFileObjects } = await import("../src/lib/store/ingest.ts");
-const { refreshBoard } = await import("../src/lib/store/jobs.ts");
+const {
+  addJobNote,
+  deleteJobNote,
+  jumpToBoard,
+  refreshBoard,
+  selectJob,
+  updateJobNote,
+} = await import("../src/lib/store/jobs.ts");
+const { refreshTalentPool, setSourceFilter, setTagFilter, setTalentStatusFilter } = await import(
+  "../src/lib/store/talent.ts"
+);
 const { runStorageRepair } = await import("../src/lib/store/sync.ts");
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -45,6 +56,9 @@ function jsonResponse(body: unknown, status = 200): Response {
 function makeAtsCtx(overrides: Partial<AtsStoreContext> = {}): AtsStoreContext {
   const notices: Array<{ kind: string; message: string }> = [];
   const ctx: Partial<AtsStoreContext> = {
+    talentPool: [],
+    candidateDetailsCache: {},
+    async refreshCachedCandidate() {},
     openEventIds: [],
     eventNotesCache: {},
     openClientIds: [],
@@ -144,6 +158,116 @@ test("calendar loadEventNotes caches notes for event", async (t) => {
   assert.deepEqual(ctx.eventNotesCache["evt-1"], sampleNotes);
 });
 
+test("calendar loadEventNotes does not repopulate cache if event tab closes in-flight", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  let resolveNotes!: () => void;
+  const sampleNotes = [
+    {
+      id: "note-1",
+      event_id: "evt-1",
+      content: "Prep questions",
+      pinned: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    },
+  ];
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async () => {
+    await new Promise<void>((resolve) => {
+      resolveNotes = resolve;
+    });
+    return jsonResponse(sampleNotes);
+  }) as typeof fetch;
+
+  const ctx = makeAtsCtx({ openEventIds: ["evt-1"], eventNotesCache: {} });
+  const pending = loadEventNotes(ctx, "evt-1");
+
+  // Close the event tab before the fetch resolves
+  ctx.openEventIds = [];
+  resolveNotes();
+  await pending;
+
+  assert.equal("evt-1" in ctx.eventNotesCache, false);
+});
+
+test("bulk updates fetch candidates missing from talentPool and report missing IDs", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const remoteProfile = {
+    id: "cand-201",
+    first_name: "Ada",
+    last_name: "Lovelace",
+    email: "ada@example.com",
+    phone: null,
+    linkedin_url: null,
+    current_company: "Babbage Labs",
+    current_title: "Mathematician",
+    location: null,
+    highest_education: null,
+    educations_json: null,
+    total_experience_years: null,
+    experiences_json: null,
+    additional_links_json: null,
+    certifications_json: null,
+    languages_json: null,
+    source: "direct",
+    tags: "rust",
+    notes: null,
+    status: "active",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+
+  const putBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (method === "GET" && url.endsWith("/api/candidates/cand-201")) {
+      return jsonResponse({ profile: remoteProfile, resumes: [], applications: [], notes: [] });
+    }
+    if (method === "GET" && url.endsWith("/api/candidates/cand-missing")) {
+      return jsonResponse(null);
+    }
+    if (method === "PUT" && url.endsWith("/api/candidates/cand-201")) {
+      putBodies.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+      return jsonResponse({ ...remoteProfile, ...JSON.parse(String(init?.body ?? "{}")) });
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const ctx = makeAtsCtx({ talentPool: [] });
+  await bulkUpdateCandidates(ctx, ["cand-201"], {
+    tags: "svelte",
+    tagMode: "append",
+    source: "referral",
+  });
+
+  assert.equal(putBodies.length, 1);
+  assert.equal(putBodies[0].body.tags, "rust, svelte");
+  assert.equal(putBodies[0].body.source, "referral");
+  assert.equal(getNotices(ctx).at(-1)?.kind, "success");
+
+  await bulkSetCandidateStatus(ctx, ["cand-201"], "archived");
+  assert.equal(putBodies.length, 2);
+  assert.equal(putBodies[1].body.status, "archived");
+  assert.equal(getNotices(ctx).at(-1)?.kind, "success");
+
+  await assert.rejects(
+    () => bulkUpdateCandidates(ctx, ["cand-missing"], { source: "referral" }),
+    /Candidate not found \(cand-missing\)/
+  );
+  assert.equal(getNotices(ctx).at(-1)?.kind, "error");
+});
+
 test("clients addClientNote does not refresh notes cache when client tab is closed", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {
@@ -181,6 +305,79 @@ test("jobs refreshBoard only caches board in jobBoardsCache when job tab is open
   const openCtx = makeAtsCtx({ selectedJobId: "job-1", openJobIds: ["job-1"], jobBoardsCache: {} });
   await refreshBoard(openCtx);
   assert.deepEqual(openCtx.jobBoardsCache["job-1"], board);
+});
+
+test("jobs note mutations skip refresh when job tab is closed", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const calls: string[] = [];
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+    return jsonResponse({ id: "jn-1" });
+  }) as typeof fetch;
+
+  const ctx = makeAtsCtx({ openJobIds: [], jobNotesCache: {} });
+  await addJobNote(ctx, "job-1", "Intake call notes");
+  await updateJobNote(ctx, "job-1", "jn-1", "Updated notes", true);
+  await deleteJobNote(ctx, "job-1", "jn-1");
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls.some((c) => c.startsWith("GET ")), false);
+  assert.equal("job-1" in ctx.jobNotesCache, false);
+});
+
+test("jobs note mutations ignore stale out-of-order refresh and closed tabs", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const staleNote = {
+    id: "jn-1",
+    job_id: "job-1",
+    content: "stale",
+    pinned: false,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const freshNote = { ...staleNote, id: "jn-2", content: "fresh" };
+
+  let resolveFirstList!: () => void;
+  let listCount = 0;
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    const method = init?.method ?? "GET";
+    const url = String(input);
+    if (method === "GET" && url.includes("/notes")) {
+      listCount += 1;
+      if (listCount === 1) {
+        await new Promise<void>((resolve) => {
+          resolveFirstList = resolve;
+        });
+        return jsonResponse([staleNote]);
+      }
+      return jsonResponse([freshNote]);
+    }
+    return jsonResponse({ id: "jn-2" });
+  }) as typeof fetch;
+
+  const ctx = makeAtsCtx({ openJobIds: ["job-1"], jobNotesCache: {} });
+  const first = addJobNote(ctx, "job-1", "stale");
+  await Promise.resolve();
+  await Promise.resolve();
+  await updateJobNote(ctx, "job-1", "jn-2", "fresh");
+  resolveFirstList();
+  await first;
+
+  assert.deepEqual(ctx.jobNotesCache["job-1"], [freshNote]);
 });
 
 test("ingest withIngestProgress keeps ingesting=true until overlapping calls settle", async (t) => {
@@ -294,4 +491,84 @@ test("sync runStorageRepair web-mode messages when deleteOrphans=true with 0 orp
     crossSideCtx.notices.at(-1)?.message ?? "",
     /only available in the desktop app/
   );
+});
+
+test("selectClient, selectJob, and jumpToBoard surface errors as notices", async () => {
+  const clientCtx = makeAtsCtx({
+    async refreshJobs() {
+      throw new Error("network down");
+    },
+  });
+  await selectClient(clientCtx, "client-1");
+  assert.equal(clientCtx.selectedClientId, "client-1");
+  assert.equal(getNotices(clientCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(clientCtx).at(-1)?.message ?? "", /Failed to load jobs for client/);
+
+  const jobCtx = makeAtsCtx({
+    async refreshBoard() {
+      throw new Error("board error");
+    },
+  });
+  await selectJob(jobCtx, "job-1");
+  assert.equal(jobCtx.selectedJobId, "job-1");
+  assert.equal(getNotices(jobCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(jobCtx).at(-1)?.message ?? "", /Failed to load job board/);
+
+  const jumpCtx = makeAtsCtx({
+    currentTab: "overview",
+    async refreshJobs() {
+      throw new Error("jobs error");
+    },
+  });
+  await jumpToBoard(jumpCtx, "client-1", "job-1");
+  assert.equal(jumpCtx.currentTab, "overview");
+  assert.equal(getNotices(jumpCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(jumpCtx).at(-1)?.message ?? "", /Failed to open pipeline board/);
+});
+
+test("talent filter setters surface errors and pass tagFilter server-side", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const errCtx = makeAtsCtx({
+    async refreshTalentPool() {
+      throw new Error("pool unavailable");
+    },
+  });
+
+  await setTalentStatusFilter(errCtx, "archived");
+  assert.equal(errCtx.talentStatusFilter, "archived");
+  assert.equal(getNotices(errCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(errCtx).at(-1)?.message ?? "", /Failed to filter candidates by status/);
+
+  await setSourceFilter(errCtx, "referral");
+  assert.equal(errCtx.sourceFilter, "referral");
+  assert.equal(getNotices(errCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(errCtx).at(-1)?.message ?? "", /Failed to filter candidates by source/);
+
+  await setTagFilter(errCtx, "rust");
+  assert.equal(errCtx.tagFilter, "rust");
+  assert.equal(getNotices(errCtx).at(-1)?.kind, "error");
+  assert.match(getNotices(errCtx).at(-1)?.message ?? "", /Failed to filter candidates by tag/);
+
+  const urls: string[] = [];
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    input: RequestInfo | URL
+  ) => {
+    urls.push(String(input));
+    return jsonResponse([]);
+  }) as typeof fetch;
+
+  const queryCtx = makeAtsCtx({
+    searchQuery: "dev",
+    sourceFilter: "direct",
+    talentStatusFilter: "active",
+    tagFilter: "svelte",
+  });
+  await refreshTalentPool(queryCtx);
+  assert.equal(urls.length, 1);
+  const parsed = new URL(urls[0], "http://localhost");
+  assert.equal(parsed.searchParams.get("tag"), "svelte");
 });

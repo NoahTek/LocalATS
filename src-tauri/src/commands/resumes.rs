@@ -24,6 +24,13 @@ pub async fn preview_ingest_resumes(
     run_db(db, move |db| Ok(resume::preview_resume_files(db, &paths))).await
 }
 
+pub(crate) fn ensure_in_staging_dir(staged_path: &str) -> Result<(), String> {
+    if !resume::is_in_staging_dir(Path::new(staged_path)) {
+        return Err("Invalid or expired staged file reference".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn reparse_staged_resume(
     db: State<'_, Database>,
@@ -32,9 +39,7 @@ pub async fn reparse_staged_resume(
     ocr_engine: String,
 ) -> Result<ResumePreviewItem, String> {
     run_db(db, move |db| {
-        if !resume::is_in_staging_dir(Path::new(&staged_path)) {
-            return Err("Invalid or expired staged file reference".to_string());
-        }
+        ensure_in_staging_dir(&staged_path)?;
         Ok(resume::reparse_staged_resume(
             db,
             &staged_path,
@@ -134,10 +139,13 @@ pub async fn open_resume_external(
     db: State<'_, Database>,
     resume_id: String,
 ) -> Result<(), String> {
-    let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
-    let config = tauri::async_runtime::spawn_blocking(|| load_sync_config().map_err(err_str))
-        .await
-        .map_err(|e| e.to_string())??;
+    let (storage_dir, config) = tauri::async_runtime::spawn_blocking(|| {
+        let storage_dir = resume::get_resume_storage_dir().map_err(err_str)?;
+        let config = load_sync_config().map_err(err_str)?;
+        Ok::<_, String>((storage_dir, config))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let canonical_path = ensure_local_file_for_open(
         db.inner(),
         FileKind::Resume,

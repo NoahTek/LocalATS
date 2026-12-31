@@ -25,7 +25,7 @@ impl Database {
             anyhow::bail!("surface_form and canonical_name must not be empty");
         }
         let now = now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         conn.execute(
             "INSERT INTO skill_aliases (surface_form, canonical_name, category, updated_at, deleted_at, sync_seq)
              VALUES (?1, ?2, ?3, ?4, NULL, 0)
@@ -43,7 +43,7 @@ impl Database {
 
     /// List all custom skill aliases ordered by surface_form.
     pub fn list_skill_aliases(&self) -> Result<Vec<CustomSkillAlias>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT surface_form, canonical_name, category
              FROM skill_aliases
@@ -65,7 +65,7 @@ impl Database {
     pub fn delete_skill_alias(&self, surface_form: &str) -> Result<bool> {
         let sf = surface_form.trim().to_lowercase();
         let now = now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let affected = conn.execute(
             "UPDATE skill_aliases SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE surface_form = ?2 AND deleted_at IS NULL",
             params![now, sf],
@@ -108,7 +108,7 @@ impl Database {
 
         loop {
             let rows: Vec<RetagCandidateRow> = {
-                let conn = self.read_conn();
+                let conn = self.try_read_conn()?;
                 if let Some(after_id) = last_id.as_deref() {
                     let mut stmt = conn.prepare(
                         r#"
@@ -238,7 +238,7 @@ impl Database {
             }
 
             if !diffs.is_empty() {
-                let mut conn = self.write_conn();
+                let mut conn = self.try_write_conn()?;
                 let tx = conn.transaction()?;
                 let now = now_sync_timestamp();
 

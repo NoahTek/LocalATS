@@ -90,21 +90,30 @@ fn is_unique_constraint_error(err: &anyhow::Error) -> bool {
         .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
     {
         return matches!(
-            sqlite_err.extended_code,
+            sqlite_err.extended_code.get(),
             rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
         );
     }
     false
 }
 
-fn update_existing_from_commit_item(
+struct AttachResumeInput<'a> {
+    safe_file_name: &'a str,
+    target_path_str: &'a str,
+    file_size: Option<i64>,
+    raw_text: &'a str,
+    job_id: Option<&'a str>,
+}
+
+fn update_existing_and_attach_resume(
     db: &Database,
     existing: &CandidateProfile,
     item: &CommitResumeItem,
     email: &str,
     source_str: &str,
     clean_tags: Option<String>,
-) -> Result<CandidateProfile> {
+    attach: AttachResumeInput<'_>,
+) -> Result<(CandidateProfile, CandidateResume, bool, Option<String>)> {
     let update = build_merged_profile_update(
         existing,
         CandidateProfilePatch {
@@ -127,40 +136,28 @@ fn update_existing_from_commit_item(
             tags: clean_tags,
         },
     );
-    db.update_candidate_profile(&existing.id, &update)
-}
 
-struct AttachResumeInput<'a> {
-    safe_file_name: &'a str,
-    target_path_str: &'a str,
-    file_size: Option<i64>,
-    raw_text: &'a str,
-    job_id: Option<&'a str>,
-}
-
-fn update_existing_and_attach_resume(
-    db: &Database,
-    existing: &CandidateProfile,
-    item: &CommitResumeItem,
-    email: &str,
-    source_str: &str,
-    clean_tags: Option<String>,
-    attach: AttachResumeInput<'_>,
-) -> Result<(CandidateProfile, CandidateResume, bool, Option<String>)> {
-    let profile =
-        update_existing_from_commit_item(db, existing, item, email, source_str, clean_tags)?;
-    let mut resume = db.add_resume(
-        &profile.id,
-        attach.safe_file_name,
-        attach.target_path_str,
-        attach.file_size,
-        Some(attach.raw_text),
-    )?;
-    if let Some(ref method) = item.parse_method {
-        db.update_resume_parse_method(&resume.id, method)
-            .with_context(|| format!("Failed to update resume parse method for {}", resume.id))?;
-        resume.parse_method = method.clone();
-    }
+    let (profile, resume) = {
+        let mut conn = db.try_write_conn()?;
+        let tx = conn.transaction()?;
+        let profile = Database::update_candidate_profile_conn(&tx, &existing.id, &update)?;
+        let mut resume = Database::add_resume_conn(
+            &tx,
+            &profile.id,
+            attach.safe_file_name,
+            attach.target_path_str,
+            attach.file_size,
+            Some(attach.raw_text),
+        )?;
+        if let Some(ref method) = item.parse_method {
+            Database::update_resume_parse_method_conn(&tx, &resume.id, method).with_context(
+                || format!("Failed to update resume parse method for {}", resume.id),
+            )?;
+            resume.parse_method = method.clone();
+        }
+        tx.commit()?;
+        (profile, resume)
+    };
 
     let mut did_submit = false;
     let mut submit_error = None;
@@ -528,28 +525,37 @@ pub fn ingest_resume_file(
     let storage_dir = get_resume_storage_dir()?;
     let raw_docx_name = super::super::extract::normalized_docx_display_name(&safe_name);
     let docx_name = sanitize_resume_filename(&raw_docx_name, "resume.docx");
-    let docx_target = storage_dir.join(format!("{}_{}", Uuid::new_v4(), docx_name));
+    let docx_id = Uuid::new_v4();
+    let docx_target = storage_dir.join(format!("{}_{}", docx_id, docx_name));
+    let docx_staged = storage_dir.join(format!(".{}_{}.tmp", docx_id, docx_name));
 
-    let (raw_text, parsed, stored_name, target_path, file_size) =
-        if super::super::extract::normalize_doc_to_docx_path(file_path, &docx_target) {
-            // 1. Extract text directly from normalized DOCX
-            let raw_text = match super::super::extract::extract_text_from_docx(&docx_target) {
+    let (raw_text, parsed, stored_name, target_path, staged_path, file_size) =
+        if super::super::extract::normalize_doc_to_docx_path(file_path, &docx_staged) {
+            // 1. Extract text directly from staged normalized DOCX
+            let raw_text = match super::super::extract::extract_text_from_docx(&docx_staged) {
                 Ok(t) => t,
                 Err(err) => {
-                    let _ = fs::remove_file(&docx_target);
+                    let _ = fs::remove_file(&docx_staged);
                     return Err(err);
                 }
             };
             if !has_usable_resume_text(&raw_text) {
-                let _ = fs::remove_file(&docx_target);
+                let _ = fs::remove_file(&docx_staged);
                 anyhow::bail!("No readable text extracted (possibly a scanned or image-only PDF)");
             }
 
             // 2. Parse candidate metadata with normalized DOCX name
             let aliases = db.list_skill_aliases().unwrap_or_default();
             let parsed = parse_candidate_metadata_with_aliases(&raw_text, &docx_name, &aliases);
-            let file_size = fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
-            (raw_text, parsed, docx_name, docx_target, file_size)
+            let file_size = fs::metadata(&docx_staged).map(|m| m.len() as i64).ok();
+            (
+                raw_text,
+                parsed,
+                docx_name,
+                docx_target,
+                Some(docx_staged),
+                file_size,
+            )
         } else {
             // 1. Extract text from PDF / DOCX / DOC
             let raw_text = extract_text_from_file_with_ocr(file_path, resolve_ocr_engine(db))?;
@@ -568,9 +574,10 @@ pub fn ingest_resume_file(
                 .with_context(|| format!("Failed to copy resume to {:?}", target_path))?;
             let file_size = fs::metadata(&target_path).map(|m| m.len() as i64).ok();
 
-            (raw_text, parsed, safe_name, target_path, file_size)
+            (raw_text, parsed, safe_name, target_path, None, file_size)
         };
 
+    let mut renamed = staged_path.is_none();
     let res: Result<(CandidateProfile, CandidateResume)> = (|| {
         // 4. Create or find Candidate Profile
         let profile = if let Some(ref email) = parsed.email {
@@ -593,10 +600,15 @@ pub fn ingest_resume_file(
             create_profile_from_parsed(db, &parsed)?
         };
 
-        // 5. Insert Candidate Resume Record
+        // 5. Promote staged dotfile to final target path (if any) and insert Candidate Resume Record
         let target_path_str = target_path.to_str().ok_or_else(|| {
             anyhow::anyhow!("Stored resume path is not valid UTF-8: {:?}", target_path)
         })?;
+        if let Some(ref staged) = staged_path {
+            fs::rename(staged, &target_path)
+                .with_context(|| format!("Failed to finalize resume at {:?}", target_path))?;
+            renamed = true;
+        }
         let resume = db.add_resume(
             &profile.id,
             &stored_name,
@@ -609,7 +621,15 @@ pub fn ingest_resume_file(
     })();
 
     if res.is_err() {
-        let _ = fs::remove_file(&target_path);
+        if let Some(ref staged) = staged_path {
+            if renamed {
+                let _ = fs::remove_file(&target_path);
+            } else {
+                let _ = fs::remove_file(staged);
+            }
+        } else {
+            let _ = fs::remove_file(&target_path);
+        }
     }
 
     res
@@ -694,21 +714,24 @@ mod tests {
         let unique_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code: rusqlite::ErrorCode::ConstraintViolation,
-                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+                extended_code: std::num::NonZero::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+                    .expect("non-zero"),
             },
             None,
         ));
         let pk_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code: rusqlite::ErrorCode::ConstraintViolation,
-                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY,
+                extended_code: std::num::NonZero::new(rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY)
+                    .expect("non-zero"),
             },
             None,
         ));
         let check_err = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code: rusqlite::ErrorCode::ConstraintViolation,
-                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_CHECK,
+                extended_code: std::num::NonZero::new(rusqlite::ffi::SQLITE_CONSTRAINT_CHECK)
+                    .expect("non-zero"),
             },
             None,
         ));
@@ -834,6 +857,101 @@ mod tests {
             result.errors[0].contains("raw_text exceeds"),
             "unexpected error: {:?}",
             result.errors
+        );
+    }
+
+    #[test]
+    fn update_existing_and_attach_resume_rolls_back_on_parse_method_error() {
+        let db = Database::open_in_memory().unwrap();
+        let existing = db
+            .create_candidate_profile(&NewCandidateProfile {
+                first_name: "Ada".to_string(),
+                last_name: "Lovelace".to_string(),
+                email: Some("ada@example.com".to_string()),
+                phone: None,
+                linkedin_url: None,
+                current_company: Some("OldCo".to_string()),
+                current_title: Some("Engineer".to_string()),
+                location: None,
+                highest_education: None,
+                educations_json: None,
+                total_experience_years: None,
+                experiences_json: None,
+                additional_links_json: None,
+                certifications_json: None,
+                languages_json: None,
+                source: Some("direct".to_string()),
+                tags: Some("Math".to_string()),
+                notes: None,
+            })
+            .unwrap();
+
+        // Force update_resume_parse_method_conn to fail after profile UPDATE and resume INSERT.
+        db.write_conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_parse_method_update
+                 BEFORE UPDATE OF parse_method ON candidate_resumes
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated parse_method failure');
+                 END;",
+            )
+            .unwrap();
+
+        let item = CommitResumeItem {
+            staged_path: "/staged/ada_v2.pdf".to_string(),
+            file_name: "ada_v2.pdf".to_string(),
+            first_name: "AdaUpdated".to_string(),
+            last_name: "Lovelace".to_string(),
+            email: Some("ada@example.com".to_string()),
+            phone: None,
+            linkedin_url: None,
+            current_title: Some("Principal Engineer".to_string()),
+            current_company: Some("NewCo".to_string()),
+            location: None,
+            highest_education: None,
+            educations: vec![],
+            experiences: vec![],
+            total_experience_years: None,
+            additional_links: vec![],
+            certifications: vec![],
+            languages: vec![],
+            tags: Some("Rust".to_string()),
+            update_if_duplicate: true,
+            raw_text: Some("Ada resume v2 text".to_string()),
+            parse_method: Some("ocr_tesseract".to_string()),
+        };
+
+        let err = update_existing_and_attach_resume(
+            &db,
+            &existing,
+            &item,
+            "ada@example.com",
+            "bulk_sourcing",
+            Some("Rust".to_string()),
+            AttachResumeInput {
+                safe_file_name: "ada_v2.pdf",
+                target_path_str: "/managed/ada_v2.pdf",
+                file_size: Some(42),
+                raw_text: "Ada resume v2 text",
+                job_id: None,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Failed to update resume parse method"),
+            "unexpected error: {err:#}"
+        );
+
+        let after_profile = db.get_candidate_profile(&existing.id).unwrap().unwrap();
+        assert_eq!(after_profile.first_name, "Ada");
+        assert_eq!(after_profile.current_company.as_deref(), Some("OldCo"));
+        assert_eq!(after_profile.tags.as_deref(), Some("Math"));
+
+        let resumes = db.list_resumes_for_candidate(&existing.id).unwrap();
+        assert!(
+            resumes.is_empty(),
+            "orphan resume row must be rolled back, got {resumes:?}"
         );
     }
 }

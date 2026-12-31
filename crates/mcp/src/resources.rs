@@ -107,7 +107,7 @@ struct SkillTaxonomyResource<'a> {
     has_more: bool,
 }
 
-fn is_valid_uuid(s: &str) -> bool {
+pub(crate) fn is_valid_uuid(s: &str) -> bool {
     let bytes = s.as_bytes();
     if bytes.len() != 36 {
         return false;
@@ -516,5 +516,134 @@ mod tests {
         let formatted = format_bounded_resume_text(&long);
         assert!(formatted.contains("[Truncated at 12000 of 12050 characters."));
         assert!(formatted.contains("offset_chars=12000"));
+    }
+
+    fn seed_candidate_with_resume(raw_text: Option<&str>) -> (McpState, String, String) {
+        use localats_core::models::NewCandidateProfile;
+
+        let db = localats_core::db::Database::open_in_memory().expect("in-memory db");
+        let candidate = db
+            .create_candidate_profile(&NewCandidateProfile {
+                first_name: "Test".to_string(),
+                last_name: "Candidate".to_string(),
+                email: None,
+                phone: None,
+                linkedin_url: None,
+                current_company: None,
+                current_title: None,
+                location: None,
+                highest_education: None,
+                educations_json: None,
+                total_experience_years: None,
+                experiences_json: None,
+                additional_links_json: None,
+                certifications_json: None,
+                languages_json: None,
+                source: None,
+                tags: None,
+                notes: None,
+            })
+            .expect("create candidate");
+        let resume = db
+            .add_resume(
+                &candidate.id,
+                "resume.pdf",
+                "blobs/resume.pdf",
+                Some(128),
+                raw_text,
+            )
+            .expect("create resume");
+        (McpState::new(db, false), candidate.id, resume.id)
+    }
+
+    #[tokio::test]
+    async fn resume_text_resources_return_error_when_empty_text() {
+        for raw_text in [None, Some("   \n\t  ")] {
+            let (state, candidate_id, resume_id) = seed_candidate_with_resume(raw_text);
+
+            let cand_uri = format!("localats://candidates/{candidate_id}/resume");
+            let cand_err = read_resource(&state, &cand_uri)
+                .await
+                .expect_err("expected error for empty candidate resume text");
+            assert!(
+                cand_err.message.contains("no extracted text"),
+                "unexpected error for {raw_text:?}: {}",
+                cand_err.message
+            );
+
+            let resume_uri = format!("localats://resumes/{resume_id}/text");
+            let resume_err = read_resource(&state, &resume_uri)
+                .await
+                .expect_err("expected error for empty resume text");
+            assert!(
+                resume_err.message.contains("no extracted text"),
+                "unexpected error for {raw_text:?}: {}",
+                resume_err.message
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_text_resources_truncate_long_text() {
+        let total = DEFAULT_GET_RESUME_TEXT_CHARS + 250;
+        let long_text = "x".repeat(total);
+        let (state, candidate_id, resume_id) = seed_candidate_with_resume(Some(&long_text));
+
+        for uri in [
+            format!("localats://candidates/{candidate_id}/resume"),
+            format!("localats://resumes/{resume_id}/text"),
+        ] {
+            let res = read_resource(&state, &uri)
+                .await
+                .expect("read long resume text resource");
+            assert_eq!(res.contents.len(), 1);
+            match &res.contents[0] {
+                ResourceContents::TextResourceContents {
+                    text, mime_type, ..
+                } => {
+                    assert_eq!(mime_type.as_deref(), Some("text/plain"));
+                    assert!(text.starts_with(&"x".repeat(DEFAULT_GET_RESUME_TEXT_CHARS)));
+                    assert!(
+                        text.contains(&format!(
+                            "[Truncated at {DEFAULT_GET_RESUME_TEXT_CHARS} of {total} characters."
+                        )),
+                        "missing truncation indicator for {uri}"
+                    );
+                }
+                other => panic!("expected text resource contents, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn skill_taxonomy_resource_paginates_custom_aliases() {
+        let db = localats_core::db::Database::open_in_memory().expect("in-memory db");
+        for i in 0..=MAX_LIST_LIMIT {
+            ats::upsert_skill_alias(
+                &db,
+                &format!("custom-alias-{i}"),
+                "Rust",
+                localats_core::services::skills::SkillCategory::HardSkill,
+            )
+            .expect("insert custom skill alias");
+        }
+        let state = McpState::new(db, false);
+
+        let res = read_resource(&state, "localats://taxonomy/skills")
+            .await
+            .expect("read taxonomy resource");
+        let text = match &res.contents[0] {
+            ResourceContents::TextResourceContents { text, .. } => text,
+            other => panic!("expected text resource contents, got {other:?}"),
+        };
+        let payload: serde_json::Value =
+            serde_json::from_str(text).expect("parse taxonomy JSON payload");
+        let entries = payload["entries"].as_array().expect("entries array");
+        let custom_aliases = payload["custom_aliases"]
+            .as_array()
+            .expect("custom_aliases array");
+        assert!(entries.len() <= MAX_LIST_LIMIT);
+        assert_eq!(custom_aliases.len(), MAX_LIST_LIMIT);
+        assert_eq!(payload["has_more"], serde_json::json!(true));
     }
 }

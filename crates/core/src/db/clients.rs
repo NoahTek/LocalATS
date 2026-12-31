@@ -35,7 +35,7 @@ impl Database {
 
     pub fn create_client(&self, client: &NewClient) -> Result<Client> {
         let id = super::new_uuid_v7();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         conn.execute(
             r#"
             INSERT INTO clients (id, name, website, contact_name, contact_email, contact_phone, fee_percentage, notes)
@@ -59,7 +59,7 @@ impl Database {
     }
 
     pub fn get_client(&self, id: &str) -> Result<Option<Client>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!("SELECT {CLIENT_COLS} FROM clients WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
         let client = stmt.query_row(params![id], map_client_row).optional()?;
@@ -67,7 +67,7 @@ impl Database {
     }
 
     fn list_clients_by_status(&self, status: &str) -> Result<Vec<Client>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {CLIENT_COLS} FROM clients WHERE status = ?1 AND deleted_at IS NULL ORDER BY name ASC"
         );
@@ -88,7 +88,7 @@ impl Database {
 
     pub fn update_client(&self, id: &str, patch: &UpdateClient) -> Result<Client> {
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let affected = conn.execute(
             r#"
             UPDATE clients
@@ -129,7 +129,7 @@ impl Database {
 
     pub fn delete_client(&self, id: &str) -> Result<Vec<String>> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let attachment_paths: Vec<String> = {
             let mut stmt = tx.prepare(

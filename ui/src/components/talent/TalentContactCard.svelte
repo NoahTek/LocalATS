@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ExternalLink, Mail, Phone, Tag } from "@lucide/svelte";
   import type { CandidateProfile } from "../../lib/api";
-  import { formatDate } from "../../lib/format";
+  import { formatDate, isSafeHttpUrl } from "../../lib/format";
 
   interface Props {
     profile: CandidateProfile;
@@ -34,7 +34,20 @@
         <ExternalLink class="size-3" />
         <span>LinkedIn</span>
       </dt>
-      <dd class="truncate text-blue">{profile.linkedin_url ?? "—"}</dd>
+      <dd class="truncate text-blue">
+        {#if profile.linkedin_url && isSafeHttpUrl(profile.linkedin_url)}
+          <a
+            href={profile.linkedin_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="hover:underline"
+          >
+            {profile.linkedin_url}
+          </a>
+        {:else}
+          {profile.linkedin_url ?? "—"}
+        {/if}
+      </dd>
     </div>
     <div class="flex items-center justify-between gap-2">
       <dt class="text-overlay-0">Location</dt>

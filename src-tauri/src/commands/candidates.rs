@@ -21,13 +21,21 @@ pub async fn list_candidates(
     .await
 }
 
+pub(crate) fn clamp_candidate_limit(limit: Option<usize>) -> Option<usize> {
+    limit.map(|l| l.clamp(1, 500))
+}
+
+pub(crate) fn clamp_talent_pool_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(200).clamp(1, 500)
+}
+
 #[tauri::command]
 pub async fn search_candidates(
     db: State<'_, Database>,
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<CandidateProfile>, String> {
-    let limit = limit.map(|l| l.clamp(1, 500));
+    let limit = clamp_candidate_limit(limit);
     run_db(db, move |db| {
         ats::search_candidates(db, &query, limit).map_err(String::from)
     })
@@ -43,7 +51,7 @@ pub async fn query_talent_pool(
     status_filter: Option<String>,
     tag_filter: Option<String>,
 ) -> Result<Vec<CandidatePoolEntry>, String> {
-    let limit = limit.unwrap_or(200).clamp(1, 500);
+    let limit = clamp_talent_pool_limit(limit);
     run_db(db, move |db| {
         db.query_talent_pool(
             &query,
@@ -141,6 +149,15 @@ pub async fn delete_candidate_resume(
     .await
 }
 
+pub(crate) fn sanitize_save_filename(filename: &str) -> String {
+    std::path::Path::new(filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("export.txt")
+        .to_string()
+}
+
 #[tauri::command]
 pub async fn save_text_file(
     app: tauri::AppHandle,
@@ -151,12 +168,7 @@ pub async fn save_text_file(
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let safe_filename = std::path::Path::new(&filename)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty())
-        .unwrap_or("export.txt")
-        .to_string();
+    let safe_filename = sanitize_save_filename(&filename);
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut builder = app.dialog().file().set_file_name(&safe_filename);

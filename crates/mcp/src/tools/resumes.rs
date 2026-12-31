@@ -966,4 +966,53 @@ mod tests {
             "resume.pdf: unsupported file type (use PDF, DOCX, DOC, RTF, or ZIP)"
         );
     }
+
+    #[tokio::test]
+    async fn ingest_and_reparse_return_busy_error_when_heavy_work_saturated() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false)
+            .with_heavy_work_acquire_timeout(std::time::Duration::from_millis(25));
+
+        let mut permits = Vec::new();
+        for _ in 0..crate::state::MAX_CONCURRENT_HEAVY_WORK {
+            permits.push(
+                state
+                    .acquire_heavy_work_permit()
+                    .await
+                    .expect("acquire permit"),
+            );
+        }
+
+        let ingest_err = ingest_resumes(
+            &state,
+            IngestResumesRequest {
+                paths: vec!["/tmp/sample.pdf".to_string()],
+                include_resume_text: Some(false),
+            },
+        )
+        .await
+        .expect_err("ingest_resumes should fail when heavy work is saturated");
+        assert!(
+            matches!(ingest_err, McpAppError::Validation(ref msg) if msg.contains("Server is busy processing other heavy operations")),
+            "unexpected ingest_resumes error: {ingest_err:?}"
+        );
+
+        let reparse_err = reparse_candidate_resume(
+            &state,
+            ReparseCandidateResumeRequest {
+                candidate_id: "01950000-0000-7000-8000-000000000001".to_string(),
+                resume_id: "01950000-0000-7000-8000-000000000002".to_string(),
+                ocr_engine: None,
+                include_resume_text: Some(false),
+            },
+        )
+        .await
+        .expect_err("reparse_candidate_resume should fail when heavy work is saturated");
+        assert!(
+            matches!(reparse_err, McpAppError::Validation(ref msg) if msg.contains("Server is busy processing other heavy operations")),
+            "unexpected reparse_candidate_resume error: {reparse_err:?}"
+        );
+
+        drop(permits);
+    }
 }

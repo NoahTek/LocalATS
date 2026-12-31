@@ -9,6 +9,7 @@ use localats_core::models::{NewCandidateProfile, NewClient, NewJob};
 use localats_core::services::storage::{compute_bytes_sha256, storage_blob_path, FileKind};
 
 use crate::sync::client::SyncClient;
+use crate::sync::config::{DefaultStorageMode, TokenUpdate};
 
 use super::*;
 
@@ -685,4 +686,83 @@ fn should_reuse_stored_token_only_on_matching_normalized_url() {
     ));
     assert!(!should_reuse_stored_token(Some(""), ""));
     assert!(!should_reuse_stored_token(None, "https://ats.example.com"));
+}
+
+#[test]
+fn save_sync_config_rejects_non_loopback_http_and_invalid_interval() {
+    use crate::sync::config::{MAX_SYNC_INTERVAL_SECS, MIN_SYNC_INTERVAL_SECS};
+
+    let make_req = |url: &str, interval: u64| SaveSyncConfigRequest {
+        enabled: true,
+        server_url: url.to_string(),
+        auth_token: None,
+        clear_auth_token: None,
+        device_id: None,
+        sync_interval_secs: interval,
+        default_storage_mode: DefaultStorageMode::Both,
+    };
+
+    // Non-loopback plain HTTP must be rejected by save_sync_config validation.
+    let err = prepare_save_sync_config(&make_req("http://ats.example.com:8080", 60))
+        .expect_err("non-loopback plain HTTP must be rejected");
+    assert!(
+        err.contains("non-loopback plain HTTP"),
+        "unexpected error: {err}"
+    );
+
+    // Loopback HTTP and HTTPS are allowed.
+    for url in [
+        "  http://127.0.0.1:8080  ",
+        "http://localhost:3131",
+        "http://[::1]:3131",
+        "https://ats.example.com",
+        "",
+    ] {
+        assert!(
+            prepare_save_sync_config(&make_req(url, 60)).is_ok(),
+            "expected valid URL: {url}"
+        );
+    }
+
+    // Invalid intervals are rejected.
+    assert!(prepare_save_sync_config(&make_req(
+        "https://ats.example.com",
+        MIN_SYNC_INTERVAL_SECS - 1
+    ))
+    .is_err());
+    assert!(prepare_save_sync_config(&make_req(
+        "https://ats.example.com",
+        MAX_SYNC_INTERVAL_SECS + 1
+    ))
+    .is_err());
+}
+
+#[test]
+fn save_sync_config_resolves_token_update_modes() {
+    let base = |auth_token: Option<&str>, clear_auth_token: Option<bool>| SaveSyncConfigRequest {
+        enabled: true,
+        server_url: "  https://ats.example.com  ".to_string(),
+        auth_token: auth_token.map(str::to_string),
+        clear_auth_token,
+        device_id: None,
+        sync_interval_secs: 60,
+        default_storage_mode: DefaultStorageMode::Both,
+    };
+
+    let req_clear = base(Some("ignored"), Some(true));
+    let (url, update) = prepare_save_sync_config(&req_clear).unwrap();
+    assert_eq!(url, "https://ats.example.com");
+    assert!(matches!(update, TokenUpdate::Clear));
+
+    let req_set = base(Some("  new-token  "), Some(false));
+    let (_, update) = prepare_save_sync_config(&req_set).unwrap();
+    assert!(matches!(update, TokenUpdate::Set("new-token")));
+
+    let req_keep_none = base(None, None);
+    let (_, update) = prepare_save_sync_config(&req_keep_none).unwrap();
+    assert!(matches!(update, TokenUpdate::Keep));
+
+    let req_keep_ws = base(Some("   "), Some(false));
+    let (_, update) = prepare_save_sync_config(&req_keep_ws).unwrap();
+    assert!(matches!(update, TokenUpdate::Keep));
 }

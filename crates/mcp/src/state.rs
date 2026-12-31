@@ -21,6 +21,7 @@ pub struct McpState {
     pub ingest_roots: Vec<PathBuf>,
     pub require_ingest_roots: bool,
     heavy_work_semaphore: Arc<Semaphore>,
+    heavy_work_acquire_timeout: Duration,
 }
 
 impl McpState {
@@ -37,7 +38,14 @@ impl McpState {
             ingest_roots: Vec::new(),
             require_ingest_roots: false,
             heavy_work_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HEAVY_WORK)),
+            heavy_work_acquire_timeout: HEAVY_WORK_ACQUIRE_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_heavy_work_acquire_timeout(mut self, timeout: Duration) -> Self {
+        self.heavy_work_acquire_timeout = timeout;
+        self
     }
 
     /// Configure allowed root directories for resume ingestion.
@@ -139,7 +147,7 @@ impl McpState {
     /// bulk retagging) so slow jobs cannot starve lightweight reads or protocol requests.
     pub async fn acquire_heavy_work_permit(&self) -> Result<OwnedSemaphorePermit, McpAppError> {
         match tokio::time::timeout(
-            HEAVY_WORK_ACQUIRE_TIMEOUT,
+            self.heavy_work_acquire_timeout,
             self.heavy_work_semaphore.clone().acquire_owned(),
         )
         .await

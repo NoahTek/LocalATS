@@ -24,6 +24,13 @@ pub async fn preview_ingest_resumes(
     run_db(db, move |db| Ok(resume::preview_resume_files(db, &paths))).await
 }
 
+pub(crate) fn ensure_in_staging_dir(staged_path: &str) -> Result<(), String> {
+    if !resume::is_in_staging_dir(Path::new(staged_path)) {
+        return Err("Invalid or expired staged file reference".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn reparse_staged_resume(
     db: State<'_, Database>,
@@ -32,9 +39,7 @@ pub async fn reparse_staged_resume(
     ocr_engine: String,
 ) -> Result<ResumePreviewItem, String> {
     run_db(db, move |db| {
-        if !resume::is_in_staging_dir(Path::new(&staged_path)) {
-            return Err("Invalid or expired staged file reference".to_string());
-        }
+        ensure_in_staging_dir(&staged_path)?;
         Ok(resume::reparse_staged_resume(
             db,
             &staged_path,

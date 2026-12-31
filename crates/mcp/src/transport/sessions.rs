@@ -175,6 +175,12 @@ impl BoundedSessionManager {
         guard.sessions.remove(id);
     }
 
+    #[cfg(test)]
+    pub(super) fn session_count(&self) -> usize {
+        let guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.sessions.len()
+    }
+
     async fn evict_expired(&self) {
         let now = Instant::now();
         let expired: Vec<SessionId> = {

@@ -11,13 +11,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::authority::default_loopback_authorities;
 use super::rate_limit::{
     constant_time_eq, parse_trust_proxy_value, peer_key_from_request_with_trust, AuthRateLimiter,
+    RequestRateLimiter,
 };
-use super::sessions::{BoundedSessionError, BoundedSessionManager, CURRENT_PEER_KEY};
+use super::sessions::{
+    spawn_session_eviction_task, BoundedSessionError, BoundedSessionManager, CURRENT_PEER_KEY,
+};
 use super::stdio::BoundedLineReader;
 use super::{
     build_http_router, build_http_router_with_allowed_hosts,
-    build_http_router_with_session_manager, build_streamable_config, serve_http,
-    DEFAULT_REQUEST_TIMEOUT,
+    build_http_router_with_session_manager, build_streamable_config, security_guard, serve_http,
+    HttpSecurityState, DEFAULT_REQUEST_TIMEOUT,
 };
 use crate::state::McpState;
 
@@ -686,4 +689,186 @@ fn trust_proxy_parsing_and_peer_key_extraction() {
 
     assert_eq!(peer_key_from_request_with_trust(&req, false), "127.0.0.1");
     assert_eq!(peer_key_from_request_with_trust(&req, true), "203.0.113.7");
+}
+
+async fn spawn_guard_router(
+    security_state: HttpSecurityState,
+    handler_delay: Duration,
+) -> SocketAddr {
+    let app = axum::Router::new()
+        .route(
+            "/mcp",
+            axum::routing::get(move || async move {
+                if !handler_delay.is_zero() {
+                    tokio::time::sleep(handler_delay).await;
+                }
+                "ok"
+            })
+            .post(move || async move {
+                if !handler_delay.is_zero() {
+                    tokio::time::sleep(handler_delay).await;
+                }
+                "ok"
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            security_state,
+            security_guard,
+        ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    addr
+}
+
+#[tokio::test]
+async fn request_timeout_returns_http_408_and_exempts_get() {
+    assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_secs(60));
+
+    let security_state = HttpSecurityState {
+        auth_token: None,
+        effective_allowed_hosts: default_loopback_authorities(),
+        auth_limiter: Arc::new(AuthRateLimiter::new()),
+        request_limiter: Arc::new(RequestRateLimiter::new()),
+        session_manager: Arc::new(BoundedSessionManager::new(
+            4,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        )),
+        request_timeout: Duration::from_millis(25),
+        trust_proxy: false,
+    };
+    let addr = spawn_guard_router(security_state, Duration::from_millis(120)).await;
+
+    let (post_status, _) = send_raw_http(
+        addr,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert_eq!(
+        post_status, 408,
+        "slow POST must return 408 Request Timeout"
+    );
+
+    let (get_status, _) = send_raw_http(
+        addr,
+        "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(
+        get_status, 200,
+        "GET SSE endpoint must be exempt from request timeout"
+    );
+}
+
+#[tokio::test]
+async fn security_guard_respects_trust_proxy_setting_end_to_end() {
+    // trust_proxy = true: rate limiting isolates peers by the rightmost X-Forwarded-For IP.
+    let trusted_state = HttpSecurityState {
+        auth_token: None,
+        effective_allowed_hosts: default_loopback_authorities(),
+        auth_limiter: Arc::new(AuthRateLimiter::new()),
+        request_limiter: Arc::new(RequestRateLimiter::with_config(
+            1,
+            Duration::from_secs(60),
+            16,
+        )),
+        session_manager: Arc::new(BoundedSessionManager::new(
+            4,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        )),
+        request_timeout: DEFAULT_REQUEST_TIMEOUT,
+        trust_proxy: true,
+    };
+    let trusted_addr = spawn_guard_router(trusted_state, Duration::ZERO).await;
+
+    let (s1, _) = send_raw_http(
+        trusted_addr,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nX-Forwarded-For: 10.0.0.1, 198.51.100.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert_eq!(s1, 200);
+
+    // Same rightmost X-Forwarded-For IP with spoofed leading entry still shares the bucket -> 429.
+    let (s2, _) = send_raw_http(
+        trusted_addr,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nX-Forwarded-For: 10.0.0.99, 198.51.100.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert_eq!(s2, 429);
+
+    // Different rightmost X-Forwarded-For IP over the same socket IP gets its own bucket -> 200.
+    let (s3, _) = send_raw_http(
+        trusted_addr,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nX-Forwarded-For: 198.51.100.2\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert_eq!(s3, 200);
+
+    // trust_proxy = false: X-Forwarded-For is ignored; all requests share socket IP 127.0.0.1.
+    let untrusted_state = HttpSecurityState {
+        auth_token: None,
+        effective_allowed_hosts: default_loopback_authorities(),
+        auth_limiter: Arc::new(AuthRateLimiter::new()),
+        request_limiter: Arc::new(RequestRateLimiter::with_config(
+            1,
+            Duration::from_secs(60),
+            16,
+        )),
+        session_manager: Arc::new(BoundedSessionManager::new(
+            4,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        )),
+        request_timeout: DEFAULT_REQUEST_TIMEOUT,
+        trust_proxy: false,
+    };
+    let untrusted_addr = spawn_guard_router(untrusted_state, Duration::ZERO).await;
+
+    let (u1, _) = send_raw_http(
+        untrusted_addr,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nX-Forwarded-For: 198.51.100.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert_eq!(u1, 200);
+
+    let (u2, _) = send_raw_http(
+        untrusted_addr,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nX-Forwarded-For: 198.51.100.2\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert_eq!(u2, 429);
+}
+
+#[tokio::test]
+async fn background_session_eviction_task_removes_expired_sessions() {
+    let mgr = Arc::new(BoundedSessionManager::new(
+        4,
+        Duration::from_millis(30),
+        Duration::from_secs(10),
+    ));
+    spawn_session_eviction_task(&mgr);
+
+    let (id, _transport) = mgr.create_session().await.expect("create session");
+    assert_eq!(mgr.session_count(), 1);
+
+    // Wait for background eviction without calling create_session/check_capacity/has_session.
+    tokio::time::timeout(Duration::from_millis(600), async {
+        while mgr.session_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background eviction task should evict expired session");
+
+    assert!(!mgr.has_session(&id).await.expect("has_session"));
 }

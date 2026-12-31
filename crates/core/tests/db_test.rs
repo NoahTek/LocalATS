@@ -822,3 +822,83 @@ fn test_intermediate_text_keyed_db_missing_v5_columns_migrates_cleanly() -> Resu
 
     Ok(())
 }
+
+#[test]
+fn test_migrate_v5_rolls_back_on_foreign_key_violation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db_path = tmp.path().join("v4_fk_violation.db");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path)?;
+        conn.execute_batch(
+            r#"
+            PRAGMA foreign_keys = OFF;
+            CREATE TABLE clients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT '2026-01-01 09:30:00',
+                updated_at DATETIME NOT NULL DEFAULT '2026-01-02 10:45:00'
+            );
+            INSERT INTO clients (id, name) VALUES (1, 'Legacy Corp');
+
+            CREATE TABLE ext_parent (
+                id INTEGER PRIMARY KEY
+            );
+            CREATE TABLE ext_child (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER NOT NULL REFERENCES ext_parent(id)
+            );
+            -- Deliberate orphan row that is outside LEGACY_TABLES so migrate_v5
+            -- preserves it and trips pragma_foreign_key_check inside the transaction.
+            INSERT INTO ext_child (id, parent_id) VALUES (1, 999);
+
+            PRAGMA user_version = 4;
+            "#,
+        )?;
+    }
+
+    let err = match Database::open(&db_path) {
+        Ok(_) => anyhow::bail!("expected v5 migration to fail on foreign key violation"),
+        Err(err) => err,
+    };
+    let err_msg = format!("{err:#}");
+    assert!(
+        err_msg.contains("Foreign key check failed"),
+        "expected foreign key check failure error, got: {err_msg}"
+    );
+
+    // Confirm the migration transaction rolled back cleanly.
+    let conn = rusqlite::Connection::open(&db_path)?;
+    let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    assert_eq!(user_version, 4, "user_version must remain 4 after rollback");
+
+    let client_id_type: String = conn.query_row(
+        "SELECT type FROM pragma_table_info('clients') WHERE name = 'id'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        client_id_type.to_ascii_uppercase(),
+        "INTEGER",
+        "legacy clients table schema must be preserved after rollback"
+    );
+
+    let legacy_row_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM clients WHERE id = 1 AND name = 'Legacy Corp'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(legacy_row_count, 1, "legacy row must remain intact");
+
+    let has_leftover_legacy: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'clients_v4_legacy')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(
+        !has_leftover_legacy,
+        "clients_v4_legacy must not remain after rollback"
+    );
+
+    Ok(())
+}

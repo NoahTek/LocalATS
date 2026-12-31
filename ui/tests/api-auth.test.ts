@@ -179,3 +179,64 @@ test("cancelled custom auth prompt handler does not retry and clears sessionStor
     registerAuthTokenPrompt(null);
   }
 });
+
+test("retry returning 401 clears stored token from sessionStorage and throws without re-prompting", async () => {
+  const { apiFetch, registerAuthTokenPrompt } = await import("../src/lib/api/client.ts");
+
+  let handlerCalls = 0;
+  const calls: Array<{ auth: string | null }> = [];
+
+  registerAuthTokenPrompt(async () => {
+    handlerCalls++;
+    return "wrong-retry-token";
+  });
+
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async (
+    _input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    const headers = new Headers(init?.headers);
+    calls.push({ auth: headers.get("Authorization") });
+    return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+  }) as typeof fetch;
+
+  try {
+    store.clear();
+    store.set("localats.authToken", "stale-token");
+    await assert.rejects(() => apiFetch("/api/clients"), /Unauthorized/);
+    assert.equal(handlerCalls, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].auth, "Bearer stale-token");
+    assert.equal(calls[1].auth, "Bearer wrong-retry-token");
+    assert.equal(store.has("localats.authToken"), false);
+  } finally {
+    registerAuthTokenPrompt(null);
+  }
+});
+
+test("retry returning 401 preserves a newer token written concurrently to sessionStorage", async () => {
+  const { apiFetch, registerAuthTokenPrompt } = await import("../src/lib/api/client.ts");
+
+  let attempt = 0;
+
+  registerAuthTokenPrompt(async () => "retry-token-old");
+
+  (globalThis as unknown as { fetch: typeof fetch }).fetch = (async () => {
+    attempt++;
+    if (attempt === 2) {
+      // Simulate another request rotating sessionStorage while the retry is in flight
+      store.set("localats.authToken", "newer-token");
+    }
+    return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+  }) as typeof fetch;
+
+  try {
+    store.clear();
+    store.set("localats.authToken", "initial-token");
+    await assert.rejects(() => apiFetch("/api/clients"), /Unauthorized/);
+    assert.equal(attempt, 2);
+    assert.equal(store.get("localats.authToken"), "newer-token");
+  } finally {
+    registerAuthTokenPrompt(null);
+  }
+});

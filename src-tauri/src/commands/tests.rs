@@ -384,3 +384,57 @@ fn test_ensure_local_file_for_open_downloads_server_only_and_handles_offline() {
     let updated = db.get_resume_by_id(&resume.id).unwrap().unwrap();
     assert_eq!(updated.file_path, dl_dest.to_string_lossy());
 }
+
+#[test]
+fn test_reparse_staged_resume_rejects_paths_outside_staging_dir() {
+    use super::ensure_in_staging_dir;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let outside = dir.path().join("outside.pdf");
+    std::fs::write(&outside, b"fake pdf").unwrap();
+
+    for path in [
+        "/etc/passwd".to_string(),
+        outside.to_string_lossy().into_owned(),
+        dir.path()
+            .join("..")
+            .join("secret.pdf")
+            .to_string_lossy()
+            .into_owned(),
+        "".to_string(),
+    ] {
+        let err = ensure_in_staging_dir(&path).expect_err("path outside staging dir must fail");
+        assert_eq!(err, "Invalid or expired staged file reference");
+    }
+}
+
+#[test]
+fn test_save_text_file_sanitizes_filename() {
+    use super::sanitize_save_filename;
+
+    assert_eq!(sanitize_save_filename("export.csv"), "export.csv");
+    assert_eq!(sanitize_save_filename("../../etc/passwd"), "passwd");
+    assert_eq!(
+        sanitize_save_filename("/tmp/nested/report.ics"),
+        "report.ics"
+    );
+    assert_eq!(sanitize_save_filename(""), "export.txt");
+    assert_eq!(sanitize_save_filename("/"), "export.txt");
+    assert_eq!(sanitize_save_filename(".."), "export.txt");
+    assert_eq!(sanitize_save_filename("."), "export.txt");
+}
+
+#[test]
+fn test_candidate_search_and_talent_pool_limit_clamping() {
+    use super::{clamp_candidate_limit, clamp_talent_pool_limit};
+
+    assert_eq!(clamp_candidate_limit(None), None);
+    assert_eq!(clamp_candidate_limit(Some(0)), Some(1));
+    assert_eq!(clamp_candidate_limit(Some(25)), Some(25));
+    assert_eq!(clamp_candidate_limit(Some(9999)), Some(500));
+
+    assert_eq!(clamp_talent_pool_limit(None), 200);
+    assert_eq!(clamp_talent_pool_limit(Some(0)), 1);
+    assert_eq!(clamp_talent_pool_limit(Some(50)), 50);
+    assert_eq!(clamp_talent_pool_limit(Some(9999)), 500);
+}

@@ -1,7 +1,7 @@
 # LocalATS Audit — Open Items
 
-Updated at `v0.3.4-alpha.3` (`dev`, `1acd0a3`). **0 Critical · 0 High.**
-All CI-breaking `cargo fmt` drift, all **14 Medium** findings, the **Logging & Error Handling** items (structured `tracing` across `core`/`server`/`src-tauri` + 5 swallowed-error fixes), all **Architecture & Oversized Files/Functions** items, and all **Security / FFI / Sync / Server Polish** items have been resolved. One deferred caveat remains noted below.
+Updated at `v0.3.4-alpha.3` (`dev`, `52f6ba5`). **0 Critical · 0 High.**
+All CI-breaking `cargo fmt` drift, all **14 Medium** findings, the **Logging & Error Handling** items (structured `tracing` across `core`/`server`/`src-tauri` + 5 swallowed-error fixes), all **Architecture & Oversized Files/Functions** items, all **Security / FFI / Sync / Server Polish** items, and most **Frontend & CI Polish** items (2 remaining below) have been resolved. One deferred caveat remains noted below.
 
 This file is intentionally **untracked** in git.
 
@@ -31,22 +31,19 @@ This file is intentionally **untracked** in git.
 ## 3. Test Coverage Gaps
 
 - **Core / Server**:
-  - `migrate_v5` rollback on FK violation.
-  - Concurrent upload / disk-quota integration tests covering `jobs` attachments and `storage` PUT.
+  - *Resolved:* `migrate_v5` rollback on FK violation (`test_migrate_v5_rolls_back_on_foreign_key_violation`), concurrent `jobs` attachment upload + file-count staging quota `507` (`test_job_attachment_concurrent_uploads_succeed`, `test_job_attachment_staging_file_quota_returns_507`), and concurrent/oversized `storage` PUT (`test_storage_put_concurrent_same_file_is_atomic_and_leaves_no_tmp`, `test_storage_put_exceeding_max_size_returns_413_and_preserves_existing_blob`).
+  - *Deferred:* 512 MiB byte-quota staging limit (`MAX_STAGING_TOTAL_BYTES`) — skipped to avoid writing >512 MiB on disk during tests (file-count quota exercises the same `check_staging_quota_with_limits` paths).
 - **MCP**:
-  - `DEFAULT_REQUEST_TIMEOUT` returning `408` over HTTP.
-  - `LOCALATS_TRUST_PROXY` end-to-end through `security_guard`, and background session eviction.
-  - `localats://candidates/{id}/resume` and `localats://resumes/{id}/text` truncation/empty-text errors; `localats://taxonomy/skills` pagination.
-  - `HEAVY_WORK_ACQUIRE_TIMEOUT` saturation tests for `ingest_resumes`/`reparse_candidate_resume`/`retag_all_candidates`.
+  - *Resolved:* `DEFAULT_REQUEST_TIMEOUT` `408` over HTTP (exempting `GET`), `trust_proxy` end-to-end through `security_guard`, background session eviction, `localats://candidates/{id}/resume` & `localats://resumes/{id}/text` empty-text/truncation errors, `localats://taxonomy/skills` pagination, and `HEAVY_WORK_ACQUIRE_TIMEOUT` saturation tests for `ingest_resumes`/`reparse_candidate_resume`/`retag_all_candidates`.
 - **Tauri / Sync**:
-  - `run_sync_cycle` / `spawn_sync_worker` / `execute_sync_phases` / `run_cancellable` end-to-end async tests under `src-tauri/src/sync/worker/` (currently coupled to `tauri::AppHandle` + keyring).
-  - Real `keyring-core` backend integration test.
-  - Command-level tests for `save_sync_config` non-loopback HTTP validation, `reparse_staged_resume` staging guard, `save_text_file` sanitization, and `calendar`/`clients`/`jobs`/`candidates`.
-  - `sync_integration.rs`: `upload_file`/`download_file` SHA-256 verification and redirect refusal (`Policy::none()`).
+  - *Resolved:* `sync_integration.rs` `upload_file`/`download_file` SHA-256 verification and `Policy::none()` redirect refusal; pure command guard unit tests for `save_sync_config` non-loopback HTTP/interval/token modes, `reparse_staged_resume` staging dir guard, `save_text_file` filename sanitization, and candidate search/pool limit clamping.
+  - *Deferred:* `run_sync_cycle` / `spawn_sync_worker` / `execute_sync_phases` / `run_cancellable` end-to-end async tests under `src-tauri/src/sync/worker/` (requires decoupling from `tauri::AppHandle` + keyring).
+  - *Deferred:* Real `keyring-core` backend integration test (OS secret-service dependent; flaky in headless CI).
+  - *Note:* `calendar`/`clients`/`jobs`/remaining `candidates` Tauri commands are thin `run_db` passthroughs requiring a live `AppHandle`; their logic is covered in `crates/core` tests.
 - **Frontend (`ui/`)**:
-  - Unit tests for `lib/store/tabs.ts` and `lib/store/modals.ts`; concurrent 401 prompt deduplication and retry-401 clearing in `api-auth.test.ts`.
-  - Component-level tests for `Select.svelte`, `DateTimePicker.svelte`, `Modal.svelte`, `DataTable.svelte`, `NotesLog.svelte`.
-  - Thin E2E specs (`talent-pool.spec.ts`, `calendar.spec.ts`, `auth-command-palette.spec.ts`) and untested flows (`CommandPalette` modal layering/keyboard nav, `TalentCvTab` highlight/edit/re-parse, `JobModal`/`ClientModal` validation & delete, `SettingsSyncSection` conflict resolution, mobile drawer breakpoint).
+  - *Resolved:* Unit tests for `lib/store/tabs.ts` (`store-tabs.test.ts`), `lib/store/modals.ts` (`store-modals.test.ts`), and retry-401 clearing in `api-auth.test.ts`. Expanded Playwright E2E specs (`talent-pool.spec.ts`, `calendar.spec.ts`, `auth-command-palette.spec.ts`) and added `talent-cv.spec.ts` + `modals-and-mobile.spec.ts` covering `CommandPalette` keyboard nav/layering, `TalentCvTab` highlight/edit/re-parse, `JobModal`/`ClientModal` validation & job delete, and mobile drawer breakpoint.
+  - *Deferred:* Isolated Svelte component unit tests for `Select.svelte`, `DateTimePicker.svelte`, `Modal.svelte`, `DataTable.svelte`, `NotesLog.svelte` (no Vitest/`@testing-library/svelte` installed; exercised via Playwright E2E instead).
+  - *Deferred:* `SettingsSyncSection` conflict resolution E2E (requires heavy sync backend mocking not present in `ui/e2e/`).
 
 ---
 

@@ -253,3 +253,36 @@ pub async fn retag_all_candidates(
         })
         .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use localats_core::db::Database;
+
+    #[tokio::test]
+    async fn retag_all_candidates_returns_busy_error_when_heavy_work_saturated() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let state = McpState::new(db, false)
+            .with_heavy_work_acquire_timeout(std::time::Duration::from_millis(25));
+
+        let mut permits = Vec::new();
+        for _ in 0..crate::state::MAX_CONCURRENT_HEAVY_WORK {
+            permits.push(
+                state
+                    .acquire_heavy_work_permit()
+                    .await
+                    .expect("acquire permit"),
+            );
+        }
+
+        let err = retag_all_candidates(&state, EmptyInput {})
+            .await
+            .expect_err("retag_all_candidates should fail when heavy work is saturated");
+        assert!(
+            matches!(err, McpAppError::Validation(ref msg) if msg.contains("Server is busy processing other heavy operations")),
+            "unexpected retag_all_candidates error: {err:?}"
+        );
+
+        drop(permits);
+    }
+}

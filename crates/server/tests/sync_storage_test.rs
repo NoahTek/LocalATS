@@ -1792,3 +1792,161 @@ async fn test_sync_push_exceeding_max_changes_returns_413() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn test_storage_put_concurrent_same_file_is_atomic_and_leaves_no_tmp() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let resume_id = find_seeded_resume_id(&db);
+
+    let payloads: Vec<Vec<u8>> = (0..6)
+        .map(|i| {
+            format!(
+                "%PDF-1.4\n% concurrent payload #{i}\n{}\n%%EOF\n",
+                "X".repeat(4096)
+            )
+            .into_bytes()
+        })
+        .collect();
+    let expected_shas: std::collections::HashSet<String> = payloads
+        .iter()
+        .map(|bytes| compute_bytes_sha256(bytes))
+        .collect();
+
+    let mut set = tokio::task::JoinSet::new();
+    for payload in payloads.clone() {
+        let app_clone = app.clone();
+        let rid = resume_id.clone();
+        set.spawn(async move {
+            let res = app_clone
+                .oneshot(
+                    Request::builder()
+                        .method(Method::PUT)
+                        .uri(format!("/api/storage/files/resume/{rid}"))
+                        .header(header::HOST, "127.0.0.1:3000")
+                        .header(header::CONTENT_TYPE, "application/pdf")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        joined.expect("concurrent storage PUT task panicked");
+    }
+
+    // No leftover .upload-*.tmp or .backup-*.tmp files in managed storage dir.
+    let resume_dir =
+        localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
+    let leftovers: Vec<String> = std::fs::read_dir(&resume_dir)
+        .expect("read resume storage dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".upload-") || name.starts_with(".backup-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "unexpected temp/backup files left behind: {leftovers:?}"
+    );
+
+    // Downloaded bytes must match one complete payload and DB sha256.
+    let dl_res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_res.status(), StatusCode::OK);
+    let body = dl_res.into_body().collect().await.unwrap().to_bytes();
+    let actual_sha = compute_bytes_sha256(&body);
+    assert!(
+        expected_shas.contains(&actual_sha),
+        "downloaded blob does not match any complete uploaded payload"
+    );
+
+    let item = db
+        .get_storage_item(FileKind::Resume, &resume_id)
+        .expect("get storage item")
+        .expect("storage item exists");
+    assert_eq!(item.sha256.as_deref(), Some(actual_sha.as_str()));
+}
+
+#[tokio::test]
+async fn test_storage_put_exceeding_max_size_returns_413_and_preserves_existing_blob() {
+    let (app, db, _dir, _guard) = setup_test_app(None, true).await;
+    let resume_id = find_seeded_resume_id(&db);
+
+    let initial_bytes = b"%PDF-1.4\ninitial valid content\n%%EOF\n".to_vec();
+    let initial_sha = compute_bytes_sha256(&initial_bytes);
+
+    let seed_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/pdf")
+                .body(Body::from(initial_bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(seed_res.status(), StatusCode::OK);
+
+    let oversized = vec![b'A'; localats_core::services::storage::MAX_STORAGE_UPLOAD_BYTES + 1];
+    let over_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::CONTENT_TYPE, "application/pdf")
+                .body(Body::from(oversized))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(over_res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // No temp upload files should remain.
+    let resume_dir =
+        localats_core::services::resume::get_resume_storage_dir().expect("resume storage dir");
+    let leftovers: Vec<String> = std::fs::read_dir(&resume_dir)
+        .expect("read resume storage dir")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".upload-") || name.starts_with(".backup-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "unexpected temp/backup files left after 413: {leftovers:?}"
+    );
+
+    // Original blob and sha256 remain intact.
+    let dl_res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/storage/files/resume/{resume_id}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_res.status(), StatusCode::OK);
+    let body = dl_res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), initial_bytes.as_slice());
+
+    let item = db
+        .get_storage_item(FileKind::Resume, &resume_id)
+        .expect("get storage item")
+        .expect("storage item exists");
+    assert_eq!(item.sha256.as_deref(), Some(initial_sha.as_str()));
+}

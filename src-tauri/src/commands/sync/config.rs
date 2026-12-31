@@ -85,27 +85,35 @@ pub async fn get_sync_config() -> Result<SyncConfigView, String> {
     .map_err(|e| e.to_string())?
 }
 
+pub(crate) fn prepare_save_sync_config(
+    config: &SaveSyncConfigRequest,
+) -> Result<(String, TokenUpdate<'_>), String> {
+    let trimmed_url = config.server_url.trim().to_string();
+    validate_sync_config_inputs(&trimmed_url, config.sync_interval_secs).map_err(err_str)?;
+
+    let token_update = if config.clear_auth_token == Some(true) {
+        TokenUpdate::Clear
+    } else if let Some(tok) = config
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        TokenUpdate::Set(tok)
+    } else {
+        TokenUpdate::Keep
+    };
+
+    Ok((trimmed_url, token_update))
+}
+
 #[tauri::command]
 pub async fn save_sync_config(
     manager: State<'_, SyncManager>,
     config: SaveSyncConfigRequest,
 ) -> Result<SyncConfigView, String> {
     let saved = tauri::async_runtime::spawn_blocking(move || -> Result<SyncConfigView, String> {
-        let trimmed_url = config.server_url.trim().to_string();
-        validate_sync_config_inputs(&trimmed_url, config.sync_interval_secs).map_err(err_str)?;
-
-        let token_update = if config.clear_auth_token == Some(true) {
-            TokenUpdate::Clear
-        } else if let Some(tok) = config
-            .auth_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            TokenUpdate::Set(tok)
-        } else {
-            TokenUpdate::Keep
-        };
+        let (trimmed_url, token_update) = prepare_save_sync_config(&config)?;
 
         let (updated, has_token) = update_sync_config_and_token(token_update, |cfg| {
             cfg.enabled = config.enabled;

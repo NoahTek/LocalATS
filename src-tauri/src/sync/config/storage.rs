@@ -1,5 +1,7 @@
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};

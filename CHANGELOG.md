@@ -1,5 +1,38 @@
 # Changelog
 
+## LocalATS v0.3.4 (since v0.3.3)
+
+### ✨ Highlights
+- **Sync Conflict Resolution, Push Pagination & DB Read Pool** — Added sync conflict resolution, paginated push support, and a DB read pool (`51e793b`), migrating `db` callers to `try_read_conn` / `try_write_conn` (`f28869b`).
+- **Windows Fallback Token DACL** — Applied an owner-only DACL to the Windows fallback sync token file (`8eea59c`, `7e5f33a`, `24293d2`).
+- **Keyring v4 & Major Dependency Upgrades** — Migrated from `keyring` v3 to `keyring-core` (`3100220`), upgraded `rusqlite` from `0.33` to `0.44` (`b434156`), and upgraded `zip` from v2 to v9 (`8695b46`).
+
+### 🛡️ Reliability, Security & Hardening
+- Resolved high/medium security, FFI, sync, server, MCP, Tauri, and UI audit findings (`e9e350f`, `95fff3d`, `00864df`, `393a7ac`, `52f6ba5`).
+- Hardened resume staging, storage GC snapshots, and MCP HTTP E2E tests (`b57a551`).
+- Preserved term case when escaping punctuated FTS5 keywords (`0ff4d13`).
+- Fixed Windows/non-Apple Unix `cfg` gating for `KEYRING_CONNECT_TIMEOUT_SECS` and `std::io::Read` (`a1988d4`, `1acd0a3`).
+- Removed unused re-exports in `server/common/mod.rs` (`5ae073a`).
+
+### 🎨 UI & Accessibility
+- Resolved accessibility, keyboard navigation, touch support, focus outline, `rem` font sizing, markdown sanitization, `color-scheme` meta, `autocomplete`, and `aria-labelledby` modal findings (`8790339`, `e044130`, `d770cc9`, `e1cfa01`).
+- Refined inspector footer layout, release notes rendering, and always-visible inspector tab close button without hover media gating (`996018c`, `8b014fd`).
+- Hardened UI bulk actions, calendar handling, and tag filters (`09b6513`).
+
+### 🧹 Refactoring, Tests & Docs
+- Split oversized modules and UI components (`dd43d52`).
+- Adopted `tracing` and surfaced swallowed errors (`1b1a951`).
+- Expanded core, server, MCP, Tauri, and UI test coverage (`08be9a0`, `75d4740`).
+- Updated audit documentation and MCP transport limits (`2b532a4`).
+
+### 🚀 CI & Releases
+- Added `windows-check` job for `localats-desktop` and `workflow_dispatch` trigger to `ci.yml` (`0cc1072`).
+- Pinned Docker GitHub Actions by SHA (`09b6513`).
+- Enabled Linux `.deb` and `localats-mcp` builds on prerelease tags in `release.yml` (skipping `.rpm` and `.AppImage`), and added `:alpha`, `:beta`, and `:rc` prerelease channel tags in `docker.yml`.
+- Bumped workspace manifests to `0.3.4`.
+
+**Full Changelog**: `v0.3.3...v0.3.4`
+
 ## LocalATS v0.3.3 (since v0.3.2)
 
 ### 🐛 Fixes

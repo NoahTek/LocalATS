@@ -258,7 +258,7 @@ jobs:
     if: |
       !cancelled() &&
       needs.verify-version.result != 'failure' &&
-      ((github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target))
+      (github.event_name == 'push' || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target))
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -289,7 +289,7 @@ jobs:
     if: |
       !cancelled() &&
       needs.verify-version.result != 'failure' &&
-      ((github.event_name == 'push' && !contains(github.ref_name, '-')) || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target))
+      (github.event_name == 'push' || contains(fromJSON('["all", "linux", "deb", "rpm", "appimage"]'), inputs.target))
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -405,6 +405,8 @@ jobs:
         run: |
           if [[ "$TARGET" == "deb" || "$TARGET" == "rpm" || "$TARGET" == "appimage" ]]; then
             echo "value=--bundles $TARGET" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "push" && "$REF_NAME" == *-* ]]; then
+            echo "value=--bundles deb" >> "$GITHUB_OUTPUT"
           else
             echo "value=--bundles deb,rpm,appimage" >> "$GITHUB_OUTPUT"
           fi

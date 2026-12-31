@@ -156,13 +156,27 @@ fn attach_job_files_from_paths_in_dir(
 }
 
 fn clear_rolled_back_attachment_local_flags(db: &Database, attachment_id: &str) {
-    let Ok(conn) = db.try_write_conn() else {
-        return;
+    let conn = match db.try_write_conn() {
+        Ok(conn) => conn,
+        Err(err) => {
+            tracing::warn!(
+                %attachment_id,
+                error = %err,
+                "Failed to acquire write connection to clear rolled-back attachment local flags"
+            );
+            return;
+        }
     };
-    let _ = conn.execute(
+    if let Err(err) = conn.execute(
         "UPDATE job_attachments SET has_local = 0, pending_upload = 0 WHERE id = ?1 AND deleted_at IS NOT NULL",
         rusqlite::params![attachment_id],
-    );
+    ) {
+        tracing::warn!(
+            %attachment_id,
+            error = %err,
+            "Failed to clear rolled-back attachment local flags"
+        );
+    }
 }
 
 fn attach_job_file_from_path_inner(

@@ -290,7 +290,7 @@ fn mark_resumes_server_stored(
         let sha = match compute_file_sha256(Path::new(file_path)) {
             Ok(sha) => sha,
             Err(e) => {
-                eprintln!("[localats-server] Failed to hash resume {id} at {file_path}: {e}");
+                tracing::error!(%id, path = %file_path, error = %e, "Failed to hash resume");
                 warnings.push(format!(
                     "Resume {id}: saved but failed to compute storage checksum"
                 ));
@@ -300,7 +300,7 @@ fn mark_resumes_server_stored(
         if let Err(e) =
             mark_file_server_stored_with_retry(db, FileKind::Resume, id, &sha, &verified_at)
         {
-            eprintln!("[localats-server] Failed to mark resume {id} as server-stored: {e}");
+            tracing::error!(%id, error = %e, "Failed to mark resume as server-stored");
             warnings.push(format!(
                 "Resume {id}: saved but failed to mark as server-stored"
             ));

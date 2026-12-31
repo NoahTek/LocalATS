@@ -274,7 +274,7 @@ fn redact_orphan_error(raw: &str) -> String {
         || lower.contains('/')
         || lower.contains('\\')
     {
-        eprintln!("[localats-server] Storage orphan cleanup error: {raw}");
+        tracing::warn!(raw = %raw, "Storage orphan cleanup error");
         "Filesystem operation failed".to_string()
     } else {
         raw.to_string()
@@ -474,8 +474,9 @@ impl StorageUploadGuard {
         }
         if let Some((bp, dest)) = self.backup.clone() {
             if let Err(restore_err) = tokio::fs::rename(&bp, &dest).await {
-                eprintln!(
-                    "[localats-server] Failed to restore previous blob after DB error: {restore_err}"
+                tracing::error!(
+                    error = %restore_err,
+                    "Failed to restore previous blob after DB error"
                 );
             }
             self.backup = None;
@@ -501,8 +502,9 @@ impl Drop for StorageUploadGuard {
             }
             if let Some((bp, dest)) = backup {
                 if let Err(err) = std::fs::rename(&bp, &dest) {
-                    eprintln!(
-                        "[localats-server] Failed to restore previous blob during upload cleanup: {err}"
+                    tracing::error!(
+                        error = %err,
+                        "Failed to restore previous blob during upload cleanup"
                     );
                 }
             } else if let Some(dest) = dest_created {

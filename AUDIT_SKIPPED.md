@@ -15,15 +15,6 @@ This file is intentionally **untracked** in git.
 
 ## 2. Low / Maintainability & Housekeeping
 
-### Logging & Error Handling
-- **No structured logging in `crates/core` / `crates/server`** — 45 `eprintln!`/`println!` calls in production (`migrate_v5.rs`, `server/src/main.rs`, `server/src/common.rs`, `db/sync/conflicts.rs:628`, `extract/doc_convert.rs:117`, `extract/ocr.rs:105,130`, `routes/{jobs,resumes,storage}.rs`). `crates/mcp` already uses `tracing`.
-- **Swallowed errors**:
-  - `crates/server/src/lib.rs:235-239` — `promote_after_mutation` discards `promote_unsequenced_changes()` errors with `let _ =`.
-  - `crates/server/src/main.rs:148` — Periodic cleanup/GC `spawn_blocking(...).await` result discarded with `let _ =`.
-  - `crates/core/src/services/job_attachments.rs:161` — `clear_rolled_back_attachment_local_flags` ignores `conn.execute(...)` error.
-  - `crates/core/src/services/resume/ingest/reparse.rs:104` — `list_skill_aliases().unwrap_or_default()` silently skips aliases on DB failure.
-  - `src-tauri/src/commands/updater.rs:57-59` — `.await.ok().flatten()` silently degrades on `JoinError`.
-
 ### Architecture & Oversized Files/Functions
 - **`crates/server/src/common.rs`** — mixes pagination, rate limiting, `ApiError`/redaction, `TempDirGuard`, `spawn_blocking`, staging quotas, file streaming, Host/Origin checks, and middleware.
 - **`crates/core/src/services/storage/mod.rs`** (1,040 lines) & **`gc.rs`** (662 lines) — place `impl Database` SQL methods under `services/` instead of `db/`.
@@ -93,7 +84,7 @@ This file is intentionally **untracked** in git.
 
 ## 4. Accepted / Deferred by Design
 
-- **`crates/core/src/db/migrate_v5.rs:424-430`** — orphan child rows dropped during one-time v4→v5 migration are logged via `eprintln!` only (protected on disk by `.v4.bak`).
+- **`crates/core/src/db/migrate_v5.rs:424-430`** — orphan child rows dropped during one-time v4→v5 migration are logged via `tracing::warn!` only (protected on disk by `.v4.bak`).
 - **`crates/core/src/services/resume/ingest/commit.rs:286-303`** — client-supplied `raw_text` is size-capped but not re-extracted/verified (accepted by design to preserve preview→commit OCR caching).
 - **`crates/core/src/services/resume/extract/doc_convert.rs:541-601`** — Windows PowerShell helper uses `-ExecutionPolicy Bypass` and runtime `Add-Type` (deferred unless AppLocker/EDR flags it).
 - **`crates/server/src/main.rs:84-90`** — unauthenticated loopback binding behind a Host-rewriting reverse proxy is permitted by design (explicit startup warning added).

@@ -102,9 +102,11 @@ pub(super) fn screenshot_pdf_pages(
         .arg("250")
         .arg("-q");
     if let Some(total_pages) = pre_truncated_from {
-        eprintln!(
-            "Warning: PDF {:?} has {} pages; capping OCR at {} pages",
-            path, total_pages, MAX_OCR_PDF_PAGES
+        tracing::warn!(
+            path = %path.display(),
+            total_pages,
+            max_pages = MAX_OCR_PDF_PAGES,
+            "PDF exceeds OCR page limit; capping pages"
         );
         shot_cmd
             .arg("--target-pages")
@@ -127,9 +129,11 @@ pub(super) fn screenshot_pdf_pages(
     let mut pages = collect_sorted_files_with_ext(out_dir, "png");
     let total_pages = pages.len();
     let truncated_from = if total_pages > MAX_OCR_PDF_PAGES {
-        eprintln!(
-            "Warning: PDF {:?} has {} pages; capping OCR at {} pages",
-            path, total_pages, MAX_OCR_PDF_PAGES
+        tracing::warn!(
+            path = %path.display(),
+            total_pages,
+            max_pages = MAX_OCR_PDF_PAGES,
+            "PDF exceeds OCR page limit; capping pages"
         );
         for extra in pages.drain(MAX_OCR_PDF_PAGES..) {
             let _ = fs::remove_file(extra);

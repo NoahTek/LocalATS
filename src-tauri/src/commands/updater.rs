@@ -38,7 +38,7 @@ fn detect_linux_package_format(
 pub async fn get_updater_target() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        tauri::async_runtime::spawn_blocking(|| {
+        match tauri::async_runtime::spawn_blocking(|| {
             use std::path::Path;
 
             let is_appimage = std::env::var_os("APPIMAGE").is_some();
@@ -57,8 +57,13 @@ pub async fn get_updater_target() -> Option<String> {
             Some(format!("linux-{}-{pkg}", std::env::consts::ARCH))
         })
         .await
-        .ok()
-        .flatten()
+        {
+            Ok(target) => target,
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to detect Linux updater package target");
+                None
+            }
+        }
     }
 
     #[cfg(not(target_os = "linux"))]

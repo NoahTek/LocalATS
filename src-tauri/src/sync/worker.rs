@@ -248,7 +248,7 @@ async fn make_status_async(
         tauri::async_runtime::spawn_blocking(move || read_sync_counts(&db_owned))
             .await
             .unwrap_or_else(|err| {
-                eprintln!("[localats-sync] Failed to read sync counts: {err}");
+                tracing::warn!(error = %err, "Failed to read sync counts");
                 (0, 0, 0)
             });
     SyncRuntimeStatus {
@@ -469,12 +469,12 @@ async fn maybe_run_local_tombstone_gc(db: &Database, last_failure_unix_secs: &mu
         Ok(Ok(val)) => val,
         Ok(Err(err)) => {
             *last_failure_unix_secs = Some(now_unix_secs);
-            eprintln!("[localats-sync] Failed to read tombstone GC timestamp: {err}");
+            tracing::warn!(error = %err, "Failed to read tombstone GC timestamp");
             return;
         }
         Err(err) => {
             *last_failure_unix_secs = Some(now_unix_secs);
-            eprintln!("[localats-sync] Tombstone GC check task failed: {err}");
+            tracing::error!(error = %err, "Tombstone GC check task failed");
             return;
         }
     };
@@ -508,20 +508,29 @@ async fn maybe_run_local_tombstone_gc(db: &Database, last_failure_unix_secs: &mu
             } else {
                 *last_failure_unix_secs = None;
             }
-            if report.deleted_count > 0 || report.failed_count > 0 {
-                eprintln!(
-                    "[localats-sync] Tombstone blob GC finished: deleted={}, failed={}, bytes_freed={}",
-                    report.deleted_count, report.failed_count, report.bytes_freed
+            if report.failed_count > 0 {
+                tracing::warn!(
+                    deleted = report.deleted_count,
+                    failed = report.failed_count,
+                    bytes_freed = report.bytes_freed,
+                    "Tombstone blob GC finished with failures"
+                );
+            } else if report.deleted_count > 0 {
+                tracing::info!(
+                    deleted = report.deleted_count,
+                    failed = report.failed_count,
+                    bytes_freed = report.bytes_freed,
+                    "Tombstone blob GC finished"
                 );
             }
         }
         Ok(Err(err)) => {
             *last_failure_unix_secs = Some(now_unix_secs);
-            eprintln!("[localats-sync] Tombstone blob GC failed: {err}");
+            tracing::warn!(error = %err, "Tombstone blob GC failed");
         }
         Err(err) => {
             *last_failure_unix_secs = Some(now_unix_secs);
-            eprintln!("[localats-sync] Tombstone blob GC task failed: {err}");
+            tracing::error!(error = %err, "Tombstone blob GC task failed");
         }
     }
 }
@@ -584,7 +593,7 @@ async fn run_sync_cycle_with_error_kind(
         Ok(Ok(cfg)) => cfg,
         Ok(Err(err)) => {
             let msg = format!("Failed to load sync config: {err}");
-            eprintln!("[localats-sync] {msg}");
+            tracing::error!(error = %err, "Failed to load sync config");
             let status = make_status_async(
                 SyncConnectionState::Error,
                 db,
@@ -599,7 +608,7 @@ async fn run_sync_cycle_with_error_kind(
         }
         Err(err) => {
             let msg = format!("Sync config load task failed: {err}");
-            eprintln!("[localats-sync] {msg}");
+            tracing::error!(error = %err, "Sync config load task failed");
             let status = make_status_async(
                 SyncConnectionState::Error,
                 db,
@@ -625,11 +634,11 @@ async fn run_sync_cycle_with_error_kind(
         {
             Ok(Ok(changed)) => changed,
             Ok(Err(err)) => {
-                eprintln!("[localats-sync] Failed to check/reset server URL cursor: {err}");
+                tracing::warn!(error = %err, "Failed to check/reset server URL cursor");
                 false
             }
             Err(err) => {
-                eprintln!("[localats-sync] Server URL cursor check task failed: {err}");
+                tracing::error!(error = %err, "Server URL cursor check task failed");
                 false
             }
         }
@@ -641,7 +650,7 @@ async fn run_sync_cycle_with_error_kind(
     let url_changed = db_url_changed || mem_url_changed;
 
     let mut initial_seq = if url_changed {
-        eprintln!("[localats-sync] Server URL changed; resetting pull cursor to 0");
+        tracing::info!("Server URL changed; resetting pull cursor to 0");
         if mem_url_changed && !db_url_changed {
             let db_for_reset = db.clone();
             match tauri::async_runtime::spawn_blocking(move || db_for_reset.set_last_pull_seq(0))
@@ -649,10 +658,10 @@ async fn run_sync_cycle_with_error_kind(
             {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
-                    eprintln!("[localats-sync] Failed to reset pull cursor in SQLite: {err}");
+                    tracing::warn!(error = %err, "Failed to reset pull cursor in SQLite");
                 }
                 Err(err) => {
-                    eprintln!("[localats-sync] Pull cursor reset task failed: {err}");
+                    tracing::error!(error = %err, "Pull cursor reset task failed");
                 }
             }
         }
@@ -673,10 +682,10 @@ async fn run_sync_cycle_with_error_kind(
         {
             Ok(Ok(_)) => {}
             Ok(Err(err)) => {
-                eprintln!("[localats-sync] Failed to reset persisted sync cursor: {err}");
+                tracing::warn!(error = %err, "Failed to reset persisted sync cursor");
             }
             Err(err) => {
-                eprintln!("[localats-sync] Reset persisted sync cursor task failed: {err}");
+                tracing::error!(error = %err, "Reset persisted sync cursor task failed");
             }
         }
         0
@@ -689,14 +698,16 @@ async fn run_sync_cycle_with_error_kind(
         {
             Ok(Ok(seq)) => seq,
             Ok(Err(err)) => {
-                eprintln!(
-                    "[localats-sync] Failed to read SQLite pull cursor ({err}); using config cursor"
+                tracing::warn!(
+                    error = %err,
+                    "Failed to read SQLite pull cursor; using config cursor"
                 );
                 active_config.last_sync_seq
             }
             Err(err) => {
-                eprintln!(
-                    "[localats-sync] Pull cursor read task failed ({err}); using config cursor"
+                tracing::error!(
+                    error = %err,
+                    "Pull cursor read task failed; using config cursor"
                 );
                 active_config.last_sync_seq
             }
@@ -749,7 +760,7 @@ async fn run_sync_cycle_with_error_kind(
     match execute_sync_phases(db, &active_config, &client, manager.inner(), initial_seq).await {
         Ok((new_seq, synced_at, conflict_count, upload_errors)) => {
             if conflict_count > 0 {
-                eprintln!("[localats-sync] Sync cycle resolved {conflict_count} conflict(s)");
+                tracing::info!(conflict_count, "Sync cycle resolved conflicts");
             }
             let (state, error_kind, last_error) = classify_upload_errors(&upload_errors);
             let status = make_status_async(
@@ -765,7 +776,7 @@ async fn run_sync_cycle_with_error_kind(
             (status, error_kind)
         }
         Err(err) if err.downcast_ref::<SyncCancelled>().is_some() => {
-            eprintln!("[localats-sync] Sync cycle cancelled due to application shutdown");
+            tracing::info!("Sync cycle cancelled due to application shutdown");
             (manager.status(), SyncErrorKind::Other)
         }
         Err(err) => {
@@ -838,9 +849,7 @@ async fn push_dirty_changes_batched(
                     .await
                     .context("Failed to join quarantine_sync_conflicts task")??;
                     if quarantined > 0 {
-                        eprintln!(
-                            "[localats-sync] Quarantined {quarantined} terminal sync conflict(s)"
-                        );
+                        tracing::warn!(quarantined, "Quarantined terminal sync conflicts");
                     }
                 }
             }
@@ -872,10 +881,10 @@ async fn persist_cursor_if_same_server(expected_config: &SyncConfig, cursor: i64
     {
         Ok(Ok(_)) => {}
         Ok(Err(err)) => {
-            eprintln!("[localats-sync] Failed to persist sync cursor ({cursor}): {err}");
+            tracing::warn!(cursor, error = %err, "Failed to persist sync cursor");
         }
         Err(err) => {
-            eprintln!("[localats-sync] Sync cursor persistence task failed ({cursor}): {err}");
+            tracing::error!(cursor, error = %err, "Sync cursor persistence task failed");
         }
     }
 }
@@ -934,19 +943,19 @@ async fn execute_sync_phases(
     {
         Ok(Ok(replayed)) => {
             if replayed.applied > 0 || !replayed.conflicts.is_empty() {
-                eprintln!(
-                    "[localats-sync] Replayed pull conflicts: applied={}, remaining_conflicts={}",
-                    replayed.applied,
-                    replayed.conflicts.len()
+                tracing::info!(
+                    applied = replayed.applied,
+                    remaining_conflicts = replayed.conflicts.len(),
+                    "Replayed pull conflicts"
                 );
             }
             conflict_count += replayed.conflicts.len();
         }
         Ok(Err(err)) => {
-            eprintln!("[localats-sync] Failed to replay pull conflicts: {err}");
+            tracing::warn!(error = %err, "Failed to replay pull conflicts");
         }
         Err(err) => {
-            eprintln!("[localats-sync] Pull conflict replay task failed: {err}");
+            tracing::error!(error = %err, "Pull conflict replay task failed");
         }
     }
 
@@ -1269,14 +1278,16 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
                 {
                     Ok(Ok(s)) => s.max(cfg.last_sync_seq),
                     Ok(Err(err)) => {
-                        eprintln!(
-                            "[localats-sync] Failed to read SQLite pull cursor ({err}); using config cursor"
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to read SQLite pull cursor; using config cursor"
                         );
                         cfg.last_sync_seq
                     }
                     Err(err) => {
-                        eprintln!(
-                            "[localats-sync] Pull cursor read task failed ({err}); using config cursor"
+                        tracing::error!(
+                            error = %err,
+                            "Pull cursor read task failed; using config cursor"
                         );
                         cfg.last_sync_seq
                     }

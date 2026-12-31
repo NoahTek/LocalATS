@@ -451,7 +451,11 @@ impl SyncClient {
 /// Emit the current `SyncRuntimeStatus` to frontend listeners on `"sync:status"`.
 pub fn emit_sync_status(app: &tauri::AppHandle, status: &SyncRuntimeStatus) {
     if let Err(err) = app.emit(SYNC_STATUS_EVENT, status) {
-        eprintln!("[localats-sync] Failed to emit '{SYNC_STATUS_EVENT}' event: {err}");
+        tracing::warn!(
+            event = SYNC_STATUS_EVENT,
+            error = %err,
+            "Failed to emit sync status event"
+        );
     }
 }
 

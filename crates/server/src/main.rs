@@ -6,6 +6,7 @@ use localats_core::run_startup_maintenance;
 use localats_core::services::resume::cleanup_stale_staging_dirs;
 use localats_core::services::storage::{StorageAuditScope, TOMBSTONE_BLOB_RETENTION_DAYS};
 use localats_server::{build_router, ServerState};
+use tracing_subscriber::EnvFilter;
 
 const STAGING_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
 const TOMBSTONE_GC_INTERVAL: Duration = Duration::from_secs(24 * 3600);
@@ -43,6 +44,14 @@ fn validate_auth_token(token: &str) -> anyhow::Result<Option<String>> {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
     let bind_raw = std::env::var("LOCALATS_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_string());
     let addr: SocketAddr = bind_raw.parse()?;
     let loopback_only = addr.ip().is_loopback();
@@ -54,7 +63,7 @@ async fn main() -> anyhow::Result<()> {
 
     if let Some(ref token) = auth_token {
         if let Some(warning) = validate_auth_token(token)? {
-            eprintln!("{warning}");
+            tracing::warn!("{warning}");
         }
     }
 
@@ -71,19 +80,22 @@ async fn main() -> anyhow::Result<()> {
             );
         }
         if auth_token.is_none() {
-            eprintln!(
-                "WARNING: LocalATS server is binding to non-loopback address {addr} without LOCALATS_TOKEN \
+            tracing::warn!(
+                %addr,
+                "LocalATS server is binding to non-loopback address {addr} without LOCALATS_TOKEN \
                  (allowed via LOCALATS_ALLOW_INSECURE_BIND=1)!"
             );
         } else {
-            eprintln!(
-                "WARNING: LocalATS server is serving plain HTTP on non-loopback address {addr} with LOCALATS_TOKEN. \
+            tracing::warn!(
+                %addr,
+                "LocalATS server is serving plain HTTP on non-loopback address {addr} with LOCALATS_TOKEN. \
                  Use TLS via a reverse proxy to protect bearer tokens in transit."
             );
         }
     } else if auth_token.is_none() {
-        eprintln!(
-            "WARNING: LocalATS server is binding to loopback address {addr} without LOCALATS_TOKEN. \
+        tracing::warn!(
+            %addr,
+            "LocalATS server is binding to loopback address {addr} without LOCALATS_TOKEN. \
              If this server sits behind a reverse proxy that rewrites the Host header, set LOCALATS_TOKEN \
              to prevent unauthenticated access."
         );
@@ -92,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
     let db = Database::open_default()?;
     run_startup_maintenance(&db)?;
     if let Err(err) = db.promote_unsequenced_changes() {
-        eprintln!("WARNING: Failed to promote unsequenced sync changes on startup: {err}");
+        tracing::warn!(error = %err, "Failed to promote unsequenced sync changes on startup");
     }
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
@@ -106,7 +118,7 @@ async fn main() -> anyhow::Result<()> {
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("LocalATS web server listening on http://{addr}");
+    tracing::info!(%addr, "LocalATS web server listening on http://{addr}");
 
     let cleanup_handle = tokio::spawn(async move {
         if *shutdown_rx.borrow() {
@@ -120,12 +132,12 @@ async fn main() -> anyhow::Result<()> {
         tokio::select! {
             res = &mut startup_gc_task => {
                 if let Err(err) = res {
-                    eprintln!("Startup tombstone GC task failed: {err}");
+                    tracing::error!(error = %err, "Startup tombstone GC task failed");
                 }
             }
             _ = shutdown_rx.changed() => {
                 if let Err(err) = startup_gc_task.await {
-                    eprintln!("Startup tombstone GC task failed during shutdown: {err}");
+                    tracing::error!(error = %err, "Startup tombstone GC task failed during shutdown");
                 }
                 return;
             }
@@ -145,7 +157,7 @@ async fn main() -> anyhow::Result<()> {
                     } else {
                         None
                     };
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let res = tokio::task::spawn_blocking(move || {
                         cleanup_stale_staging_dirs(STAGING_CLEANUP_INTERVAL);
                         localats_core::services::files::cleanup_stale_dirs(
                             &localats_core::get_app_data_dir().join("tmp"),
@@ -156,7 +168,10 @@ async fn main() -> anyhow::Result<()> {
                         }
                     })
                     .await;
-                    if should_run_tombstone_gc {
+                    if let Err(ref err) = res {
+                        tracing::error!(error = %err, "Periodic cleanup/GC task failed");
+                    }
+                    if should_run_tombstone_gc && res.is_ok() {
                         last_tombstone_gc = tokio::time::Instant::now();
                     }
                 }
@@ -189,9 +204,9 @@ async fn main() -> anyhow::Result<()> {
             let _ = drain_rx.changed().await;
             tokio::time::sleep(GRACEFUL_SHUTDOWN_TIMEOUT).await;
         } => {
-            eprintln!(
-                "WARNING: Graceful shutdown drain timed out after {}s; forcing exit.",
-                GRACEFUL_SHUTDOWN_TIMEOUT.as_secs()
+            tracing::warn!(
+                timeout_secs = GRACEFUL_SHUTDOWN_TIMEOUT.as_secs(),
+                "Graceful shutdown drain timed out; forcing exit."
             );
             true
         }
@@ -252,7 +267,7 @@ fn run_startup_orphan_dotfile_gc() {
             total_removed += cleanup_stale_orphan_dotfiles(&dir, ORPHAN_DOTFILE_MAX_AGE);
         }
         Err(err) => {
-            eprintln!("Startup orphan dotfile GC skipped resume dir: {err}");
+            tracing::warn!(error = %err, "Startup orphan dotfile GC skipped resume dir");
         }
     }
     match localats_core::services::job_attachments::get_job_description_storage_dir() {
@@ -260,11 +275,14 @@ fn run_startup_orphan_dotfile_gc() {
             total_removed += cleanup_stale_orphan_dotfiles(&dir, ORPHAN_DOTFILE_MAX_AGE);
         }
         Err(err) => {
-            eprintln!("Startup orphan dotfile GC skipped job description dir: {err}");
+            tracing::warn!(error = %err, "Startup orphan dotfile GC skipped job description dir");
         }
     }
     if total_removed > 0 {
-        println!("Startup orphan dotfile GC complete: removed={total_removed}");
+        tracing::info!(
+            removed = total_removed,
+            "Startup orphan dotfile GC complete"
+        );
     }
 }
 
@@ -272,7 +290,7 @@ fn run_server_tombstone_gc(db: &Database) {
     let resume_dir = match localats_core::services::resume::get_resume_storage_dir() {
         Ok(dir) => dir,
         Err(err) => {
-            eprintln!("Tombstone GC skipped: failed to resolve resume storage dir: {err}");
+            tracing::warn!(error = %err, "Tombstone GC skipped: failed to resolve resume storage dir");
             return;
         }
     };
@@ -280,7 +298,7 @@ fn run_server_tombstone_gc(db: &Database) {
     {
         Ok(dir) => dir,
         Err(err) => {
-            eprintln!("Tombstone GC skipped: failed to resolve job attachment storage dir: {err}");
+            tracing::warn!(error = %err, "Tombstone GC skipped: failed to resolve job attachment storage dir");
             return;
         }
     };
@@ -293,25 +311,25 @@ fn run_server_tombstone_gc(db: &Database) {
     ) {
         Ok(report) => {
             if report.failed_count > 0 {
-                eprintln!(
-                    "Tombstone GC completed with errors: deleted={}, failed={}, skipped={}, bytes_freed={}",
-                    report.deleted_count,
-                    report.failed_count,
-                    report.skipped_count,
-                    report.bytes_freed
+                tracing::warn!(
+                    deleted = report.deleted_count,
+                    failed = report.failed_count,
+                    skipped = report.skipped_count,
+                    bytes_freed = report.bytes_freed,
+                    "Tombstone GC completed with errors"
                 );
             } else if report.deleted_count > 0 {
-                println!(
-                    "Tombstone GC complete: deleted={}, failed={}, skipped={}, bytes_freed={}",
-                    report.deleted_count,
-                    report.failed_count,
-                    report.skipped_count,
-                    report.bytes_freed
+                tracing::info!(
+                    deleted = report.deleted_count,
+                    failed = report.failed_count,
+                    skipped = report.skipped_count,
+                    bytes_freed = report.bytes_freed,
+                    "Tombstone GC complete"
                 );
             }
         }
         Err(err) => {
-            eprintln!("Tombstone GC failed: {err}");
+            tracing::error!(error = %err, "Tombstone GC failed");
         }
     }
 }

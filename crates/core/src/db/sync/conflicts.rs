@@ -625,8 +625,10 @@ impl Database {
             match serde_json::from_str::<SyncChange>(&change_json) {
                 Ok(change) if change.sync_seq > 0 => pending.push(change),
                 _ => {
-                    eprintln!(
-                        "Warning: quarantining invalid pull conflict payload during replay for {table_name}:{record_id}"
+                    tracing::warn!(
+                        %table_name,
+                        %record_id,
+                        "Quarantining invalid pull conflict payload during replay"
                     );
                     tx.execute(
                         "UPDATE sync_conflicts SET retry_count = ?1 WHERE table_name = ?2 AND record_id = ?3",

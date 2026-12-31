@@ -450,8 +450,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 job_map.insert(old_id, new_id);
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from jobs due to missing parent client_id"
+                tracing::warn!(
+                    table = "jobs",
+                    parent = "client_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }
@@ -635,8 +638,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 ])?;
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from client_notes due to missing parent client_id"
+                tracing::warn!(
+                    table = "client_notes",
+                    parent = "client_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }
@@ -685,8 +691,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 stage_map.insert(old_id, new_id);
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from pipeline_stages due to missing parent job_id"
+                tracing::warn!(
+                    table = "pipeline_stages",
+                    parent = "job_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }
@@ -731,8 +740,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 ])?;
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from job_notes due to missing parent job_id"
+                tracing::warn!(
+                    table = "job_notes",
+                    parent = "job_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }
@@ -780,8 +792,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 ])?;
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from job_attachments due to missing parent job_id"
+                tracing::warn!(
+                    table = "job_attachments",
+                    parent = "job_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }
@@ -832,8 +847,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 ])?;
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from candidate_resumes due to missing parent candidate_profile_id"
+                tracing::warn!(
+                    table = "candidate_resumes",
+                    parent = "candidate_profile_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }
@@ -860,8 +878,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 }
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from candidate_tags due to missing parent candidate_profile_id or tag_id"
+                tracing::warn!(
+                    table = "candidate_tags",
+                    parent = "candidate_profile_id or tag_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }
@@ -923,8 +944,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                     app_map.insert(old_id, new_id);
                 }
                 if dropped > 0 {
-                    eprintln!(
-                        "[migrate_v5] Warning: dropped {dropped} row(s) from job_applications due to missing parent job_id or candidate_profile_id"
+                    tracing::warn!(
+                        table = "job_applications",
+                        parent = "job_id or candidate_profile_id",
+                        dropped,
+                        "Dropped orphan rows during v5 migration"
                     );
                 }
             }
@@ -976,8 +1000,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 ])?;
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from candidate_notes due to missing parent candidate_profile_id"
+                tracing::warn!(
+                    table = "candidate_notes",
+                    parent = "candidate_profile_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }
@@ -1106,8 +1133,11 @@ pub(super) fn migrate_to_v5(conn: &mut Connection) -> Result<()> {
                 ])?;
             }
             if dropped > 0 {
-                eprintln!(
-                    "[migrate_v5] Warning: dropped {dropped} row(s) from event_notes due to missing parent calendar_event_id"
+                tracing::warn!(
+                    table = "event_notes",
+                    parent = "calendar_event_id",
+                    dropped,
+                    "Dropped orphan rows during v5 migration"
                 );
             }
         }

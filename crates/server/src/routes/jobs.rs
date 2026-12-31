@@ -206,7 +206,11 @@ fn mark_job_attachments_server_stored_or_rollback(
                 "Failed to mark job attachment {} as server-stored: {e}",
                 att.id
             );
-            eprintln!("[localats-server] {msg}");
+            tracing::error!(
+                attachment_id = %att.id,
+                error = %e,
+                "Failed to mark job attachment as server-stored"
+            );
             failed.push(msg);
         }
     }
@@ -226,9 +230,9 @@ fn mark_job_attachments_server_stored_or_rollback(
         localats_core::services::files::delete_stored_files_in_dir(storage_dir, &rollback_paths);
     }
     if !rollback_errors.is_empty() {
-        eprintln!(
-            "[localats-server] Failed to roll back job attachments after mark_file_server_stored failure: {}",
-            rollback_errors.join("; ")
+        tracing::error!(
+            errors = %rollback_errors.join("; "),
+            "Failed to roll back job attachments after mark_file_server_stored failure"
         );
     }
 
@@ -347,7 +351,7 @@ pub(crate) async fn upload_job_attachments(
         for (path, name) in &staged {
             let sha = compute_file_sha256(path).map_err(|e| {
                 let msg = format!("Failed to hash staged job attachment {name}: {e}");
-                eprintln!("[localats-server] {msg}");
+                tracing::error!(file = %name, error = %e, "Failed to hash staged job attachment");
                 ApiError::internal(msg)
             })?;
             staged_hashes.push(sha);
@@ -360,7 +364,7 @@ pub(crate) async fn upload_job_attachments(
         let out = out_res?;
         let storage_dir = job_attachments::get_job_description_storage_dir().map_err(|e| {
             let msg = format!("Failed to resolve job description storage dir: {e}");
-            eprintln!("[localats-server] {msg}");
+            tracing::error!(error = %e, "Failed to resolve job description storage dir");
             ApiError::internal(msg)
         })?;
         mark_job_attachments_server_stored_or_rollback(&db, &out, &staged_hashes, &storage_dir)?;

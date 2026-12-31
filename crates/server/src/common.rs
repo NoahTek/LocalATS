@@ -315,7 +315,7 @@ impl ApiError {
 
     pub fn internal(msg: impl Into<String>) -> Self {
         let detail = msg.into();
-        eprintln!("[localats-server] Internal error: {detail}");
+        tracing::error!(error = %detail, "Internal error");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: "Internal server error".to_string(),
@@ -402,7 +402,7 @@ pub(crate) fn redact_response_error(raw: &str) -> String {
                 prefix
             };
             let safe_detail = if detail_needs_redaction {
-                eprintln!("[localats-server] Redacted response error detail: {raw}");
+                tracing::warn!(raw = %raw, "Redacted response error detail");
                 "File operation failed"
             } else {
                 detail
@@ -413,7 +413,7 @@ pub(crate) fn redact_response_error(raw: &str) -> String {
     }
 
     if contains_absolute_fs_path(raw) {
-        eprintln!("[localats-server] Redacted response error detail: {raw}");
+        tracing::warn!(raw = %raw, "Redacted response error detail");
         "File operation failed".to_string()
     } else {
         raw.to_string()
@@ -423,10 +423,10 @@ pub(crate) fn redact_response_error(raw: &str) -> String {
 fn sanitize_validation_message(msg: String) -> String {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("unique constraint") {
-        eprintln!("[localats-server] Redacted 400 validation detail: {msg}");
+        tracing::warn!(error = %msg, "Redacted 400 validation detail");
         "A record with this value already exists".to_string()
     } else if lower.contains("foreign key constraint") {
-        eprintln!("[localats-server] Redacted 400 validation detail: {msg}");
+        tracing::warn!(error = %msg, "Redacted 400 validation detail");
         "Referenced record does not exist".to_string()
     } else if lower.contains("check constraint")
         || lower.contains("not null constraint")
@@ -434,7 +434,7 @@ fn sanitize_validation_message(msg: String) -> String {
         || lower.contains("sqlite")
         || contains_internal_path_or_os_err(&lower)
     {
-        eprintln!("[localats-server] Redacted 400 validation detail: {msg}");
+        tracing::warn!(error = %msg, "Redacted 400 validation detail");
         "Invalid request data".to_string()
     } else {
         msg
@@ -448,7 +448,7 @@ fn sanitize_not_found_message(msg: String) -> String {
         || lower.contains("no rows")
         || contains_internal_path_or_os_err(&lower)
     {
-        eprintln!("[localats-server] Redacted 404 detail: {msg}");
+        tracing::warn!(error = %msg, "Redacted 404 detail");
         "Resource not found".to_string()
     } else {
         msg

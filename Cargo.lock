@@ -2776,6 +2776,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+ "tracing",
  "uuid",
  "zip",
 ]
@@ -2802,6 +2803,8 @@ dependencies = [
  "tauri-plugin-window-state",
  "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",
 ]
@@ -2840,6 +2843,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
  "zip",
 ]

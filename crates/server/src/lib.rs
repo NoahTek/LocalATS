@@ -233,11 +233,23 @@ async fn promote_after_mutation(
     let is_sync_route = req.uri().path().starts_with("/sync");
     let res = next.run(req).await;
     if is_mutation && !is_sync_route && res.status().is_success() {
-        let _ = common::run_blocking(&state.db, |db| {
-            db.promote_unsequenced_changes()
-                .map_err(|e| common::ApiError::internal(e.to_string()))
+        if let Err(err) = common::run_blocking(&state.db, |db| {
+            if let Err(err) = db.promote_unsequenced_changes() {
+                tracing::warn!(
+                    error = %err,
+                    "Failed to promote unsequenced sync changes after mutation"
+                );
+            }
+            Ok(())
         })
-        .await;
+        .await
+        {
+            tracing::warn!(
+                status = %err.status,
+                error = %err.message,
+                "Failed to promote unsequenced sync changes after mutation"
+            );
+        }
     }
     res
 }

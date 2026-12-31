@@ -114,7 +114,7 @@ fn convert_staged_batch(
             let staged_inputs: Vec<&Path> = staged.iter().map(|s| s.in_path.as_path()).collect();
             if let Err(err) = run_soffice_convert(&soffice, &profile_dir, &out_dir, &staged_inputs)
             {
-                eprintln!("Warning: LibreOffice conversion failed: {err}");
+                tracing::warn!(error = %err, "LibreOffice conversion failed");
             }
             for item in &staged {
                 if is_nonempty_file(&item.out_path) {

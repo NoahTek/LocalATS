@@ -568,9 +568,10 @@ fn warn_windows_acl_gap(path: &Path, err: &std::io::Error) {
     // Unix 0600 mode bits do not apply on Windows. If applying an explicit
     // protected owner-only DACL fails, the fallback token file may still
     // inherit the parent app-data directory ACL (typically user-profile scoped).
-    eprintln!(
-        "[localats-sync] Warning: OS keychain unavailable on Windows and failed to apply owner-only DACL to fallback token file {:?} ({err}); file may inherit app-data directory ACLs",
-        path
+    tracing::warn!(
+        path = %path.display(),
+        error = %err,
+        "OS keychain unavailable on Windows and failed to apply owner-only DACL to fallback token file; file may inherit app-data directory ACLs"
     );
 }
 
@@ -607,15 +608,17 @@ fn tighten_config_permissions(path: &Path) {
     }
     let mode = meta.permissions().mode() & 0o777;
     if (mode & 0o077) != 0 {
-        eprintln!(
-            "[localats-sync] Tightening lax permissions ({mode:o}) on {:?} to 600",
-            path
+        tracing::warn!(
+            mode = %format_args!("{mode:o}"),
+            path = %path.display(),
+            "Tightening lax permissions on file to 600"
         );
         let perms = fs::Permissions::from_mode(0o600);
         if let Err(err) = fs::set_permissions(path, perms) {
-            eprintln!(
-                "[localats-sync] Failed to tighten permissions on {:?}: {err}",
-                path
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "Failed to tighten permissions on file"
             );
         }
     }
@@ -827,20 +830,22 @@ where
         if let Some(migrate) = migrate_keyring {
             match migrate(&token) {
                 Ok(()) => {
-                    eprintln!(
-                        "[localats-sync] Re-migrated sync auth token from fallback file back to OS keychain"
+                    tracing::info!(
+                        "Re-migrated sync auth token from fallback file back to OS keychain"
                     );
                     if let Err(err) = remove_file_if_exists(fallback_path) {
-                        eprintln!(
-                            "[localats-sync] Failed to remove fallback token file {:?} after keychain re-migration: {err}",
-                            fallback_path
+                        tracing::warn!(
+                            path = %fallback_path.display(),
+                            error = %err,
+                            "Failed to remove fallback token file after keychain re-migration"
                         );
                     }
                 }
                 Err(err) => {
-                    eprintln!(
-                        "[localats-sync] Keeping fallback token file {:?}; OS keychain re-migration unavailable: {err}",
-                        fallback_path
+                    tracing::warn!(
+                        path = %fallback_path.display(),
+                        error = %err,
+                        "Keeping fallback token file; OS keychain re-migration unavailable"
                     );
                 }
             }
@@ -927,9 +932,10 @@ where
             }
             Err((KeyringFailureKind::Permanent, msg)) => {
                 had_keyring_failure = true;
-                eprintln!(
-                    "[localats-sync] OS keychain permanently unavailable ({msg}); storing sync auth token in restricted fallback file {:?}",
-                    fallback_path
+                tracing::warn!(
+                    error = %msg,
+                    path = %fallback_path.display(),
+                    "OS keychain permanently unavailable; storing sync auth token in restricted fallback file"
                 );
             }
         }
@@ -940,8 +946,9 @@ where
     if had_keyring_failure {
         if let Some(cleanup) = cleanup_keyring {
             if let Err(err) = cleanup() {
-                eprintln!(
-                    "[localats-sync] Best-effort OS keychain cleanup failed after fallback write ({err}); a stale keyring entry may remain"
+                tracing::warn!(
+                    error = %err,
+                    "Best-effort OS keychain cleanup failed after fallback write; a stale keyring entry may remain"
                 );
             }
         }
@@ -1133,9 +1140,10 @@ fn restore_config_bytes(path: &Path, prev_bytes: Option<Vec<u8>>) {
         None => remove_file_if_exists(path),
     };
     if let Err(err) = res {
-        eprintln!(
-            "[localats-sync] Failed to roll back {:?} after token update failure: {err}",
-            path
+        tracing::error!(
+            path = %path.display(),
+            error = %err,
+            "Failed to roll back config file after token update failure"
         );
     }
 }

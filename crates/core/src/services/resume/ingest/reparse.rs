@@ -101,10 +101,10 @@ fn build_profile_update_from_text(
     existing: &CandidateProfile,
     raw_text: &str,
     effective_file_name: &str,
-) -> UpdateCandidateProfile {
-    let aliases = db.list_skill_aliases().unwrap_or_default();
+) -> Result<UpdateCandidateProfile> {
+    let aliases = db.list_skill_aliases()?;
     let parsed = parse_candidate_metadata_with_aliases(raw_text, effective_file_name, &aliases);
-    build_merged_profile_update(
+    Ok(build_merged_profile_update(
         existing,
         CandidateProfilePatch {
             first_name: if parsed.first_name.trim().is_empty() {
@@ -133,7 +133,7 @@ fn build_profile_update_from_text(
             source: existing.source.clone(),
             tags: (!parsed.tags.is_empty()).then(|| parsed.tags.join(", ")),
         },
-    )
+    ))
 }
 
 /// Extract text for an explicit re-parse request, forcing PDF OCR when a non-off engine is requested.
@@ -266,7 +266,7 @@ pub fn reparse_candidate_resume(
                 anyhow::anyhow!("Target DOCX path is not valid UTF-8: {:?}", docx_target)
             })?
             .to_string();
-        let update = build_profile_update_from_text(db, existing, &text, &docx_name);
+        let update = build_profile_update_from_text(db, existing, &text, &docx_name)?;
         let sha_norm = new_sha256.trim().to_ascii_lowercase();
         commit_doc_reparse(
             db,
@@ -289,7 +289,7 @@ pub fn reparse_candidate_resume(
     } else {
         let (raw_text, parse_method, _) = extract_for_reparse(path, engine)?;
         let update =
-            build_profile_update_from_text(db, existing, &raw_text, &target_resume.file_name);
+            build_profile_update_from_text(db, existing, &raw_text, &target_resume.file_name)?;
         let now = now_sync_timestamp();
         let mut conn = db.try_write_conn()?;
         let tx = conn.transaction()?;

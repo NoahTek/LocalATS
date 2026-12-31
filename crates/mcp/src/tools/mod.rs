@@ -24,9 +24,10 @@ pub mod taxonomy;
 
 const SANITIZED_INTERNAL_ERROR: &str = "Internal server error";
 
-/// Defense-in-depth cap on serialized tool argument payloads (18 MiB,
-/// accommodating a 16 MiB `commit_ingest_resumes` batch plus JSON overhead on stdio).
-pub(crate) const MAX_TOOL_ARGS_BYTES: usize = 18 * 1024 * 1024;
+/// Defense-in-depth cap on serialized tool argument payloads (4 MiB),
+/// matching `MAX_REQUEST_BODY_BYTES` and `MAX_STDIO_LINE_BYTES` and accommodating
+/// a 3 MiB `commit_ingest_resumes` batch plus JSON overhead.
+pub(crate) const MAX_TOOL_ARGS_BYTES: usize = 4 * 1024 * 1024;
 
 /// Per-field size caps for non-resume tool inputs.
 pub(crate) const MAX_SHORT_TEXT_BYTES: usize = 1_024;

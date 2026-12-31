@@ -107,8 +107,8 @@ pub fn sync_config_path() -> PathBuf {
 ///   on subsequent reads.
 /// - On Windows, a protected owner-only DACL (`GENERIC_ALL`, inheritance disabled) is applied
 ///   to the fallback token file handle before writing plaintext bytes, and re-applied
-///   best-effort on subsequent reads. If applying the DACL fails, a warning is logged and the
-///   file may inherit the parent app-data directory ACL.
+///   best-effort on subsequent reads. If applying the DACL fails during a write, the write
+///   fails closed instead of leaving plaintext credentials with inherited ACLs.
 pub fn sync_token_path() -> PathBuf {
     get_app_data_dir().join(SYNC_TOKEN_FILENAME)
 }
@@ -334,22 +334,83 @@ pub fn clamp_sync_interval_secs(secs: u64) -> u64 {
     secs.min(MAX_SYNC_INTERVAL_SECS)
 }
 
+fn allow_insecure_http() -> bool {
+    matches!(
+        std::env::var("LOCALATS_ALLOW_INSECURE_HTTP")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
+    )
+}
+
+fn is_loopback_url(url: &reqwest::Url) -> bool {
+    match url.host_str() {
+        Some(host) => {
+            if host.eq_ignore_ascii_case("localhost") {
+                return true;
+            }
+            let stripped = host.trim_start_matches('[').trim_end_matches(']');
+            stripped
+                .parse::<std::net::IpAddr>()
+                .map(|ip| ip.is_loopback())
+                .unwrap_or(false)
+        }
+        None => false,
+    }
+}
+
+fn validate_base_url_with_policy(base_url: &str, allow_insecure: bool) -> Result<String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!("Sync server URL must not be empty");
+    }
+
+    let parsed = reqwest::Url::parse(trimmed)
+        .with_context(|| format!("Invalid sync server URL '{trimmed}'"))?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        bail!("Sync server URL must use http or https scheme (got '{scheme}')");
+    }
+    if parsed.host_str().is_none() {
+        bail!("Sync server URL must include a host");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("Sync server URL must not include embedded credentials");
+    }
+    if parsed.query().is_some() {
+        bail!("Sync server URL must not include a query string");
+    }
+    if parsed.fragment().is_some() {
+        bail!("Sync server URL must not include a fragment");
+    }
+    if scheme == "http" && !is_loopback_url(&parsed) && !allow_insecure {
+        bail!(
+            "Refusing non-loopback plain HTTP sync server URL '{trimmed}'. Use https:// (or set LOCALATS_ALLOW_INSECURE_HTTP=1 to override)."
+        );
+    }
+
+    Ok(trimmed.to_string())
+}
+
+/// Validate and normalize a sync server base URL (stripping trailing slashes).
+///
+/// Enforces:
+/// - Non-empty `http` or `https` URL with a host.
+/// - No embedded userinfo (`user:pass@`), query string (`?...`), or fragment (`#...`).
+/// - HTTPS for non-loopback hosts unless `LOCALATS_ALLOW_INSECURE_HTTP` is set.
+pub(crate) fn validate_base_url(base_url: &str) -> Result<String> {
+    validate_base_url_with_policy(base_url, allow_insecure_http())
+}
+
 /// Validate user-supplied sync configuration inputs before persisting them.
 ///
-/// - When `server_url` is non-empty, requires a valid `http` or `https` URL with a host.
+/// - When `server_url` is non-empty, validates it via [`validate_base_url`].
 /// - Requires `sync_interval_secs` within `MIN_SYNC_INTERVAL_SECS..=MAX_SYNC_INTERVAL_SECS`.
 pub fn validate_sync_config_inputs(server_url: &str, sync_interval_secs: u64) -> Result<()> {
     let trimmed_url = server_url.trim();
     if !trimmed_url.is_empty() {
-        let parsed = reqwest::Url::parse(trimmed_url)
-            .with_context(|| format!("Invalid sync server URL '{trimmed_url}'"))?;
-        let scheme = parsed.scheme();
-        if scheme != "http" && scheme != "https" {
-            bail!("Sync server URL must use http or https scheme (got '{scheme}')");
-        }
-        if parsed.host_str().is_none() {
-            bail!("Sync server URL must include a host");
-        }
+        validate_base_url(trimmed_url)?;
     }
 
     if !(MIN_SYNC_INTERVAL_SECS..=MAX_SYNC_INTERVAL_SECS).contains(&sync_interval_secs) {
@@ -594,9 +655,12 @@ fn write_file_atomic(
             .with_context(|| format!("Failed to create temp file {:?}", tmp_path))?;
         #[cfg(windows)]
         if owner_only {
-            if let Err(err) = apply_owner_only_dacl(&file) {
-                warn_windows_acl_gap(path, &err);
-            }
+            apply_owner_only_dacl(&file).with_context(|| {
+                format!(
+                    "Failed to apply protected owner-only DACL to fallback token file {:?}; refusing to write plaintext token with inherited ACLs",
+                    path
+                )
+            })?;
         }
         file.write_all(bytes)
             .with_context(|| format!("Failed to write temp file {:?}", tmp_path))?;
@@ -843,7 +907,12 @@ where
     if let Some(write) = write_keyring {
         match write(trimmed) {
             Ok(()) => {
-                let _ = remove_file_if_exists(fallback_path);
+                remove_file_if_exists(fallback_path).with_context(|| {
+                    format!(
+                        "Saved sync auth token to OS keychain, but failed to remove stale fallback token file {:?}; refusing to succeed because the stale file would shadow the new keychain token",
+                        fallback_path
+                    )
+                })?;
                 return Ok(());
             }
             Err((KeyringFailureKind::Transient, msg)) => {
@@ -2042,18 +2111,66 @@ mod tests {
     }
 
     #[test]
+    fn store_token_fails_closed_when_stale_fallback_removal_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fallback = dir.path().join(SYNC_TOKEN_FILENAME);
+
+        // Normal file fallback is removed on successful keyring write.
+        fs::write(&fallback, "stale-secret").expect("write stale fallback");
+        store_token_with_writer(
+            "new-secret",
+            Some(|_: &str| Ok(())),
+            None::<fn() -> Result<()>>,
+            &fallback,
+        )
+        .expect("keyring write with removable fallback should succeed");
+        assert!(!fallback.exists(), "stale fallback file should be removed");
+
+        // Use a directory at fallback_path so fs::remove_file fails deterministically
+        // without relying on chmod (which is bypassed when running as root).
+        fs::create_dir(&fallback).expect("create fallback dir");
+        let err = store_token_with_writer(
+            "new-secret-2",
+            Some(|_: &str| Ok(())),
+            None::<fn() -> Result<()>>,
+            &fallback,
+        )
+        .expect_err("failure to remove stale fallback must return an error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("failed to remove stale fallback token file"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[test]
     fn validate_sync_config_inputs_checks_scheme_and_interval_bounds() {
         assert!(validate_sync_config_inputs("", 60).is_ok());
         assert!(
             validate_sync_config_inputs("http://localhost:3131", MIN_SYNC_INTERVAL_SECS).is_ok()
         );
+        assert!(validate_sync_config_inputs("http://127.0.0.1:3131", 60).is_ok());
+        assert!(validate_sync_config_inputs("http://[::1]:3131", 60).is_ok());
         assert!(
             validate_sync_config_inputs("https://ats.example.com", MAX_SYNC_INTERVAL_SECS).is_ok()
         );
 
+        assert!(validate_sync_config_inputs("http://ats.example.com", 60).is_err());
+        assert!(validate_base_url_with_policy("http://ats.example.com", true).is_ok());
+        assert!(validate_base_url_with_policy("http://ats.example.com", false).is_err());
+
+        assert!(validate_sync_config_inputs("https://user:pass@ats.example.com", 60).is_err());
+        assert!(validate_sync_config_inputs("https://user@ats.example.com", 60).is_err());
+        assert!(validate_sync_config_inputs("https://:pass@ats.example.com", 60).is_err());
+        assert!(validate_sync_config_inputs("https://ats.example.com?foo=bar", 60).is_err());
+        assert!(validate_sync_config_inputs("https://ats.example.com?", 60).is_err());
+        assert!(validate_sync_config_inputs("https://ats.example.com#frag", 60).is_err());
+        assert!(validate_sync_config_inputs("https://ats.example.com#", 60).is_err());
+
         assert!(validate_sync_config_inputs("ftp://ats.example.com", 60).is_err());
         assert!(validate_sync_config_inputs("file:///etc/passwd", 60).is_err());
         assert!(validate_sync_config_inputs("not-a-url", 60).is_err());
+        assert!(validate_sync_config_inputs("///", 60).is_err());
         assert!(
             validate_sync_config_inputs("https://ats.example.com", MIN_SYNC_INTERVAL_SECS - 1)
                 .is_err()

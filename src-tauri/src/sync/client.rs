@@ -16,11 +16,11 @@ use localats_core::services::storage::{
 };
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::redirect::Policy;
-use reqwest::{Body, Client, RequestBuilder, Response, StatusCode, Url};
+use reqwest::{Body, Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use tauri::Emitter;
 
-use super::config::SyncConfig;
+use super::config::{validate_base_url, SyncConfig};
 use super::SyncRuntimeStatus;
 
 /// Tauri event name emitted whenever sync status changes.
@@ -126,56 +126,6 @@ impl fmt::Debug for SyncClient {
             )
             .finish()
     }
-}
-
-fn allow_insecure_http() -> bool {
-    matches!(
-        std::env::var("LOCALATS_ALLOW_INSECURE_HTTP")
-            .ok()
-            .as_deref()
-            .map(str::trim),
-        Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
-    )
-}
-
-fn is_loopback_url(url: &Url) -> bool {
-    match url.host_str() {
-        Some(host) => {
-            if host.eq_ignore_ascii_case("localhost") {
-                return true;
-            }
-            let stripped = host.trim_start_matches('[').trim_end_matches(']');
-            stripped
-                .parse::<std::net::IpAddr>()
-                .map(|ip| ip.is_loopback())
-                .unwrap_or(false)
-        }
-        None => false,
-    }
-}
-
-fn validate_base_url(base_url: &str) -> Result<String> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        bail!("Sync server URL must not be empty");
-    }
-
-    let parsed =
-        Url::parse(trimmed).with_context(|| format!("Invalid sync server URL '{trimmed}'"))?;
-    let scheme = parsed.scheme();
-    if scheme != "http" && scheme != "https" {
-        bail!("Sync server URL must use http or https scheme (got '{scheme}')");
-    }
-    if parsed.host_str().is_none() {
-        bail!("Sync server URL must include a host");
-    }
-    if scheme == "http" && !is_loopback_url(&parsed) && !allow_insecure_http() {
-        bail!(
-            "Refusing non-loopback plain HTTP sync server URL '{trimmed}'. Use https:// (or set LOCALATS_ALLOW_INSECURE_HTTP=1 to override)."
-        );
-    }
-
-    Ok(trimmed.to_string())
 }
 
 impl SyncClient {
@@ -1113,6 +1063,9 @@ mod tests {
         assert!(SyncClient::new("ftp://sync.example.com", None).is_err());
         assert!(SyncClient::new("not-a-url", None).is_err());
         assert!(SyncClient::new("http://sync.example.com", None).is_err());
+        assert!(SyncClient::new("https://user:pass@sync.example.com", None).is_err());
+        assert!(SyncClient::new("https://sync.example.com?token=abc", None).is_err());
+        assert!(SyncClient::new("https://sync.example.com#section", None).is_err());
         assert!(SyncClient::new("http://127.0.0.1:3131", None).is_ok());
         assert!(SyncClient::new("http://localhost:3131", None).is_ok());
         assert!(SyncClient::new("http://[::1]:3131", None).is_ok());

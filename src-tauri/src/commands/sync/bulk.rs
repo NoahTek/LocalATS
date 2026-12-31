@@ -635,7 +635,7 @@ pub(crate) async fn run_bulk_remove_remote(
         };
 
         if let Err(err) = client
-            .delete_remote_file(file_ref.kind, &file_ref.id, Some(local_sha.as_str()), true)
+            .delete_remote_file(file_ref.kind, &file_ref.id, Some(local_sha.as_str()), false)
             .await
         {
             result.fail(file_ref, err.to_string());

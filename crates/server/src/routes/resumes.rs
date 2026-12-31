@@ -16,16 +16,16 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::common::{
-    acquire_heavy_work_permit, map_db_err, redact_response_error, run_blocking, run_heavy_blocking,
-    serve_managed_file, ApiError, ServerState, TempDirGuard,
+    acquire_heavy_work_permit, check_staging_quota_with_limits, ensure_dir_staging_quota,
+    map_db_err, mark_file_server_stored_with_retry, redact_response_error, run_blocking,
+    run_heavy_blocking, serve_managed_file, ApiError, ServerState, TempDirGuard,
+    MAX_STAGING_TOTAL_BYTES, MAX_STAGING_TOTAL_FILES,
 };
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
 const MAX_UPLOAD_FILE_BYTES: usize = 25 * 1024 * 1024;
 const MAX_UPLOAD_FILES: usize = 50;
 const MAX_MULTIPART_FIELDS: usize = 100;
-const MAX_STAGING_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_STAGING_TOTAL_FILES: usize = 1_000;
 const ALLOWED_UPLOAD_EXTENSIONS: &[&str] = &["pdf", "doc", "docx", "rtf", "zip"];
 
 #[derive(Deserialize)]
@@ -150,79 +150,8 @@ fn has_allowed_upload_extension(name: &str) -> bool {
     ALLOWED_UPLOAD_EXTENSIONS.contains(&ext.as_str())
 }
 
-fn measure_staging_usage(dir: &Path) -> std::io::Result<(u64, usize)> {
-    let mut total_bytes = 0u64;
-    let mut total_files = 0usize;
-    let mut stack = vec![dir.to_path_buf()];
-
-    while let Some(current) = stack.pop() {
-        let entries = match std::fs::read_dir(&current) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        for entry_res in entries {
-            let entry = entry_res?;
-            let path = entry.path();
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push(path);
-            } else if meta.is_file() {
-                total_bytes = total_bytes.saturating_add(meta.len());
-                total_files = total_files.saturating_add(1);
-            }
-        }
-    }
-
-    Ok((total_bytes, total_files))
-}
-
-fn check_staging_quota_with_limits(
-    dir: &Path,
-    max_bytes: u64,
-    max_files: usize,
-    strict_at_limit: bool,
-) -> Result<(), ApiError> {
-    let (total_bytes, total_files) = measure_staging_usage(dir)
-        .map_err(|e| ApiError::internal(format!("Failed to measure staging disk usage: {e}")))?;
-    let bytes_exceeded = if strict_at_limit {
-        total_bytes >= max_bytes
-    } else {
-        total_bytes > max_bytes
-    };
-    let files_exceeded = if strict_at_limit {
-        total_files >= max_files
-    } else {
-        total_files > max_files
-    };
-    if bytes_exceeded || files_exceeded {
-        return Err(ApiError::insufficient_storage(
-            "Staging storage quota exceeded. Please commit or wait for pending uploads to expire and retry.",
-        ));
-    }
-    Ok(())
-}
-
-async fn ensure_staging_quota(strict_at_limit: bool) -> Result<(), ApiError> {
-    tokio::task::spawn_blocking(move || {
-        let dir =
-            resume::get_resume_staging_dir().map_err(|e| ApiError::internal(e.to_string()))?;
-        check_staging_quota_with_limits(
-            &dir,
-            MAX_STAGING_TOTAL_BYTES,
-            MAX_STAGING_TOTAL_FILES,
-            strict_at_limit,
-        )
-    })
-    .await
-    .map_err(|e| ApiError::internal(format!("Worker task failed: {e}")))?
+async fn ensure_staging_quota(strict_at_limit: bool) -> Result<(u64, usize), ApiError> {
+    ensure_dir_staging_quota(resume::get_resume_staging_dir, strict_at_limit).await
 }
 
 fn cleanup_staged_preview_items(items: &[resume::ResumePreviewItem]) {
@@ -250,7 +179,9 @@ fn redact_error_list(errors: &mut [String]) {
 }
 async fn stage_multipart_uploads(
     mut multipart: Multipart,
+    initial_usage: (u64, usize),
 ) -> Result<(PathBuf, Vec<String>), ApiError> {
+    let (initial_bytes, initial_files) = initial_usage;
     let batch_dir = tokio::task::spawn_blocking(|| {
         let dir = resume::get_resume_staging_dir()
             .map_err(|e| ApiError::internal(e.to_string()))?
@@ -266,6 +197,7 @@ async fn stage_multipart_uploads(
     let mut staged_paths = Vec::new();
     let mut index = 0usize;
     let mut field_count = 0usize;
+    let mut batch_bytes: u64 = 0;
 
     while let Some(mut field) = multipart
         .next_field()
@@ -285,6 +217,11 @@ async fn stage_multipart_uploads(
             return Err(ApiError::bad_request(format!(
                 "Too many files uploaded (maximum {MAX_UPLOAD_FILES} per request)"
             )));
+        }
+        if initial_files.saturating_add(index.saturating_add(1)) > MAX_STAGING_TOTAL_FILES {
+            return Err(ApiError::insufficient_storage(
+                "Staging storage quota exceeded. Please commit or wait for pending uploads to expire and retry.",
+            ));
         }
         let safe_name = sanitize_filename(&raw_name, "resume.pdf", false);
         if !has_allowed_upload_extension(&safe_name) {
@@ -315,6 +252,12 @@ async fn stage_multipart_uploads(
                     "{safe_name} exceeds the 25 MB per-file limit"
                 )));
             }
+            batch_bytes = batch_bytes.saturating_add(chunk.len() as u64);
+            if initial_bytes.saturating_add(batch_bytes) > MAX_STAGING_TOTAL_BYTES {
+                return Err(ApiError::insufficient_storage(
+                    "Staging storage quota exceeded. Please commit or wait for pending uploads to expire and retry.",
+                ));
+            }
             file.write_all(&chunk)
                 .await
                 .map_err(|e| ApiError::internal(format!("Failed to write staged file: {e}")))?;
@@ -333,47 +276,63 @@ async fn stage_multipart_uploads(
     Ok((guard.disarm(), staged_paths))
 }
 
+/// Mark every committed resume as server-stored without short-circuiting on failure.
+///
+/// Logs full diagnostics on error and returns client-safe warning strings so callers
+/// can surface partial failures in `errors` without discarding committed results.
 fn mark_resumes_server_stored(
     db: &localats_core::db::Database,
     resumes: &[(&str, &str)],
-) -> Result<(), ApiError> {
+) -> Vec<String> {
     let verified_at = now_sync_timestamp();
+    let mut warnings = Vec::new();
     for &(id, file_path) in resumes {
-        let sha = compute_file_sha256(Path::new(file_path)).map_err(|e| {
-            let msg = format!("Failed to hash resume {id} at {file_path}: {e}");
-            eprintln!("[localats-server] {msg}");
-            ApiError::internal(msg)
-        })?;
-        db.mark_file_server_stored(FileKind::Resume, id, &sha, &verified_at)
-            .map_err(|e| {
-                let msg = format!("Failed to mark resume {id} as server-stored: {e}");
-                eprintln!("[localats-server] {msg}");
-                ApiError::internal(msg)
-            })?;
+        let sha = match compute_file_sha256(Path::new(file_path)) {
+            Ok(sha) => sha,
+            Err(e) => {
+                eprintln!("[localats-server] Failed to hash resume {id} at {file_path}: {e}");
+                warnings.push(format!(
+                    "Resume {id}: saved but failed to compute storage checksum"
+                ));
+                continue;
+            }
+        };
+        if let Err(e) =
+            mark_file_server_stored_with_retry(db, FileKind::Resume, id, &sha, &verified_at)
+        {
+            eprintln!("[localats-server] Failed to mark resume {id} as server-stored: {e}");
+            warnings.push(format!(
+                "Resume {id}: saved but failed to mark as server-stored"
+            ));
+        }
     }
-    Ok(())
+    warnings
 }
 
 pub(crate) async fn ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<IngestBatchResult>, ApiError> {
-    let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
-    let mut batch_guard = TempDirGuard::new(batch_dir);
     let permit = acquire_heavy_work_permit().await?;
+    let initial_usage = ensure_staging_quota(true).await?;
+    let (batch_dir, staged_paths) = stage_multipart_uploads(multipart, initial_usage).await?;
+    let mut batch_guard = TempDirGuard::new(batch_dir);
+    ensure_staging_quota(false).await?;
     let batch_dir = batch_guard.disarm();
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        let mut inner_guard = TempDirGuard::new(batch_dir);
         let mut out = ats::ingest_resumes(&db, &staged_paths);
+        let batch_dir = inner_guard.disarm();
+        let _ = std::fs::remove_dir_all(&batch_dir);
         let stored: Vec<(&str, &str)> = out
             .ingested
             .iter()
             .map(|item| (item.resume.id.as_str(), item.resume.file_path.as_str()))
             .collect();
-        let mark_res = mark_resumes_server_stored(&db, &stored);
-        let _ = std::fs::remove_dir_all(&batch_dir);
-        mark_res?;
+        let mark_warnings = mark_resumes_server_stored(&db, &stored);
+        out.errors.extend(mark_warnings);
         redact_error_list(&mut out.errors);
         Ok::<_, ApiError>(out)
     })
@@ -386,11 +345,11 @@ pub(crate) async fn preview_ingest_resumes_multipart(
     State(state): State<ServerState>,
     multipart: Multipart,
 ) -> Result<Json<PreviewIngestResult>, ApiError> {
-    ensure_staging_quota(true).await?;
-    let (batch_dir, staged_paths) = stage_multipart_uploads(multipart).await?;
+    let permit = acquire_heavy_work_permit().await?;
+    let initial_usage = ensure_staging_quota(true).await?;
+    let (batch_dir, staged_paths) = stage_multipart_uploads(multipart, initial_usage).await?;
     let mut batch_guard = TempDirGuard::new(batch_dir);
     ensure_staging_quota(false).await?;
-    let permit = acquire_heavy_work_permit().await?;
     let batch_dir = batch_guard.disarm();
     let has_zip = staged_paths
         .iter()
@@ -453,7 +412,8 @@ pub(crate) async fn commit_ingest_resumes(
             .iter()
             .map(|item| (item.resume.id.as_str(), item.resume.file_path.as_str()))
             .collect();
-        mark_resumes_server_stored(&db, &stored)?;
+        let mark_warnings = mark_resumes_server_stored(&db, &stored);
+        out.errors.extend(mark_warnings);
         redact_error_list(&mut out.errors);
         Ok(out)
     })
@@ -526,48 +486,71 @@ pub(crate) async fn serve_resume_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use localats_core::db::Database;
+    use localats_core::models::NewCandidateProfile;
 
     #[test]
-    fn test_measure_staging_usage_and_quota_ignores_symlinks() {
+    fn test_mark_resumes_server_stored_continues_past_failures() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let outside = tempfile::tempdir().expect("outside tempdir");
-        let outside_file = outside.path().join("big.bin");
-        std::fs::write(&outside_file, vec![0u8; 1024]).expect("write outside");
+        let db = Database::open_in_memory().expect("in-memory db");
+        let (profile, resume_ok, _did_submit) = db
+            .create_candidate_with_resume_tx(
+                &NewCandidateProfile {
+                    first_name: "Alice".to_string(),
+                    last_name: "Smith".to_string(),
+                    email: Some("alice@example.com".to_string()),
+                    phone: None,
+                    linkedin_url: None,
+                    current_company: None,
+                    current_title: None,
+                    location: None,
+                    highest_education: None,
+                    educations_json: None,
+                    total_experience_years: None,
+                    experiences_json: None,
+                    additional_links_json: None,
+                    certifications_json: None,
+                    languages_json: None,
+                    source: None,
+                    tags: None,
+                    notes: None,
+                },
+                "alice.pdf",
+                &dir.path().join("alice.pdf").to_string_lossy(),
+                Some(12),
+                Some("Alice resume"),
+                Some("text"),
+                None,
+            )
+            .expect("create candidate");
+        let ok_path = PathBuf::from(&resume_ok.file_path);
+        std::fs::write(&ok_path, b"%PDF-1.4\nok!").expect("write ok pdf");
+        let missing_path = dir.path().join("missing.pdf");
+        let missing_path_str = missing_path.to_string_lossy().to_string();
 
-        let sub = dir.path().join("batch-1");
-        std::fs::create_dir_all(&sub).expect("create sub");
-        std::fs::write(sub.join("a.pdf"), b"12345").expect("write a.pdf");
-        std::fs::write(sub.join("b.pdf"), b"67890").expect("write b.pdf");
-
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&outside_file, sub.join("link.pdf")).expect("symlink file");
-            std::os::unix::fs::symlink(outside.path(), dir.path().join("link-dir"))
-                .expect("symlink dir");
+        // First entry fails hashing, second fails DB lookup, third must still succeed.
+        let warnings = mark_resumes_server_stored(
+            &db,
+            &[
+                ("missing-file-id", &missing_path_str),
+                ("missing-db-id", &resume_ok.file_path),
+                (&resume_ok.id, &resume_ok.file_path),
+            ],
+        );
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("compute storage checksum"));
+        assert!(warnings[1].contains("mark as server-stored"));
+        for w in &warnings {
+            assert!(!w.contains('/'), "warning must not leak server paths: {w}");
         }
 
-        let (bytes, files) = measure_staging_usage(dir.path()).expect("measure usage");
-        assert_eq!(bytes, 10);
-        assert_eq!(files, 2);
-
-        // Missing directory reports zero usage
-        let (missing_bytes, missing_files) =
-            measure_staging_usage(&dir.path().join("does-not-exist")).expect("measure missing");
-        assert_eq!(missing_bytes, 0);
-        assert_eq!(missing_files, 0);
-
-        // Pre-flight (strict_at_limit = true) rejects at exact limit
-        let err = check_staging_quota_with_limits(dir.path(), 10, 10, true).unwrap_err();
-        assert_eq!(err.status, StatusCode::INSUFFICIENT_STORAGE);
-        let err = check_staging_quota_with_limits(dir.path(), 100, 2, true).unwrap_err();
-        assert_eq!(err.status, StatusCode::INSUFFICIENT_STORAGE);
-
-        // Post-stage (strict_at_limit = false) allows exact limit, rejects above limit
-        assert!(check_staging_quota_with_limits(dir.path(), 10, 2, false).is_ok());
-        let err = check_staging_quota_with_limits(dir.path(), 9, 10, false).unwrap_err();
-        assert_eq!(err.status, StatusCode::INSUFFICIENT_STORAGE);
-        let err = check_staging_quota_with_limits(dir.path(), 100, 1, false).unwrap_err();
-        assert_eq!(err.status, StatusCode::INSUFFICIENT_STORAGE);
+        let item = db
+            .get_storage_item(FileKind::Resume, &resume_ok.id)
+            .expect("get storage item")
+            .expect("resume storage item exists");
+        assert!(item.has_remote);
+        assert!(!item.has_local);
+        assert_eq!(profile.email.as_deref(), Some("alice@example.com"));
     }
 
     #[test]

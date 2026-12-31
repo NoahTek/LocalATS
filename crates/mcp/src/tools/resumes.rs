@@ -19,7 +19,7 @@ const MAX_INGEST_PATH_BYTES: usize = 4_096;
 const MAX_COMMIT_ITEMS: usize = 200;
 const MAX_RESUME_TEXT_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
 const MAX_COMMIT_RAW_TEXT_BYTES: usize = MAX_RESUME_TEXT_BYTES;
-const MAX_COMMIT_BATCH_RAW_TEXT_BYTES: usize = 16 * 1024 * 1024; // 16 MiB total per batch
+const MAX_COMMIT_BATCH_RAW_TEXT_BYTES: usize = 3 * 1024 * 1024; // 3 MiB total per batch (leaves 1 MiB headroom within 4 MiB transport caps)
 
 fn looks_like_path(s: &str) -> bool {
     s.contains('/')
@@ -223,13 +223,12 @@ pub async fn ingest_resumes(
             req.paths.len()
         )));
     }
-    let _permit = state.acquire_heavy_work_permit().await?;
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let paths = req.paths;
     let state_for_paths = state.clone();
 
     state
-        .run_blocking(move |db| {
+        .run_heavy_blocking(move |db| {
             let resolved_paths = resolve_ingest_paths(&state_for_paths, &paths)?;
             let result = ats::ingest_resumes(&db, &resolved_paths);
             let ingested: Vec<IngestedResumeItemDto> = result
@@ -275,12 +274,11 @@ pub async fn preview_ingest_resumes(
     }
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let max_resume_chars = validate_resume_chars(req.max_resume_chars, DEFAULT_MAX_RESUME_CHARS)?;
-    let _permit = state.acquire_heavy_work_permit().await?;
     let paths = req.paths;
     let state_for_paths = state.clone();
 
     state
-        .run_blocking(move |db| {
+        .run_heavy_blocking(move |db| {
             let resolved_paths = resolve_ingest_paths(&state_for_paths, &paths)?;
             let result = ats::preview_ingest_resumes(&db, &resolved_paths);
             let items = result
@@ -526,14 +524,13 @@ pub async fn reparse_candidate_resume(
     req: ReparseCandidateResumeRequest,
 ) -> Result<CandidateDetailsResponse, McpAppError> {
     state.ensure_writable()?;
-    let _permit = state.acquire_heavy_work_permit().await?;
     let include_resume_text = req.include_resume_text.unwrap_or(false);
     let candidate_id = req.candidate_id;
     let resume_id = req.resume_id;
     let ocr_engine = req.ocr_engine;
 
     state
-        .run_blocking(move |db| {
+        .run_heavy_blocking(move |db| {
             let engine_str = match ocr_engine {
                 Some(engine) => engine.as_str().to_string(),
                 None => ats::get_ocr_engine(&db).as_str().to_string(),
@@ -660,8 +657,8 @@ mod tests {
     async fn commit_ingest_resumes_rejects_oversized_batch_total() {
         let db = Database::open_in_memory().expect("in-memory db");
         let state = McpState::new(db, false);
-        // 9 items * 2 MiB = 18 MiB (> 16 MiB batch cap), while each item is within per-item cap.
-        let items = (0..9)
+        // 2 items * 2 MiB = 4 MiB (> 3 MiB batch cap), while each item is within per-item cap.
+        let items = (0..2)
             .map(|_| sample_commit_item(Some("x".repeat(MAX_COMMIT_RAW_TEXT_BYTES))))
             .collect();
         let req = CommitIngestResumesRequest {

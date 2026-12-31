@@ -16,7 +16,7 @@
   import { onMount, tick } from "svelte";
   import { api, type CandidateProfile, type Client, type Job } from "../lib/api";
   import { ats, type AppTab } from "../lib/state.svelte";
-  import { isTopModal, popModal, pushModal } from "./Modal.svelte";
+  import { hasOpenModal, isTopModal, popModal, pushModal } from "./Modal.svelte";
 
   type CommandItem =
     | { kind: "candidate"; id: string; label: string; sub: string }
@@ -49,7 +49,6 @@
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let requestSeq = 0;
   let jobsRequestSeq = 0;
-  let previouslyFocused: HTMLElement | null = null;
   let paletteModalId: symbol | null = null;
 
   async function refreshQuickJumpJobs() {
@@ -77,15 +76,8 @@
   }
 
   function close() {
-    const target = previouslyFocused;
-    previouslyFocused = null;
     open = false;
     resetState();
-    if (target) {
-      void tick().then(() => {
-        if (target.isConnected) target.focus();
-      });
-    }
   }
 
   $effect(() => {
@@ -93,7 +85,7 @@
       const modalId = Symbol("command-palette");
       paletteModalId = modalId;
       pushModal(modalId);
-      previouslyFocused =
+      const target =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       activeIndex = 0;
       void refreshQuickJumpJobs();
@@ -104,6 +96,11 @@
       return () => {
         popModal(modalId);
         if (paletteModalId === modalId) paletteModalId = null;
+        if (target && target.isConnected && typeof target.focus === "function") {
+          void tick().then(() => {
+            if (target.isConnected) target.focus();
+          });
+        }
       };
     }
   });
@@ -256,7 +253,7 @@
         dialogEl.querySelectorAll<HTMLElement>(
           'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
         )
-      ).filter((el) => el.offsetParent !== null);
+      ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
       if (focusables.length === 0) {
         e.preventDefault();
         return;
@@ -315,12 +312,13 @@
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
         if (open) {
           if (!paletteModalId || isTopModal(paletteModalId)) {
+            e.preventDefault();
             close();
           }
-        } else {
+        } else if (!hasOpenModal()) {
+          e.preventDefault();
           open = true;
         }
       }

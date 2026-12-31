@@ -296,7 +296,7 @@ fn bulk_backup_and_remove_remote_with_mock_server() {
     let first_line = del_req.lines().next().unwrap_or_default();
     assert_eq!(
         first_line,
-        format!("DELETE /api/storage/files/resume/{resume_id}?force=true HTTP/1.1")
+        format!("DELETE /api/storage/files/resume/{resume_id} HTTP/1.1")
     );
     let sha_header = del_req.lines().find_map(|line| {
         let (k, v) = line.split_once(':')?;

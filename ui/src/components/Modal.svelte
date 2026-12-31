@@ -13,6 +13,10 @@
   export function isTopModal(id: symbol): boolean {
     return modalStack[modalStack.length - 1] === id;
   }
+
+  export function hasOpenModal(): boolean {
+    return modalStack.length > 0;
+  }
 </script>
 
 <script lang="ts">

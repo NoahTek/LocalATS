@@ -112,6 +112,7 @@ impl Database {
                         })
                         .collect::<String>();
                     for tok in norm.split_whitespace() {
+                        let tok = tok.to_lowercase();
                         tokens.push(FtsToken::Term(format!("{tok}*")));
                     }
                 }
@@ -306,7 +307,7 @@ impl Database {
         limit: usize,
     ) -> Result<Vec<CandidateProfile>> {
         let limit_i64 = limit.min(i64::MAX as usize) as i64;
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let Some(fts_query) = Self::build_fts_query(query) else {
             let sql = format!(
                 r#"
@@ -387,7 +388,7 @@ impl Database {
         let fetch_limit = limit.saturating_add(1).min(i64::MAX as usize) as i64;
         let offset_i64 = offset.min(i64::MAX as usize) as i64;
         let fts_query_opt = Self::build_fts_query(query);
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
 
         let mut entries = if let Some(fts_query) = fts_query_opt {
             let sql = format!(
@@ -579,6 +580,77 @@ mod tests {
             Database::build_fts_query("rust AND OR python"),
             Some("rust* AND python*".to_string())
         );
+        // Normal boolean operators continue to be emitted as uppercase FTS5 operators
+        assert_eq!(
+            Database::build_fts_query("foo AND bar"),
+            Some("foo* AND bar*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("foo OR bar"),
+            Some("foo* OR bar*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("foo NOT bar"),
+            Some("foo* NOT bar*".to_string())
+        );
+        // Punctuated uppercase keywords must be lowercased so FTS5 never rejects e.g. `AND*`
+        assert_eq!(
+            Database::build_fts_query("java/AND"),
+            Some("java* and*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("foo.OR"),
+            Some("foo* or*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("a,NOT,b"),
+            Some("a* not* b*".to_string())
+        );
+        assert_eq!(
+            Database::build_fts_query("foo/NEAR"),
+            Some("foo* near*".to_string())
+        );
+    }
+
+    #[test]
+    fn test_search_candidates_fts_punctuated_boolean_keywords() -> Result<()> {
+        let db = Database::open_in_memory()?;
+        db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "Alice".into(),
+            last_name: "Dev".into(),
+            email: Some("alice.bool@example.com".into()),
+            current_title: Some("Java and Rust Engineer".into()),
+            ..Default::default()
+        })?;
+        db.create_candidate_profile(&NewCandidateProfile {
+            first_name: "Bob".into(),
+            last_name: "Ops".into(),
+            email: Some("bob.bool@example.com".into()),
+            current_title: Some("Java Engineer".into()),
+            ..Default::default()
+        })?;
+
+        for q in ["java/AND", "foo.OR", "a,NOT,b", "foo/NEAR"] {
+            let res = db.search_candidates_fts(q, 10);
+            assert!(
+                res.is_ok(),
+                "search_candidates_fts({q:?}) failed with FTS5 syntax error: {:?}",
+                res.err()
+            );
+        }
+
+        let and_hits = db.search_candidates_fts("java AND rust", 10)?;
+        assert_eq!(and_hits.len(), 1);
+        assert_eq!(and_hits[0].first_name, "Alice");
+
+        let or_hits = db.search_candidates_fts("rust OR ops", 10)?;
+        assert_eq!(or_hits.len(), 2);
+
+        let not_hits = db.search_candidates_fts("java NOT rust", 10)?;
+        assert_eq!(not_hits.len(), 1);
+        assert_eq!(not_hits[0].first_name, "Bob");
+
+        Ok(())
     }
 
     #[test]

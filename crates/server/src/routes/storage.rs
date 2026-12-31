@@ -543,10 +543,10 @@ pub(crate) async fn upload_storage_file(
         ));
     }
 
+    let permit = acquire_heavy_work_permit().await?;
     let tmp_path = canonical_storage.join(format!(".upload-{}.tmp", Uuid::new_v4()));
     let mut upload_guard = StorageUploadGuard::new(tmp_path.clone());
     let file_size = stream_upload_to_temp_file(req, &tmp_path).await?;
-    let permit = acquire_heavy_work_permit().await?;
 
     let tmp_for_hash = tmp_path.clone();
     let (hash_res, permit) = tokio::task::spawn_blocking(move || {

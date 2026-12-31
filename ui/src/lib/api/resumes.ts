@@ -9,6 +9,8 @@ import type {
   ResumePreviewItem,
 } from "./types.ts";
 
+const RESUME_OCR_TIMEOUT_MS = 180_000;
+
 export const resumesApi = {
   previewIngestResumes: (paths: string[]) => {
     if (!isTauri) {
@@ -25,10 +27,15 @@ export const resumesApi = {
         new Error("Multipart resume upload is only available in the web server app.")
       );
     }
-    return apiFetch<PreviewIngestResult>("/api/resumes/preview", {
-      method: "POST",
-      body: toResumeFormData(files),
-    });
+    return apiFetch<PreviewIngestResult>(
+      "/api/resumes/preview",
+      {
+        method: "POST",
+        body: toResumeFormData(files),
+      },
+      true,
+      RESUME_OCR_TIMEOUT_MS
+    );
   },
 
   commitIngestResumes: (
@@ -84,11 +91,16 @@ export const resumesApi = {
           fileName,
           ocrEngine,
         })
-      : apiJson<ResumePreviewItem>("/api/resumes/reparse", "POST", {
-          staged_path: stagedPath,
-          file_name: fileName,
-          ocr_engine: ocrEngine,
-        }),
+      : apiJson<ResumePreviewItem>(
+          "/api/resumes/reparse",
+          "POST",
+          {
+            staged_path: stagedPath,
+            file_name: fileName,
+            ocr_engine: ocrEngine,
+          },
+          RESUME_OCR_TIMEOUT_MS
+        ),
 
   reparseCandidateResume: (candidateId: string, resumeId: string, ocrEngine: string) =>
     isTauri
@@ -100,7 +112,8 @@ export const resumesApi = {
       : apiJson<CandidateDetails>(
           `/api/candidates/${encodeURIComponent(candidateId)}/resumes/${encodeURIComponent(resumeId)}/reparse`,
           "POST",
-          { ocr_engine: ocrEngine }
+          { ocr_engine: ocrEngine },
+          RESUME_OCR_TIMEOUT_MS
         ),
 
   updateCandidateResumeText: (candidateId: string, resumeId: string, rawText: string) =>

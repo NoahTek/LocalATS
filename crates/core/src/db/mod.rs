@@ -77,39 +77,47 @@ impl ReadPool {
         })
     }
 
-    fn acquire(&self) -> Connection {
-        let mut state = self.state.lock().expect(
-            "Database reader pool mutex poisoned: a previous thread panicked while accessing the pool",
-        );
+    fn try_acquire(&self) -> Result<Connection> {
+        let mut state = self.state.lock().map_err(|_| {
+            anyhow::anyhow!(
+                "Database reader pool mutex poisoned: a previous thread panicked while accessing the pool"
+            )
+        })?;
         loop {
             if let Some(conn) = state.idle.pop() {
-                return conn;
+                return Ok(conn);
             }
             if state.created < self.max_size {
                 state.created += 1;
                 drop(state);
                 match Self::open_reader(&self.path) {
-                    Ok(conn) => return conn,
+                    Ok(conn) => return Ok(conn),
                     Err(err) => {
-                        let mut state = self.state.lock().expect(
-                            "Database reader pool mutex poisoned: a previous thread panicked while accessing the pool",
-                        );
-                        state.created -= 1;
+                        // Restore the reserved slot without clearing poison or panicking.
+                        let mut state = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        state.created = state.created.saturating_sub(1);
                         self.available.notify_one();
-                        panic!("{err:#}");
+                        return Err(err);
                     }
                 }
             }
-            state = self.available.wait(state).expect(
-                "Database reader pool mutex poisoned: a previous thread panicked while waiting for a reader connection",
-            );
+            state = self.available.wait(state).map_err(|_| {
+                anyhow::anyhow!(
+                    "Database reader pool mutex poisoned: a previous thread panicked while waiting for a reader connection"
+                )
+            })?;
         }
     }
 
     fn release(&self, conn: Connection) {
-        let mut state = self.state.lock().expect(
-            "Database reader pool mutex poisoned: a previous thread panicked while returning a reader connection",
-        );
+        // Never panic inside Drop (which would abort during unwinding); preserve the poison flag.
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.idle.push(conn);
         self.available.notify_one();
     }
@@ -221,29 +229,42 @@ impl Database {
         Self::open(dir)
     }
 
+    pub(super) fn try_write_conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.writer.lock().map_err(|_| {
+            anyhow::anyhow!(
+                "Database writer mutex poisoned: a previous thread panicked while holding the write lock"
+            )
+        })
+    }
+
+    pub(super) fn try_read_conn(&self) -> Result<ReadConnGuard<'_>> {
+        match &self.reader {
+            ReaderSource::SharedWriter(writer) => writer.lock().map(ReadConnGuard::Shared).map_err(
+                |_| {
+                    anyhow::anyhow!(
+                        "Database reader mutex poisoned: a previous thread panicked while holding the read lock"
+                    )
+                },
+            ),
+            ReaderSource::Pool(pool) => Ok(ReadConnGuard::Pooled {
+                pool,
+                conn: Some(pool.try_acquire()?),
+            }),
+        }
+    }
+
     pub(super) fn write_conn(&self) -> MutexGuard<'_, Connection> {
-        self.writer
-            .lock()
-            .expect("Database writer mutex poisoned: a previous thread panicked while holding the write lock")
+        self.try_write_conn()
+            .unwrap_or_else(|err| panic!("{err:#}"))
     }
 
     pub(super) fn read_conn(&self) -> ReadConnGuard<'_> {
-        match &self.reader {
-            ReaderSource::SharedWriter(writer) => ReadConnGuard::Shared(
-                writer
-                    .lock()
-                    .expect("Database reader mutex poisoned: a previous thread panicked while holding the read lock"),
-            ),
-            ReaderSource::Pool(pool) => ReadConnGuard::Pooled {
-                pool,
-                conn: Some(pool.acquire()),
-            },
-        }
+        self.try_read_conn().unwrap_or_else(|err| panic!("{err:#}"))
     }
 
     /// Read a persisted application setting by key.
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let val = conn
             .query_row(
                 "SELECT value FROM app_settings WHERE key = ?1",
@@ -256,7 +277,7 @@ impl Database {
 
     /// Persist an application setting key-value pair.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         conn.execute(
             "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

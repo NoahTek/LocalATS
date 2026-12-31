@@ -695,7 +695,10 @@ async fn http_post_mcp(
 }
 
 fn parse_mcp_http_json(content_type: &str, body: &str) -> Value {
-    if content_type.to_ascii_lowercase().contains("text/event-stream") {
+    if content_type
+        .to_ascii_lowercase()
+        .contains("text/event-stream")
+    {
         let mut data_lines = Vec::new();
         for line in body.lines() {
             if let Some(data) = line.strip_prefix("data:") {

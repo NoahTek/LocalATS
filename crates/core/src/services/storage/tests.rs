@@ -1547,7 +1547,10 @@ fn clear_tombstone_storage_flags_local_respects_cutoff() {
         cutoff,
     )
     .unwrap();
-    assert_eq!(read_resume_flags(), (1, 1, 1, fixed_updated_at.to_string(), 11));
+    assert_eq!(
+        read_resume_flags(),
+        (1, 1, 1, fixed_updated_at.to_string(), 11)
+    );
 
     // Boundary (deleted_at == cutoff) must not be cleared.
     db.write_conn()
@@ -1563,7 +1566,10 @@ fn clear_tombstone_storage_flags_local_respects_cutoff() {
         cutoff,
     )
     .unwrap();
-    assert_eq!(read_resume_flags(), (1, 1, 1, fixed_updated_at.to_string(), 11));
+    assert_eq!(
+        read_resume_flags(),
+        (1, 1, 1, fixed_updated_at.to_string(), 11)
+    );
 
     // Newer tombstone (deleted_at > cutoff) must not be cleared for Local or Server.
     db.write_conn()
@@ -1586,7 +1592,10 @@ fn clear_tombstone_storage_flags_local_respects_cutoff() {
         cutoff,
     )
     .unwrap();
-    assert_eq!(read_resume_flags(), (1, 1, 1, fixed_updated_at.to_string(), 11));
+    assert_eq!(
+        read_resume_flags(),
+        (1, 1, 1, fixed_updated_at.to_string(), 11)
+    );
 
     // Older tombstone (deleted_at < cutoff) IS cleared without touching updated_at/sync_seq.
     db.write_conn()
@@ -1602,7 +1611,10 @@ fn clear_tombstone_storage_flags_local_respects_cutoff() {
         cutoff,
     )
     .unwrap();
-    assert_eq!(read_resume_flags(), (0, 0, 1, fixed_updated_at.to_string(), 11));
+    assert_eq!(
+        read_resume_flags(),
+        (0, 0, 1, fixed_updated_at.to_string(), 11)
+    );
 
     // Same Server-scope guard on job_attachments.
     db.write_conn()

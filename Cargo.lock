@@ -2766,6 +2766,7 @@ dependencies = [
  "cfb",
  "chrono",
  "dirs 6.0.0",
+ "libc",
  "open",
  "pdf_oxide",
  "pulldown-cmark",
@@ -2789,6 +2790,7 @@ dependencies = [
  "apple-native-keyring-store",
  "dbus-secret-service-keyring-store",
  "keyring-core",
+ "libc",
  "localats-core",
  "reqwest",
  "rustls",
@@ -2807,6 +2809,7 @@ dependencies = [
  "tracing-subscriber",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

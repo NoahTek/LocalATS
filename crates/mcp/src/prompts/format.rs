@@ -100,15 +100,15 @@ pub(super) fn arg_required_id(args: &JsonObject, key: &str) -> Result<String, Mc
     match val {
         Value::String(s) => {
             let trimmed = s.trim();
-            if trimmed.is_empty() {
+            if !crate::resources::is_valid_uuid(trimmed) {
                 return Err(McpAppError::validation(format!(
-                    "Argument '{key}' must be a non-empty UUID string."
+                    "Argument '{key}' must be a non-empty canonical UUID string."
                 )));
             }
             Ok(trimmed.to_string())
         }
         _ => Err(McpAppError::validation(format!(
-            "Argument '{key}' must be a UUID string."
+            "Argument '{key}' must be a canonical UUID string."
         ))),
     }
 }
@@ -120,12 +120,16 @@ pub(super) fn arg_optional_id(args: &JsonObject, key: &str) -> Result<Option<Str
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 Ok(None)
+            } else if !crate::resources::is_valid_uuid(trimmed) {
+                Err(McpAppError::validation(format!(
+                    "Argument '{key}' must be a canonical UUID string."
+                )))
             } else {
                 Ok(Some(trimmed.to_string()))
             }
         }
         _ => Err(McpAppError::validation(format!(
-            "Argument '{key}' must be a UUID string."
+            "Argument '{key}' must be a canonical UUID string."
         ))),
     }
 }

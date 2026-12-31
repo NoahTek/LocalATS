@@ -23,12 +23,15 @@ struct ShortlistCandidate {
     profile: CandidateProfile,
 }
 
+const MAX_PROMPT_SHORTLIST_CANDIDATES: usize = 25;
+
 struct ClientShortlistContext {
     client: Client,
     job: Job,
     stage_types: Vec<StageType>,
     min_rating: Option<i32>,
     candidates: Vec<ShortlistCandidate>,
+    total_matching: usize,
 }
 
 pub(super) async fn prompt_client_shortlist(
@@ -66,6 +69,7 @@ pub(super) async fn prompt_client_shortlist(
                 .collect();
 
             let mut candidates = Vec::new();
+            let mut total_matching = 0usize;
             for card in board.cards {
                 let Some(stage) = stage_map.get(&card.stage_id).cloned() else {
                     continue;
@@ -77,6 +81,10 @@ pub(super) async fn prompt_client_shortlist(
                     if card.rating.unwrap_or(0) < min_r {
                         continue;
                     }
+                }
+                total_matching += 1;
+                if candidates.len() >= MAX_PROMPT_SHORTLIST_CANDIDATES {
+                    continue;
                 }
                 if let Some(profile) = db
                     .get_candidate_profile(&card.candidate_profile_id)
@@ -96,6 +104,7 @@ pub(super) async fn prompt_client_shortlist(
                 stage_types: stage_types_for_db,
                 min_rating,
                 candidates,
+                total_matching,
             })
         })
         .await?;
@@ -115,7 +124,7 @@ pub(super) async fn prompt_client_shortlist(
         ctx.min_rating
             .map(|r| format!("{r}/5"))
             .unwrap_or_else(|| "None".to_string()),
-        ctx.candidates.len()
+        ctx.total_matching
     );
 
     if ctx.candidates.is_empty() {
@@ -186,6 +195,15 @@ pub(super) async fn prompt_client_shortlist(
                     );
                 }
             }
+        }
+        if ctx.total_matching > ctx.candidates.len() {
+            let omitted = ctx.total_matching - ctx.candidates.len();
+            let _ = writeln!(
+                text,
+                "\n*Note: Showing first {} of {} matching candidates ({omitted} omitted).*",
+                ctx.candidates.len(),
+                ctx.total_matching
+            );
         }
     }
 

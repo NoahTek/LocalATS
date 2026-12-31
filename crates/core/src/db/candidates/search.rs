@@ -7,6 +7,9 @@ use crate::services::resume::normalize_for_search;
 
 use super::{map_candidate_profile_row, CANDIDATE_PROFILE_P_COLS};
 
+const MAX_FTS_QUERY_BYTES: usize = 1024;
+const MAX_FTS_QUERY_TOKENS: usize = 64;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FtsToken {
     Term(String),
@@ -20,10 +23,19 @@ enum FtsToken {
 impl Database {
     pub fn build_fts_query(raw: &str) -> Option<String> {
         let mut tokens = Vec::new();
-        let mut rest = raw.trim();
+        let trimmed_raw = raw.trim();
+        let mut rest = if trimmed_raw.len() > MAX_FTS_QUERY_BYTES {
+            let mut end = MAX_FTS_QUERY_BYTES;
+            while end > 0 && !trimmed_raw.is_char_boundary(end) {
+                end -= 1;
+            }
+            &trimmed_raw[..end]
+        } else {
+            trimmed_raw
+        };
         let mut can_start_negation = true;
 
-        while !rest.is_empty() {
+        while !rest.is_empty() && tokens.len() < MAX_FTS_QUERY_TOKENS {
             let trimmed = rest.trim_start();
             if trimmed.len() != rest.len() {
                 can_start_negation = true;
@@ -112,6 +124,9 @@ impl Database {
                         })
                         .collect::<String>();
                     for tok in norm.split_whitespace() {
+                        if tokens.len() >= MAX_FTS_QUERY_TOKENS {
+                            break;
+                        }
                         // FTS5 treats uppercase AND/OR/NOT/NEAR as operators even with trailing `*`.
                         // Preserve case for normal terms, but lowercase reserved keywords so
                         // punctuated queries like `java/AND` stay valid prefix terms.
@@ -616,6 +631,20 @@ mod tests {
             Database::build_fts_query("foo/NEAR"),
             Some("foo* near*".to_string())
         );
+    }
+
+    #[test]
+    fn test_build_fts_query_enforces_length_and_token_caps() {
+        let many_tokens = (0..120)
+            .map(|i| format!("t{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let built = Database::build_fts_query(&many_tokens).expect("non-empty query");
+        assert_eq!(built.split_whitespace().count(), MAX_FTS_QUERY_TOKENS);
+
+        let long_unicode = format!("{}é{}", "a".repeat(MAX_FTS_QUERY_BYTES - 1), "z".repeat(50));
+        let capped = Database::build_fts_query(&long_unicode).expect("capped unicode query");
+        assert!(capped.len() <= MAX_FTS_QUERY_BYTES + 1);
     }
 
     #[test]

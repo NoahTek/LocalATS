@@ -71,6 +71,20 @@ fn sanitize_ingest_error_detail(detail: &str) -> &'static str {
     }
 }
 
+fn is_safe_bare_filename(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((stem, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty() && !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 fn sanitize_ingest_error(raw: &str, canonical_paths: &[String]) -> String {
     tracing::warn!(error = %raw, "Sanitized MCP resume ingest error");
 
@@ -86,8 +100,10 @@ fn sanitize_ingest_error(raw: &str, canonical_paths: &[String]) -> String {
     if let Some((prefix, detail)) = raw.split_once(": ") {
         let label = if looks_like_path(prefix) {
             label_basename(prefix)
-        } else {
+        } else if is_safe_bare_filename(prefix) {
             prefix.trim().to_string()
+        } else {
+            "resume".to_string()
         };
         let safe_label = if label.is_empty() {
             "resume".to_string()
@@ -108,9 +124,10 @@ fn sanitize_ingest_errors(errors: Vec<String>, canonical_paths: &[String]) -> Ve
 }
 
 fn validate_non_empty_id(id: &str, field: &str) -> Result<(), McpAppError> {
-    if id.trim().is_empty() {
+    let trimmed = id.trim();
+    if !crate::resources::is_valid_uuid(trimmed) {
         return Err(McpAppError::validation(format!(
-            "'{field}' must be a non-empty UUID string."
+            "'{field}' must be a non-empty canonical UUID string."
         )));
     }
     Ok(())
@@ -933,6 +950,13 @@ mod tests {
         assert_eq!(
             sanitize_ingest_error(&raw_staged, &[]),
             "resume.docx: invalid or expired staged file reference"
+        );
+
+        let raw_internal_prefix =
+            "sqlx connection pool error: permission denied on secret table".to_string();
+        assert_eq!(
+            sanitize_ingest_error(&raw_internal_prefix, &[]),
+            "resume: permission denied"
         );
 
         let raw_unsupported =

@@ -16,10 +16,10 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::common::{
-    acquire_heavy_work_permit, check_staging_quota_with_limits, ensure_dir_staging_quota,
-    map_db_err, mark_file_server_stored_with_retry, redact_response_error, run_blocking,
-    run_heavy_blocking, serve_managed_file, ApiError, ServerState, TempDirGuard,
-    MAX_STAGING_TOTAL_BYTES, MAX_STAGING_TOTAL_FILES,
+    acquire_heavy_work_permit, check_staging_quota_with_limits, content_disposition_for_resume,
+    ensure_dir_staging_quota, map_db_err, mark_file_server_stored_with_retry,
+    redact_response_error, run_blocking, run_heavy_blocking, serve_managed_file, ApiError,
+    ServerState, TempDirGuard, MAX_STAGING_TOTAL_BYTES, MAX_STAGING_TOTAL_FILES,
 };
 
 pub(crate) const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
@@ -419,24 +419,6 @@ pub(crate) async fn commit_ingest_resumes(
     })
     .await?;
     Ok(Json(res))
-}
-
-fn content_disposition_for_resume(file_name: &str) -> (&'static str, &'static str) {
-    let ext = Path::new(file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "pdf" => ("application/pdf", "inline"),
-        "docx" => (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "attachment",
-        ),
-        "doc" => ("application/msword", "attachment"),
-        "rtf" => ("application/rtf", "attachment"),
-        _ => ("application/octet-stream", "attachment"),
-    }
 }
 
 pub(crate) async fn serve_resume_file(

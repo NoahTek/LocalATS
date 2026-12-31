@@ -417,11 +417,18 @@ async fn upload_single_pending_item(
         .context("Mark local removed task failed")??;
 
         let path_for_del = file_path.clone();
+        let path_for_err = file_path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             remove_local_file_verified(&path_for_del, fingerprint)
         })
         .await
-        .context("Remove local file task failed")??;
+        .context("Remove local file task failed")?
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "Database record marked local copy removed, but deleting {:?} failed ({err}). Run a storage audit to reconcile.",
+                path_for_err
+            )
+        })?;
     }
 
     Ok(())

@@ -22,6 +22,7 @@ pub(crate) struct SecurityGuardState {
     pub auth_limiter: Arc<AuthRateLimiter>,
     pub request_timeout: Duration,
     pub upload_request_timeout: Duration,
+    pub trust_proxy: bool,
 }
 
 fn is_loopback_host(host_header: &str) -> bool {
@@ -135,7 +136,7 @@ pub(super) fn is_upload_request(method: &Method, path: &str) -> bool {
     }
 }
 
-fn trust_proxy_from_env() -> bool {
+pub(crate) fn trust_proxy_from_env() -> bool {
     std::env::var("LOCALATS_TRUST_PROXY")
         .ok()
         .map(|v| {
@@ -189,10 +190,6 @@ pub(super) fn peer_key_from_request_with_trust(req: &Request, trust_proxy: bool)
     socket_ip
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "unknown".to_string())
-}
-
-fn peer_key_from_request(req: &Request) -> String {
-    peer_key_from_request_with_trust(req, trust_proxy_from_env())
 }
 
 fn validate_loopback_host(headers: &HeaderMap) -> Result<&str, Box<Response>> {
@@ -257,7 +254,7 @@ pub(crate) async fn security_guard(
     }
 
     if let Some(ref expected) = state.auth_token {
-        let peer_key = peer_key_from_request(&req);
+        let peer_key = peer_key_from_request_with_trust(&req, guard_state.trust_proxy);
         let now = Instant::now();
         if let Some(retry_after) = guard_state.auth_limiter.check_blocked(&peer_key, now) {
             return rate_limited_response(retry_after);

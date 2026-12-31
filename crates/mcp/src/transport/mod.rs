@@ -30,9 +30,12 @@ use authority::{
 };
 use rate_limit::{
     constant_time_eq, peer_key_from_request_with_trust, rate_limited_response,
-    trust_proxy_from_env, unauthorized_response, AuthRateLimiter,
+    session_capacity_response, trust_proxy_from_env, unauthorized_response, AuthRateLimiter,
+    RequestRateLimiter,
 };
-use sessions::{spawn_session_eviction_task, BoundedSessionManager, CURRENT_PEER_KEY};
+use sessions::{
+    spawn_session_eviction_task, BoundedSessionError, BoundedSessionManager, CURRENT_PEER_KEY,
+};
 use stdio::BoundedLineReader;
 
 /// Maximum allowed HTTP request body size for `/mcp` (4 MiB).
@@ -71,11 +74,19 @@ pub const AUTH_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 /// Maximum number of distinct peer entries tracked by the auth rate limiter.
 pub const AUTH_RATE_LIMIT_MAX_ENTRIES: usize = 4096;
 
+/// Maximum total HTTP requests per peer within [`REQUEST_RATE_LIMIT_WINDOW`].
+pub const REQUEST_RATE_LIMIT_MAX: u32 = 300;
+
+/// Sliding window for per-IP general HTTP request rate limiting.
+pub const REQUEST_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 struct HttpSecurityState {
     auth_token: Option<String>,
     effective_allowed_hosts: Vec<NormalizedAuthority>,
     auth_limiter: Arc<AuthRateLimiter>,
+    request_limiter: Arc<RequestRateLimiter>,
+    session_manager: Arc<BoundedSessionManager>,
     request_timeout: Duration,
     trust_proxy: bool,
 }
@@ -127,6 +138,14 @@ fn build_streamable_config(
 }
 
 /// Build the Axum router exposing `/mcp` (Streamable HTTP) and `/health`.
+///
+/// Library callers should serve the returned router via
+/// `into_make_service_with_connect_info::<SocketAddr>()` so rate limiting and
+/// per-IP session caps isolate clients accurately; without `ConnectInfo`,
+/// requests share the `"unknown"` peer bucket (unless a trusted proxy header applies).
+///
+/// # Panics
+/// Panics if `auth_token` is `Some` and empty or whitespace-only.
 pub fn build_http_router(
     state: McpState,
     auth_token: Option<String>,
@@ -137,8 +156,14 @@ pub fn build_http_router(
 
 /// Build the Axum router exposing `/mcp` with an explicit `Host` allowlist.
 ///
+/// Library callers should serve the returned router via
+/// `into_make_service_with_connect_info::<SocketAddr>()` so rate limiting and
+/// per-IP session caps isolate clients accurately; without `ConnectInfo`,
+/// requests share the `"unknown"` peer bucket (unless a trusted proxy header applies).
+///
 /// # Panics
-/// Panics if any non-empty entry in `allowed_hosts` is malformed.
+/// Panics if any non-empty entry in `allowed_hosts` is malformed, or if
+/// `auth_token` is `Some` and empty or whitespace-only.
 pub fn build_http_router_with_allowed_hosts(
     state: McpState,
     auth_token: Option<String>,
@@ -206,6 +231,8 @@ fn build_http_router_with_session_manager(
         auth_token: normalized_token,
         effective_allowed_hosts,
         auth_limiter,
+        request_limiter: Arc::new(RequestRateLimiter::new()),
+        session_manager: Arc::clone(&session_manager),
         request_timeout,
         trust_proxy: trust_proxy_from_env(),
     };
@@ -352,6 +379,13 @@ async fn security_guard(
         }
     }
 
+    if let Some(retry_after) = state
+        .request_limiter
+        .check_and_record(&peer_key, Instant::now())
+    {
+        return rate_limited_response(retry_after);
+    }
+
     if let Some(ref expected) = state.auth_token {
         let now = Instant::now();
         if let Some(retry_after) = state.auth_limiter.check_blocked(&peer_key, now) {
@@ -379,6 +413,19 @@ async fn security_guard(
         }
 
         state.auth_limiter.reset(&peer_key);
+    }
+
+    // Pre-check session capacity for session-less POST /mcp requests so clients
+    // receive 503/429 with Retry-After instead of rmcp's generic HTTP 500.
+    if req.method() == Method::POST && !headers.contains_key("mcp-session-id") {
+        if let Err(err) = state.session_manager.check_capacity(&peer_key).await {
+            let status = match err {
+                BoundedSessionError::MaxSessionsReached(_) => StatusCode::SERVICE_UNAVAILABLE,
+                BoundedSessionError::MaxSessionsPerIpReached(_) => StatusCode::TOO_MANY_REQUESTS,
+                BoundedSessionError::Inner(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            return session_capacity_response(status, err.to_string());
+        }
     }
 
     // Exempt GET /mcp SSE streams from the per-request timeout so long-lived event streams

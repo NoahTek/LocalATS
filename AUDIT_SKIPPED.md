@@ -19,26 +19,7 @@ This file is intentionally **untracked** in git.
 *All items resolved* (split into focused submodules / extracted inline tests and helpers across `core`, `server`, `mcp`, `src-tauri`, and `ui/`).
 
 ### Security / FFI / Sync / Server Polish
-- **`crates/core/src/services/resume/extract/process.rs:35-44, 250-255, 309-316`** — 3 sound `unsafe` blocks using raw `extern "C"` declarations for `poll`/`kill`/`getpgid` (could use `libc`/`rustix`; `send_sigkill` itself doesn't guard `pid == 0 || pid == -1`).
-- **`src-tauri/src/sync/config/permissions.rs:40`** — Windows `current_process_token_user_buf` should check `(required_len as usize) >= std::mem::size_of::<TOKEN_USER>()` before dereferencing `TOKEN_USER`.
-- **`src-tauri/src/sync/config/storage.rs:116-140`** — `load_config_json_unlocked` reads `sync_config.json` before calling `tighten_config_permissions(path)`.
-- **`src-tauri/src/sync/config/permissions.rs:183` & `storage.rs:103, 139`** — Unix `tighten_config_permissions` uses path-based `fs::set_permissions` after `symlink_metadata` (minor TOCTOU; prefer fd-based).
-- **`src-tauri/src/sync/config/mod.rs:64`** — `SyncConfig` derives `Serialize` with `auth_token` (mitigated by `SyncConfigView` and stripping on save) and does not zeroize on drop.
-- **`src-tauri/src/sync/client.rs`** — `download_response_bounded` calls `spawn_blocking` once per HTTP chunk (thousands of dispatches for a 25 MiB file).
-- **`src-tauri/src/sync/worker/files.rs:72-117` vs. `commands/sync/bulk.rs:342`** — `LocalFileFingerprint` checks only `len` + `modified` (missing Unix `dev`/`ino`).
-- **`src-tauri/src/sync/worker/phases.rs:421`** — In `ServerOnly` mode, if `remove_local_file_verified` fails after `mark_file_local_removed`, error text doesn't suggest running a storage audit (unlike `bulk.rs:463`).
-- **`src-tauri/src/sync/worker/mod.rs:489`** — `maybe_run_local_tombstone_gc` runs outside `cycle_lock`.
-- **`crates/server/src/routes/resumes.rs` & `storage.rs`** — duplicate `content_disposition_for_resume`.
-- **`crates/server/src/common/security.rs:139`** — `LOCALATS_TRUST_PROXY` env var read per authenticated request instead of once at startup.
-- **`crates/server/src/routes/storage.rs`** — `upload_storage_file` acquires `heavy_work_permit` before `acquire_storage_file_lock` (deadlock-free, slight contention).
-- **`crates/server/src/routes/storage.rs:761-764`** — unlinks blobs after `symlink_metadata` without `dev()`/`ino()` re-check (unlike `services/storage/gc.rs:232-233, 544`).
-- **`crates/core/src/db/candidates/search.rs`** — no max length/token count cap on `build_fts_query` input.
-- **`crates/core/src/db/migrations.rs:13, 29`** — stale comments (`CURRENT_SCHEMA_VERSION` is 7, not 6; still says `(to implement in 1B)`).
-- **`crates/mcp/src/transport/rate_limit.rs:177-191` & `mod.rs:130, 142`** — library callers of `build_http_router*` without `ConnectInfo` share `"unknown"` peer bucket (document in rustdoc); don't document panic on empty/whitespace `auth_token`.
-- **`crates/mcp/src/transport/mod.rs:45, 162` & `sessions.rs:211-222`** — no general (non-auth) HTTP rate limit; `MAX_ACTIVE_SESSIONS` (128) surfaces as HTTP `500` instead of `503`/`429`.
-- **`crates/mcp/src/tools/resumes.rs:86-99`** — `sanitize_ingest_error` echoes non-path error prefixes verbatim before `": "`.
-- **`crates/mcp/src/prompts/format.rs:95` & `tools/resumes.rs:114` vs. `resources.rs:111-136`** — `arg_required_id`/`validate_non_empty_id` ask for a "UUID string" but only check non-empty.
-- **`crates/mcp/src/prompts/pipeline_digest.rs:59, 114` & `client_shortlist.rs:68-98`** — `upcoming_events`, `board.cards`, and `candidates` are uncapped in prompt responses.
+*All items resolved* (switched Unix FFI to `libc` + `send_sigkill` guard, Windows `TOKEN_USER` length check, fd-based `O_NOFOLLOW` permission tightening before read, `SyncConfig` `skip_serializing` + `zeroize` on drop, buffered download writes, Unix `dev`/`ino` checks on sync removal & server delete, storage audit hint on `ServerOnly` removal failure, `cycle_lock` guard on tombstone GC, deduplicated `content_disposition_for_resume`, startup-cached `LOCALATS_TRUST_PROXY`, file lock before heavy permit on upload, FTS query length/token caps, refreshed migration comments, MCP rustdoc + general request rate limit + `503`/`429` session capacity pre-check, `sanitize_ingest_error` prefix hardening, shared canonical UUID validation, and prompt output caps).
 
 ### Frontend & CI Polish
 - **`ui/src/lib/utils/markdown.ts:43-65`** — attaches `afterSanitizeAttributes` hook globally on `DOMPurify` singleton; sets `target="_blank" rel="noopener noreferrer"` even when invalid/relative `href` was stripped.

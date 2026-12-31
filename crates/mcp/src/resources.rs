@@ -107,7 +107,7 @@ struct SkillTaxonomyResource<'a> {
     has_more: bool,
 }
 
-fn is_valid_uuid(s: &str) -> bool {
+pub(crate) fn is_valid_uuid(s: &str) -> bool {
     let bytes = s.as_bytes();
     if bytes.len() != 36 {
         return false;

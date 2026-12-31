@@ -486,7 +486,10 @@ pub fn spawn_sync_worker(app_handle: tauri::AppHandle) {
             let db = app_handle.state::<Database>().inner().clone();
 
             // Run local tombstone blob GC on startup and every 24h even when offline or unconfigured.
-            maybe_run_local_tombstone_gc(&db, &mut last_tombstone_gc_failure).await;
+            // Use try_lock so GC never overlaps with sync/bulk/repair cycles and never stalls the loop.
+            if let Ok(_gc_guard) = manager.cycle_lock().try_lock() {
+                maybe_run_local_tombstone_gc(&db, &mut last_tombstone_gc_failure).await;
+            }
             if manager.is_shutting_down() {
                 break;
             }

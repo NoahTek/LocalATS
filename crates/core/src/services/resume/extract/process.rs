@@ -21,27 +21,12 @@ fn wait_pipe_readable(
     fd: std::os::unix::io::RawFd,
     timeout_ms: i32,
 ) -> Result<bool, std::io::Error> {
-    #[repr(C)]
-    struct PollFd {
-        fd: i32,
-        events: i16,
-        revents: i16,
-    }
-    const POLLIN: i16 = 0x0001;
-    const POLLERR: i16 = 0x0008;
-    const POLLHUP: i16 = 0x0010;
-    const POLLNVAL: i16 = 0x0020;
-
-    extern "C" {
-        fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
-    }
-
-    let mut pfd = PollFd {
+    let mut pfd = libc::pollfd {
         fd,
-        events: POLLIN,
+        events: libc::POLLIN,
         revents: 0,
     };
-    let rc = unsafe { poll(&mut pfd, 1, timeout_ms) };
+    let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
     if rc < 0 {
         let err = std::io::Error::last_os_error();
         if err.kind() == std::io::ErrorKind::Interrupted {
@@ -52,10 +37,10 @@ fn wait_pipe_readable(
     if rc == 0 {
         return Ok(false);
     }
-    if (pfd.revents & POLLNVAL) != 0 {
-        return Err(std::io::Error::from_raw_os_error(9));
+    if (pfd.revents & libc::POLLNVAL) != 0 {
+        return Err(std::io::Error::from_raw_os_error(libc::EBADF));
     }
-    Ok((pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0)
+    Ok((pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0)
 }
 
 fn read_pipe_with_limit<R: Read, F>(
@@ -250,11 +235,13 @@ pub(super) fn no_window(cmd: &mut Command) -> &mut Command {
 
 #[cfg(unix)]
 fn send_sigkill(pid: i32) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
+    // Never broadcast SIGKILL to the caller's process group (0) or all processes (-1).
+    if pid == 0 || pid == -1 {
+        return;
     }
-    const SIGKILL: i32 = 9;
-    unsafe { kill(pid, SIGKILL) };
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
 }
 
 pub(super) fn run_command_with_timeout(
@@ -309,12 +296,9 @@ fn run_command_with_limits(
         if now >= deadline {
             #[cfg(unix)]
             {
-                extern "C" {
-                    fn getpgid(pid: i32) -> i32;
-                }
                 if let Ok(child_pid) = i32::try_from(child.id()) {
                     // Only signal the process group when the child is its own group leader.
-                    let pgid = unsafe { getpgid(child_pid) };
+                    let pgid = unsafe { libc::getpgid(child_pid) };
                     if pgid == child_pid && pgid > 1 {
                         send_sigkill(-pgid);
                     }

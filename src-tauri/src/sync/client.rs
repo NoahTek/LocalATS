@@ -564,6 +564,8 @@ fn create_download_temp_file(dest: &Path) -> Result<(PathBuf, fs::File)> {
     Ok((tmp_path, file))
 }
 
+const DOWNLOAD_WRITE_BUFFER_BYTES: usize = 256 * 1024;
+
 async fn download_response_bounded(
     mut resp: Response,
     dest_path: &Path,
@@ -588,6 +590,7 @@ async fn download_response_bounded(
 
     let mut guard = TempFileGuard::new(tmp_path.clone());
     let mut file = Some(file);
+    let mut write_buf = Vec::with_capacity(DOWNLOAD_WRITE_BUFFER_BYTES);
     let mut total_written: u64 = 0;
 
     while let Some(chunk) = resp.chunk().await.map_err(|err| {
@@ -604,22 +607,34 @@ async fn download_response_bounded(
             );
         }
 
-        let mut f = file.take().expect("download temp file open");
-        let tmp_for_err = tmp_path.clone();
-        f = tauri::async_runtime::spawn_blocking(move || -> Result<fs::File> {
-            f.write_all(&chunk)
-                .with_context(|| format!("Failed to write temp file {:?}", tmp_for_err))?;
-            Ok(f)
-        })
-        .await
-        .context("Download file write task failed")??;
-        file = Some(f);
+        write_buf.extend_from_slice(&chunk);
         total_written = next_len;
+
+        if write_buf.len() >= DOWNLOAD_WRITE_BUFFER_BYTES {
+            let to_write = std::mem::take(&mut write_buf);
+            let mut f = file.take().expect("download temp file open");
+            let tmp_for_err = tmp_path.clone();
+            let (returned_f, mut returned_buf) =
+                tauri::async_runtime::spawn_blocking(move || -> Result<(fs::File, Vec<u8>)> {
+                    f.write_all(&to_write)
+                        .with_context(|| format!("Failed to write temp file {:?}", tmp_for_err))?;
+                    Ok((f, to_write))
+                })
+                .await
+                .context("Download file write task failed")??;
+            returned_buf.clear();
+            write_buf = returned_buf;
+            file = Some(returned_f);
+        }
     }
 
-    let f = file.take().expect("download temp file open");
+    let mut f = file.take().expect("download temp file open");
     let tmp_for_commit = tmp_path;
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        if !write_buf.is_empty() {
+            f.write_all(&write_buf)
+                .with_context(|| format!("Failed to write temp file {:?}", tmp_for_commit))?;
+        }
         f.sync_all()
             .with_context(|| format!("Failed to sync temp file {:?}", tmp_for_commit))?;
         drop(f);

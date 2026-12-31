@@ -72,6 +72,41 @@ pub(crate) fn remove_local_file_if_exists(path: &Path) -> Result<()> {
 pub(super) struct LocalFileFingerprint {
     len: u64,
     modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl LocalFileFingerprint {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+        }
+    }
+
+    fn matches(&self, meta: &fs::Metadata) -> bool {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let same_identity = {
+            #[cfg(unix)]
+            {
+                meta.dev() == self.dev && meta.ino() == self.ino
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        };
+        same_identity && meta.len() == self.len && meta.modified().ok() == self.modified
+    }
 }
 
 pub(super) fn capture_regular_file_fingerprint(path: &Path) -> Result<LocalFileFingerprint> {
@@ -83,10 +118,7 @@ pub(super) fn capture_regular_file_fingerprint(path: &Path) -> Result<LocalFileF
             path
         );
     }
-    Ok(LocalFileFingerprint {
-        len: meta.len(),
-        modified: meta.modified().ok(),
-    })
+    Ok(LocalFileFingerprint::from_metadata(&meta))
 }
 
 pub(super) fn remove_local_file_verified(
@@ -106,8 +138,7 @@ pub(super) fn remove_local_file_verified(
             path
         );
     }
-    let current_modified = meta.modified().ok();
-    if meta.len() != expected.len || current_modified != expected.modified {
+    if !expected.matches(&meta) {
         bail!(
             "Refusing to delete local file {:?}: file changed on disk since upload verification",
             path

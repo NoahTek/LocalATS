@@ -205,11 +205,9 @@ fn test_queue_file_upload_if_needed_and_cancel_on_delete() {
         .unwrap();
 
     // LocalOnly does not queue upload.
-    let local_only_cfg = SyncConfig {
-        enabled: true,
-        default_storage_mode: DefaultStorageMode::LocalOnly,
-        ..Default::default()
-    };
+    let mut local_only_cfg = SyncConfig::default();
+    local_only_cfg.enabled = true;
+    local_only_cfg.default_storage_mode = DefaultStorageMode::LocalOnly;
     assert!(!queue_file_upload_if_needed(
         &db,
         FileKind::Resume,
@@ -224,11 +222,9 @@ fn test_queue_file_upload_if_needed_and_cancel_on_delete() {
         .is_empty());
 
     // Both and ServerOnly queue upload with computed SHA-256.
-    let both_cfg = SyncConfig {
-        enabled: true,
-        default_storage_mode: DefaultStorageMode::Both,
-        ..Default::default()
-    };
+    let mut both_cfg = SyncConfig::default();
+    both_cfg.enabled = true;
+    both_cfg.default_storage_mode = DefaultStorageMode::Both;
     assert!(queue_file_upload_if_needed(
         &db,
         FileKind::Resume,
@@ -238,11 +234,9 @@ fn test_queue_file_upload_if_needed_and_cancel_on_delete() {
     )
     .unwrap());
 
-    let server_only_cfg = SyncConfig {
-        enabled: true,
-        default_storage_mode: DefaultStorageMode::ServerOnly,
-        ..Default::default()
-    };
+    let mut server_only_cfg = SyncConfig::default();
+    server_only_cfg.enabled = true;
+    server_only_cfg.default_storage_mode = DefaultStorageMode::ServerOnly;
     assert!(queue_file_upload_if_needed(
         &db,
         FileKind::JobAttachment,
@@ -369,11 +363,9 @@ fn test_ensure_local_file_for_open_downloads_server_only_and_handles_offline() {
         let _ = stream.flush();
     });
 
-    let online_cfg = SyncConfig {
-        enabled: true,
-        server_url: format!("http://{addr}"),
-        ..Default::default()
-    };
+    let mut online_cfg = SyncConfig::default();
+    online_cfg.enabled = true;
+    online_cfg.server_url = format!("http://{addr}");
     let dl_dest = dir.path().join("downloaded_alan.pdf");
     let opened_path = tauri::async_runtime::block_on(ensure_local_file_for_open(
         &db,

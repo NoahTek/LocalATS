@@ -13,6 +13,7 @@ use anyhow::Result;
 use localats_core::db::new_uuid_v7;
 use localats_core::get_app_data_dir;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use self::keyring::load_token_with_backend;
 #[cfg(test)]
@@ -54,23 +55,43 @@ pub enum DefaultStorageMode {
     ServerOnly,
 }
 
+fn default_device_id() -> String {
+    new_uuid_v7()
+}
+
+fn default_sync_interval_secs() -> u64 {
+    DEFAULT_SYNC_INTERVAL_SECS
+}
+
 /// Device-local sync configuration persisted at `{app_data_dir}/sync_config.json`.
 ///
 /// The bearer `auth_token` is never persisted in `sync_config.json`; it is stored
 /// in the OS keychain (with a restricted `0600` sibling fallback file when the
 /// OS keychain is unavailable) and populated in memory on load.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct SyncConfig {
+    #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
     pub server_url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub auth_token: Option<String>,
+    #[serde(default = "default_device_id")]
     pub device_id: String,
+    #[serde(default = "default_sync_interval_secs")]
     pub sync_interval_secs: u64,
+    #[serde(default)]
     pub default_storage_mode: DefaultStorageMode,
+    #[serde(default)]
     pub last_sync_seq: i64,
+    #[serde(default)]
     pub last_synced_at: Option<String>,
+}
+
+impl Drop for SyncConfig {
+    fn drop(&mut self) {
+        self.auth_token.zeroize();
+    }
 }
 
 impl fmt::Debug for SyncConfig {

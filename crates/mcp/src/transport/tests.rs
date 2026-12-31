@@ -538,7 +538,7 @@ async fn bounded_session_manager_enforces_per_ip_cap() {
 }
 
 #[tokio::test]
-async fn max_sessions_reached_returns_http_500() {
+async fn max_sessions_reached_returns_http_503() {
     let effective_allowed_hosts = default_loopback_authorities();
     let config = build_streamable_config(&effective_allowed_hosts);
     let session_manager = Arc::new(BoundedSessionManager::new(
@@ -577,10 +577,14 @@ async fn max_sessions_reached_returns_http_500() {
     assert_eq!(status1, 200, "first initialize should succeed");
 
     let (status2, resp2) = send_raw_http(addr, &init_req).await;
-    assert_eq!(status2, 500, "expected 500 for MaxSessionsReached: {resp2}");
+    assert_eq!(status2, 503, "expected 503 for MaxSessionsReached: {resp2}");
     assert!(
         resp2.contains("Maximum active MCP HTTP sessions reached"),
         "unexpected error body: {resp2}"
+    );
+    assert!(
+        resp2.to_ascii_lowercase().contains("retry-after: 5"),
+        "expected Retry-After header: {resp2}"
     );
 }
 

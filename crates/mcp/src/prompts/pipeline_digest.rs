@@ -17,6 +17,7 @@ use super::format::{
 
 const DEFAULT_DAYS_LOOKAHEAD: usize = 7;
 const MAX_DAYS_LOOKAHEAD: usize = 90;
+const MAX_PROMPT_UPCOMING_EVENTS: usize = 50;
 
 struct PipelineDigestContext {
     client: Option<Client>,
@@ -161,7 +162,7 @@ pub(super) async fn prompt_pipeline_digest(
     if ctx.upcoming_events.is_empty() {
         let _ = writeln!(text, "No scheduled events in the lookahead window.");
     } else {
-        for ev in &ctx.upcoming_events {
+        for ev in ctx.upcoming_events.iter().take(MAX_PROMPT_UPCOMING_EVENTS) {
             let _ = writeln!(
                 text,
                 "- {} | **{}** (Type: {}, Status: {}, Candidate: {}, Job: {}, Client: {})",
@@ -184,6 +185,13 @@ pub(super) async fn prompt_pipeline_digest(
                     .as_deref()
                     .map(inline_untrusted)
                     .unwrap_or_else(|| "N/A".to_string())
+            );
+        }
+        if ctx.upcoming_events.len() > MAX_PROMPT_UPCOMING_EVENTS {
+            let omitted = ctx.upcoming_events.len() - MAX_PROMPT_UPCOMING_EVENTS;
+            let _ = writeln!(
+                text,
+                "- ... ({omitted} additional upcoming events omitted; showing first {MAX_PROMPT_UPCOMING_EVENTS})"
             );
         }
     }

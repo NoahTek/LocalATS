@@ -7,7 +7,10 @@ use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use super::{AUTH_RATE_LIMIT_MAX_ENTRIES, AUTH_RATE_LIMIT_MAX_FAILURES, AUTH_RATE_LIMIT_WINDOW};
+use super::{
+    AUTH_RATE_LIMIT_MAX_ENTRIES, AUTH_RATE_LIMIT_MAX_FAILURES, AUTH_RATE_LIMIT_WINDOW,
+    REQUEST_RATE_LIMIT_MAX, REQUEST_RATE_LIMIT_WINDOW,
+};
 
 struct AuthFailureEntry {
     count: u32,
@@ -98,6 +101,77 @@ impl AuthRateLimiter {
     }
 }
 
+/// Sliding-window per-peer HTTP request rate limiter for general (non-auth) traffic.
+pub(super) struct RequestRateLimiter {
+    entries: Mutex<HashMap<String, AuthFailureEntry>>,
+    max_requests: u32,
+    window: Duration,
+    max_entries: usize,
+}
+
+impl RequestRateLimiter {
+    pub(super) fn new() -> Self {
+        Self::with_config(
+            REQUEST_RATE_LIMIT_MAX,
+            REQUEST_RATE_LIMIT_WINDOW,
+            AUTH_RATE_LIMIT_MAX_ENTRIES,
+        )
+    }
+
+    pub(super) fn with_config(max_requests: u32, window: Duration, max_entries: usize) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            max_requests: max_requests.max(1),
+            window,
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn lock_entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, AuthFailureEntry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Record a request from `key` and return `Some(retry_after)` if the peer exceeded the window cap.
+    pub(super) fn check_and_record(&self, key: &str, now: Instant) -> Option<Duration> {
+        let mut map = self.lock_entries();
+        if let Some(entry) = map.get_mut(key) {
+            let elapsed = now.duration_since(entry.window_started);
+            if elapsed >= self.window {
+                entry.count = 1;
+                entry.window_started = now;
+                return None;
+            }
+            if entry.count >= self.max_requests {
+                return Some(self.window.saturating_sub(elapsed));
+            }
+            entry.count = entry.count.saturating_add(1);
+            return None;
+        }
+
+        if map.len() >= self.max_entries {
+            map.retain(|_, entry| now.duration_since(entry.window_started) < self.window);
+        }
+        if map.len() >= self.max_entries {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.window_started)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+
+        map.insert(
+            key.to_string(),
+            AuthFailureEntry {
+                count: 1,
+                window_started: now,
+            },
+        );
+        None
+    }
+}
+
 pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let digest_a = localats_core::services::storage::compute_bytes_sha256(a);
     let digest_b = localats_core::services::storage::compute_bytes_sha256(b);
@@ -122,6 +196,13 @@ pub(super) fn rate_limited_response(retry_after: Duration) -> Response {
     if let Ok(val) = HeaderValue::from_str(&retry_after_seconds(retry_after).to_string()) {
         resp.headers_mut().insert(header::RETRY_AFTER, val);
     }
+    resp
+}
+
+pub(super) fn session_capacity_response(status: StatusCode, message: String) -> Response {
+    let mut resp = (status, message).into_response();
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
     resp
 }
 
@@ -174,6 +255,11 @@ fn forwarded_client_ip(headers: &HeaderMap) -> Option<IpAddr> {
         .and_then(parse_valid_ip)
 }
 
+/// Extract the peer IP key used for rate limiting and per-IP session caps.
+///
+/// If the request does not carry `ConnectInfo<SocketAddr>` (for example, when a
+/// library caller serves the router without `into_make_service_with_connect_info`)
+/// and no trusted proxy header applies, all such requests share the `"unknown"` bucket.
 pub(super) fn peer_key_from_request_with_trust(req: &Request, trust_proxy: bool) -> String {
     let socket_ip = req
         .extensions()

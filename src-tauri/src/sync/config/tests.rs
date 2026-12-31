@@ -260,18 +260,14 @@ fn empty_device_id_is_regenerated_and_persisted() {
 
 #[test]
 fn debug_redacts_auth_token() {
-    let cfg = SyncConfig {
-        auth_token: Some("super-secret-token".to_string()),
-        ..SyncConfig::default()
-    };
+    let mut cfg = SyncConfig::default();
+    cfg.auth_token = Some("super-secret-token".to_string());
     let rendered = format!("{cfg:?}");
     assert!(!rendered.contains("super-secret-token"), "{rendered}");
     assert!(rendered.contains("[REDACTED]"), "{rendered}");
 
-    let empty = SyncConfig {
-        auth_token: None,
-        ..SyncConfig::default()
-    };
+    let mut empty = SyncConfig::default();
+    empty.auth_token = None;
     assert!(format!("{empty:?}").contains("auth_token: None"));
 }
 
@@ -280,10 +276,8 @@ fn sync_interval_secs_is_clamped_to_max() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(SYNC_CONFIG_FILENAME);
 
-    let cfg = SyncConfig {
-        sync_interval_secs: MAX_SYNC_INTERVAL_SECS + 500,
-        ..SyncConfig::default()
-    };
+    let mut cfg = SyncConfig::default();
+    cfg.sync_interval_secs = MAX_SYNC_INTERVAL_SECS + 500;
     save_sync_config_to_path(&path, &cfg).expect("save");
     let loaded = load_sync_config_from_path(&path).expect("load");
     assert_eq!(loaded.sync_interval_secs, MAX_SYNC_INTERVAL_SECS);
@@ -905,13 +899,11 @@ fn update_sync_config_and_token_leaves_token_untouched_when_config_write_fails()
     let path = dir.path().join(SYNC_CONFIG_FILENAME);
     let token_path = dir.path().join(SYNC_TOKEN_FILENAME);
 
-    let initial = SyncConfig {
-        enabled: true,
-        server_url: "https://old.example.com".to_string(),
-        auth_token: Some("existing-token".to_string()),
-        device_id: "dev-1".to_string(),
-        ..SyncConfig::default()
-    };
+    let mut initial = SyncConfig::default();
+    initial.enabled = true;
+    initial.server_url = "https://old.example.com".to_string();
+    initial.auth_token = Some("existing-token".to_string());
+    initial.device_id = "dev-1".to_string();
     save_sync_config_to_path(&path, &initial).expect("save initial");
 
     // Simulate a failed config JSON write on TokenUpdate::Set.

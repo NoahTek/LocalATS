@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -7,7 +7,7 @@ use localats_core::db::new_uuid_v7;
 
 use super::keyring::{clear_token_with_backend, load_token_with_backend, store_token_with_backend};
 #[cfg(unix)]
-use super::permissions::tighten_config_permissions;
+use super::permissions::open_regular_file_tightened;
 #[cfg(windows)]
 use super::permissions::{apply_owner_only_dacl, tighten_windows_token_permissions, WRITE_DAC};
 use super::validation::clamp_sync_interval_secs;
@@ -88,24 +88,48 @@ pub(super) fn remove_file_if_exists(path: &Path) -> Result<()> {
 }
 
 pub(super) fn read_secret_file(path: &Path) -> Result<Option<String>> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(err).with_context(|| format!("Failed to stat token file {:?}", path))
-        }
-    };
-    if !meta.file_type().is_file() {
-        bail!("Refusing to read non-regular token file at {:?}", path);
-    }
-
     #[cfg(unix)]
-    tighten_config_permissions(path);
-    #[cfg(windows)]
-    tighten_windows_token_permissions(path);
+    let raw = {
+        let mut file = match open_regular_file_tightened(path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == ErrorKind::InvalidInput => {
+                bail!("Refusing to read non-regular token file at {:?}", path);
+            }
+            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                bail!("Refusing to read non-regular token file at {:?}", path);
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("Failed to open fallback token file {:?}", path));
+            }
+        };
+        let mut contents = String::new();
+        file.read_to_string(&mut contents)
+            .with_context(|| format!("Failed to read fallback token file {:?}", path))?;
+        contents
+    };
 
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("Failed to read fallback token file {:?}", path))?;
+    #[cfg(not(unix))]
+    let raw = {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(err).with_context(|| format!("Failed to stat token file {:?}", path))
+            }
+        };
+        if !meta.file_type().is_file() {
+            bail!("Refusing to read non-regular token file at {:?}", path);
+        }
+
+        #[cfg(windows)]
+        tighten_windows_token_permissions(path);
+
+        fs::read_to_string(path)
+            .with_context(|| format!("Failed to read fallback token file {:?}", path))?
+    };
+
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -114,29 +138,62 @@ pub(super) fn read_secret_file(path: &Path) -> Result<Option<String>> {
 }
 
 pub(super) fn load_config_json_unlocked(path: &Path) -> Result<(SyncConfig, bool, Option<String>)> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            let cfg = SyncConfig::default();
-            save_config_json_unlocked(path, &cfg)?;
-            return Ok((cfg, true, None));
-        }
-        Err(err) => {
-            return Err(err).with_context(|| format!("Failed to stat sync config at {:?}", path));
-        }
-    };
-    if !meta.file_type().is_file() {
-        bail!(
-            "Refusing to read non-regular sync config file at {:?}",
-            path
-        );
-    }
-
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("Failed to read sync config at {:?}", path))?;
-
     #[cfg(unix)]
-    tighten_config_permissions(path);
+    let raw = {
+        let mut file = match open_regular_file_tightened(path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let cfg = SyncConfig::default();
+                save_config_json_unlocked(path, &cfg)?;
+                return Ok((cfg, true, None));
+            }
+            Err(err) if err.kind() == ErrorKind::InvalidInput => {
+                bail!(
+                    "Refusing to read non-regular sync config file at {:?}",
+                    path
+                );
+            }
+            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                bail!(
+                    "Refusing to read non-regular sync config file at {:?}",
+                    path
+                );
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("Failed to open sync config at {:?}", path));
+            }
+        };
+        let mut contents = String::new();
+        file.read_to_string(&mut contents)
+            .with_context(|| format!("Failed to read sync config at {:?}", path))?;
+        contents
+    };
+
+    #[cfg(not(unix))]
+    let raw = {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let cfg = SyncConfig::default();
+                save_config_json_unlocked(path, &cfg)?;
+                return Ok((cfg, true, None));
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("Failed to stat sync config at {:?}", path));
+            }
+        };
+        if !meta.file_type().is_file() {
+            bail!(
+                "Refusing to read non-regular sync config file at {:?}",
+                path
+            );
+        }
+
+        fs::read_to_string(path)
+            .with_context(|| format!("Failed to read sync config at {:?}", path))?
+    };
 
     let mut cfg: SyncConfig = serde_json::from_str(&raw)
         .with_context(|| format!("Failed to parse sync config JSON at {:?}", path))?;

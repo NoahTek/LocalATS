@@ -13,8 +13,8 @@ use localats_core::services::storage::MAX_STORAGE_UPLOAD_BYTES;
 
 pub use common::ServerState;
 use common::{
-    host_guard, security_guard, AuthRateLimiter, SecurityGuardState, DEFAULT_REQUEST_TIMEOUT,
-    UPLOAD_REQUEST_TIMEOUT,
+    host_guard, security_guard, trust_proxy_from_env, AuthRateLimiter, SecurityGuardState,
+    DEFAULT_REQUEST_TIMEOUT, UPLOAD_REQUEST_TIMEOUT,
 };
 use routes::{assets, calendar, candidates, clients, jobs, resumes, storage, sync};
 
@@ -205,6 +205,7 @@ pub fn build_router(state: ServerState) -> Router {
                 auth_limiter: Arc::new(AuthRateLimiter::new()),
                 request_timeout: DEFAULT_REQUEST_TIMEOUT,
                 upload_request_timeout: UPLOAD_REQUEST_TIMEOUT,
+                trust_proxy: trust_proxy_from_env(),
             },
             security_guard,
         ));

@@ -62,6 +62,13 @@ pub(super) fn current_process_token_user_buf() -> std::io::Result<Vec<usize>> {
         }
     }
 
+    if (required_len as usize) < std::mem::size_of::<TOKEN_USER>() {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "process token user buffer smaller than TOKEN_USER",
+        ));
+    }
+
     let word_count = (required_len as usize).div_ceil(std::mem::size_of::<usize>());
     let mut buf = vec![0usize; word_count];
     let ok = unsafe {
@@ -75,6 +82,12 @@ pub(super) fn current_process_token_user_buf() -> std::io::Result<Vec<usize>> {
     };
     if ok == FALSE {
         return Err(std::io::Error::last_os_error());
+    }
+    if (required_len as usize) < std::mem::size_of::<TOKEN_USER>() {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "process token user buffer smaller than TOKEN_USER",
+        ));
     }
 
     let user_sid = unsafe { (*(buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
@@ -180,14 +193,20 @@ pub(super) fn tighten_windows_token_permissions(path: &Path) {
 }
 
 #[cfg(unix)]
-pub(super) fn tighten_config_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
+pub(super) fn open_regular_file_tightened(path: &Path) -> std::io::Result<fs::File> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let meta = file.metadata()?;
     if !meta.file_type().is_file() {
-        return;
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
     }
     let mode = meta.permissions().mode() & 0o777;
     if (mode & 0o077) != 0 {
@@ -197,7 +216,7 @@ pub(super) fn tighten_config_permissions(path: &Path) {
             "Tightening lax permissions on file to 600"
         );
         let perms = fs::Permissions::from_mode(0o600);
-        if let Err(err) = fs::set_permissions(path, perms) {
+        if let Err(err) = file.set_permissions(perms) {
             tracing::warn!(
                 path = %path.display(),
                 error = %err,
@@ -205,4 +224,5 @@ pub(super) fn tighten_config_permissions(path: &Path) {
             );
         }
     }
+    Ok(file)
 }

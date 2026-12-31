@@ -33,6 +33,7 @@ fn test_guard_state(
         auth_limiter,
         request_timeout,
         upload_request_timeout: request_timeout,
+        trust_proxy: false,
     }
 }
 

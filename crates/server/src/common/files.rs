@@ -91,6 +91,24 @@ fn build_content_disposition(disposition_type: &str, file_name: &str) -> String 
     }
 }
 
+pub(crate) fn content_disposition_for_resume(file_name: &str) -> (&'static str, &'static str) {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => ("application/pdf", "inline"),
+        "docx" => (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "attachment",
+        ),
+        "doc" => ("application/msword", "attachment"),
+        "rtf" => ("application/rtf", "attachment"),
+        _ => ("application/octet-stream", "attachment"),
+    }
+}
+
 pub(crate) async fn serve_managed_file<F>(
     raw_path: PathBuf,
     storage_dir_fn: F,

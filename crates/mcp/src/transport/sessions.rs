@@ -202,6 +202,26 @@ impl BoundedSessionManager {
         }
     }
 
+    pub(super) async fn check_capacity(&self, peer_key: &str) -> Result<(), BoundedSessionError> {
+        self.evict_expired().await;
+        let guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.sessions.len().saturating_add(guard.pending_creates) >= self.max_sessions {
+            return Err(BoundedSessionError::MaxSessionsReached(self.max_sessions));
+        }
+        let active_for_peer = guard
+            .sessions
+            .values()
+            .filter(|meta| meta.peer_key == peer_key)
+            .count();
+        let pending_for_peer = guard.pending_by_peer.get(peer_key).copied().unwrap_or(0);
+        if active_for_peer.saturating_add(pending_for_peer) >= self.max_sessions_per_ip {
+            return Err(BoundedSessionError::MaxSessionsPerIpReached(
+                self.max_sessions_per_ip,
+            ));
+        }
+        Ok(())
+    }
+
     async fn reserve_slot(
         &self,
         peer_key: &str,

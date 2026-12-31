@@ -56,16 +56,16 @@ pub struct SyncConfigView {
 }
 
 impl SyncConfigView {
-    fn from_config(cfg: SyncConfig, has_token: bool) -> Self {
+    fn from_config(cfg: &SyncConfig, has_token: bool) -> Self {
         Self {
             enabled: cfg.enabled,
-            server_url: cfg.server_url,
+            server_url: cfg.server_url.clone(),
             has_auth_token: has_token,
-            device_id: cfg.device_id,
+            device_id: cfg.device_id.clone(),
             sync_interval_secs: cfg.sync_interval_secs,
             default_storage_mode: cfg.default_storage_mode,
             last_sync_seq: cfg.last_sync_seq,
-            last_synced_at: cfg.last_synced_at,
+            last_synced_at: cfg.last_synced_at.clone(),
         }
     }
 }
@@ -79,7 +79,7 @@ pub async fn get_sync_config() -> Result<SyncConfigView, String> {
             .as_deref()
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
-        Ok(SyncConfigView::from_config(cfg, has_token))
+        Ok(SyncConfigView::from_config(&cfg, has_token))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -124,7 +124,7 @@ pub async fn save_sync_config(
         })
         .map_err(err_str)?;
 
-        Ok(SyncConfigView::from_config(updated, has_token))
+        Ok(SyncConfigView::from_config(&updated, has_token))
     })
     .await
     .map_err(|e| e.to_string())??;

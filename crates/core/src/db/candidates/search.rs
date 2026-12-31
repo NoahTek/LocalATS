@@ -112,8 +112,14 @@ impl Database {
                         })
                         .collect::<String>();
                     for tok in norm.split_whitespace() {
-                        let tok = tok.to_lowercase();
-                        tokens.push(FtsToken::Term(format!("{tok}*")));
+                        // FTS5 treats uppercase AND/OR/NOT/NEAR as operators even with trailing `*`.
+                        // Preserve case for normal terms, but lowercase reserved keywords so
+                        // punctuated queries like `java/AND` stay valid prefix terms.
+                        if matches!(tok, "AND" | "OR" | "NOT" | "NEAR") {
+                            tokens.push(FtsToken::Term(format!("{}*", tok.to_lowercase())));
+                        } else {
+                            tokens.push(FtsToken::Term(format!("{tok}*")));
+                        }
                     }
                 }
             }

@@ -525,28 +525,37 @@ pub fn ingest_resume_file(
     let storage_dir = get_resume_storage_dir()?;
     let raw_docx_name = super::super::extract::normalized_docx_display_name(&safe_name);
     let docx_name = sanitize_resume_filename(&raw_docx_name, "resume.docx");
-    let docx_target = storage_dir.join(format!("{}_{}", Uuid::new_v4(), docx_name));
+    let docx_id = Uuid::new_v4();
+    let docx_target = storage_dir.join(format!("{}_{}", docx_id, docx_name));
+    let docx_staged = storage_dir.join(format!(".{}_{}.tmp", docx_id, docx_name));
 
-    let (raw_text, parsed, stored_name, target_path, file_size) =
-        if super::super::extract::normalize_doc_to_docx_path(file_path, &docx_target) {
-            // 1. Extract text directly from normalized DOCX
-            let raw_text = match super::super::extract::extract_text_from_docx(&docx_target) {
+    let (raw_text, parsed, stored_name, target_path, staged_path, file_size) =
+        if super::super::extract::normalize_doc_to_docx_path(file_path, &docx_staged) {
+            // 1. Extract text directly from staged normalized DOCX
+            let raw_text = match super::super::extract::extract_text_from_docx(&docx_staged) {
                 Ok(t) => t,
                 Err(err) => {
-                    let _ = fs::remove_file(&docx_target);
+                    let _ = fs::remove_file(&docx_staged);
                     return Err(err);
                 }
             };
             if !has_usable_resume_text(&raw_text) {
-                let _ = fs::remove_file(&docx_target);
+                let _ = fs::remove_file(&docx_staged);
                 anyhow::bail!("No readable text extracted (possibly a scanned or image-only PDF)");
             }
 
             // 2. Parse candidate metadata with normalized DOCX name
             let aliases = db.list_skill_aliases().unwrap_or_default();
             let parsed = parse_candidate_metadata_with_aliases(&raw_text, &docx_name, &aliases);
-            let file_size = fs::metadata(&docx_target).map(|m| m.len() as i64).ok();
-            (raw_text, parsed, docx_name, docx_target, file_size)
+            let file_size = fs::metadata(&docx_staged).map(|m| m.len() as i64).ok();
+            (
+                raw_text,
+                parsed,
+                docx_name,
+                docx_target,
+                Some(docx_staged),
+                file_size,
+            )
         } else {
             // 1. Extract text from PDF / DOCX / DOC
             let raw_text = extract_text_from_file_with_ocr(file_path, resolve_ocr_engine(db))?;
@@ -565,9 +574,10 @@ pub fn ingest_resume_file(
                 .with_context(|| format!("Failed to copy resume to {:?}", target_path))?;
             let file_size = fs::metadata(&target_path).map(|m| m.len() as i64).ok();
 
-            (raw_text, parsed, safe_name, target_path, file_size)
+            (raw_text, parsed, safe_name, target_path, None, file_size)
         };
 
+    let mut renamed = staged_path.is_none();
     let res: Result<(CandidateProfile, CandidateResume)> = (|| {
         // 4. Create or find Candidate Profile
         let profile = if let Some(ref email) = parsed.email {
@@ -590,10 +600,15 @@ pub fn ingest_resume_file(
             create_profile_from_parsed(db, &parsed)?
         };
 
-        // 5. Insert Candidate Resume Record
+        // 5. Promote staged dotfile to final target path (if any) and insert Candidate Resume Record
         let target_path_str = target_path.to_str().ok_or_else(|| {
             anyhow::anyhow!("Stored resume path is not valid UTF-8: {:?}", target_path)
         })?;
+        if let Some(ref staged) = staged_path {
+            fs::rename(staged, &target_path)
+                .with_context(|| format!("Failed to finalize resume at {:?}", target_path))?;
+            renamed = true;
+        }
         let resume = db.add_resume(
             &profile.id,
             &stored_name,
@@ -606,7 +621,15 @@ pub fn ingest_resume_file(
     })();
 
     if res.is_err() {
-        let _ = fs::remove_file(&target_path);
+        if let Some(ref staged) = staged_path {
+            if renamed {
+                let _ = fs::remove_file(&target_path);
+            } else {
+                let _ = fs::remove_file(staged);
+            }
+        } else {
+            let _ = fs::remove_file(&target_path);
+        }
     }
 
     res

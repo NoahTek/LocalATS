@@ -4,7 +4,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::Result;
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::db::sync::clear_sync_conflict_for_row;
@@ -851,7 +851,7 @@ impl Database {
     }
 
     fn query_storage_audit_rows(
-        &self,
+        conn: &Connection,
         kind: FileKind,
         where_clause: &str,
         join_parents: bool,
@@ -912,7 +912,6 @@ impl Database {
             "#
         );
 
-        let conn = self.read_conn();
         let mut stmt = conn.prepare(&sql)?;
         let mapped = stmt.query_map(sql_params, |row| {
             let parent_id: String = row.get(5)?;
@@ -939,21 +938,23 @@ impl Database {
     }
 
     fn load_storage_audit_rows(
-        &self,
+        conn: &Connection,
         resume_where: &str,
         attachment_where: &str,
         join_parents: bool,
         order_by_deleted: bool,
         sql_params: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<StorageAuditRow>> {
-        let mut rows = self.query_storage_audit_rows(
+        let mut rows = Self::query_storage_audit_rows(
+            conn,
             FileKind::Resume,
             resume_where,
             join_parents,
             order_by_deleted,
             sql_params,
         )?;
-        rows.extend(self.query_storage_audit_rows(
+        rows.extend(Self::query_storage_audit_rows(
+            conn,
             FileKind::JobAttachment,
             attachment_where,
             join_parents,
@@ -983,13 +984,16 @@ impl Database {
             "ja.deleted_at IS NULL{}",
             Self::scope_extra_sql("ja", scope_filter)
         );
-        self.load_storage_audit_rows(&resume_where, &attachment_where, true, false, &[])
+        let conn = self.read_conn();
+        Self::load_storage_audit_rows(&conn, &resume_where, &attachment_where, true, false, &[])
     }
 
     /// Load all active rows AND retained tombstones (`deleted_at IS NULL OR deleted_at >= cutoff`)
     /// regardless of `has_local`/`has_remote` flags, used to protect blobs from orphan detection/GC.
     pub(super) fn load_protected_storage_rows(&self, cutoff: &str) -> Result<Vec<StorageAuditRow>> {
-        self.load_storage_audit_rows(
+        let conn = self.read_conn();
+        Self::load_storage_audit_rows(
+            &conn,
             "cr.deleted_at IS NULL OR cr.deleted_at >= ?1",
             "ja.deleted_at IS NULL OR ja.deleted_at >= ?1",
             true,
@@ -998,11 +1002,13 @@ impl Database {
         )
     }
 
-    pub(super) fn load_expired_tombstone_rows(
+    /// Load protected storage rows and expired tombstone rows within a single deferred read
+    /// snapshot so GC cannot observe inconsistent state across the two queries.
+    pub(super) fn load_gc_storage_snapshot(
         &self,
         scope: StorageAuditScope,
         cutoff: &str,
-    ) -> Result<Vec<StorageAuditRow>> {
+    ) -> Result<(Vec<StorageAuditRow>, Vec<StorageAuditRow>)> {
         let resume_where = format!(
             "cr.deleted_at IS NOT NULL AND cr.deleted_at < ?1{}",
             Self::scope_extra_sql("cr", Some(scope))
@@ -1011,6 +1017,24 @@ impl Database {
             "ja.deleted_at IS NOT NULL AND ja.deleted_at < ?1{}",
             Self::scope_extra_sql("ja", Some(scope))
         );
-        self.load_storage_audit_rows(&resume_where, &attachment_where, false, true, &[&cutoff])
+        let mut conn = self.read_conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let protected_rows = Self::load_storage_audit_rows(
+            &tx,
+            "cr.deleted_at IS NULL OR cr.deleted_at >= ?1",
+            "ja.deleted_at IS NULL OR ja.deleted_at >= ?1",
+            true,
+            false,
+            &[&cutoff],
+        )?;
+        let expired_rows = Self::load_storage_audit_rows(
+            &tx,
+            &resume_where,
+            &attachment_where,
+            false,
+            true,
+            &[&cutoff],
+        )?;
+        Ok((protected_rows, expired_rows))
     }
 }

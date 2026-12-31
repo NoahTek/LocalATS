@@ -596,6 +596,276 @@ async fn test_http_transport_body_limit_413() {
     server.abort();
 }
 
+fn decode_chunked_body(raw: &str) -> String {
+    let mut rest = raw;
+    let mut out = String::new();
+    while !rest.is_empty() {
+        let Some((size_line, after_size)) = rest.split_once("\r\n") else {
+            break;
+        };
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        if size == 0 {
+            break;
+        }
+        if after_size.len() < size {
+            out.push_str(after_size);
+            break;
+        }
+        out.push_str(&after_size[..size]);
+        rest = after_size[size..]
+            .strip_prefix("\r\n")
+            .unwrap_or(&after_size[size..]);
+    }
+    out
+}
+
+async fn http_post_mcp(
+    addr: std::net::SocketAddr,
+    bearer_token: Option<&str>,
+    session_id: Option<&str>,
+    body: &Value,
+) -> (u16, std::collections::HashMap<String, String>, String) {
+    use tokio::io::AsyncReadExt;
+
+    let payload = serde_json::to_string(body).expect("serialize mcp request");
+    let mut req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+        addr.port(),
+        payload.len()
+    );
+    if let Some(token) = bearer_token {
+        req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    if let Some(sid) = session_id {
+        req.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
+    }
+    req.push_str("\r\n");
+    req.push_str(&payload);
+
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect to test http server");
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .expect("write http request");
+
+    let mut raw = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_to_end(&mut raw),
+    )
+    .await
+    .expect("timed out reading HTTP response")
+    .expect("read http response");
+
+    let resp = String::from_utf8(raw).expect("valid utf-8 http response");
+    let (head, raw_body) = resp
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("malformed HTTP response: {resp:?}"));
+
+    let mut lines = head.lines();
+    let status_line = lines.next().unwrap_or("");
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("invalid HTTP status line: {status_line:?}"));
+
+    let mut headers = std::collections::HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    let is_chunked = headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let body_text = if is_chunked {
+        decode_chunked_body(raw_body)
+    } else {
+        raw_body.to_string()
+    };
+
+    (status, headers, body_text)
+}
+
+fn parse_mcp_http_json(content_type: &str, body: &str) -> Value {
+    if content_type.to_ascii_lowercase().contains("text/event-stream") {
+        let mut data_lines = Vec::new();
+        for line in body.lines() {
+            if let Some(data) = line.strip_prefix("data:") {
+                let trimmed = data.trim();
+                if !trimmed.is_empty() {
+                    data_lines.push(trimmed);
+                }
+            }
+        }
+        let json_str = data_lines
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no SSE data payload in response: {body:?}"));
+        serde_json::from_str(json_str)
+            .unwrap_or_else(|e| panic!("invalid JSON in SSE data {json_str:?}: {e}"))
+    } else {
+        serde_json::from_str(body)
+            .unwrap_or_else(|e| panic!("invalid JSON HTTP response {body:?}: {e}"))
+    }
+}
+
+#[tokio::test]
+async fn test_http_streamable_mcp_session_e2e() {
+    let (_dir, state) = setup_state("http_e2e", false, true);
+    let token = "test-http-mcp-token";
+    let router = localats_mcp::build_http_router(state, Some(token.to_string()), true);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local_addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    // 1. Missing Bearer token is rejected with 401.
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "http-e2e-test", "version": "0.1.0" }
+        }
+    });
+    let (unauth_status, unauth_headers, _) = http_post_mcp(addr, None, None, &init_req).await;
+    assert_eq!(unauth_status, 401, "missing token should return 401");
+    assert!(
+        unauth_headers
+            .get("www-authenticate")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("bearer")),
+        "expected WWW-Authenticate: Bearer header, got: {unauth_headers:?}"
+    );
+
+    // 2. Initialize session and capture Mcp-Session-Id.
+    let (init_status, init_headers, init_body) =
+        http_post_mcp(addr, Some(token), None, &init_req).await;
+    assert_eq!(
+        init_status, 200,
+        "initialize should return 200, body: {init_body:?}"
+    );
+    let session_id = init_headers
+        .get("mcp-session-id")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| panic!("expected Mcp-Session-Id header, got: {init_headers:?}"));
+    let init_ct = init_headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let init_json = parse_mcp_http_json(init_ct, &init_body);
+    assert_eq!(init_json["jsonrpc"], "2.0");
+    assert_eq!(init_json["id"], 1);
+    assert_eq!(
+        init_json["result"]["serverInfo"]["name"].as_str(),
+        Some("localats-mcp"),
+        "unexpected initialize response: {init_json}"
+    );
+
+    // 3. Send notifications/initialized.
+    let (notif_status, _, notif_body) = http_post_mcp(
+        addr,
+        Some(token),
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        }),
+    )
+    .await;
+    assert!(
+        matches!(notif_status, 200 | 202 | 204),
+        "notifications/initialized returned {notif_status}: {notif_body:?}"
+    );
+
+    // 4. Call tools/list within the session.
+    let (list_status, list_headers, list_body) = http_post_mcp(
+        addr,
+        Some(token),
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        }),
+    )
+    .await;
+    assert_eq!(
+        list_status, 200,
+        "tools/list should return 200, body: {list_body:?}"
+    );
+    let list_ct = list_headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let list_json = parse_mcp_http_json(list_ct, &list_body);
+    assert_eq!(list_json["id"], 2);
+    let tools = list_json["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected tools array in {list_json}"));
+    assert!(tools.iter().any(|t| t["name"] == "get_overview"));
+    assert!(tools.iter().any(|t| t["name"] == "search_candidates"));
+
+    // 5. Call a read-only tool (get_overview) against seeded data.
+    let (call_status, call_headers, call_body) = http_post_mcp(
+        addr,
+        Some(token),
+        Some(&session_id),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "get_overview",
+                "arguments": {}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        call_status, 200,
+        "tools/call should return 200, body: {call_body:?}"
+    );
+    let call_ct = call_headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let call_json = parse_mcp_http_json(call_ct, &call_body);
+    assert_eq!(call_json["id"], 3);
+    assert_ne!(
+        call_json["result"]["isError"].as_bool(),
+        Some(true),
+        "get_overview returned tool error: {call_json}"
+    );
+    let overview_text = call_json["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected text content in get_overview: {call_json}"));
+    let overview_val: Value = serde_json::from_str(overview_text)
+        .unwrap_or_else(|e| panic!("invalid JSON in get_overview text {overview_text:?}: {e}"));
+    assert!(
+        overview_val.is_object(),
+        "expected get_overview JSON object, got: {overview_val}"
+    );
+
+    server.abort();
+}
+
 #[cfg(unix)]
 #[test]
 fn test_ingest_root_symlink_escape_rejected() {

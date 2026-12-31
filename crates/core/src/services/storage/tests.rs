@@ -1020,20 +1020,20 @@ fn delete_orphaned_storage_files_rejects_escaping_and_active_symlinks() {
         .unwrap();
 
     assert_eq!(report.deleted_count, 0);
-    assert_eq!(report.failed_count, 1);
-    assert_eq!(report.skipped_count, 1);
+    assert_eq!(report.failed_count, 2);
+    assert_eq!(report.skipped_count, 0);
     assert_eq!(report.entries[0].outcome, StorageRepairOutcome::Failed);
     assert!(report.entries[0]
         .reason
         .as_deref()
         .unwrap()
-        .contains("escapes"));
-    assert_eq!(report.entries[1].outcome, StorageRepairOutcome::Skipped);
+        .contains("not a regular file"));
+    assert_eq!(report.entries[1].outcome, StorageRepairOutcome::Failed);
     assert!(report.entries[1]
         .reason
         .as_deref()
         .unwrap()
-        .contains("referenced"));
+        .contains("not a regular file"));
     assert!(external_file.exists());
     assert!(resume_dir
         .path()
@@ -1512,6 +1512,208 @@ fn delete_orphaned_storage_files_rejects_unreferenced_symlink_inside_dir() {
         .contains("not a regular file"));
     assert!(link.symlink_metadata().is_ok());
     assert!(target.exists());
+}
+
+#[test]
+fn clear_tombstone_storage_flags_local_respects_cutoff() {
+    let db = Database::open_in_memory().unwrap();
+    let (_, _, resume_id, att_id) = seed_fixture(&db);
+    let cutoff = "2026-11-30T00:00:00.000000Z";
+    let newer_ts = "2026-12-01T00:00:00.000000Z";
+    let older_ts = "2026-11-29T23:59:59.000000Z";
+    let fixed_updated_at = "2025-01-02T03:04:05.000000Z";
+
+    let read_resume_flags = || -> (i64, i64, i64, String, i64) {
+        db.read_conn()
+            .query_row(
+                "SELECT has_local, pending_upload, has_remote, updated_at, sync_seq FROM candidate_resumes WHERE id = ?1",
+                params![&resume_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+    };
+
+    // Active row (deleted_at IS NULL) must not be cleared.
+    db.write_conn()
+        .execute(
+            "UPDATE candidate_resumes SET deleted_at = NULL, has_local = 1, pending_upload = 1, has_remote = 1, remote_verified_at = '2026-11-01T00:00:00Z', updated_at = ?1, sync_seq = 11 WHERE id = ?2",
+            params![fixed_updated_at, &resume_id],
+        )
+        .unwrap();
+    db.clear_tombstone_storage_flags_local(
+        StorageAuditScope::Local,
+        FileKind::Resume,
+        &resume_id,
+        cutoff,
+    )
+    .unwrap();
+    assert_eq!(read_resume_flags(), (1, 1, 1, fixed_updated_at.to_string(), 11));
+
+    // Boundary (deleted_at == cutoff) must not be cleared.
+    db.write_conn()
+        .execute(
+            "UPDATE candidate_resumes SET deleted_at = ?1 WHERE id = ?2",
+            params![cutoff, &resume_id],
+        )
+        .unwrap();
+    db.clear_tombstone_storage_flags_local(
+        StorageAuditScope::Local,
+        FileKind::Resume,
+        &resume_id,
+        cutoff,
+    )
+    .unwrap();
+    assert_eq!(read_resume_flags(), (1, 1, 1, fixed_updated_at.to_string(), 11));
+
+    // Newer tombstone (deleted_at > cutoff) must not be cleared for Local or Server.
+    db.write_conn()
+        .execute(
+            "UPDATE candidate_resumes SET deleted_at = ?1 WHERE id = ?2",
+            params![newer_ts, &resume_id],
+        )
+        .unwrap();
+    db.clear_tombstone_storage_flags_local(
+        StorageAuditScope::Local,
+        FileKind::Resume,
+        &resume_id,
+        cutoff,
+    )
+    .unwrap();
+    db.clear_tombstone_storage_flags_local(
+        StorageAuditScope::Server,
+        FileKind::Resume,
+        &resume_id,
+        cutoff,
+    )
+    .unwrap();
+    assert_eq!(read_resume_flags(), (1, 1, 1, fixed_updated_at.to_string(), 11));
+
+    // Older tombstone (deleted_at < cutoff) IS cleared without touching updated_at/sync_seq.
+    db.write_conn()
+        .execute(
+            "UPDATE candidate_resumes SET deleted_at = ?1 WHERE id = ?2",
+            params![older_ts, &resume_id],
+        )
+        .unwrap();
+    db.clear_tombstone_storage_flags_local(
+        StorageAuditScope::Local,
+        FileKind::Resume,
+        &resume_id,
+        cutoff,
+    )
+    .unwrap();
+    assert_eq!(read_resume_flags(), (0, 0, 1, fixed_updated_at.to_string(), 11));
+
+    // Same Server-scope guard on job_attachments.
+    db.write_conn()
+        .execute(
+            "UPDATE job_attachments SET deleted_at = ?1, has_remote = 1, remote_verified_at = '2026-11-01T00:00:00Z', updated_at = ?2, sync_seq = 22 WHERE id = ?3",
+            params![newer_ts, fixed_updated_at, &att_id],
+        )
+        .unwrap();
+    db.clear_tombstone_storage_flags_local(
+        StorageAuditScope::Server,
+        FileKind::JobAttachment,
+        &att_id,
+        cutoff,
+    )
+    .unwrap();
+    let (has_remote, verified): (i64, Option<String>) = db
+        .read_conn()
+        .query_row(
+            "SELECT has_remote, remote_verified_at FROM job_attachments WHERE id = ?1",
+            params![&att_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(has_remote, 1);
+    assert!(verified.is_some());
+
+    db.write_conn()
+        .execute(
+            "UPDATE job_attachments SET deleted_at = ?1 WHERE id = ?2",
+            params![older_ts, &att_id],
+        )
+        .unwrap();
+    db.clear_tombstone_storage_flags_local(
+        StorageAuditScope::Server,
+        FileKind::JobAttachment,
+        &att_id,
+        cutoff,
+    )
+    .unwrap();
+    let (has_remote, verified, updated_at, sync_seq): (i64, Option<String>, String, i64) = db
+        .read_conn()
+        .query_row(
+            "SELECT has_remote, remote_verified_at, updated_at, sync_seq FROM job_attachments WHERE id = ?1",
+            params![&att_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(has_remote, 0);
+    assert!(verified.is_none());
+    assert_eq!(updated_at, fixed_updated_at);
+    assert_eq!(sync_seq, 22);
+}
+
+#[test]
+fn gc_expired_tombstone_blobs_on_file_db_snapshot_works() {
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("snapshot.db");
+    let db = Database::open(&db_path).unwrap();
+    let (_, _, expired_resume_id, retained_att_id) = seed_fixture(&db);
+    let resume_dir = tempfile::tempdir().unwrap();
+    let att_dir = tempfile::tempdir().unwrap();
+
+    let expired_path = storage_blob_path(
+        resume_dir.path(),
+        FileKind::Resume,
+        &expired_resume_id,
+        "ada_cv.pdf",
+    );
+    fs::write(&expired_path, b"expired").unwrap();
+    db.write_conn()
+        .execute(
+            "UPDATE candidate_resumes SET file_path = ?1, deleted_at = ?2, has_local = 1 WHERE id = ?3",
+            params![
+                expired_path.to_string_lossy().as_ref(),
+                tombstone_retention_cutoff(40),
+                &expired_resume_id
+            ],
+        )
+        .unwrap();
+
+    let retained_path = storage_blob_path(
+        att_dir.path(),
+        FileKind::JobAttachment,
+        &retained_att_id,
+        "jd.docx",
+    );
+    fs::write(&retained_path, b"retained").unwrap();
+    db.write_conn()
+        .execute(
+            "UPDATE job_attachments SET file_path = ?1, deleted_at = ?2, has_local = 1 WHERE id = ?3",
+            params![
+                retained_path.to_string_lossy().as_ref(),
+                tombstone_retention_cutoff(5),
+                &retained_att_id
+            ],
+        )
+        .unwrap();
+
+    let report = db
+        .gc_expired_tombstone_blobs(
+            StorageAuditScope::Local,
+            resume_dir.path(),
+            att_dir.path(),
+            TOMBSTONE_BLOB_RETENTION_DAYS,
+            false,
+        )
+        .unwrap();
+    assert_eq!(report.deleted_count, 1);
+    assert_eq!(report.failed_count, 0);
+    assert!(!expired_path.exists());
+    assert!(retained_path.exists());
 }
 
 #[test]

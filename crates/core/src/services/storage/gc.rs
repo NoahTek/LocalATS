@@ -14,25 +14,26 @@ use super::{
 use crate::db::Database;
 
 impl Database {
-    fn clear_tombstone_storage_flags_local(
+    pub(super) fn clear_tombstone_storage_flags_local(
         &self,
         scope: StorageAuditScope,
         kind: FileKind,
         id: &str,
+        cutoff: &str,
     ) -> Result<()> {
         // Deliberately do NOT touch updated_at or sync_seq: blob GC is purely local housekeeping.
         let sql = match scope {
             StorageAuditScope::Local => format!(
-                "UPDATE {} SET has_local = 0, pending_upload = 0 WHERE id = ?1 AND deleted_at IS NOT NULL",
+                "UPDATE {} SET has_local = 0, pending_upload = 0 WHERE id = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2",
                 kind.table_name()
             ),
             StorageAuditScope::Server => format!(
-                "UPDATE {} SET has_remote = 0, remote_verified_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+                "UPDATE {} SET has_remote = 0, remote_verified_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2",
                 kind.table_name()
             ),
         };
         let conn = self.write_conn();
-        conn.execute(&sql, params![id])?;
+        conn.execute(&sql, params![id, cutoff])?;
         Ok(())
     }
 
@@ -145,9 +146,7 @@ impl Database {
                 }
             };
 
-            if symlink_meta.is_dir()
-                || (!symlink_meta.file_type().is_file() && !symlink_meta.file_type().is_symlink())
-            {
+            if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
                 failed_count += 1;
                 push_entry(
                     &mut entries,
@@ -213,17 +212,6 @@ impl Database {
                     &mut entries,
                     StorageRepairOutcome::Skipped,
                     Some("File is referenced by an active database record".to_string()),
-                    None,
-                );
-                continue;
-            }
-
-            if symlink_meta.file_type().is_symlink() {
-                failed_count += 1;
-                push_entry(
-                    &mut entries,
-                    StorageRepairOutcome::Failed,
-                    Some("Target is not a regular file".to_string()),
                     None,
                 );
                 continue;
@@ -296,6 +284,15 @@ impl Database {
                     deleted_count += 1;
                     push_entry(&mut entries, StorageRepairOutcome::Repaired, None, None);
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    skipped_count += 1;
+                    push_entry(
+                        &mut entries,
+                        StorageRepairOutcome::Skipped,
+                        Some("File already absent on disk".to_string()),
+                        None,
+                    );
+                }
                 Err(e) => {
                     failed_count += 1;
                     push_entry(
@@ -333,9 +330,8 @@ impl Database {
         dry_run: bool,
     ) -> Result<TombstoneGcReport> {
         let cutoff = tombstone_retention_cutoff(retention_days);
-        let protected_rows = self.load_protected_storage_rows(&cutoff)?;
+        let (protected_rows, expired_rows) = self.load_gc_storage_snapshot(scope, &cutoff)?;
         let protected_paths = collect_known_paths(&protected_rows, resume_dir, job_attachment_dir);
-        let expired_rows = self.load_expired_tombstone_rows(scope, &cutoff)?;
 
         let mut deleted_count = 0usize;
         let mut skipped_count = 0usize;
@@ -368,7 +364,7 @@ impl Database {
             if !dir.is_dir() {
                 if !dry_run {
                     if let Err(e) =
-                        self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
+                        self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id, &cutoff)
                     {
                         failed_count += 1;
                         push_entry(
@@ -454,9 +450,9 @@ impl Database {
                         m
                     } else {
                         if !dry_run {
-                            if let Err(db_err) =
-                                self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
-                            {
+                            if let Err(db_err) = self.clear_tombstone_storage_flags_local(
+                                scope, row.kind, &row.id, &cutoff,
+                            ) {
                                 failed_count += 1;
                                 push_entry(
                                     &mut entries,
@@ -529,7 +525,7 @@ impl Database {
             {
                 if !dry_run {
                     if let Err(db_err) =
-                        self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
+                        self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id, &cutoff)
                     {
                         failed_count += 1;
                         push_entry(
@@ -623,7 +619,8 @@ impl Database {
                 }
             };
 
-            if let Err(db_err) = self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id)
+            if let Err(db_err) =
+                self.clear_tombstone_storage_flags_local(scope, row.kind, &row.id, &cutoff)
             {
                 failed_count += 1;
                 push_entry(

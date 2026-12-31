@@ -1,6 +1,8 @@
 use super::paths::normalize_sha256;
 use super::*;
+use crate::db::Database;
 use crate::models::{NewCandidateProfile, NewClient, NewJob};
+use rusqlite::params;
 use std::fs;
 
 fn seed_fixture(db: &Database) -> (String, String, String, String) {

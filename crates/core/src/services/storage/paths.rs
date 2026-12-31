@@ -143,7 +143,34 @@ pub fn compute_file_sha256(path: &Path) -> Result<String> {
     compute_reader_sha256(&mut file, path)
 }
 
-pub(super) fn normalize_sha256(sha256: &str) -> Result<String> {
+pub(crate) fn path_is_referenced_by_rows(
+    kind: FileKind,
+    target_path: &Path,
+    storage_dir: &Path,
+    exclude_id: &str,
+    protected_rows: &[StorageAuditRow],
+) -> bool {
+    let target_canon = fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf());
+    for row in protected_rows {
+        if row.kind != kind || row.id == exclude_id {
+            continue;
+        }
+        let resolved = resolve_stored_blob_path(
+            storage_dir,
+            row.kind,
+            &row.id,
+            &row.file_name,
+            Path::new(&row.file_path),
+        );
+        let resolved_canon = fs::canonicalize(&resolved).unwrap_or(resolved);
+        if resolved_canon == target_canon {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn normalize_sha256(sha256: &str) -> Result<String> {
     let normalized = sha256.trim().to_ascii_lowercase();
     if normalized.len() != 64 || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
         anyhow::bail!("SHA-256 digest must be 64 ASCII hex digits");

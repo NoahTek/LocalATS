@@ -1,40 +1,23 @@
 <script lang="ts">
-  import {
-    BriefcaseBusiness,
-    Building2,
-    Calendar,
-    CornerDownLeft,
-    HardDrive,
-    Kanban,
-    LayoutDashboard,
-    Search,
-    Settings,
-    UserRound,
-    Users,
-    X,
-  } from "@lucide/svelte";
+  import { Search, X } from "@lucide/svelte";
   import { onMount, tick } from "svelte";
-  import { api, type CandidateProfile, type Client, type Job } from "../lib/api";
-  import { ats, type AppTab } from "../lib/state.svelte";
+  import { api, type CandidateProfile, type Job } from "../lib/api";
+  import { ats } from "../lib/state.svelte";
   import { hasOpenModal, isTopModal, popModal, pushModal } from "./Modal.svelte";
-
-  type CommandItem =
-    | { kind: "candidate"; id: string; label: string; sub: string }
-    | { kind: "job"; id: string; label: string; sub: string }
-    | { kind: "client"; id: string; label: string; sub: string }
-    | { kind: "nav"; tab: AppTab; label: string; sub: string };
+  import CommandPaletteResults from "./command-palette/CommandPaletteResults.svelte";
+  import {
+    LISTBOX_ID,
+    buildFlatItems,
+    getDialogFocusables,
+    getNextCommandIndex,
+    matchClients,
+    matchJobs,
+    matchNav,
+    optionId,
+    type CommandItem,
+  } from "./command-palette/matching";
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
-
-  const navItems: { tab: AppTab; label: string; sub: string }[] = [
-    { tab: "overview", label: "Overview", sub: "Go to dashboard" },
-    { tab: "pipeline", label: "Pipeline", sub: "Go to Kanban board" },
-    { tab: "calendar", label: "Calendar", sub: "Go to schedule" },
-    { tab: "talent_pool", label: "Talent Pool", sub: "Go to global bench" },
-    { tab: "clients", label: "Clients & Jobs", sub: "Go to client accounts" },
-    { tab: "storage", label: "Storage", sub: "Go to file storage" },
-    { tab: "settings", label: "Settings", sub: "Go to preferences" },
-  ];
 
   let quickQuery = $state("");
   let activeIndex = $state(0);
@@ -45,7 +28,6 @@
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
   let dialogEl = $state<HTMLDivElement | null>(null);
-  const listboxId = "command-palette-listbox";
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let requestSeq = 0;
   let jobsRequestSeq = 0;
@@ -137,68 +119,19 @@
     }, 150);
   }
 
-  const matchedJobs = $derived.by(() => {
-    const q = quickQuery.trim().toLowerCase();
-    if (!q) return [] as Job[];
-    const source = hasFetchedJobs ? allJobs : ats.jobs;
-    return source
-      .filter(
-        (j) =>
-          j.title.toLowerCase().includes(q) ||
-          (j.location && j.location.toLowerCase().includes(q)) ||
-          j.status.toLowerCase().includes(q)
-      )
-      .slice(0, 5);
-  });
-
-  const matchedClients = $derived.by(() => {
-    const q = quickQuery.trim().toLowerCase();
-    if (!q) return [] as Client[];
-    return ats.clients
-      .filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          (c.contact_email && c.contact_email.toLowerCase().includes(q)) ||
-          (c.contact_name && c.contact_name.toLowerCase().includes(q))
-      )
-      .slice(0, 5);
-  });
-
-  const matchedNav = $derived.by(() => {
-    const q = quickQuery.trim().toLowerCase();
-    if (!q) return navItems;
-    return navItems.filter(
-      (n) =>
-        n.label.toLowerCase().includes(q) ||
-        n.sub.toLowerCase().includes(q)
-    );
-  });
-
-  const clientNameById = $derived(
-    new Map(ats.clients.map((c) => [c.id, c.name]))
+  const matchedJobs = $derived(matchJobs(hasFetchedJobs ? allJobs : ats.jobs, quickQuery));
+  const matchedClients = $derived(matchClients(ats.clients, quickQuery));
+  const matchedNav = $derived(matchNav(quickQuery));
+  const clientNameById = $derived(new Map(ats.clients.map((c) => [c.id, c.name])));
+  const flatItems = $derived(
+    buildFlatItems({
+      candidateResults,
+      matchedJobs,
+      matchedClients,
+      matchedNav,
+      clientNameById,
+    })
   );
-
-  const flatItems = $derived.by((): CommandItem[] => {
-    const items: CommandItem[] = [];
-    for (const c of candidateResults) {
-      const name = `${c.first_name} ${c.last_name}`.trim() || c.email || `Candidate #${c.id}`;
-      const sub = [c.current_title, c.current_company].filter(Boolean).join(" @ ") || c.email || "";
-      items.push({ kind: "candidate", id: c.id, label: name, sub });
-    }
-    for (const j of matchedJobs) {
-      const clientName = clientNameById.get(j.client_id) ?? "";
-      const sub = [clientName, j.location, j.status].filter(Boolean).join(" • ");
-      items.push({ kind: "job", id: j.id, label: j.title, sub });
-    }
-    for (const cl of matchedClients) {
-      const sub = [cl.contact_name, cl.contact_email, cl.status].filter(Boolean).join(" • ");
-      items.push({ kind: "client", id: cl.id, label: cl.name, sub });
-    }
-    for (const n of matchedNav) {
-      items.push({ kind: "nav", tab: n.tab, label: n.label, sub: n.sub });
-    }
-    return items;
-  });
 
   $effect(() => {
     if (flatItems.length === 0) {
@@ -207,11 +140,6 @@
       activeIndex = flatItems.length - 1;
     }
   });
-
-  function optionId(item: CommandItem): string {
-    if (item.kind === "nav") return `command-palette-option-nav-${item.tab}`;
-    return `command-palette-option-${item.kind}-${item.id}`;
-  }
 
   const activeOptionId = $derived(
     flatItems[activeIndex] ? optionId(flatItems[activeIndex]) : undefined
@@ -249,11 +177,7 @@
     }
     if (e.key === "Tab") {
       if (!dialogEl) return;
-      const focusables = Array.from(
-        dialogEl.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        )
-      ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+      const focusables = getDialogFocusables(dialogEl);
       if (focusables.length === 0) {
         e.preventDefault();
         return;
@@ -273,30 +197,11 @@
       return;
     }
     if (e.target !== inputEl && e.target !== e.currentTarget) return;
-    if (e.key === "ArrowDown") {
+    const nextIndex = getNextCommandIndex(e.key, activeIndex, flatItems.length);
+    if (nextIndex !== null) {
       e.preventDefault();
-      if (flatItems.length > 0) {
-        activeIndex = (activeIndex + 1) % flatItems.length;
-        scrollActiveIntoView();
-      }
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      if (flatItems.length > 0) {
-        activeIndex = (activeIndex - 1 + flatItems.length) % flatItems.length;
-        scrollActiveIntoView();
-      }
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      if (flatItems.length > 0) {
-        activeIndex = 0;
-        scrollActiveIntoView();
-      }
-    } else if (e.key === "End") {
-      e.preventDefault();
-      if (flatItems.length > 0) {
-        activeIndex = flatItems.length - 1;
-        scrollActiveIntoView();
-      }
+      activeIndex = nextIndex;
+      scrollActiveIntoView();
     } else if (e.key === "Enter" && flatItems.length > 0) {
       e.preventDefault();
       const target = flatItems[activeIndex] ?? flatItems[0];
@@ -357,7 +262,7 @@
           role="combobox"
           aria-expanded="true"
           aria-autocomplete="list"
-          aria-controls={listboxId}
+          aria-controls={LISTBOX_ID}
           aria-activedescendant={activeOptionId}
           value={quickQuery}
           placeholder="Search candidates, jobs, clients, or jump to a view..."
@@ -397,177 +302,18 @@
         {/if}
       </div>
 
-      <!-- Results List -->
-      <div
-        bind:this={listEl}
-        id={listboxId}
-        role="listbox"
-        aria-label="Quick jump results"
-        class="max-h-[55vh] overflow-y-auto p-2"
-      >
-        {#if flatItems.length === 0}
-          <div class="px-3 py-8 text-center text-xs text-overlay-0">
-            {loadingCandidates ? "Searching..." : "No matching candidates, jobs, clients, or views."}
-          </div>
-        {:else}
-          {@const candidateOffset = 0}
-          {@const jobOffset = candidateResults.length}
-          {@const clientOffset = candidateResults.length + matchedJobs.length}
-          {@const navOffset = candidateResults.length + matchedJobs.length + matchedClients.length}
-
-          {#if candidateResults.length > 0}
-            <div role="presentation" class="px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
-              Candidates
-            </div>
-            {#each candidateResults as c, idx (c.id)}
-              {@const globalIdx = candidateOffset + idx}
-              {@const item = flatItems[globalIdx]}
-              {@const active = activeIndex === globalIdx}
-              <button
-                type="button"
-                id={optionId(item)}
-                role="option"
-                aria-selected={active}
-                tabindex="-1"
-                data-command-index={globalIdx}
-                onclick={() => selectItem(item)}
-                onmouseenter={() => (activeIndex = globalIdx)}
-                class={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                  active ? "bg-surface-0 text-text" : "text-subtext-1 hover:bg-surface-0/60"
-                }`}
-              >
-                <UserRound class="size-4 shrink-0 text-blue" />
-                <div class="min-w-0 flex-1">
-                  <div class="truncate font-medium text-text">{item.label}</div>
-                  {#if item.sub}
-                    <div class="truncate text-[0.6875rem] text-overlay-0">{item.sub}</div>
-                  {/if}
-                </div>
-                {#if active}
-                  <CornerDownLeft class="size-3.5 shrink-0 text-overlay-0" />
-                {/if}
-              </button>
-            {/each}
-          {/if}
-
-          {#if matchedJobs.length > 0}
-            <div role="presentation" class="mt-1.5 px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
-              Jobs
-            </div>
-            {#each matchedJobs as j, idx (j.id)}
-              {@const globalIdx = jobOffset + idx}
-              {@const item = flatItems[globalIdx]}
-              {@const active = activeIndex === globalIdx}
-              <button
-                type="button"
-                id={optionId(item)}
-                role="option"
-                aria-selected={active}
-                tabindex="-1"
-                data-command-index={globalIdx}
-                onclick={() => selectItem(item)}
-                onmouseenter={() => (activeIndex = globalIdx)}
-                class={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                  active ? "bg-surface-0 text-text" : "text-subtext-1 hover:bg-surface-0/60"
-                }`}
-              >
-                <BriefcaseBusiness class="size-4 shrink-0 text-green" />
-                <div class="min-w-0 flex-1">
-                  <div class="truncate font-medium text-text">{item.label}</div>
-                  {#if item.sub}
-                    <div class="truncate text-[0.6875rem] text-overlay-0">{item.sub}</div>
-                  {/if}
-                </div>
-                {#if active}
-                  <CornerDownLeft class="size-3.5 shrink-0 text-overlay-0" />
-                {/if}
-              </button>
-            {/each}
-          {/if}
-
-          {#if matchedClients.length > 0}
-            <div role="presentation" class="mt-1.5 px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase">
-              Clients
-            </div>
-            {#each matchedClients as cl, idx (cl.id)}
-              {@const globalIdx = clientOffset + idx}
-              {@const item = flatItems[globalIdx]}
-              {@const active = activeIndex === globalIdx}
-              <button
-                type="button"
-                id={optionId(item)}
-                role="option"
-                aria-selected={active}
-                tabindex="-1"
-                data-command-index={globalIdx}
-                onclick={() => selectItem(item)}
-                onmouseenter={() => (activeIndex = globalIdx)}
-                class={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                  active ? "bg-surface-0 text-text" : "text-subtext-1 hover:bg-surface-0/60"
-                }`}
-              >
-                <Building2 class="size-4 shrink-0 text-mauve" />
-                <div class="min-w-0 flex-1">
-                  <div class="truncate font-medium text-text">{item.label}</div>
-                  {#if item.sub}
-                    <div class="truncate text-[0.6875rem] text-overlay-0">{item.sub}</div>
-                  {/if}
-                </div>
-                {#if active}
-                  <CornerDownLeft class="size-3.5 shrink-0 text-overlay-0" />
-                {/if}
-              </button>
-            {/each}
-          {/if}
-
-          {#if matchedNav.length > 0}
-            <div role="presentation" class={`${candidateResults.length > 0 || matchedJobs.length > 0 || matchedClients.length > 0 ? "mt-1.5 " : ""}px-2 py-1 text-[0.625rem] font-semibold tracking-wider text-overlay-0 uppercase`}>
-              Navigation
-            </div>
-            {#each matchedNav as n, idx (n.tab)}
-              {@const globalIdx = navOffset + idx}
-              {@const item = flatItems[globalIdx]}
-              {@const active = activeIndex === globalIdx}
-              <button
-                type="button"
-                id={optionId(item)}
-                role="option"
-                aria-selected={active}
-                tabindex="-1"
-                data-command-index={globalIdx}
-                onclick={() => selectItem(item)}
-                onmouseenter={() => (activeIndex = globalIdx)}
-                class={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                  active ? "bg-surface-0 text-text" : "text-subtext-1 hover:bg-surface-0/60"
-                }`}
-              >
-                {#if n.tab === "overview"}
-                  <LayoutDashboard class="size-4 shrink-0 text-subtext-0" />
-                {:else if n.tab === "pipeline"}
-                  <Kanban class="size-4 shrink-0 text-subtext-0" />
-                {:else if n.tab === "calendar"}
-                  <Calendar class="size-4 shrink-0 text-subtext-0" />
-                {:else if n.tab === "talent_pool"}
-                  <Users class="size-4 shrink-0 text-subtext-0" />
-                {:else if n.tab === "clients"}
-                  <Building2 class="size-4 shrink-0 text-subtext-0" />
-                {:else if n.tab === "storage"}
-                  <HardDrive class="size-4 shrink-0 text-subtext-0" />
-                {:else}
-                  <Settings class="size-4 shrink-0 text-subtext-0" />
-                {/if}
-                <div class="min-w-0 flex-1">
-                  <div class="truncate font-medium text-text">{item.label}</div>
-                  <div class="truncate text-[0.6875rem] text-overlay-0">{item.sub}</div>
-                </div>
-                {#if active}
-                  <CornerDownLeft class="size-3.5 shrink-0 text-overlay-0" />
-                {/if}
-              </button>
-            {/each}
-          {/if}
-        {/if}
-      </div>
+      <CommandPaletteResults
+        bind:listEl
+        {candidateResults}
+        {matchedJobs}
+        {matchedClients}
+        {matchedNav}
+        {flatItems}
+        {activeIndex}
+        {loadingCandidates}
+        onSelectItem={selectItem}
+        onActiveIndexChange={(index) => (activeIndex = index)}
+      />
 
       <!-- Footer Hints -->
       <div class="flex items-center justify-between border-t border-surface-0 bg-base/50 px-3.5 py-2 text-[0.6875rem] text-overlay-0">

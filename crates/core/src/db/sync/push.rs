@@ -267,254 +267,30 @@ impl Database {
     /// - Assigns strictly monotonic `sync_seq` values persisted in `app_settings`.
     /// - Updates or removes `candidate_search_fts` entries for affected candidates/resumes.
     pub fn apply_sync_push(&self, request: &SyncPushRequest) -> Result<SyncPushResult> {
-        if request.changes.len() > MAX_PUSH_CHANGES {
-            anyhow::bail!(
-                "Sync push batch exceeds maximum allowed size of {} changes (got {})",
-                MAX_PUSH_CHANGES,
-                request.changes.len()
-            );
-        }
-        for change in &request.changes {
-            if change.sync_seq < 0 {
-                anyhow::bail!(
-                    "Invalid sync_seq ({}) for {}:{}: sync_seq must be >= 0 on push",
-                    change.sync_seq,
-                    change.table.as_str(),
-                    change.id
-                );
-            }
-        }
+        validate_push_request(request)?;
 
         let mut conn = self.try_write_conn()?;
         let mut tx = conn
             .transaction()
             .context("Failed to start sync push transaction")?;
 
-        let mut current_seq = read_server_seq_conn(&tx)?;
-        let start_seq = current_seq;
-        let mut accepted = 0_usize;
-        let mut skipped = 0_usize;
-        let mut conflicts = Vec::new();
-        let mut affected_candidates: HashSet<String> = HashSet::new();
+        let start_seq = read_server_seq_conn(&tx)?;
+        let mut state = PushApplyState {
+            request_device_id: request.device_id.as_deref(),
+            current_seq: start_seq,
+            accepted: 0,
+            skipped: 0,
+            conflicts: Vec::new(),
+            affected_candidates: HashSet::new(),
+        };
         let mut live_stages_by_job: BTreeMap<String, Vec<&SyncChange>> = BTreeMap::new();
         let mut stages_flushed = false;
         let stages_rank = SyncTable::PipelineStages.topo_rank();
         let lww_now = Utc::now();
 
-        let request_device_id = request.device_id.as_deref();
-        let apply_single_push = |tx: &mut Transaction<'_>,
-                                 change: &SyncChange,
-                                 pk_vals: &[String],
-                                 row_id: &str,
-                                 existing: Option<&SyncChange>,
-                                 current_seq: &mut i64,
-                                 accepted: &mut usize,
-                                 skipped: &mut usize,
-                                 conflicts: &mut Vec<SyncConflict>,
-                                 affected_candidates: &mut HashSet<String>|
-         -> Result<()> {
-            let next_seq = *current_seq + 1;
-            let cols =
-                prepare_write_columns(change.table, pk_vals, change, next_seq, false, existing);
-            let existing_updated_at = existing.map(|e| e.updated_at.as_str()).unwrap_or("");
-            let origin = effective_push_origin(change, request_device_id);
-            let outcome = run_row_write_with_savepoint(
-                tx,
-                change,
-                row_id,
-                existing_updated_at,
-                conflicts,
-                |sp| {
-                    match existing {
-                        None => insert_row(sp, change.table, &cols)?,
-                        Some(_) => update_row(sp, change.table, pk_vals, &cols)?,
-                    }
-                    if origin.is_some() {
-                        upsert_row_origin_conn(sp, change.table, row_id, origin)?;
-                    } else if existing.is_some() {
-                        delete_row_origin_conn(sp, change.table, row_id)?;
-                    }
-                    Ok(())
-                },
-            )?;
-            if matches!(outcome, RowWriteOutcome::Applied) {
-                *current_seq = next_seq;
-                if existing.is_none()
-                    || existing
-                        .map(|ex| compare_lww(change, ex) == LwwDecision::IncomingWins)
-                        .unwrap_or(false)
-                {
-                    record_affected_candidate(affected_candidates, change, existing);
-                }
-                *accepted += 1;
-            } else {
-                *skipped += 1;
-            }
-            Ok(())
-        };
-
-        let flush_live_stages_push = |tx: &mut Transaction<'_>,
-                                      live_stages_by_job: &mut BTreeMap<
-            String,
-            Vec<&SyncChange>,
-        >,
-                                      current_seq: &mut i64,
-                                      accepted: &mut usize,
-                                      skipped: &mut usize,
-                                      conflicts: &mut Vec<SyncConflict>,
-                                      affected_candidates: &mut HashSet<String>|
-         -> Result<()> {
-            for (job_id, job_changes) in std::mem::take(live_stages_by_job) {
-                let deduped = dedup_live_stages(job_changes, false, skipped, conflicts);
-                let mut winners: Vec<PlannedStageWrite<'_>> = Vec::new();
-                for change in deduped {
-                    let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
-                    let row_id = canonical_row_id(change.table, &pk_vals);
-                    let existing = read_existing_row(tx, change.table, &pk_vals)?;
-                    match existing.as_ref() {
-                        None => winners.push(PlannedStageWrite {
-                            change,
-                            pk_vals,
-                            row_id,
-                            existing: None,
-                            clear_conflict: false,
-                        }),
-                        Some(ex) => match compare_lww(change, ex) {
-                            LwwDecision::IncomingWins => winners.push(PlannedStageWrite {
-                                change,
-                                pk_vals,
-                                row_id,
-                                existing,
-                                clear_conflict: false,
-                            }),
-                            LwwDecision::ExistingWins => {
-                                conflicts.push(SyncConflict {
-                                    table: change.table,
-                                    id: row_id,
-                                    incoming_updated_at: normalize_sync_timestamp(
-                                        &change.updated_at,
-                                    ),
-                                    existing_updated_at: ex.updated_at.clone(),
-                                    reason: lww_existing_won_reason(change, ex).to_string(),
-                                });
-                                *skipped += 1;
-                            }
-                            LwwDecision::Identical => {
-                                if ex.sync_seq == 0 {
-                                    winners.push(PlannedStageWrite {
-                                        change,
-                                        pk_vals,
-                                        row_id,
-                                        existing,
-                                        clear_conflict: false,
-                                    });
-                                } else {
-                                    *skipped += 1;
-                                }
-                            }
-                        },
-                    }
-                }
-
-                let mut remaining = winners;
-                let mut deferred: Vec<PlannedStageWrite<'_>> = Vec::new();
-
-                while remaining.len() >= 2 {
-                    let mut job_sp = tx.savepoint_with_name("sp_job_stages")?;
-                    park_active_stages_for_job(&job_sp, &job_id, &remaining)?;
-                    let mut local_seq = *current_seq;
-                    let mut failed_indices: Vec<usize> = Vec::new();
-
-                    for (idx, w) in remaining.iter().enumerate() {
-                        let next_seq = local_seq + 1;
-                        let cols = prepare_write_columns(
-                            w.change.table,
-                            &w.pk_vals,
-                            w.change,
-                            next_seq,
-                            false,
-                            w.existing.as_ref(),
-                        );
-                        let origin = effective_push_origin(w.change, request_device_id);
-                        let mut row_sp = job_sp.savepoint_with_name("sp_stage_row")?;
-                        let res = match w.existing.as_ref() {
-                            None => insert_row(&row_sp, w.change.table, &cols),
-                            Some(_) => update_row(&row_sp, w.change.table, &w.pk_vals, &cols),
-                        }
-                        .and_then(|()| {
-                            if origin.is_some() {
-                                upsert_row_origin_conn(&row_sp, w.change.table, &w.row_id, origin)
-                            } else if w.existing.is_some() {
-                                delete_row_origin_conn(&row_sp, w.change.table, &w.row_id)
-                            } else {
-                                Ok(())
-                            }
-                        });
-                        match res {
-                            Ok(()) => {
-                                row_sp.commit()?;
-                                local_seq = next_seq;
-                            }
-                            Err(err) if classify_constraint_conflict(&err).is_some() => {
-                                row_sp.rollback()?;
-                                drop(row_sp);
-                                failed_indices.push(idx);
-                            }
-                            Err(err) => return Err(err),
-                        }
-                    }
-
-                    if failed_indices.is_empty() {
-                        job_sp.commit()?;
-                        *current_seq = local_seq;
-                        *accepted += remaining.len();
-                        remaining.clear();
-                        break;
-                    }
-
-                    job_sp.rollback()?;
-                    drop(job_sp);
-                    let failed_set: HashSet<usize> = failed_indices.into_iter().collect();
-                    let mut next_remaining = Vec::with_capacity(remaining.len() - failed_set.len());
-                    for (idx, w) in remaining.into_iter().enumerate() {
-                        if failed_set.contains(&idx) {
-                            deferred.push(w);
-                        } else {
-                            next_remaining.push(w);
-                        }
-                    }
-                    remaining = next_remaining;
-                }
-
-                for w in remaining.iter().chain(deferred.iter()) {
-                    apply_single_push(
-                        tx,
-                        w.change,
-                        &w.pk_vals,
-                        &w.row_id,
-                        w.existing.as_ref(),
-                        current_seq,
-                        accepted,
-                        skipped,
-                        conflicts,
-                        affected_candidates,
-                    )?;
-                }
-            }
-            Ok(())
-        };
-
         for change in sort_changes_topologically(&request.changes) {
             if !stages_flushed && change.table.topo_rank() > stages_rank {
-                flush_live_stages_push(
-                    &mut tx,
-                    &mut live_stages_by_job,
-                    &mut current_seq,
-                    &mut accepted,
-                    &mut skipped,
-                    &mut conflicts,
-                    &mut affected_candidates,
-                )?;
+                flush_live_stages_push(&mut tx, &mut live_stages_by_job, &mut state)?;
                 stages_flushed = true;
             }
 
@@ -522,18 +298,7 @@ impl Database {
             let row_id = canonical_row_id(change.table, &pk_vals);
 
             // Push ingress clock-skew guard (never applied inside compare_lww or on pull).
-            if parse_sync_timestamp(&change.updated_at)
-                .is_some_and(|inc_dt| is_beyond_future_clock_skew(inc_dt, lww_now))
-            {
-                let existing = read_existing_row(&tx, change.table, &pk_vals)?;
-                conflicts.push(SyncConflict {
-                    table: change.table,
-                    id: row_id,
-                    incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
-                    existing_updated_at: existing.map(|e| e.updated_at).unwrap_or_default(),
-                    reason: "lww_future_clock_skew".to_string(),
-                });
-                skipped += 1;
+            if check_push_clock_skew(&tx, change, &pk_vals, &row_id, lww_now, &mut state)? {
                 continue;
             }
 
@@ -547,100 +312,331 @@ impl Database {
                 }
             }
 
-            let existing = read_existing_row(&tx, change.table, &pk_vals)?;
-
-            match existing.as_ref() {
-                None => {
-                    apply_single_push(
-                        &mut tx,
-                        change,
-                        &pk_vals,
-                        &row_id,
-                        None,
-                        &mut current_seq,
-                        &mut accepted,
-                        &mut skipped,
-                        &mut conflicts,
-                        &mut affected_candidates,
-                    )?;
-                }
-                Some(ex) => match compare_lww(change, ex) {
-                    LwwDecision::IncomingWins => {
-                        apply_single_push(
-                            &mut tx,
-                            change,
-                            &pk_vals,
-                            &row_id,
-                            Some(ex),
-                            &mut current_seq,
-                            &mut accepted,
-                            &mut skipped,
-                            &mut conflicts,
-                            &mut affected_candidates,
-                        )?;
-                    }
-                    LwwDecision::ExistingWins => {
-                        conflicts.push(SyncConflict {
-                            table: change.table,
-                            id: row_id,
-                            incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
-                            existing_updated_at: ex.updated_at.clone(),
-                            reason: lww_existing_won_reason(change, ex).to_string(),
-                        });
-                        skipped += 1;
-                    }
-                    LwwDecision::Identical => {
-                        if ex.sync_seq == 0 {
-                            // Promote un-sequenced seed rows (e.g. built-in candidate_sources)
-                            // into the monotonic pull stream so clients can acknowledge them.
-                            apply_single_push(
-                                &mut tx,
-                                change,
-                                &pk_vals,
-                                &row_id,
-                                Some(ex),
-                                &mut current_seq,
-                                &mut accepted,
-                                &mut skipped,
-                                &mut conflicts,
-                                &mut affected_candidates,
-                            )?;
-                        } else {
-                            skipped += 1;
-                        }
-                    }
-                },
-            }
+            resolve_push_change(&mut tx, change, &pk_vals, &row_id, &mut state)?;
         }
 
         if !stages_flushed {
-            flush_live_stages_push(
-                &mut tx,
-                &mut live_stages_by_job,
-                &mut current_seq,
-                &mut accepted,
-                &mut skipped,
-                &mut conflicts,
-                &mut affected_candidates,
-            )?;
+            flush_live_stages_push(&mut tx, &mut live_stages_by_job, &mut state)?;
         }
 
-        for cid in &affected_candidates {
+        for cid in &state.affected_candidates {
             Self::sync_candidate_fts_conn(&tx, cid)?;
         }
 
-        if current_seq > start_seq {
-            set_setting_i64_conn(&tx, SYNC_SERVER_SEQ_KEY, current_seq)?;
+        if state.current_seq > start_seq {
+            set_setting_i64_conn(&tx, SYNC_SERVER_SEQ_KEY, state.current_seq)?;
         }
 
         tx.commit()
             .context("Failed to commit sync push transaction")?;
 
         Ok(SyncPushResult {
-            accepted,
-            skipped,
-            server_seq: current_seq,
-            conflicts,
+            accepted: state.accepted,
+            skipped: state.skipped,
+            server_seq: state.current_seq,
+            conflicts: state.conflicts,
         })
     }
+}
+
+struct PushApplyState<'a> {
+    request_device_id: Option<&'a str>,
+    current_seq: i64,
+    accepted: usize,
+    skipped: usize,
+    conflicts: Vec<SyncConflict>,
+    affected_candidates: HashSet<String>,
+}
+
+fn validate_push_request(request: &SyncPushRequest) -> Result<()> {
+    if request.changes.len() > MAX_PUSH_CHANGES {
+        anyhow::bail!(
+            "Sync push batch exceeds maximum allowed size of {} changes (got {})",
+            MAX_PUSH_CHANGES,
+            request.changes.len()
+        );
+    }
+    for change in &request.changes {
+        if change.sync_seq < 0 {
+            anyhow::bail!(
+                "Invalid sync_seq ({}) for {}:{}: sync_seq must be >= 0 on push",
+                change.sync_seq,
+                change.table.as_str(),
+                change.id
+            );
+        }
+    }
+    Ok(())
+}
+
+fn check_push_clock_skew(
+    tx: &Transaction<'_>,
+    change: &SyncChange,
+    pk_vals: &[String],
+    row_id: &str,
+    lww_now: chrono::DateTime<Utc>,
+    state: &mut PushApplyState<'_>,
+) -> Result<bool> {
+    if !parse_sync_timestamp(&change.updated_at)
+        .is_some_and(|inc_dt| is_beyond_future_clock_skew(inc_dt, lww_now))
+    {
+        return Ok(false);
+    }
+    let existing = read_existing_row(tx, change.table, pk_vals)?;
+    state.conflicts.push(SyncConflict {
+        table: change.table,
+        id: row_id.to_string(),
+        incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
+        existing_updated_at: existing.map(|e| e.updated_at).unwrap_or_default(),
+        reason: "lww_future_clock_skew".to_string(),
+    });
+    state.skipped += 1;
+    Ok(true)
+}
+
+fn apply_single_push(
+    tx: &mut Transaction<'_>,
+    change: &SyncChange,
+    pk_vals: &[String],
+    row_id: &str,
+    existing: Option<&SyncChange>,
+    state: &mut PushApplyState<'_>,
+) -> Result<()> {
+    let next_seq = state.current_seq + 1;
+    let cols = prepare_write_columns(change.table, pk_vals, change, next_seq, false, existing);
+    let existing_updated_at = existing.map(|e| e.updated_at.as_str()).unwrap_or("");
+    let origin = effective_push_origin(change, state.request_device_id);
+    let outcome = run_row_write_with_savepoint(
+        tx,
+        change,
+        row_id,
+        existing_updated_at,
+        &mut state.conflicts,
+        |sp| {
+            match existing {
+                None => insert_row(sp, change.table, &cols)?,
+                Some(_) => update_row(sp, change.table, pk_vals, &cols)?,
+            }
+            if origin.is_some() {
+                upsert_row_origin_conn(sp, change.table, row_id, origin)?;
+            } else if existing.is_some() {
+                delete_row_origin_conn(sp, change.table, row_id)?;
+            }
+            Ok(())
+        },
+    )?;
+    if matches!(outcome, RowWriteOutcome::Applied) {
+        state.current_seq = next_seq;
+        if existing.is_none()
+            || existing
+                .map(|ex| compare_lww(change, ex) == LwwDecision::IncomingWins)
+                .unwrap_or(false)
+        {
+            record_affected_candidate(&mut state.affected_candidates, change, existing);
+        }
+        state.accepted += 1;
+    } else {
+        state.skipped += 1;
+    }
+    Ok(())
+}
+
+fn resolve_push_change(
+    tx: &mut Transaction<'_>,
+    change: &SyncChange,
+    pk_vals: &[String],
+    row_id: &str,
+    state: &mut PushApplyState<'_>,
+) -> Result<()> {
+    let existing = read_existing_row(tx, change.table, pk_vals)?;
+
+    match existing.as_ref() {
+        None => {
+            apply_single_push(tx, change, pk_vals, row_id, None, state)?;
+        }
+        Some(ex) => match compare_lww(change, ex) {
+            LwwDecision::IncomingWins => {
+                apply_single_push(tx, change, pk_vals, row_id, Some(ex), state)?;
+            }
+            LwwDecision::ExistingWins => {
+                state.conflicts.push(SyncConflict {
+                    table: change.table,
+                    id: row_id.to_string(),
+                    incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
+                    existing_updated_at: ex.updated_at.clone(),
+                    reason: lww_existing_won_reason(change, ex).to_string(),
+                });
+                state.skipped += 1;
+            }
+            LwwDecision::Identical => {
+                if ex.sync_seq == 0 {
+                    // Promote un-sequenced seed rows (e.g. built-in candidate_sources)
+                    // into the monotonic pull stream so clients can acknowledge them.
+                    apply_single_push(tx, change, pk_vals, row_id, Some(ex), state)?;
+                } else {
+                    state.skipped += 1;
+                }
+            }
+        },
+    }
+    Ok(())
+}
+
+fn collect_push_stage_winners<'a>(
+    tx: &mut Transaction<'_>,
+    job_changes: Vec<&'a SyncChange>,
+    state: &mut PushApplyState<'_>,
+) -> Result<Vec<PlannedStageWrite<'a>>> {
+    let deduped = dedup_live_stages(job_changes, false, &mut state.skipped, &mut state.conflicts);
+    let mut winners: Vec<PlannedStageWrite<'a>> = Vec::new();
+
+    for change in deduped {
+        let pk_vals = extract_pk_values(change.table, &change.id, &change.payload)?;
+        let row_id = canonical_row_id(change.table, &pk_vals);
+        let existing = read_existing_row(tx, change.table, &pk_vals)?;
+        match existing.as_ref() {
+            None => winners.push(PlannedStageWrite {
+                change,
+                pk_vals,
+                row_id,
+                existing: None,
+                clear_conflict: false,
+            }),
+            Some(ex) => match compare_lww(change, ex) {
+                LwwDecision::IncomingWins => winners.push(PlannedStageWrite {
+                    change,
+                    pk_vals,
+                    row_id,
+                    existing,
+                    clear_conflict: false,
+                }),
+                LwwDecision::ExistingWins => {
+                    state.conflicts.push(SyncConflict {
+                        table: change.table,
+                        id: row_id,
+                        incoming_updated_at: normalize_sync_timestamp(&change.updated_at),
+                        existing_updated_at: ex.updated_at.clone(),
+                        reason: lww_existing_won_reason(change, ex).to_string(),
+                    });
+                    state.skipped += 1;
+                }
+                LwwDecision::Identical => {
+                    if ex.sync_seq == 0 {
+                        winners.push(PlannedStageWrite {
+                            change,
+                            pk_vals,
+                            row_id,
+                            existing,
+                            clear_conflict: false,
+                        });
+                    } else {
+                        state.skipped += 1;
+                    }
+                }
+            },
+        }
+    }
+
+    Ok(winners)
+}
+
+fn try_apply_parked_push_stages<'a>(
+    tx: &mut Transaction<'_>,
+    job_id: &str,
+    mut remaining: Vec<PlannedStageWrite<'a>>,
+    state: &mut PushApplyState<'_>,
+) -> Result<(Vec<PlannedStageWrite<'a>>, Vec<PlannedStageWrite<'a>>)> {
+    let mut deferred: Vec<PlannedStageWrite<'a>> = Vec::new();
+
+    while remaining.len() >= 2 {
+        let mut job_sp = tx.savepoint_with_name("sp_job_stages")?;
+        park_active_stages_for_job(&job_sp, job_id, &remaining)?;
+        let mut local_seq = state.current_seq;
+        let mut failed_indices: Vec<usize> = Vec::new();
+
+        for (idx, w) in remaining.iter().enumerate() {
+            let next_seq = local_seq + 1;
+            let cols = prepare_write_columns(
+                w.change.table,
+                &w.pk_vals,
+                w.change,
+                next_seq,
+                false,
+                w.existing.as_ref(),
+            );
+            let origin = effective_push_origin(w.change, state.request_device_id);
+            let mut row_sp = job_sp.savepoint_with_name("sp_stage_row")?;
+            let res = match w.existing.as_ref() {
+                None => insert_row(&row_sp, w.change.table, &cols),
+                Some(_) => update_row(&row_sp, w.change.table, &w.pk_vals, &cols),
+            }
+            .and_then(|()| {
+                if origin.is_some() {
+                    upsert_row_origin_conn(&row_sp, w.change.table, &w.row_id, origin)
+                } else if w.existing.is_some() {
+                    delete_row_origin_conn(&row_sp, w.change.table, &w.row_id)
+                } else {
+                    Ok(())
+                }
+            });
+            match res {
+                Ok(()) => {
+                    row_sp.commit()?;
+                    local_seq = next_seq;
+                }
+                Err(err) if classify_constraint_conflict(&err).is_some() => {
+                    row_sp.rollback()?;
+                    drop(row_sp);
+                    failed_indices.push(idx);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        if failed_indices.is_empty() {
+            job_sp.commit()?;
+            state.current_seq = local_seq;
+            state.accepted += remaining.len();
+            remaining.clear();
+            break;
+        }
+
+        job_sp.rollback()?;
+        drop(job_sp);
+        let failed_set: HashSet<usize> = failed_indices.into_iter().collect();
+        let mut next_remaining = Vec::with_capacity(remaining.len() - failed_set.len());
+        for (idx, w) in remaining.into_iter().enumerate() {
+            if failed_set.contains(&idx) {
+                deferred.push(w);
+            } else {
+                next_remaining.push(w);
+            }
+        }
+        remaining = next_remaining;
+    }
+
+    Ok((remaining, deferred))
+}
+
+fn flush_live_stages_push(
+    tx: &mut Transaction<'_>,
+    live_stages_by_job: &mut BTreeMap<String, Vec<&SyncChange>>,
+    state: &mut PushApplyState<'_>,
+) -> Result<()> {
+    for (job_id, job_changes) in std::mem::take(live_stages_by_job) {
+        let winners = collect_push_stage_winners(tx, job_changes, state)?;
+        let (remaining, deferred) = try_apply_parked_push_stages(tx, &job_id, winners, state)?;
+
+        for w in remaining.iter().chain(deferred.iter()) {
+            apply_single_push(
+                tx,
+                w.change,
+                &w.pk_vals,
+                &w.row_id,
+                w.existing.as_ref(),
+                state,
+            )?;
+        }
+    }
+    Ok(())
 }

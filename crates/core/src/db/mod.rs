@@ -11,6 +11,7 @@ mod notes;
 mod patch;
 mod resumes;
 mod skill_aliases;
+mod storage;
 pub(crate) mod sync;
 mod tags_sources;
 

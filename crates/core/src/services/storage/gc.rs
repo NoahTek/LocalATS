@@ -32,7 +32,7 @@ impl Database {
                 kind.table_name()
             ),
         };
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         conn.execute(&sql, params![id, cutoff])?;
         Ok(())
     }

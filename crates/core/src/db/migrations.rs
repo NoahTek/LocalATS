@@ -491,7 +491,7 @@ impl Database {
     }
 
     pub fn init_schema(&self) -> Result<()> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         // PRAGMA journal_mode returns a row (e.g. "wal" or "memory"), so consume via query_row.
         let _journal_mode: String = conn
             .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))

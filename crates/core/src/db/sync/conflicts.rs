@@ -315,7 +315,7 @@ impl Database {
             return Ok(0);
         }
 
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn
             .transaction()
             .context("Failed to start quarantine sync conflicts transaction")?;
@@ -384,7 +384,7 @@ impl Database {
 
     /// List all quarantined sync conflicts ordered by most recently quarantined first.
     pub fn list_sync_conflicts(&self) -> Result<Vec<SyncConflictRecord>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(
             "SELECT table_name, record_id, reason, incoming_updated_at, existing_updated_at,
                     quarantined_at, direction, retry_count
@@ -440,7 +440,7 @@ impl Database {
     pub fn retry_sync_conflict(&self, table: SyncTable, record_id: &str) -> Result<bool> {
         let pk_vals = extract_pk_values(table, record_id, &Map::new())?;
         let row_id = canonical_row_id(table, &pk_vals);
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let mut tx = conn
             .transaction()
             .context("Failed to start retry sync conflict transaction")?;
@@ -585,7 +585,7 @@ impl Database {
     /// `SYNC_LAST_PULL_SEQ_KEY`. Increments `retry_count` at most once per failing row
     /// per call.
     pub fn replay_pull_conflicts(&self) -> Result<SyncApplyPullResult> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let mut tx = conn
             .transaction()
             .context("Failed to start replay pull conflicts transaction")?;

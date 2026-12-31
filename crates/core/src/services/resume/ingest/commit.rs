@@ -138,7 +138,7 @@ fn update_existing_and_attach_resume(
     );
 
     let (profile, resume) = {
-        let mut conn = db.write_conn();
+        let mut conn = db.try_write_conn()?;
         let tx = conn.transaction()?;
         let profile = Database::update_candidate_profile_conn(&tx, &existing.id, &update)?;
         let mut resume = Database::add_resume_conn(

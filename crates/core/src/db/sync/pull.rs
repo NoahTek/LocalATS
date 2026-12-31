@@ -41,7 +41,7 @@ impl Database {
         let fetch_limit_usize = effective_limit + 1;
         let fetch_limit = fetch_limit_usize as i64;
 
-        let mut conn = self.read_conn();
+        let mut conn = self.try_read_conn()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .context("Failed to start sync pull snapshot transaction")?;
@@ -195,7 +195,7 @@ impl Database {
             }
         }
 
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let mut tx = conn
             .transaction()
             .context("Failed to start sync pull transaction")?;

@@ -12,7 +12,7 @@ impl Database {
         raw_text: &str,
         parse_method: &str,
     ) -> Result<()> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let candidate_profile_id: String = tx.query_row(
             "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL",
@@ -44,7 +44,7 @@ impl Database {
         raw_text: &str,
         parse_method: &str,
     ) -> Result<()> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let candidate_profile_id: String = tx.query_row(
             "SELECT candidate_profile_id FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL",
@@ -90,7 +90,7 @@ impl Database {
 
     /// Update parse_method for a stored resume.
     pub fn update_resume_parse_method(&self, resume_id: &str, parse_method: &str) -> Result<()> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         Self::update_resume_parse_method_conn(&tx, resume_id, parse_method)?;
         tx.commit()?;
@@ -112,7 +112,7 @@ impl Database {
         parse_method: Option<&str>,
         job_id: Option<&str>,
     ) -> Result<(CandidateProfile, CandidateResume, bool)> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
 
         let source = profile

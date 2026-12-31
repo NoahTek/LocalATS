@@ -12,7 +12,7 @@ const CANDIDATE_RESUME_COLS: &str =
 impl Database {
     pub fn delete_candidate_resume(&self, id: &str) -> Result<String> {
         let now = crate::db::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let (candidate_profile_id, file_path): (String, String) = tx
             .query_row(
@@ -80,7 +80,7 @@ impl Database {
         file_size: Option<i64>,
         raw_text: Option<&str>,
     ) -> Result<CandidateResume> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let resume = Self::add_resume_conn(
             &tx,
@@ -98,7 +98,7 @@ impl Database {
         &self,
         candidate_profile_id: &str,
     ) -> Result<Vec<CandidateResume>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC"
         );
@@ -116,7 +116,7 @@ impl Database {
         &self,
         candidate_profile_id: &str,
     ) -> Result<Option<CandidateResume>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE candidate_profile_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC LIMIT 1"
         );
@@ -129,7 +129,7 @@ impl Database {
     }
 
     pub fn get_resume_by_id(&self, resume_id: &str) -> Result<Option<CandidateResume>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!("SELECT {CANDIDATE_RESUME_COLS} FROM candidate_resumes WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
 

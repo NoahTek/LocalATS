@@ -156,7 +156,9 @@ fn attach_job_files_from_paths_in_dir(
 }
 
 fn clear_rolled_back_attachment_local_flags(db: &Database, attachment_id: &str) {
-    let conn = db.write_conn();
+    let Ok(conn) = db.try_write_conn() else {
+        return;
+    };
     let _ = conn.execute(
         "UPDATE job_attachments SET has_local = 0, pending_upload = 0 WHERE id = ?1 AND deleted_at IS NOT NULL",
         rusqlite::params![attachment_id],

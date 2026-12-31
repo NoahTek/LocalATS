@@ -50,7 +50,7 @@ fn commit_doc_reparse(db: &Database, req: DocReparseUpdate<'_>) -> Result<()> {
 
     let now = now_sync_timestamp();
     let db_res: Result<()> = (|| {
-        let mut conn = db.write_conn();
+        let mut conn = db.try_write_conn()?;
         let tx = conn.transaction()?;
         let affected = tx.execute(
             "UPDATE candidate_resumes
@@ -291,7 +291,7 @@ pub fn reparse_candidate_resume(
         let update =
             build_profile_update_from_text(db, existing, &raw_text, &target_resume.file_name);
         let now = now_sync_timestamp();
-        let mut conn = db.write_conn();
+        let mut conn = db.try_write_conn()?;
         let tx = conn.transaction()?;
         let affected = tx.execute(
             "UPDATE candidate_resumes

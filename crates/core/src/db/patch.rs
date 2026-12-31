@@ -57,7 +57,7 @@ impl Database {
         merge: impl FnOnce(Option<Client>) -> std::result::Result<UpdateClient, E>,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<Client, E> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn().map_err(&map_err)?;
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let existing = Self::query_client_conn(&tx, id).map_err(&map_err)?;
         let merged = merge(existing)?;
@@ -110,7 +110,7 @@ impl Database {
         merge: impl FnOnce(Option<Job>) -> std::result::Result<UpdateJob, E>,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<Job, E> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn().map_err(&map_err)?;
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let existing = Self::get_job_conn(&tx, id).map_err(&map_err)?;
         let merged = merge(existing)?;
@@ -125,7 +125,7 @@ impl Database {
         merge: impl FnOnce(Option<CandidateProfile>) -> std::result::Result<UpdateCandidateProfile, E>,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<CandidateProfile, E> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn().map_err(&map_err)?;
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let existing = Self::get_candidate_profile_conn(&tx, id).map_err(&map_err)?;
         let merged = merge(existing)?;
@@ -142,7 +142,7 @@ impl Database {
         pinned: Option<bool>,
         map_err: impl Fn(anyhow::Error) -> E,
     ) -> std::result::Result<CandidateNote, E> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn().map_err(&map_err)?;
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let existing: Option<(String, Option<String>, String, bool)> = tx
             .query_row(
@@ -204,7 +204,7 @@ impl Database {
             fk_col,
             not_found_label,
         } = target;
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn().map_err(&map_err)?;
         let tx = conn.transaction().map_err(|e| map_err(e.into()))?;
         let select_existing_sql =
             format!("SELECT content, pinned FROM {table} WHERE id = ?1 AND deleted_at IS NULL");

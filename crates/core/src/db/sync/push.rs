@@ -27,7 +27,7 @@ impl Database {
     /// Collect dirty local rows (`sync_seq = 0`) in topological FK order for push sync
     /// from a single atomic WAL snapshot.
     pub fn collect_dirty_changes(&self, limit: Option<usize>) -> Result<Vec<SyncChange>> {
-        let mut conn = self.read_conn();
+        let mut conn = self.try_read_conn()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .context("Failed to start collect dirty changes snapshot transaction")?;
@@ -90,7 +90,7 @@ impl Database {
             return Ok((Vec::new(), None));
         }
 
-        let mut conn = self.read_conn();
+        let mut conn = self.try_read_conn()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .context("Failed to start collect dirty changes page snapshot transaction")?;
@@ -189,7 +189,7 @@ impl Database {
     pub fn promote_unsequenced_changes(&self) -> Result<usize> {
         let union_sql = dirty_tables_union_sql();
         {
-            let conn = self.read_conn();
+            let conn = self.try_read_conn()?;
             let mut stmt = conn.prepare(union_sql)?;
             let has_pending = stmt
                 .query_map([], |r| r.get::<_, String>(0))?
@@ -200,7 +200,7 @@ impl Database {
             }
         }
 
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let dirty_tables: HashSet<String> = {
             let mut stmt = tx.prepare(union_sql)?;
@@ -285,7 +285,7 @@ impl Database {
             }
         }
 
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let mut tx = conn
             .transaction()
             .context("Failed to start sync push transaction")?;

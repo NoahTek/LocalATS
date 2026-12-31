@@ -545,7 +545,7 @@ impl Database {
         let row_id = canonical_row_id(table, &pk_vals);
         let now = now_sync_timestamp();
 
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn
             .transaction()
             .context("Failed to start resolve sync conflict transaction")?;

@@ -1,15 +1,14 @@
 # LocalATS Audit — Open Items
 
-Updated at `v0.3.4-alpha.3` (`dev`, `0ff4d13`). **0 Critical · 0 High.**
-All CI-breaking `cargo fmt` drift and all **14 Medium** findings have been resolved and verified green in CI (including `check`, `windows-check`, `audit`, and Playwright E2E). Two partial caveats remain noted below.
+Updated at `v0.3.4-alpha.3` (`dev`, `0ff4d13` + local `try_read_conn`/`try_write_conn` migration). **0 Critical · 0 High.**
+All CI-breaking `cargo fmt` drift and all **14 Medium** findings have been resolved and verified green in CI (including `check`, `windows-check`, `audit`, and Playwright E2E). One deferred caveat remains noted below.
 
 This file is intentionally **untracked** in git.
 
 ---
 
-## 1. Remaining Partial Caveats (from Medium Fixes)
+## 1. Remaining Partial Caveat (Deferred)
 
-- **`crates/core/src/db/mod.rs`** — `ReadPool::try_acquire()`, `try_read_conn()`, and `try_write_conn()` are in place and non-panicking (`search_candidates_fts`, `query_talent_pool_paged`, `get_setting`, `set_setting` migrated; `ReadPool::release()` recovers from poisoned mutex without double-panic). Remaining internal `pub(super)` callers of `read_conn()` / `write_conn()` inside `crates/core/src/db/` can be migrated incrementally to `try_read_conn()?` / `try_write_conn()?`.
 - **`crates/core/src/services/resume/extract/process.rs`** — Added post-`read()` cancellation checks to shared `read_pipe_with_limit`, but on Windows (`#[cfg(not(unix))]`) a silent grandchild holding stdout/stderr open can still block `pipe.read()` until the handle closes. True non-blocking cancellation requires adding `windows-sys` (`PeekNamedPipe` / `CancelIoEx`) and verifying on Windows.
 
 ---

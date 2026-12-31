@@ -27,7 +27,7 @@ impl Database {
 
     pub fn create_job(&self, job: &NewJob) -> Result<Job> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let employment_type = job.employment_type.clone().unwrap_or_default().to_string();
         let status = job.status.clone().unwrap_or_default().to_string();
@@ -196,7 +196,7 @@ impl Database {
     }
 
     pub fn get_job(&self, id: &str) -> Result<Option<Job>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         Self::get_job_conn(&conn, id)
     }
 
@@ -226,7 +226,7 @@ impl Database {
         client_id: Option<&str>,
         status_clause: &str,
     ) -> Result<Vec<Job>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut jobs = Vec::new();
 
         if let Some(cid) = client_id {
@@ -341,7 +341,7 @@ impl Database {
     }
 
     pub fn update_job(&self, id: &str, patch: &UpdateJob) -> Result<Job> {
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let updated = Self::update_job_conn(&tx, id, patch)?;
         tx.commit()?;
@@ -350,7 +350,7 @@ impl Database {
 
     pub fn delete_job(&self, id: &str) -> Result<Vec<String>> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let attachment_paths: Vec<String> = {
             let mut stmt = tx.prepare(
@@ -452,7 +452,7 @@ impl Database {
     ) -> Result<JobAttachment> {
         let now = super::now_sync_timestamp();
         let id = super::new_uuid_v7();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let job_exists: bool = conn
             .query_row(
                 "SELECT 1 FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
@@ -480,7 +480,7 @@ impl Database {
     }
 
     pub fn list_job_attachments(&self, job_id: &str) -> Result<Vec<JobAttachment>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY uploaded_at DESC, id DESC"
         );
@@ -492,7 +492,7 @@ impl Database {
     }
 
     pub fn get_job_attachment(&self, attachment_id: &str) -> Result<Option<JobAttachment>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!("SELECT {JOB_ATTACHMENT_COLS} FROM job_attachments WHERE id = ?1 AND deleted_at IS NULL");
         let mut stmt = conn.prepare(&sql)?;
         let attachment = stmt
@@ -503,7 +503,7 @@ impl Database {
 
     pub fn delete_job_attachment(&self, attachment_id: &str) -> Result<String> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
         let file_path: String = tx
             .query_row(
@@ -545,7 +545,7 @@ impl Database {
     }
 
     pub fn list_stages_for_job(&self, job_id: &str) -> Result<Vec<PipelineStage>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let sql = format!(
             "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id = ?1 AND deleted_at IS NULL ORDER BY position ASC"
         );
@@ -572,7 +572,7 @@ impl Database {
         let sql = format!(
             "SELECT {PIPELINE_STAGE_COLS} FROM pipeline_stages WHERE job_id IN ({placeholders}) AND deleted_at IS NULL ORDER BY job_id ASC, position ASC"
         );
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(
@@ -594,7 +594,7 @@ impl Database {
         req: &UpdateJobPipeline,
     ) -> Result<Vec<PipelineStage>> {
         let now = super::now_sync_timestamp();
-        let mut conn = self.write_conn();
+        let mut conn = self.try_write_conn()?;
         let tx = conn.transaction()?;
 
         let client_id: String = tx

@@ -42,7 +42,7 @@ impl Database {
     ) -> Result<CandidateNote> {
         let id = super::new_uuid_v7();
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let parent_exists: Option<i64> = conn
             .query_row(
                 "SELECT 1 FROM candidate_profiles WHERE id = ?1 AND deleted_at IS NULL",
@@ -93,7 +93,7 @@ impl Database {
         pinned: bool,
     ) -> Result<CandidateNote> {
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         if let Some(app_id) = job_application_id {
             let note_candidate_id: Option<String> = conn
                 .query_row(
@@ -141,7 +141,7 @@ impl Database {
 
     pub fn delete_note(&self, note_id: &str) -> Result<()> {
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let affected = conn.execute(
             "UPDATE candidate_notes SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL",
             params![&now, note_id],
@@ -161,7 +161,7 @@ impl Database {
         &self,
         candidate_profile_id: &str,
     ) -> Result<Vec<CandidateNote>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let mut stmt = conn.prepare(
             r#"
             SELECT id, candidate_profile_id, job_application_id, content, pinned, created_at
@@ -198,7 +198,7 @@ impl Database {
     ) -> Result<EntityNoteRow> {
         let id = super::new_uuid_v7();
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let check_sql =
             format!("SELECT 1 FROM {parent_table} WHERE id = ?1 AND deleted_at IS NULL");
         let parent_exists: Option<i64> = conn
@@ -237,7 +237,7 @@ impl Database {
         pinned: bool,
     ) -> Result<EntityNoteRow> {
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let update_sql = format!("UPDATE {table} SET content = ?1, pinned = ?2, updated_at = ?3, sync_seq = 0 WHERE id = ?4 AND deleted_at IS NULL");
         let affected = conn.execute(&update_sql, params![content, pinned as i64, &now, note_id])?;
         if affected == 0 {
@@ -262,7 +262,7 @@ impl Database {
 
     fn delete_entity_note(&self, table: &str, note_id: &str) -> Result<()> {
         let now = super::now_sync_timestamp();
-        let conn = self.write_conn();
+        let conn = self.try_write_conn()?;
         let delete_sql = format!("UPDATE {table} SET deleted_at = ?1, updated_at = ?1, sync_seq = 0 WHERE id = ?2 AND deleted_at IS NULL");
         let affected = conn.execute(&delete_sql, params![&now, note_id])?;
         if affected == 0 {
@@ -280,7 +280,7 @@ impl Database {
         fk_col: &str,
         entity_id: &str,
     ) -> Result<Vec<EntityNoteRow>> {
-        let conn = self.read_conn();
+        let conn = self.try_read_conn()?;
         let select_sql = format!(
             "SELECT id, {fk_col}, content, pinned, created_at FROM {table} WHERE {fk_col} = ?1 AND deleted_at IS NULL ORDER BY pinned DESC, created_at DESC, id DESC"
         );
